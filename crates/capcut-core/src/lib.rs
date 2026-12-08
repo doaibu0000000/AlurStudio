@@ -1,5 +1,6 @@
 //! Pure-Rust core domain models, theme tokens, and layout constants for AlurStudio.
 
+pub mod account;
 pub mod header;
 pub mod theme;
 

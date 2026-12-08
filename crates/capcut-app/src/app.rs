@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use capcut_core::account::AccountSummary;
 use capcut_core::header::HeaderState;
 use capcut_core::theme::{LayoutMetrics, Palette, Rgb};
 use eframe::egui::{
@@ -22,7 +23,9 @@ pub const fn rgb(color: Rgb) -> Color32 {
 /// Top-level Rust + egui application state for AlurStudio.
 pub struct AlurStudioApp {
     header_state: HeaderState,
+    account_summary: AccountSummary,
     brand_mark: Option<egui::TextureHandle>,
+    profile_avatar: Option<egui::TextureHandle>,
 }
 
 impl AlurStudioApp {
@@ -37,30 +40,40 @@ impl AlurStudioApp {
         visuals.override_text_color = Some(rgb(Palette::TEXT_PRIMARY));
         cc.egui_ctx.set_visuals(visuals);
 
-        let brand_mark = load_brand_mark(&cc.egui_ctx);
+        let brand_mark = load_png_texture(
+            &cc.egui_ctx,
+            "alurstudio_brand_mark",
+            include_bytes!("../assets/brand-mark.png"),
+        );
+        let profile_avatar = load_png_texture(
+            &cc.egui_ctx,
+            "alurstudio_profile_avatar",
+            include_bytes!("../assets/profile-avatar.png"),
+        );
 
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
 
         Self {
             header_state: HeaderState::default(),
+            account_summary: AccountSummary::default(),
             brand_mark,
+            profile_avatar,
         }
     }
 }
 
-fn load_brand_mark(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let bytes = include_bytes!("../assets/brand-mark.png");
+fn load_png_texture(
+    ctx: &egui::Context,
+    texture_id: &str,
+    bytes: &[u8],
+) -> Option<egui::TextureHandle> {
     let icon = eframe::icon_data::from_png_bytes(bytes).ok()?;
     let color_image = egui::ColorImage::from_rgba_unmultiplied(
         [icon.width as usize, icon.height as usize],
         &icon.rgba,
     );
-    Some(ctx.load_texture(
-        "alurstudio_brand_mark",
-        color_image,
-        egui::TextureOptions::LINEAR,
-    ))
+    Some(ctx.load_texture(texture_id, color_image, egui::TextureOptions::LINEAR))
 }
 
 fn configure_fonts(ctx: &egui::Context) {
@@ -231,11 +244,15 @@ impl eframe::App for AlurStudioApp {
                     inner_corner,
                 );
 
-                // Home workspace content: "+ Create project" hero banner.
+                // Home workspace content: left sidebar profile card + "+ Create project" hero banner.
                 egui::CentralPanel::default()
                     .frame(Frame::NONE)
                     .show(ui, |ui| {
-                        home::show_create_project_banner(ui);
+                        home::show_workspace(
+                            ui,
+                            &mut self.account_summary,
+                            self.profile_avatar.as_ref(),
+                        );
                     });
             });
 
