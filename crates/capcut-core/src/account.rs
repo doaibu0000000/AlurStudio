@@ -22,7 +22,7 @@ impl AccountSummary {
     #[must_use]
     pub fn primary() -> Self {
         Self {
-            display_name: "Doa Ibu675".to_owned(),
+            display_name: "Doa ibu".to_owned(),
             user_id: "7397644818".to_owned(),
             plan_label: "Pro".to_owned(),
             status_message: "Your Pro benefits have expired\nfor 46 day".to_owned(),
@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn default_account_matches_sidebar_profile_defaults() {
         let profile = AccountSummary::default();
-        assert_eq!(profile.display_name, "Doa Ibu675");
+        assert_eq!(profile.display_name, "Doa ibu");
         assert_eq!(profile.user_id, "7397644818");
         assert_eq!(profile.plan_label, "Pro");
         assert_eq!(profile.action_label, "Join Pro");
@@ -88,6 +88,6 @@ mod tests {
 
         profile.toggle_account();
         assert!(!profile.is_alternate_account);
-        assert_eq!(profile.display_name, "Doa Ibu675");
+        assert_eq!(profile.display_name, "Doa ibu");
     }
 }
