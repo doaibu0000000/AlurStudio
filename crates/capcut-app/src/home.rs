@@ -91,14 +91,14 @@ fn show_sidebar_profile_card(
         Pos2::new(text_left, (header_rect.center().y - 7.5).round()),
         Align2::LEFT_CENTER,
         &account.display_name,
-        FontId::new(10.5, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+        FontId::new(10.0, FontFamily::Name(BRAND_FONT_FAMILY.into())),
         Color32::from_rgb(228, 232, 234),
     );
     painter.text(
         Pos2::new(text_left, (header_rect.center().y + 7.0).round()),
         Align2::LEFT_CENTER,
         &account.user_id,
-        FontId::new(10.0, FontFamily::Proportional),
+        FontId::new(11.2, FontFamily::Proportional),
         rgb(Palette::TEXT_MUTED),
     );
 
@@ -152,12 +152,12 @@ fn show_sidebar_profile_card(
     let status_color = Color32::from_rgb(144, 150, 150);
     let status_galley = ui.painter().layout(
         account.status_message.clone(),
-        FontId::new(9.8, FontFamily::Proportional),
+        FontId::new(10.6, FontFamily::Proportional),
         status_color,
         body_rect.width() - pad_x * 2.0,
     );
     ui.painter().galley(
-        Pos2::new(content_left, (diamond_rect.max.y + 6.5).round()),
+        Pos2::new(content_left, (diamond_rect.max.y + 6.0).round()),
         status_galley,
         status_color,
     );
@@ -184,13 +184,23 @@ fn show_sidebar_profile_card(
     };
     ui.painter()
         .rect_filled(btn_rect, CornerRadius::same(5), btn_fill);
-    ui.painter().text(
-        btn_rect.center(),
-        Align2::CENTER_CENTER,
-        &account.action_label,
-        FontId::new(11.0, FontFamily::Name(BRAND_FONT_FAMILY.into())),
-        Color32::from_rgb(220, 224, 226),
+    let btn_text_color = Color32::from_rgb(220, 224, 226);
+    let mut btn_job = LayoutJob::single_section(
+        account.action_label.clone(),
+        TextFormat {
+            font_id: FontId::new(11.0, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+            color: btn_text_color,
+            extra_letter_spacing: 0.35,
+            ..Default::default()
+        },
     );
+    btn_job.wrap.max_width = f32::INFINITY;
+    let btn_galley = ui.painter().layout_job(btn_job);
+    let btn_text_pos = Pos2::new(
+        (btn_rect.center().x - btn_galley.size().x * 0.5).round(),
+        (btn_rect.center().y - btn_galley.size().y * 0.5 - 0.5).round(),
+    );
+    ui.painter().galley(btn_text_pos, btn_galley, btn_text_color);
 }
 
 /// Renders CapCut's hero `+ Create project` banner in the main workspace area.
