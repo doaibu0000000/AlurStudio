@@ -265,7 +265,7 @@ fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> R
 /// Renders CapCut's hero `+ Create project` banner in the main workspace area.
 fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
     let left = area.min.x + LayoutMetrics::HERO_CONTENT_LEFT;
-    let right = (area.max.x - 58.0).max(left + 320.0);
+    let right = (area.max.x - 62.0).max(left + 320.0);
     let top = area.min.y;
     let height = 148.0;
     let banner_rect = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + height));
