@@ -163,14 +163,19 @@ fn show_sidebar_profile_card(
     );
 
     let status_color = Color32::from_rgb(144, 150, 150);
-    let status_galley = ui.painter().layout(
+    let mut status_job = LayoutJob::single_section(
         account.status_message.clone(),
-        FontId::new(10.6, FontFamily::Proportional),
-        status_color,
-        body_rect.width() - pad_x * 2.0,
+        TextFormat {
+            font_id: FontId::new(9.6, FontFamily::Proportional),
+            color: status_color,
+            line_height: Some(12.5),
+            ..Default::default()
+        },
     );
+    status_job.wrap.max_width = body_rect.width() - pad_x * 2.0;
+    let status_galley = ui.painter().layout_job(status_job);
     ui.painter().galley(
-        Pos2::new(content_left, (diamond_rect.max.y + 6.0).round()),
+        Pos2::new(content_left, (diamond_rect.max.y + 6.5).round()),
         status_galley,
         status_color,
     );
