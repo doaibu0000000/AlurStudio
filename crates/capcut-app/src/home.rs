@@ -337,29 +337,29 @@ fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, h
             let t = (u / 0.52).clamp(0.0, 1.0);
             let s = t * t * (3.0 - 2.0 * t);
             (
-                143.0 * (1.0 - s) + 4.0 * s,
-                232.0 * (1.0 - s) + 208.0 * s,
-                240.0 * (1.0 - s) + 246.0 * s,
+                126.0 * (1.0 - s) + 6.0 * s,
+                214.0 * (1.0 - s) + 188.0 * s,
+                222.0 * (1.0 - s) + 222.0 * s,
             )
         } else {
             let t = ((u - 0.52) / 0.48).clamp(0.0, 1.0);
             let s = t * t * (3.0 - 2.0 * t);
             (
-                4.0 * (1.0 - s) + 55.0 * s,
-                208.0 * (1.0 - s) + 188.0 * s,
-                246.0 * (1.0 - s) + 223.0 * s,
+                6.0 * (1.0 - s) + 68.0 * s,
+                188.0 * (1.0 - s) + 179.0 * s,
+                222.0 * (1.0 - s) + 200.0 * s,
             )
         };
 
         let beam_center = 0.58 + 0.20 * v;
-        let dist = ((u - beam_center) / 0.17).abs().clamp(0.0, 1.0);
+        let dist = ((u - beam_center) / 0.18).abs().clamp(0.0, 1.0);
         let s_dist = dist * dist * (3.0 - 2.0 * dist);
-        let glow = (1.0 - s_dist) * (1.0 - 0.48 * v);
+        let glow = (1.0 - s_dist) * (1.0 - 0.55 * v);
 
         Color32::from_rgb(
-            (base_r + glow * 134.0 + hover_lift).clamp(0.0, 255.0) as u8,
-            (base_g + glow * 28.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
-            (base_b + glow * 8.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
+            (base_r + glow * 108.0 + hover_lift).clamp(0.0, 255.0) as u8,
+            (base_g + glow * 20.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
+            (base_b + glow * 6.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
         )
     };
 
