@@ -9,7 +9,6 @@ pub struct AccountSummary {
     pub status_message: String,
     pub sponsor_label: String,
     pub is_following: bool,
-    pub is_alternate_account: bool,
 }
 
 impl Default for AccountSummary {
@@ -29,21 +28,6 @@ impl AccountSummary {
             status_message: "Your Pro benefits have expired\nfor 46 day".to_owned(),
             sponsor_label: "Sponsor".to_owned(),
             is_following: false,
-            is_alternate_account: false,
-        }
-    }
-
-    /// Secondary workspace profile used when switching accounts from the card.
-    #[must_use]
-    pub fn secondary() -> Self {
-        Self {
-            display_name: "AlurStudio".to_owned(),
-            user_id: "1048295310".to_owned(),
-            plan_label: "Pro".to_owned(),
-            status_message: "Your Pro benefits have expired\nfor 46 day".to_owned(),
-            sponsor_label: "Sponsor".to_owned(),
-            is_following: false,
-            is_alternate_account: true,
         }
     }
 
@@ -60,15 +44,6 @@ impl AccountSummary {
     /// Toggles the follow state for the displayed profile.
     pub fn toggle_follow(&mut self) {
         self.is_following = !self.is_following;
-    }
-
-    /// Toggles between the primary and secondary workspace profiles.
-    pub fn toggle_account(&mut self) {
-        *self = if self.is_alternate_account {
-            Self::primary()
-        } else {
-            Self::secondary()
-        };
     }
 
     /// Returns the short single-letter fallback/monogram if no portrait photo is bound.
@@ -95,23 +70,18 @@ mod tests {
         assert_eq!(profile.follow_label(), "Follow");
         assert_eq!(profile.sponsor_label, "Sponsor");
         assert!(!profile.is_following);
-        assert!(!profile.is_alternate_account);
         assert_eq!(profile.initials(), "D");
     }
 
     #[test]
-    fn toggle_account_and_follow_update_profile_state() {
+    fn toggle_follow_updates_button_label() {
         let mut profile = AccountSummary::default();
         profile.toggle_follow();
         assert!(profile.is_following);
         assert_eq!(profile.follow_label(), "Following");
 
-        profile.toggle_account();
-        assert!(profile.is_alternate_account);
-        assert_eq!(profile.display_name, "AlurStudio");
-
-        profile.toggle_account();
-        assert!(!profile.is_alternate_account);
-        assert_eq!(profile.display_name, "Doa Ibu");
+        profile.toggle_follow();
+        assert!(!profile.is_following);
+        assert_eq!(profile.follow_label(), "Follow");
     }
 }
