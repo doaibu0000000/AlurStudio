@@ -323,28 +323,43 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
 }
 
 fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, hovered: bool) {
-    let cols: usize = 28;
-    let rows: usize = 10;
+    let cols: usize = 36;
+    let rows: usize = 12;
     let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
     let hover_lift = if hovered { 8.0 } else { 0.0 };
 
-    // CapCut banner diagonal glow: aqua left -> bright diagonal beam -> richer cyan-blue right
+    // CapCut banner gradient: bright aqua left -> vivid electric cyan mid -> diagonal light beam -> teal right
     let sample_color = |p: Pos2| -> Color32 {
         let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
 
-        // Diagonal coordinate running from top-right glow beam across the center
-        let beam = ((u * 0.78 + (1.0 - v) * 0.22 - 0.58) / 0.28).abs();
-        let glow = (1.0 - beam * beam).max(0.0);
+        let (base_r, base_g, base_b) = if u <= 0.52 {
+            let t = (u / 0.52).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            (
+                143.0 * (1.0 - s) + 4.0 * s,
+                232.0 * (1.0 - s) + 208.0 * s,
+                240.0 * (1.0 - s) + 246.0 * s,
+            )
+        } else {
+            let t = ((u - 0.52) / 0.48).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            (
+                4.0 * (1.0 - s) + 55.0 * s,
+                208.0 * (1.0 - s) + 188.0 * s,
+                246.0 * (1.0 - s) + 223.0 * s,
+            )
+        };
 
-        let base_r = 92.0 * (1.0 - u) + 14.0 * u;
-        let base_g = 214.0 * (1.0 - u) + 181.0 * u;
-        let base_b = 226.0 * (1.0 - u) + 216.0 * u;
+        let beam_center = 0.58 + 0.20 * v;
+        let dist = ((u - beam_center) / 0.17).abs().clamp(0.0, 1.0);
+        let s_dist = dist * dist * (3.0 - 2.0 * dist);
+        let glow = (1.0 - s_dist) * (1.0 - 0.48 * v);
 
         Color32::from_rgb(
-            (base_r + glow * 44.0 + hover_lift).clamp(0.0, 255.0) as u8,
-            (base_g + glow * 14.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
-            (base_b + glow * 10.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
+            (base_r + glow * 134.0 + hover_lift).clamp(0.0, 255.0) as u8,
+            (base_g + glow * 28.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
+            (base_b + glow * 8.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
         )
     };
 
