@@ -162,7 +162,7 @@ fn show_sidebar_profile_card(
         Color32::from_rgb(248, 250, 250),
     );
 
-    let status_color = Color32::from_rgb(166, 174, 176);
+    let status_color = Color32::from_rgb(134, 140, 136);
     let mut status_job = LayoutJob::single_section(
         account.status_message.clone(),
         TextFormat {
