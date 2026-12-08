@@ -47,6 +47,18 @@ impl Palette {
     pub const ACTIVE_BG: Rgb = Rgb::new(24, 62, 68);
     /// Windows-style red hover background for the close button.
     pub const CLOSE_HOVER_BG: Rgb = Rgb::new(232, 17, 35);
+    /// Top account header background inside the sidebar profile card (`#0B2124`).
+    pub const CARD_HEADER_BG: Rgb = Rgb::new(11, 33, 36);
+    /// Lower Pro membership body background inside the sidebar profile card (`#162729`).
+    pub const CARD_BODY_BG: Rgb = Rgb::new(22, 39, 41);
+    /// Circular switch-account icon button background (`#3A3A3D`).
+    pub const CARD_SWITCH_BG: Rgb = Rgb::new(58, 58, 61);
+    /// Action pill button background inside the sidebar profile card (`#202E30`).
+    pub const CARD_BUTTON_BG: Rgb = Rgb::new(32, 46, 48);
+    /// Action pill button hover background (`#2A3B3E`).
+    pub const CARD_BUTTON_HOVER_BG: Rgb = Rgb::new(42, 59, 62);
+    /// Muted status/ID text inside sidebar cards (`#868E8C`).
+    pub const TEXT_MUTED: Rgb = Rgb::new(134, 142, 140);
 }
 
 /// Layout geometry constants (in logical points) for the desktop shell.
@@ -72,6 +84,10 @@ impl LayoutMetrics {
     pub const DIVIDER_HALF_GAP: f32 = 2.5;
     pub const DIVIDER_HEIGHT: f32 = 12.0;
     pub const RESIZE_BORDER_WIDTH: f32 = 5.0;
+    pub const SIDEBAR_CARD_LEFT_PADDING: f32 = 16.0;
+    pub const SIDEBAR_CARD_WIDTH: f32 = 180.0;
+    pub const SIDEBAR_CARD_HEIGHT: f32 = 144.0;
+    pub const HERO_CONTENT_LEFT: f32 = 240.0;
 
     /// Computes initial window `(width, height)` in logical points scaled to the monitor work area.
     #[must_use]

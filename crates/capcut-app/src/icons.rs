@@ -210,3 +210,76 @@ pub fn draw_window_control(
         }
     }
 }
+
+/// Renders CapCut's asymmetric double-harpoon switch-account glyph inside a circle button.
+pub fn draw_switch_account_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    // Top harpoon pointing right (`---->`)
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(center.x - 4.6, center.y - 1.6),
+            Pos2::new(center.x + 4.6, center.y - 1.6),
+            Pos2::new(center.x + 1.8, center.y - 4.3),
+        ],
+        stroke,
+    ));
+    // Bottom harpoon pointing left (`<----`)
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(center.x + 4.6, center.y + 1.6),
+            Pos2::new(center.x - 4.6, center.y + 1.6),
+            Pos2::new(center.x - 1.8, center.y + 4.3),
+        ],
+        stroke,
+    ));
+}
+
+/// Renders the faceted metallic silver Pro diamond badge (`rect` around 14×10.5pt).
+pub fn draw_pro_diamond_icon(painter: &Painter, rect: Rect) {
+    let top_l = point_in(rect, 0.22, 0.00);
+    let top_r = point_in(rect, 0.78, 0.00);
+    let mid_ll = point_in(rect, 0.00, 0.34);
+    let mid_cl = point_in(rect, 0.33, 0.34);
+    let mid_cr = point_in(rect, 0.67, 0.34);
+    let mid_rr = point_in(rect, 1.00, 0.34);
+    let tip = point_in(rect, 0.50, 1.00);
+
+    let facets = [
+        (vec![top_l, mid_cl, mid_ll], Color32::from_rgb(196, 198, 200)),
+        (
+            vec![top_l, top_r, mid_cr, mid_cl],
+            Color32::from_rgb(186, 188, 190),
+        ),
+        (
+            vec![top_r, mid_rr, mid_cr],
+            Color32::from_rgb(248, 250, 252),
+        ),
+        (vec![mid_ll, mid_cl, tip], Color32::from_rgb(160, 162, 165)),
+        (vec![mid_cl, mid_cr, tip], Color32::from_rgb(182, 184, 188)),
+        (vec![mid_cr, mid_rr, tip], Color32::from_rgb(232, 234, 236)),
+    ];
+
+    for (pts, color) in facets {
+        painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+    }
+}
+
+/// Draws a circular dark-slate monogram fallback when no avatar texture is loaded.
+pub fn draw_fallback_avatar(painter: &Painter, center: Pos2, radius: f32) {
+    painter.circle_filled(center, radius, Color32::from_rgb(42, 62, 68));
+    painter.circle_filled(
+        Pos2::new(center.x, center.y - radius * 0.18),
+        radius * 0.28,
+        Color32::from_rgb(192, 212, 216),
+    );
+    painter.circle_filled(
+        Pos2::new(center.x, center.y + radius * 0.55),
+        radius * 0.45,
+        Color32::from_rgb(138, 168, 176),
+    );
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 28)),
+    );
+}

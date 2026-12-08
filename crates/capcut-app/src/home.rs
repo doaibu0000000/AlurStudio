@@ -1,15 +1,201 @@
+use capcut_core::account::AccountSummary;
+use capcut_core::theme::{LayoutMetrics, Palette};
 use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
-    Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke, Vec2,
 };
 
-use crate::app::HERO_FONT_FAMILY;
+use crate::app::{rgb, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
+use crate::icons;
+
+/// Renders the home workspace: left sidebar account/Pro card and `+ Create project` hero banner.
+pub fn show_workspace(
+    ui: &mut egui::Ui,
+    account: &mut AccountSummary,
+    avatar: Option<&egui::TextureHandle>,
+) {
+    let area = ui.available_rect_before_wrap();
+    show_sidebar_profile_card(ui, area, account, avatar);
+    show_create_project_banner(ui, area);
+}
+
+fn show_sidebar_profile_card(
+    ui: &mut egui::Ui,
+    area: Rect,
+    account: &mut AccountSummary,
+    avatar: Option<&egui::TextureHandle>,
+) {
+    let left = (area.min.x + LayoutMetrics::SIDEBAR_CARD_LEFT_PADDING).round();
+    let top = area.min.y.round();
+    let card_rect = Rect::from_min_size(
+        Pos2::new(left, top),
+        Vec2::new(
+            LayoutMetrics::SIDEBAR_CARD_WIDTH,
+            LayoutMetrics::SIDEBAR_CARD_HEIGHT,
+        ),
+    );
+
+    let header_height = 49.0;
+    let header_rect = Rect::from_min_max(
+        card_rect.min,
+        Pos2::new(card_rect.max.x, card_rect.min.y + header_height),
+    );
+    let body_rect = Rect::from_min_max(
+        Pos2::new(card_rect.min.x, header_rect.max.y),
+        card_rect.max,
+    );
+
+    let painter = ui.painter();
+    painter.rect_filled(
+        header_rect,
+        CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        rgb(Palette::CARD_HEADER_BG),
+    );
+    painter.rect_filled(
+        body_rect,
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 8,
+            se: 8,
+        },
+        rgb(Palette::CARD_BODY_BG),
+    );
+
+    // Upper section: 32×32 circular avatar, name + user ID, and 24×24 account-switch circle.
+    let avatar_radius = 16.0;
+    let avatar_center = Pos2::new(
+        (header_rect.min.x + 10.0 + avatar_radius).round(),
+        header_rect.center().y.round(),
+    );
+    if !account.is_alternate_account {
+        if let Some(tex) = avatar {
+            let avatar_rect = Rect::from_center_size(avatar_center, Vec2::splat(avatar_radius * 2.0));
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(tex.id(), avatar_rect, uv, Color32::WHITE);
+        } else {
+            icons::draw_fallback_avatar(painter, avatar_center, avatar_radius);
+        }
+    } else {
+        icons::draw_fallback_avatar(painter, avatar_center, avatar_radius);
+    }
+
+    let text_left = (avatar_center.x + avatar_radius + 9.0).round();
+    painter.text(
+        Pos2::new(text_left, (header_rect.center().y - 7.5).round()),
+        Align2::LEFT_CENTER,
+        &account.display_name,
+        FontId::new(10.5, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+        Color32::from_rgb(228, 232, 234),
+    );
+    painter.text(
+        Pos2::new(text_left, (header_rect.center().y + 7.0).round()),
+        Align2::LEFT_CENTER,
+        &account.user_id,
+        FontId::new(10.0, FontFamily::Proportional),
+        rgb(Palette::TEXT_MUTED),
+    );
+
+    let switch_radius = 12.0;
+    let switch_center = Pos2::new(
+        (header_rect.max.x - 10.0 - switch_radius).round(),
+        header_rect.center().y.round(),
+    );
+    let switch_rect = Rect::from_center_size(switch_center, Vec2::splat(switch_radius * 2.0));
+    let switch_resp = ui.interact(
+        switch_rect,
+        egui::Id::NULL.with("sidebar_switch_account_btn"),
+        Sense::click(),
+    );
+    if switch_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let switch_fill = if switch_resp.hovered() {
+        Color32::from_rgb(74, 76, 80)
+    } else {
+        rgb(Palette::CARD_SWITCH_BG)
+    };
+    ui.painter()
+        .circle_filled(switch_center, switch_radius, switch_fill);
+    icons::draw_switch_account_icon(
+        ui.painter(),
+        switch_center,
+        Color32::from_rgb(224, 226, 228),
+    );
+    if switch_resp.clicked() {
+        account.toggle_account();
+    }
+
+    // Lower Pro section: metallic diamond + "Pro", status copy, and "Join Pro" button.
+    let pad_x = 10.0;
+    let content_left = (body_rect.min.x + pad_x).round();
+    let diamond_rect = Rect::from_min_size(
+        Pos2::new(content_left + 1.0, (body_rect.min.y + 11.5).round()),
+        Vec2::new(14.0, 9.5),
+    );
+    icons::draw_pro_diamond_icon(ui.painter(), diamond_rect);
+
+    ui.painter().text(
+        Pos2::new((diamond_rect.max.x + 5.0).round(), diamond_rect.center().y.round()),
+        Align2::LEFT_CENTER,
+        &account.plan_label,
+        FontId::new(11.5, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+        Color32::from_rgb(248, 250, 250),
+    );
+
+    let status_color = Color32::from_rgb(144, 150, 150);
+    let status_galley = ui.painter().layout(
+        account.status_message.clone(),
+        FontId::new(9.8, FontFamily::Proportional),
+        status_color,
+        body_rect.width() - pad_x * 2.0,
+    );
+    ui.painter().galley(
+        Pos2::new(content_left, (diamond_rect.max.y + 6.5).round()),
+        status_galley,
+        status_color,
+    );
+
+    let btn_rect = Rect::from_min_max(
+        Pos2::new(content_left, (body_rect.max.y - 10.0 - 24.0).round()),
+        Pos2::new(
+            (body_rect.max.x - pad_x).round(),
+            (body_rect.max.y - 10.0).round(),
+        ),
+    );
+    let btn_resp = ui.interact(
+        btn_rect,
+        egui::Id::NULL.with("sidebar_join_pro_btn"),
+        Sense::click(),
+    );
+    if btn_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let btn_fill = if btn_resp.hovered() {
+        rgb(Palette::CARD_BUTTON_HOVER_BG)
+    } else {
+        rgb(Palette::CARD_BUTTON_BG)
+    };
+    ui.painter()
+        .rect_filled(btn_rect, CornerRadius::same(5), btn_fill);
+    ui.painter().text(
+        btn_rect.center(),
+        Align2::CENTER_CENTER,
+        &account.action_label,
+        FontId::new(11.0, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+        Color32::from_rgb(220, 224, 226),
+    );
+}
 
 /// Renders CapCut's hero `+ Create project` banner in the main workspace area.
-pub fn show_create_project_banner(ui: &mut egui::Ui) {
-    let area = ui.available_rect_before_wrap();
-    let left = area.min.x + 240.0;
+fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
+    let left = area.min.x + LayoutMetrics::HERO_CONTENT_LEFT;
     let right = (area.max.x - 58.0).max(left + 320.0);
     let top = area.min.y;
     let height = 148.0;
