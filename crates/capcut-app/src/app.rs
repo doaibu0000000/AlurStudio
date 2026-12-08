@@ -14,6 +14,8 @@ use crate::{header, home};
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
 /// Custom geometric sans font family name for hero headings like "Create project".
 pub const HERO_FONT_FAMILY: &str = "AlurStudioHero";
+/// Custom geometric sans medium font family name for UI labels and buttons.
+pub const MEDIUM_FONT_FAMILY: &str = "AlurStudioMedium";
 /// Custom geometric sans regular font family name for clean body/status copy.
 pub const BODY_FONT_FAMILY: &str = "AlurStudioBody";
 
@@ -90,6 +92,16 @@ fn configure_fonts(ctx: &egui::Context) {
     fonts.families.insert(
         FontFamily::Name(HERO_FONT_FAMILY.into()),
         vec!["inter_semibold".to_owned()],
+    );
+    fonts.font_data.insert(
+        "inter_medium".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Medium.ttf"
+        ))),
+    );
+    fonts.families.insert(
+        FontFamily::Name(MEDIUM_FONT_FAMILY.into()),
+        vec!["inter_medium".to_owned()],
     );
     fonts.font_data.insert(
         "inter_regular".to_owned(),
