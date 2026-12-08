@@ -10,6 +10,8 @@ use eframe::egui::{
 use crate::app::{rgb, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
 use crate::icons;
 
+const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
+
 /// Renders the home workspace: left sidebar account/Pro card and `+ Create project` hero banner.
 pub fn show_workspace(
     ui: &mut egui::Ui,
@@ -138,7 +140,9 @@ fn show_sidebar_profile_card(
         switch_center,
         Color32::from_rgb(224, 226, 228),
     );
-    let _ = switch_resp;
+    if switch_resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
+    }
 
     // Lower Pro section: metallic diamond + "Pro", status copy, and "Join Pro" button.
     let pad_x = 10.0;
@@ -232,8 +236,7 @@ fn show_sidebar_profile_card(
         btn_text_color,
     );
     if sponsor_resp.clicked() {
-        ui.ctx()
-            .open_url(egui::OpenUrl::new_tab("https://github.com/doaibu0000000"));
+        ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
 }
 
