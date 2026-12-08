@@ -356,16 +356,16 @@ fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, h
             )
         };
 
-        let beam_center = 0.58 + 0.18 * v;
+        let beam_center = 0.56 + 0.19 * v;
         let beam_half_width = 0.31 - 0.15 * v;
         let dist = ((u - beam_center) / beam_half_width).abs().clamp(0.0, 1.0);
         let s_dist = dist * dist * (3.0 - 2.0 * dist);
         let glow = (1.0 - s_dist) * (1.0 - 0.78 * v);
 
         Color32::from_rgb(
-            (base_r + glow * 124.0 + hover_lift).clamp(0.0, 255.0) as u8,
-            (base_g + glow * 26.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
-            (base_b + glow * 7.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
+            (base_r + glow * 142.0 + hover_lift).clamp(0.0, 255.0) as u8,
+            (base_g + glow * 32.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
+            (base_b + glow * 14.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
         )
     };
 
