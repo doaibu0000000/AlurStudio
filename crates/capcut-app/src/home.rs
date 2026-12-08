@@ -333,34 +333,39 @@ fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, h
         let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
         let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
 
-        let (base_r, base_g, base_b) = if u <= 0.52 {
-            let t = (u / 0.52).clamp(0.0, 1.0);
-            let s = t * t * (3.0 - 2.0 * t);
+        let (base_r, base_g, base_b) = if u <= 0.08 {
+            let t = (u / 0.08).clamp(0.0, 1.0);
             (
-                126.0 * (1.0 - s) + 4.0 * s,
-                214.0 * (1.0 - s) + 188.0 * s,
-                222.0 * (1.0 - s) + 222.0 * s,
+                142.0 * (1.0 - t) + 88.0 * t,
+                216.0 * (1.0 - t) + 210.0 * t,
+                226.0 * (1.0 - t) + 225.0 * t,
+            )
+        } else if u <= 0.58 {
+            let t = ((u - 0.08) / 0.50).clamp(0.0, 1.0);
+            (
+                88.0 * (1.0 - t) + 4.0 * t,
+                210.0 * (1.0 - t) + 185.0 * t,
+                225.0 * (1.0 - t) + 221.0 * t,
             )
         } else {
-            let t = ((u - 0.52) / 0.48).clamp(0.0, 1.0);
-            let s = t * t * (3.0 - 2.0 * t);
+            let t = ((u - 0.58) / 0.42).clamp(0.0, 1.0);
             (
-                4.0 * (1.0 - s) + 36.0 * s,
-                188.0 * (1.0 - s) + 178.0 * s,
-                222.0 * (1.0 - s) + 202.0 * s,
+                4.0 * (1.0 - t) + 42.0 * t,
+                185.0 * (1.0 - t) + 180.0 * t,
+                221.0 * (1.0 - t) + 201.0 * t,
             )
         };
 
-        let beam_center = 0.58 + 0.20 * v;
-        let beam_half_width = 0.24 - 0.08 * v;
+        let beam_center = 0.58 + 0.18 * v;
+        let beam_half_width = 0.31 - 0.15 * v;
         let dist = ((u - beam_center) / beam_half_width).abs().clamp(0.0, 1.0);
         let s_dist = dist * dist * (3.0 - 2.0 * dist);
-        let glow = (1.0 - s_dist) * (1.0 - 0.72 * v);
+        let glow = (1.0 - s_dist) * (1.0 - 0.78 * v);
 
         Color32::from_rgb(
             (base_r + glow * 124.0 + hover_lift).clamp(0.0, 255.0) as u8,
-            (base_g + glow * 24.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
-            (base_b + glow * 8.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
+            (base_g + glow * 26.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
+            (base_b + glow * 7.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
         )
     };
 
