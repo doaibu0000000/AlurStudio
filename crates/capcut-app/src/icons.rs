@@ -283,3 +283,20 @@ pub fn draw_fallback_avatar(painter: &Painter, center: Pos2, radius: f32) {
         Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 28)),
     );
 }
+
+/// Draws a crisp GitHub-style outline heart icon for the Sponsor action button.
+pub fn draw_heart_outline_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let pts = vec![
+        Pos2::new(center.x, center.y + 4.0),
+        Pos2::new(center.x - 4.4, center.y - 0.1),
+        Pos2::new(center.x - 4.7, center.y - 2.2),
+        Pos2::new(center.x - 3.3, center.y - 3.7),
+        Pos2::new(center.x - 1.3, center.y - 3.6),
+        Pos2::new(center.x, center.y - 2.1),
+        Pos2::new(center.x + 1.3, center.y - 3.6),
+        Pos2::new(center.x + 3.3, center.y - 3.7),
+        Pos2::new(center.x + 4.7, center.y - 2.2),
+        Pos2::new(center.x + 4.4, center.y - 0.1),
+    ];
+    painter.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
+}

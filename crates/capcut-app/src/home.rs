@@ -3,7 +3,8 @@ use capcut_core::theme::{LayoutMetrics, Palette};
 use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
-    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Vec2,
 };
 
 use crate::app::{rgb, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
@@ -175,45 +176,92 @@ fn show_sidebar_profile_card(
         status_color,
     );
 
-    let btn_rect = Rect::from_min_max(
+    let btn_row_rect = Rect::from_min_max(
         Pos2::new(content_left, (body_rect.max.y - 10.0 - 24.0).round()),
         Pos2::new(
             (body_rect.max.x - pad_x).round(),
             (body_rect.max.y - 10.0).round(),
         ),
     );
-    let btn_resp = ui.interact(
-        btn_rect,
-        egui::Id::NULL.with("sidebar_join_pro_btn"),
-        Sense::click(),
+    let btn_gap = 6.0;
+    let half_w = ((btn_row_rect.width() - btn_gap) * 0.5).floor();
+    let follow_rect = Rect::from_min_max(
+        btn_row_rect.min,
+        Pos2::new(btn_row_rect.min.x + half_w, btn_row_rect.max.y),
     );
-    if btn_resp.hovered() {
+    let sponsor_rect = Rect::from_min_max(
+        Pos2::new(follow_rect.max.x + btn_gap, btn_row_rect.min.y),
+        btn_row_rect.max,
+    );
+
+    let follow_resp = paint_sidebar_action_button(ui, follow_rect, "sidebar_follow_btn");
+    let btn_text_color = Color32::from_rgb(220, 224, 226);
+    let btn_font = FontId::new(10.5, FontFamily::Name(BRAND_FONT_FAMILY.into()));
+    ui.painter().text(
+        follow_rect.center(),
+        Align2::CENTER_CENTER,
+        account.follow_label(),
+        btn_font.clone(),
+        btn_text_color,
+    );
+    if follow_resp.clicked() {
+        account.toggle_follow();
+    }
+
+    let sponsor_resp = paint_sidebar_action_button(ui, sponsor_rect, "sidebar_sponsor_btn");
+    let mut sponsor_job = LayoutJob::single_section(
+        account.sponsor_label.clone(),
+        TextFormat {
+            font_id: btn_font,
+            color: btn_text_color,
+            ..Default::default()
+        },
+    );
+    sponsor_job.wrap.max_width = f32::INFINITY;
+    let sponsor_galley = ui.painter().layout_job(sponsor_job);
+    let heart_w = 10.0;
+    let icon_gap = 5.0;
+    let content_w = heart_w + icon_gap + sponsor_galley.size().x;
+    let start_x = (sponsor_rect.center().x - content_w * 0.5).round();
+    let heart_center = Pos2::new(start_x + heart_w * 0.5, sponsor_rect.center().y.round());
+    icons::draw_heart_outline_icon(
+        ui.painter(),
+        heart_center,
+        Color32::from_rgb(219, 97, 162),
+    );
+    ui.painter().galley(
+        Pos2::new(
+            (start_x + heart_w + icon_gap).round(),
+            (sponsor_rect.center().y - sponsor_galley.size().y * 0.5 - 0.5).round(),
+        ),
+        sponsor_galley,
+        btn_text_color,
+    );
+    if sponsor_resp.clicked() {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab("https://github.com/doaibu0000000"));
+    }
+}
+
+fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> Response {
+    let resp = ui.interact(rect, egui::Id::NULL.with(id_key), Sense::click());
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let btn_fill = if btn_resp.hovered() {
+    let fill = if resp.hovered() {
         rgb(Palette::CARD_BUTTON_HOVER_BG)
     } else {
         rgb(Palette::CARD_BUTTON_BG)
     };
-    ui.painter()
-        .rect_filled(btn_rect, CornerRadius::same(5), btn_fill);
-    let btn_text_color = Color32::from_rgb(220, 224, 226);
-    let mut btn_job = LayoutJob::single_section(
-        account.action_label.clone(),
-        TextFormat {
-            font_id: FontId::new(11.0, FontFamily::Name(BRAND_FONT_FAMILY.into())),
-            color: btn_text_color,
-            extra_letter_spacing: 0.35,
-            ..Default::default()
-        },
+    let border_color = Color32::from_rgb(54, 68, 72);
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(5),
+        fill,
+        Stroke::new(1.0, border_color),
+        StrokeKind::Inside,
     );
-    btn_job.wrap.max_width = f32::INFINITY;
-    let btn_galley = ui.painter().layout_job(btn_job);
-    let btn_text_pos = Pos2::new(
-        (btn_rect.center().x - btn_galley.size().x * 0.5).round(),
-        (btn_rect.center().y - btn_galley.size().y * 0.5 - 0.5).round(),
-    );
-    ui.painter().galley(btn_text_pos, btn_galley, btn_text_color);
+    resp
 }
 
 /// Renders CapCut's hero `+ Create project` banner in the main workspace area.
