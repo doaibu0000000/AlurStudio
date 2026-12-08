@@ -87,15 +87,28 @@ fn show_sidebar_profile_card(
     }
 
     let text_left = (avatar_center.x + avatar_radius + 9.0).round();
-    painter.text(
-        Pos2::new(text_left, (header_rect.center().y - 7.5).round()),
-        Align2::LEFT_CENTER,
-        &account.display_name,
-        FontId::new(10.0, FontFamily::Name(BRAND_FONT_FAMILY.into())),
-        Color32::from_rgb(228, 232, 234),
+    let name_color = Color32::from_rgb(228, 232, 234);
+    let mut name_job = LayoutJob::single_section(
+        account.display_name.clone(),
+        TextFormat {
+            font_id: FontId::new(11.5, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+            color: name_color,
+            extra_letter_spacing: 0.35,
+            ..Default::default()
+        },
+    );
+    name_job.wrap.max_width = f32::INFINITY;
+    let name_galley = ui.painter().layout_job(name_job);
+    painter.galley(
+        Pos2::new(
+            text_left,
+            (header_rect.center().y - 9.0 - name_galley.size().y * 0.5).round(),
+        ),
+        name_galley,
+        name_color,
     );
     painter.text(
-        Pos2::new(text_left, (header_rect.center().y + 7.0).round()),
+        Pos2::new(text_left, (header_rect.center().y + 7.5).round()),
         Align2::LEFT_CENTER,
         &account.user_id,
         FontId::new(11.2, FontFamily::Proportional),
