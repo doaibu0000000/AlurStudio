@@ -262,6 +262,18 @@ pub fn draw_pro_diamond_icon(painter: &Painter, rect: Rect) {
     for (pts, color) in facets {
         painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
     }
+
+    // Crisp 4-pointed white sparkle accent on the upper-right facet, matching CapCut.
+    let s = point_in(rect, 0.72, 0.24);
+    let sparkle = Color32::WHITE;
+    painter.line_segment(
+        [Pos2::new(s.x - 2.1, s.y), Pos2::new(s.x + 2.1, s.y)],
+        Stroke::new(1.0, sparkle),
+    );
+    painter.line_segment(
+        [Pos2::new(s.x, s.y - 2.1), Pos2::new(s.x, s.y + 2.1)],
+        Stroke::new(1.0, sparkle),
+    );
 }
 
 /// Draws a circular dark-slate monogram fallback when no avatar texture is loaded.
