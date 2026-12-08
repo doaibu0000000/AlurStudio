@@ -7,7 +7,7 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 
-use crate::app::{rgb, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
+use crate::app::{rgb, BODY_FONT_FAMILY, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
 use crate::icons;
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -111,7 +111,7 @@ fn show_sidebar_profile_card(
         Pos2::new(text_left, (header_rect.center().y + 5.0).round()),
         Align2::LEFT_CENTER,
         &account.user_id,
-        FontId::new(9.8, FontFamily::Proportional),
+        FontId::new(9.2, FontFamily::Name(BODY_FONT_FAMILY.into())),
         rgb(Palette::TEXT_MUTED),
     );
 
@@ -166,16 +166,17 @@ fn show_sidebar_profile_card(
     let mut status_job = LayoutJob::single_section(
         account.status_message.clone(),
         TextFormat {
-            font_id: FontId::new(9.6, FontFamily::Proportional),
+            font_id: FontId::new(9.2, FontFamily::Name(BODY_FONT_FAMILY.into())),
             color: status_color,
             line_height: Some(12.5),
+            extra_letter_spacing: 0.1,
             ..Default::default()
         },
     );
     status_job.wrap.max_width = body_rect.width() - pad_x * 2.0;
     let status_galley = ui.painter().layout_job(status_job);
     ui.painter().galley(
-        Pos2::new(content_left, (diamond_rect.max.y + 6.5).round()),
+        Pos2::new(content_left, (diamond_rect.max.y + 5.5).round()),
         status_galley,
         status_color,
     );

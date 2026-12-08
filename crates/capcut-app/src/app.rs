@@ -14,6 +14,8 @@ use crate::{header, home};
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
 /// Custom geometric sans font family name for hero headings like "Create project".
 pub const HERO_FONT_FAMILY: &str = "AlurStudioHero";
+/// Custom geometric sans regular font family name for clean body/status copy.
+pub const BODY_FONT_FAMILY: &str = "AlurStudioBody";
 
 /// Converts a framework-agnostic RGB token into an opaque `egui::Color32`.
 pub const fn rgb(color: Rgb) -> Color32 {
@@ -88,6 +90,16 @@ fn configure_fonts(ctx: &egui::Context) {
     fonts.families.insert(
         FontFamily::Name(HERO_FONT_FAMILY.into()),
         vec!["inter_semibold".to_owned()],
+    );
+    fonts.font_data.insert(
+        "inter_regular".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    fonts.families.insert(
+        FontFamily::Name(BODY_FONT_FAMILY.into()),
+        vec!["inter_regular".to_owned()],
     );
 
     #[cfg(target_os = "windows")]
