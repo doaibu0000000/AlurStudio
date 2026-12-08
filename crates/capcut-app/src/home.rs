@@ -4,10 +4,10 @@ use eframe::egui::{
     self,
     text::{LayoutJob, TextFormat},
     Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Sense,
-    Stroke, StrokeKind, Vec2,
+    Stroke, Vec2,
 };
 
-use crate::app::{rgb, BODY_FONT_FAMILY, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
+use crate::app::{rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY};
 use crate::icons;
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -91,9 +91,9 @@ fn show_sidebar_profile_card(
     let mut name_job = LayoutJob::single_section(
         account.display_name.clone(),
         TextFormat {
-            font_id: FontId::new(11.5, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+            font_id: FontId::new(11.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
             color: name_color,
-            extra_letter_spacing: 0.35,
+            extra_letter_spacing: 0.2,
             ..Default::default()
         },
     );
@@ -102,16 +102,16 @@ fn show_sidebar_profile_card(
     painter.galley(
         Pos2::new(
             text_left,
-            (header_rect.center().y - 9.0 - name_galley.size().y * 0.5).round(),
+            (header_rect.center().y - 8.5 - name_galley.size().y * 0.5).round(),
         ),
         name_galley,
         name_color,
     );
     painter.text(
-        Pos2::new(text_left, (header_rect.center().y + 5.0).round()),
+        Pos2::new(text_left, (header_rect.center().y + 6.5).round()),
         Align2::LEFT_CENTER,
         &account.user_id,
-        FontId::new(9.2, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        FontId::new(9.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
         rgb(Palette::TEXT_MUTED),
     );
 
@@ -158,11 +158,11 @@ fn show_sidebar_profile_card(
         Pos2::new((diamond_rect.max.x + 5.0).round(), diamond_rect.center().y.round()),
         Align2::LEFT_CENTER,
         &account.plan_label,
-        FontId::new(11.5, FontFamily::Name(BRAND_FONT_FAMILY.into())),
+        FontId::new(11.2, FontFamily::Name(HERO_FONT_FAMILY.into())),
         Color32::from_rgb(248, 250, 250),
     );
 
-    let status_color = Color32::from_rgb(144, 150, 150);
+    let status_color = Color32::from_rgb(134, 144, 142);
     let mut status_job = LayoutJob::single_section(
         account.status_message.clone(),
         TextFormat {
@@ -201,7 +201,7 @@ fn show_sidebar_profile_card(
 
     let follow_resp = paint_sidebar_action_button(ui, follow_rect, "sidebar_follow_btn");
     let btn_text_color = Color32::from_rgb(220, 224, 226);
-    let btn_font = FontId::new(10.5, FontFamily::Name(BRAND_FONT_FAMILY.into()));
+    let btn_font = FontId::new(10.2, FontFamily::Name(HERO_FONT_FAMILY.into()));
     ui.painter().text(
         follow_rect.center(),
         Align2::CENTER_CENTER,
@@ -257,14 +257,8 @@ fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> R
     } else {
         rgb(Palette::CARD_BUTTON_BG)
     };
-    let border_color = Color32::from_rgb(54, 68, 72);
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(5),
-        fill,
-        Stroke::new(1.0, border_color),
-        StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(5), fill);
     resp
 }
 
