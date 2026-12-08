@@ -7,7 +7,7 @@ use eframe::egui::{
     Stroke, Vec2,
 };
 
-use crate::app::{rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY};
+use crate::app::{rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY, MEDIUM_FONT_FAMILY};
 use crate::icons;
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -87,7 +87,7 @@ fn show_sidebar_profile_card(
     }
 
     let text_left = (avatar_center.x + avatar_radius + 9.0).round();
-    let name_color = Color32::from_rgb(228, 232, 234);
+    let name_color = Color32::from_rgb(246, 249, 248);
     let mut name_job = LayoutJob::single_section(
         account.display_name.clone(),
         TextFormat {
@@ -158,7 +158,7 @@ fn show_sidebar_profile_card(
         Pos2::new((diamond_rect.max.x + 5.0).round(), diamond_rect.center().y.round()),
         Align2::LEFT_CENTER,
         &account.plan_label,
-        FontId::new(11.2, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        FontId::new(11.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
         Color32::from_rgb(248, 250, 250),
     );
 
@@ -200,8 +200,8 @@ fn show_sidebar_profile_card(
     );
 
     let follow_resp = paint_sidebar_action_button(ui, follow_rect, "sidebar_follow_btn");
-    let btn_text_color = Color32::from_rgb(220, 224, 226);
-    let btn_font = FontId::new(10.2, FontFamily::Name(HERO_FONT_FAMILY.into()));
+    let btn_text_color = Color32::from_rgb(210, 218, 216);
+    let btn_font = FontId::new(10.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into()));
     ui.painter().text(
         follow_rect.center(),
         Align2::CENTER_CENTER,
