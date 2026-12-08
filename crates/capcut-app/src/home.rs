@@ -75,14 +75,10 @@ fn show_sidebar_profile_card(
         (header_rect.min.x + 10.0 + avatar_radius).round(),
         header_rect.center().y.round(),
     );
-    if !account.is_alternate_account {
-        if let Some(tex) = avatar {
-            let avatar_rect = Rect::from_center_size(avatar_center, Vec2::splat(avatar_radius * 2.0));
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            painter.image(tex.id(), avatar_rect, uv, Color32::WHITE);
-        } else {
-            icons::draw_fallback_avatar(painter, avatar_center, avatar_radius);
-        }
+    if let Some(tex) = avatar {
+        let avatar_rect = Rect::from_center_size(avatar_center, Vec2::splat(avatar_radius * 2.0));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(tex.id(), avatar_rect, uv, Color32::WHITE);
     } else {
         icons::draw_fallback_avatar(painter, avatar_center, avatar_radius);
     }
@@ -142,9 +138,7 @@ fn show_sidebar_profile_card(
         switch_center,
         Color32::from_rgb(224, 226, 228),
     );
-    if switch_resp.clicked() {
-        account.toggle_account();
-    }
+    let _ = switch_resp;
 
     // Lower Pro section: metallic diamond + "Pro", status copy, and "Join Pro" button.
     let pad_x = 10.0;
