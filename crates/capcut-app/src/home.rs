@@ -11,6 +11,7 @@ use crate::app::{rgb, BRAND_FONT_FAMILY, HERO_FONT_FAMILY};
 use crate::icons;
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
+const CREATOR_SPONSOR_URL: &str = "https://github.com/sponsors/doaibu0000000";
 
 /// Renders the home workspace: left sidebar account/Pro card and `+ Create project` hero banner.
 pub fn show_workspace(
@@ -236,7 +237,7 @@ fn show_sidebar_profile_card(
         btn_text_color,
     );
     if sponsor_resp.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
+        ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_SPONSOR_URL));
     }
 }
 
