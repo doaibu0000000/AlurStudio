@@ -108,7 +108,7 @@ fn show_sidebar_profile_card(
         name_color,
     );
     painter.text(
-        Pos2::new(text_left, (header_rect.center().y + 7.5).round()),
+        Pos2::new(text_left, (header_rect.center().y + 5.0).round()),
         Align2::LEFT_CENTER,
         &account.user_id,
         FontId::new(9.8, FontFamily::Proportional),
