@@ -111,7 +111,7 @@ fn show_sidebar_profile_card(
         Pos2::new(text_left, (header_rect.center().y + 7.5).round()),
         Align2::LEFT_CENTER,
         &account.user_id,
-        FontId::new(11.2, FontFamily::Proportional),
+        FontId::new(9.8, FontFamily::Proportional),
         rgb(Palette::TEXT_MUTED),
     );
 
