@@ -23,7 +23,7 @@ impl AccountSummary {
     pub fn primary() -> Self {
         Self {
             display_name: "Doa Ibu".to_owned(),
-            user_id: "Developer".to_owned(),
+            user_id: "Software Engineer".to_owned(),
             plan_label: "Pro".to_owned(),
             status_message: "Your Pro benefits have expired\nfor 46 day".to_owned(),
             sponsor_label: "Sponsor".to_owned(),
@@ -65,7 +65,7 @@ mod tests {
     fn default_account_matches_sidebar_profile_defaults() {
         let profile = AccountSummary::default();
         assert_eq!(profile.display_name, "Doa Ibu");
-        assert_eq!(profile.user_id, "Developer");
+        assert_eq!(profile.user_id, "Software Engineer");
         assert_eq!(profile.plan_label, "Pro");
         assert_eq!(profile.follow_label(), "Follow");
         assert_eq!(profile.sponsor_label, "Sponsor");
