@@ -25,7 +25,7 @@ impl AccountSummary {
             display_name: "Doa Ibu".to_owned(),
             user_id: "Software Engineer".to_owned(),
             plan_label: "Pendukung".to_owned(),
-            status_message: "Your Pro benefits have expired\nfor 46 day".to_owned(),
+            status_message: "Gratis selamanya. Dukunganmu\nmenjaga aplikasi tetap hidup.".to_owned(),
             sponsor_label: "Sponsor".to_owned(),
             is_following: false,
         }
@@ -67,6 +67,10 @@ mod tests {
         assert_eq!(profile.display_name, "Doa Ibu");
         assert_eq!(profile.user_id, "Software Engineer");
         assert_eq!(profile.plan_label, "Pendukung");
+        assert_eq!(
+            profile.status_message,
+            "Gratis selamanya. Dukunganmu\nmenjaga aplikasi tetap hidup."
+        );
         assert_eq!(profile.follow_label(), "Follow");
         assert_eq!(profile.sponsor_label, "Sponsor");
         assert!(!profile.is_following);
