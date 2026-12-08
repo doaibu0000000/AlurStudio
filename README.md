@@ -23,6 +23,19 @@ Proyek dipecah menjadi crate modular agar logika inti mudah diuji terpisah dari 
 - `crates/capcut-core`: Identitas aplikasi (`AlurStudio`), palet warna gelap, metrik tata letak, dan model state interaksi header (zero external dependencies).
 - `crates/capcut-app`: Aplikasi desktop native (`eframe` + `egui`, menghasilkan `alurstudio.exe`) dengan jendela frameless kustom, logo & ikon tertanam, drag/resize window, serta kanvas awal yang bersih.
 
+### Struktur Direktori
+
+```text
+AlurStudio/
+├── Cargo.toml            # Konfigurasi Cargo workspace (Edition 2024)
+├── crates/
+│   ├── capcut-core/      # Logika inti, token tema, tata letak, dan model state UI
+│   └── capcut-app/       # Aplikasi desktop native (capcut-desktop-app / alurstudio)
+├── docs/                 # Aset dokumentasi (logo & badge SVG)
+├── KONTRIBUTOR.md        # Catatan kolaborasi kontributor
+└── LICENSE               # Lisensi MIT
+```
+
 ## Tahap Saat Ini (Fondasi Jendela Desktop)
 
 - Jendela desktop native frameless (`with_decorations(false)`) dengan sudut membulat, drag titlebar, double-click maximize/restore, dan edge/corner resize.
@@ -37,11 +50,18 @@ Pastikan sudah terpasang:
 - **MinGW `dlltool.exe` & `windres.exe`** (untuk target `x86_64-pc-windows-gnu` di Windows, jika tidak memakai MSVC)
 - **FFmpeg** di `PATH` sistem (untuk tahap pemrosesan media berikutnya)
 
-Jalankan perintah berikut di folder proyek:
+Clone repository terlebih dahulu lalu jalankan perintah berikut di folder proyek:
 
 ```powershell
+# Clone repository
+git clone https://github.com/doaibu0000000/AlurStudio.git
+cd AlurStudio
+
 # Jika memakai toolchain x86_64-pc-windows-gnu dan mingw64 belum ada di PATH:
-$env:PATH = "C:\Users\agung\.zr-tools\mingw64\bin;$env:PATH"
+$env:PATH = "<path-ke-mingw64>\bin;$env:PATH"
+
+# Verifikasi kompilasi workspace
+cargo check --workspace
 
 # Jalankan unit test
 cargo test --workspace
@@ -52,5 +72,20 @@ cargo run
 # Build binary release (target\release\alurstudio.exe)
 cargo build --release -p capcut-desktop-app
 ```
+
+## Kontribusi
+
+Kontribusi sangat terbuka! Alur singkat untuk berkontribusi:
+
+1. **Fork** repository ini ke akun GitHub Anda.
+2. Buat branch baru dari `main` (misalnya `docs/improve-readme` atau `feat/nama-fitur`).
+3. Pastikan `cargo test --workspace` berjalan tanpa error sebelum commit.
+4. Push branch Anda lalu buka **Pull Request** ke branch `main`.
+
+Lihat [KONTRIBUTOR.md](KONTRIBUTOR.md) untuk daftar kontribusi bersama.
+
+## Lisensi
+
+Proyek ini dirilis di bawah lisensi **MIT** — lihat berkas [LICENSE](LICENSE) untuk detail lengkapnya.
 
 *(Implementasi Electron/TypeScript tahap awal tetap tersimpan di riwayat Git pada branch `archive/electron` / `feat/ffmpeg-overlay-export`.)*
