@@ -279,7 +279,7 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    let hover_t = ui.ctx().animate_bool(resp.id, resp.hovered());
+    let hover_t = if resp.hovered() { 1.0 } else { 0.0 };
     paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, hover_t);
 
     // Center lockup: dark tile with cyan `+` + Inter SemiBold "Create project"
