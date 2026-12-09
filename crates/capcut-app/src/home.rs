@@ -100,6 +100,15 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
         }
         top += item_h + item_gap;
     }
+
+    let divider_y = (top + 12.0).round() + 0.5;
+    ui.painter().line_segment(
+        [
+            Pos2::new(card_rect.min.x, divider_y),
+            Pos2::new(card_rect.max.x, divider_y),
+        ],
+        Stroke::new(1.0, Color32::from_rgb(37, 42, 42)),
+    );
 }
 
 fn show_sidebar_profile_card(
