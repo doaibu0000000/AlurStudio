@@ -68,7 +68,7 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
         let icon_fg = if is_active {
             Color32::WHITE
         } else {
-            Color32::from_rgb(240, 242, 242)
+            Color32::from_rgb(248, 250, 250)
         };
         let text_fg = if is_active {
             Color32::from_rgb(228, 232, 232)
