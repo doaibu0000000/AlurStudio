@@ -14,113 +14,295 @@ use crate::icons;
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
 const CREATOR_SPONSOR_URL: &str = "https://github.com/sponsors/doaibu0000000";
 
-/// Renders the home workspace: left sidebar card, navigation items, and `+ Create project` banner.
+/// Renders the home workspace: left sidebar card, navigation items, footer widgets, and `+ Create project` banner.
 pub fn show_workspace(
     ui: &mut egui::Ui,
     account: &mut AccountSummary,
     active_nav: &mut SidebarNavItem,
     more_tools_expanded: &mut bool,
+    spaces_expanded: &mut bool,
+    promo_slide: &mut usize,
     avatar: Option<&egui::TextureHandle>,
 ) {
     let area = ui.available_rect_before_wrap();
     let card_rect = show_sidebar_profile_card(ui, area, account, avatar);
-    show_sidebar_nav(ui, card_rect, active_nav, more_tools_expanded);
+    let footer_top = show_sidebar_footer(ui, area, card_rect, promo_slide);
+    show_sidebar_nav(
+        ui,
+        card_rect,
+        footer_top,
+        active_nav,
+        more_tools_expanded,
+        spaces_expanded,
+    );
     show_create_project_banner(ui, area);
 }
 
 fn show_sidebar_nav(
     ui: &mut egui::Ui,
     card_rect: Rect,
+    footer_top: f32,
     active_nav: &mut SidebarNavItem,
     more_tools_expanded: &mut bool,
+    spaces_expanded: &mut bool,
 ) {
+    let nav_top = (card_rect.max.y + 24.0).round();
+    let nav_bottom = (footer_top - 10.0).max(nav_top + 40.0).round();
+    let nav_viewport = Rect::from_min_max(
+        Pos2::new(card_rect.min.x, nav_top),
+        Pos2::new(card_rect.max.x, nav_bottom),
+    );
+
     let item_h = 32.0;
     let item_gap = 12.0;
-    let mut top = (card_rect.max.y + 24.0).round();
 
-    for item in SidebarNavItem::ALL {
-        let item_rect = Rect::from_min_size(
-            Pos2::new(card_rect.min.x, top),
-            Vec2::new(card_rect.width(), item_h),
-        );
-        paint_sidebar_nav_item(ui, item_rect, item, active_nav);
-        top += item_h + item_gap;
+    // Precompute total scrollable content height so `ScrollArea` has exact bounds.
+    let mut content_h = (SidebarNavItem::ALL.len() as f32) * (item_h + item_gap)
+        + 12.0 // divider 1 top offset
+        + 29.0 // "Create with AI" header offset
+        + 17.0 // gap to AI_TOOLS
+        + (SidebarNavItem::AI_TOOLS.len() as f32) * (item_h + item_gap)
+        + item_h; // "More tools" row
+    if *more_tools_expanded {
+        content_h += 8.0
+            + (SidebarNavItem::MORE_TOOLS.len() as f32) * item_h
+            + ((SidebarNavItem::MORE_TOOLS.len() - 1) as f32) * item_gap;
     }
-
-    let divider_y = (top + 12.0).round();
-    ui.painter().rect_filled(
-        Rect::from_min_size(
-            Pos2::new(card_rect.min.x, divider_y),
-            Vec2::new(card_rect.width(), 1.25),
-        ),
-        CornerRadius::ZERO,
-        Color32::from_rgb(48, 54, 54),
-    );
-
-    let header_y = (divider_y + 29.0).round();
-    ui.painter().text(
-        Pos2::new(card_rect.min.x, header_y),
-        Align2::LEFT_CENTER,
-        "Create with AI",
-        FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        Color32::from_rgb(145, 148, 148),
-    );
-
-    top = (header_y + 17.0).round();
-    for item in SidebarNavItem::AI_TOOLS {
-        let item_rect = Rect::from_min_size(
-            Pos2::new(card_rect.min.x, top),
-            Vec2::new(card_rect.width(), item_h),
-        );
-        paint_sidebar_nav_item(ui, item_rect, item, active_nav);
-        top += item_h + item_gap;
+    content_h += item_gap
+        + 12.0 // divider 2 top offset
+        + 29.0 // "Management" header offset
+        + 17.0 // gap to MANAGEMENT
+        + (SidebarNavItem::MANAGEMENT.len() as f32) * (item_h + item_gap)
+        + item_h; // "Spaces" row
+    if *spaces_expanded {
+        content_h += 8.0
+            + (SidebarNavItem::SPACES.len() as f32) * item_h
+            + ((SidebarNavItem::SPACES.len() - 1) as f32) * item_gap;
     }
+    content_h += 12.0; // bottom breathing room inside scroll viewport
 
-    let more_rect = Rect::from_min_size(
-        Pos2::new(card_rect.min.x, top),
-        Vec2::new(card_rect.width(), item_h),
+    ui.scope_builder(egui::UiBuilder::new().max_rect(nav_viewport), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar_nav_scroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                let (content_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(card_rect.width(), content_h),
+                    Sense::hover(),
+                );
+                let mut top = content_rect.min.y.round();
+
+                for item in SidebarNavItem::ALL {
+                    let item_rect = Rect::from_min_size(
+                        Pos2::new(content_rect.min.x, top),
+                        Vec2::new(content_rect.width(), item_h),
+                    );
+                    paint_sidebar_nav_item(ui, item_rect, item, active_nav);
+                    top += item_h + item_gap;
+                }
+
+                let divider_y = (top + 12.0).round();
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(content_rect.min.x, divider_y),
+                        Vec2::new(content_rect.width(), 1.25),
+                    ),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(48, 54, 54),
+                );
+
+                let header_y = (divider_y + 29.0).round();
+                ui.painter().text(
+                    Pos2::new(content_rect.min.x, header_y),
+                    Align2::LEFT_CENTER,
+                    "Create with AI",
+                    FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+                    Color32::from_rgb(145, 148, 148),
+                );
+
+                top = (header_y + 17.0).round();
+                for item in SidebarNavItem::AI_TOOLS {
+                    let item_rect = Rect::from_min_size(
+                        Pos2::new(content_rect.min.x, top),
+                        Vec2::new(content_rect.width(), item_h),
+                    );
+                    paint_sidebar_nav_item(ui, item_rect, item, active_nav);
+                    top += item_h + item_gap;
+                }
+
+                let more_rect = Rect::from_min_size(
+                    Pos2::new(content_rect.min.x, top),
+                    Vec2::new(content_rect.width(), item_h),
+                );
+                paint_expandable_row(
+                    ui,
+                    more_rect,
+                    "sidebar_nav_more_tools",
+                    "More tools",
+                    more_tools_expanded,
+                    |painter, icon_center| {
+                        icons::draw_more_tools_icon(
+                            painter,
+                            Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0)),
+                            Color32::from_rgb(228, 228, 228),
+                        );
+                    },
+                );
+                top += item_h;
+
+                if *more_tools_expanded {
+                    let mut sub_top = (more_rect.max.y + 8.0).round();
+                    let sub_left = content_rect.min.x + 26.0;
+                    let sub_width = content_rect.width() - 26.0;
+                    let sub_height = (SidebarNavItem::MORE_TOOLS.len() as f32) * item_h
+                        + ((SidebarNavItem::MORE_TOOLS.len() - 1) as f32) * item_gap;
+                    let line_x = (more_rect.min.x + 18.0).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(line_x, sub_top + 2.0),
+                            Vec2::new(1.0, sub_height - 4.0),
+                        ),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(48, 54, 54),
+                    );
+                    for item in SidebarNavItem::MORE_TOOLS {
+                        let sub_rect = Rect::from_min_size(
+                            Pos2::new(sub_left, sub_top),
+                            Vec2::new(sub_width, item_h),
+                        );
+                        paint_sidebar_nav_item(ui, sub_rect, item, active_nav);
+                        sub_top += item_h + item_gap;
+                    }
+                    top = more_rect.max.y + 8.0 + sub_height;
+                }
+
+                top += item_gap;
+                let mgmt_divider_y = (top + 12.0).round();
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(content_rect.min.x, mgmt_divider_y),
+                        Vec2::new(content_rect.width(), 1.25),
+                    ),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(48, 54, 54),
+                );
+
+                let mgmt_header_y = (mgmt_divider_y + 29.0).round();
+                ui.painter().text(
+                    Pos2::new(content_rect.min.x, mgmt_header_y),
+                    Align2::LEFT_CENTER,
+                    "Management",
+                    FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+                    Color32::from_rgb(145, 148, 148),
+                );
+
+                top = (mgmt_header_y + 17.0).round();
+                for item in SidebarNavItem::MANAGEMENT {
+                    let item_rect = Rect::from_min_size(
+                        Pos2::new(content_rect.min.x, top),
+                        Vec2::new(content_rect.width(), item_h),
+                    );
+                    paint_sidebar_nav_item(ui, item_rect, item, active_nav);
+                    top += item_h + item_gap;
+                }
+
+                let spaces_rect = Rect::from_min_size(
+                    Pos2::new(content_rect.min.x, top),
+                    Vec2::new(content_rect.width(), item_h),
+                );
+                paint_expandable_row(
+                    ui,
+                    spaces_rect,
+                    "sidebar_nav_spaces",
+                    "Spaces",
+                    spaces_expanded,
+                    |painter, icon_center| {
+                        icons::draw_spaces_icon(
+                            painter,
+                            Rect::from_center_size(icon_center, Vec2::new(15.0, 13.0)),
+                            Color32::from_rgb(228, 228, 228),
+                        );
+                    },
+                );
+
+                if *spaces_expanded {
+                    let mut sub_top = (spaces_rect.max.y + 8.0).round();
+                    let sub_left = content_rect.min.x + 26.0;
+                    let sub_width = content_rect.width() - 26.0;
+                    let sub_height = (SidebarNavItem::SPACES.len() as f32) * item_h
+                        + ((SidebarNavItem::SPACES.len() - 1) as f32) * item_gap;
+                    let line_x = (spaces_rect.min.x + 18.0).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(line_x, sub_top + 2.0),
+                            Vec2::new(1.0, (sub_height - 4.0).max(8.0)),
+                        ),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(48, 54, 54),
+                    );
+                    for item in SidebarNavItem::SPACES {
+                        let sub_rect = Rect::from_min_size(
+                            Pos2::new(sub_left, sub_top),
+                            Vec2::new(sub_width, item_h),
+                        );
+                        paint_sidebar_nav_item(ui, sub_rect, item, active_nav);
+                        sub_top += item_h + item_gap;
+                    }
+                }
+            });
+    });
+
+    // Subtle bottom fade over the scrollable nav viewport so clipped items transition smoothly.
+    let fade_rect = Rect::from_min_max(
+        Pos2::new(nav_viewport.min.x, (nav_viewport.max.y - 16.0).max(nav_viewport.min.y)),
+        nav_viewport.max,
     );
-    let more_resp = ui.interact(
-        more_rect,
-        egui::Id::NULL.with("sidebar_nav_more_tools"),
-        Sense::click(),
-    );
-    if more_resp.hovered() {
+    let mut fade_mesh = egui::Mesh::default();
+    let idx = fade_mesh.vertices.len() as u32;
+    let clear = Color32::from_rgba_unmultiplied(9, 9, 9, 0);
+    let solid = Color32::from_rgb(9, 9, 9);
+    fade_mesh.colored_vertex(fade_rect.left_top(), clear);
+    fade_mesh.colored_vertex(fade_rect.right_top(), clear);
+    fade_mesh.colored_vertex(fade_rect.right_bottom(), solid);
+    fade_mesh.colored_vertex(fade_rect.left_bottom(), solid);
+    fade_mesh.add_triangle(idx, idx + 1, idx + 2);
+    fade_mesh.add_triangle(idx, idx + 2, idx + 3);
+    ui.painter().add(egui::Shape::mesh(fade_mesh));
+}
+
+fn paint_expandable_row(
+    ui: &mut egui::Ui,
+    row_rect: Rect,
+    id_salt: &str,
+    label: &str,
+    expanded: &mut bool,
+    draw_icon: impl FnOnce(&egui::Painter, Pos2),
+) {
+    let resp = ui.interact(row_rect, egui::Id::NULL.with(id_salt), Sense::click());
+    if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         ui.painter().rect_filled(
-            more_rect,
+            row_rect,
             CornerRadius::same(6),
             Color32::from_rgb(16, 26, 28),
         );
     }
-    let more_icon_center = Pos2::new(
-        (more_rect.min.x + 18.0).round(),
-        more_rect.center().y.round(),
-    );
-    icons::draw_more_tools_icon(
-        ui.painter(),
-        Rect::from_center_size(more_icon_center, Vec2::new(14.0, 14.0)),
-        Color32::from_rgb(228, 228, 228),
-    );
+    let icon_center = Pos2::new((row_rect.min.x + 18.0).round(), row_rect.center().y.round());
+    draw_icon(ui.painter(), icon_center);
     ui.painter().text(
-        Pos2::new(
-            (more_rect.min.x + 36.0).round(),
-            more_rect.center().y.round(),
-        ),
+        Pos2::new((row_rect.min.x + 36.0).round(), row_rect.center().y.round()),
         Align2::LEFT_CENTER,
-        "More tools",
+        label,
         FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
         Color32::from_rgb(204, 208, 208),
     );
-    if more_resp.clicked() {
-        *more_tools_expanded = !*more_tools_expanded;
+    if resp.clicked() {
+        *expanded = !*expanded;
     }
 
-    let caret_center = Pos2::new(
-        (more_rect.max.x - 16.0).round(),
-        more_rect.center().y.round(),
-    );
-    let caret_pts = if *more_tools_expanded {
+    let caret_center = Pos2::new((row_rect.max.x - 16.0).round(), row_rect.center().y.round());
+    let caret_pts = if *expanded {
         vec![
             Pos2::new(caret_center.x, caret_center.y - 2.5),
             Pos2::new(caret_center.x + 4.0, caret_center.y + 2.0),
@@ -138,30 +320,258 @@ fn show_sidebar_nav(
         Color32::from_rgb(104, 108, 108),
         egui::Stroke::NONE,
     ));
+}
 
-    if *more_tools_expanded {
-        let mut sub_top = (more_rect.max.y + 8.0).round();
-        let sub_left = card_rect.min.x + 26.0;
-        let sub_width = card_rect.width() - 26.0;
-        let sub_height = (SidebarNavItem::MORE_TOOLS.len() as f32) * item_h
-            + ((SidebarNavItem::MORE_TOOLS.len() - 1) as f32) * item_gap;
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(more_icon_center.x, sub_top + 2.0),
-                Vec2::new(1.0, sub_height - 4.0),
-            ),
-            CornerRadius::ZERO,
-            Color32::from_rgb(48, 54, 54),
-        );
-        for item in SidebarNavItem::MORE_TOOLS {
-            let sub_rect = Rect::from_min_size(
-                Pos2::new(sub_left, sub_top),
-                Vec2::new(sub_width, item_h),
-            );
-            paint_sidebar_nav_item(ui, sub_rect, item, active_nav);
-            sub_top += item_h + item_gap;
+/// Renders the pinned bottom sidebar footer ("Invite friends" button + promo plugin banner).
+/// Returns the top Y coordinate of the footer block so the scrollable nav stays above it.
+fn show_sidebar_footer(
+    ui: &mut egui::Ui,
+    area: Rect,
+    card_rect: Rect,
+    promo_slide: &mut usize,
+) -> f32 {
+    let invite_h = 40.0;
+    let footer_gap = 10.0;
+    let banner_h = 80.0;
+    let bottom_pad = 14.0;
+    let footer_top = (area.max.y - bottom_pad - banner_h - footer_gap - invite_h).round();
+
+    // 1. "Invite friends" bordered card with floating orange "New" badge.
+    let invite_rect = Rect::from_min_size(
+        Pos2::new(card_rect.min.x, footer_top),
+        Vec2::new(card_rect.width(), invite_h),
+    );
+    let invite_resp = ui.interact(
+        invite_rect,
+        egui::Id::NULL.with("sidebar_invite_friends"),
+        Sense::click(),
+    );
+    let invite_bg = if invite_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(16, 26, 28)
+    } else {
+        Color32::from_rgb(9, 9, 9)
+    };
+    ui.painter().rect(
+        invite_rect,
+        CornerRadius::same(6),
+        invite_bg,
+        Stroke::new(1.0, Color32::from_rgb(36, 38, 38)),
+        egui::StrokeKind::Inside,
+    );
+    let plane_center = Pos2::new(
+        (invite_rect.min.x + 22.0).round(),
+        invite_rect.center().y.round(),
+    );
+    icons::draw_invite_friends_icon(
+        ui.painter(),
+        Rect::from_center_size(plane_center, Vec2::new(14.0, 14.0)),
+        Color32::from_rgb(230, 232, 232),
+    );
+    ui.painter().text(
+        Pos2::new(
+            (invite_rect.min.x + 39.0).round(),
+            (invite_rect.center().y + 1.0).round(),
+        ),
+        Align2::LEFT_CENTER,
+        "Invite friends",
+        FontId::new(12.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+        Color32::from_rgb(240, 242, 242),
+    );
+
+    let badge_rect = Rect::from_min_size(
+        Pos2::new(
+            (invite_rect.min.x + 100.0).round(),
+            (invite_rect.min.y + 3.0).round(),
+        ),
+        Vec2::new(29.0, 13.5),
+    );
+    ui.painter().rect_filled(
+        badge_rect,
+        CornerRadius::same(7),
+        Color32::from_rgb(255, 169, 2),
+    );
+    ui.painter().text(
+        badge_rect.center(),
+        Align2::CENTER_CENTER,
+        "New",
+        FontId::new(8.8, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        Color32::from_rgb(16, 16, 16),
+    );
+    if invite_resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
+    }
+
+    // 2. Cyan-blue promotional plugin banner card.
+    let banner_rect = Rect::from_min_size(
+        Pos2::new(card_rect.min.x, (invite_rect.max.y + footer_gap).round()),
+        Vec2::new(card_rect.width(), banner_h),
+    );
+    let banner_resp = ui.interact(
+        banner_rect,
+        egui::Id::NULL.with("sidebar_promo_banner"),
+        Sense::click(),
+    );
+    if banner_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if banner_resp.clicked() {
+        *promo_slide = (*promo_slide + 1) % 2;
+    }
+
+    paint_rounded_gradient_card(
+        ui.painter(),
+        banner_rect,
+        8.0,
+        Color32::from_rgb(0, 152, 218),
+        Color32::from_rgb(0, 180, 224),
+        Color32::from_rgb(0, 132, 198),
+        Color32::from_rgb(0, 162, 210),
+    );
+
+    // Subtle decorative UI preview on the upper-right of the banner.
+    let pill_rect = Rect::from_min_size(
+        Pos2::new(banner_rect.max.x - 66.0, banner_rect.min.y + 7.0),
+        Vec2::new(58.0, 12.0),
+    );
+    ui.painter().rect(
+        pill_rect,
+        CornerRadius::same(6),
+        Color32::from_rgba_unmultiplied(185, 238, 252, 52),
+        Stroke::new(0.8, Color32::from_rgba_unmultiplied(220, 248, 255, 110)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        pill_rect.center(),
+        Align2::CENTER_CENTER,
+        if *promo_slide == 0 {
+            "Cinematic travel"
+        } else {
+            "Auto edit flow"
+        },
+        FontId::new(6.2, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        Color32::from_rgba_unmultiplied(236, 252, 255, 235),
+    );
+    ui.painter().text(
+        Pos2::new(banner_rect.max.x - 8.0, banner_rect.min.y + 24.0),
+        Align2::RIGHT_CENTER,
+        "Thinking...",
+        FontId::new(6.0, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        Color32::from_rgba_unmultiplied(210, 246, 255, 185),
+    );
+
+    // 3 tiny preview thumbnail cards on the right side of the banner.
+    let thumb_colors = [
+        Color32::from_rgb(206, 156, 146),
+        Color32::from_rgb(174, 188, 196),
+        Color32::from_rgb(198, 174, 160),
+    ];
+    let strip_rect = Rect::from_min_size(
+        Pos2::new(banner_rect.max.x - 78.0, banner_rect.min.y + 31.0),
+        Vec2::new(72.0, 17.0),
+    );
+    ui.painter().rect_filled(
+        strip_rect,
+        CornerRadius::same(3),
+        Color32::from_rgba_unmultiplied(235, 250, 255, 175),
+    );
+    for (i, col) in thumb_colors.iter().enumerate() {
+        let tx = strip_rect.min.x + 2.0 + (i as f32) * 23.0;
+        let thumb = Rect::from_min_size(Pos2::new(tx, strip_rect.min.y + 2.0), Vec2::new(21.0, 13.0));
+        ui.painter().rect_filled(thumb, CornerRadius::same(2), *col);
+    }
+
+    let (title, subtitle) = if *promo_slide == 0 {
+        ("AlurStudio plugin", "For ChatGPT")
+    } else {
+        ("AI Video Studio", "Smart templates")
+    };
+    ui.painter().text(
+        Pos2::new(banner_rect.min.x + 9.0, banner_rect.max.y - 26.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(12.2, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        Color32::from_rgb(100, 248, 255),
+    );
+    ui.painter().text(
+        Pos2::new(banner_rect.min.x + 9.0, banner_rect.max.y - 13.0),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::new(8.8, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        Color32::from_rgb(188, 245, 255),
+    );
+
+    // Carousel indicator dots at bottom center.
+    let dot_y = banner_rect.max.y - 5.5;
+    for i in 0..2 {
+        let dx = if i == 0 { -3.5 } else { 3.5 };
+        let dot_color = if *promo_slide == i {
+            Color32::from_rgba_unmultiplied(230, 252, 255, 225)
+        } else {
+            Color32::from_rgba_unmultiplied(200, 245, 255, 90)
+        };
+        ui.painter()
+            .circle_filled(Pos2::new(banner_rect.center().x + dx, dot_y), 1.8, dot_color);
+    }
+
+    footer_top
+}
+
+fn paint_rounded_gradient_card(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    tl: Color32,
+    tr: Color32,
+    bl: Color32,
+    br: Color32,
+) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let corner_centers = [
+        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0_f32, std::f32::consts::FRAC_PI_2),
+        (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+        (Pos2::new(rect.max.x - r, rect.min.y + r), std::f32::consts::PI * 1.5, std::f32::consts::TAU),
+    ];
+    let steps = 6;
+    let mut ring = Vec::with_capacity(4 * (steps + 1));
+    for (c, a0, a1) in corner_centers {
+        for s in 0..=steps {
+            let t = s as f32 / steps as f32;
+            let a = a0 + (a1 - a0) * t;
+            ring.push(Pos2::new(c.x + r * a.cos(), c.y + r * a.sin()));
         }
     }
+
+    let sample = |p: Pos2| -> Color32 {
+        let tx = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let ty = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let lerp_u8 = |a: u8, b: u8, t: f32| -> f32 { a as f32 + (b as f32 - a as f32) * t };
+        let top_r = lerp_u8(tl.r(), tr.r(), tx);
+        let top_g = lerp_u8(tl.g(), tr.g(), tx);
+        let top_b = lerp_u8(tl.b(), tr.b(), tx);
+        let bot_r = lerp_u8(bl.r(), br.r(), tx);
+        let bot_g = lerp_u8(bl.g(), br.g(), tx);
+        let bot_b = lerp_u8(bl.b(), br.b(), tx);
+        Color32::from_rgb(
+            (top_r + (bot_r - top_r) * ty).round() as u8,
+            (top_g + (bot_g - top_g) * ty).round() as u8,
+            (top_b + (bot_b - top_b) * ty).round() as u8,
+        )
+    };
+
+    let mut mesh = egui::Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, sample(center));
+    for &p in &ring {
+        mesh.colored_vertex(p, sample(p));
+    }
+    let n = ring.len() as u32;
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.add_triangle(0, 1 + i, 1 + next);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn paint_sidebar_nav_item(

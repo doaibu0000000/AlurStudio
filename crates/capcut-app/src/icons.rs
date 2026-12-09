@@ -608,3 +608,14 @@ pub fn draw_spaces_icon(painter: &Painter, rect: Rect, color: Color32) {
     push_arc(0.75, 0.65, 0.17, 0.21, 290.0, 450.0, 7);
     painter.add(Shape::closed_line(pts, Stroke::new(1.45, color)));
 }
+
+/// Draws the paper-plane outline icon for "Invite friends" inside `rect` (~14×14pt).
+pub fn draw_invite_friends_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let tip = point_in(rect, 0.90, 0.12);
+    let left = point_in(rect, 0.08, 0.44);
+    let fold = point_in(rect, 0.44, 0.56);
+    let bottom = point_in(rect, 0.62, 0.90);
+    painter.add(Shape::closed_line(vec![tip, left, fold, bottom], stroke));
+    painter.line_segment([tip, fold], Stroke::new(1.25, color));
+}
