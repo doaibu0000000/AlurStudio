@@ -345,7 +345,7 @@ pub fn draw_home_nav_icon(
             cutout_color,
         );
     } else {
-        let mut inset = rect.shrink2(Vec2::new(0.6, 1.45));
+        let mut inset = rect.shrink(0.65);
         inset.max.y = inset.max.y.round() - 0.5;
         let inset_verts = [
             point_in(inset, 0.50, 0.00),
