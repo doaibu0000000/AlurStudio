@@ -101,13 +101,14 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
         top += item_h + item_gap;
     }
 
-    let divider_y = (top + 12.0).round() + 0.5;
-    ui.painter().line_segment(
-        [
+    let divider_y = (top + 12.0).round();
+    ui.painter().rect_filled(
+        Rect::from_min_size(
             Pos2::new(card_rect.min.x, divider_y),
-            Pos2::new(card_rect.max.x, divider_y),
-        ],
-        Stroke::new(1.0, Color32::from_rgb(37, 42, 42)),
+            Vec2::new(card_rect.width(), 1.25),
+        ),
+        CornerRadius::ZERO,
+        Color32::from_rgb(48, 54, 54),
     );
 }
 
