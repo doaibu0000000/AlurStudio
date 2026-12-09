@@ -395,9 +395,9 @@ fn rounded_convex_polygon(vertices: &[Pos2], radii: &[f32]) -> Vec<Pos2> {
 
 /// Draws the stacked-cards Templates icon (`filled` when active, `outline` when inactive).
 pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, active: bool) {
-    let main_card = Rect::from_min_max(point_in(rect, 0.00, 0.04), point_in(rect, 0.59, 0.96));
+    let main_card = Rect::from_min_max(point_in(rect, 0.00, 0.00), point_in(rect, 0.56, 1.00));
     if active {
-        painter.rect_filled(main_card, CornerRadius::same(2), color);
+        painter.rect_filled(main_card, CornerRadius::same(1), color);
     } else {
         painter.rect_stroke(
             main_card,
@@ -406,8 +406,8 @@ pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, ac
             StrokeKind::Inside,
         );
     }
-    let mid_bar = Rect::from_min_max(point_in(rect, 0.69, 0.16), point_in(rect, 0.82, 0.84));
+    let mid_bar = Rect::from_min_max(point_in(rect, 0.67, 0.14), point_in(rect, 0.77, 0.86));
     painter.rect_filled(mid_bar, CornerRadius::same(1), color);
-    let back_bar = Rect::from_min_max(point_in(rect, 0.89, 0.28), point_in(rect, 1.00, 0.72));
+    let back_bar = Rect::from_min_max(point_in(rect, 0.88, 0.28), point_in(rect, 0.99, 0.72));
     painter.rect_filled(back_bar, CornerRadius::same(1), color);
 }
