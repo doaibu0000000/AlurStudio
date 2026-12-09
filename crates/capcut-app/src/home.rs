@@ -100,7 +100,7 @@ fn show_sidebar_nav(
     icons::draw_more_tools_icon(
         ui.painter(),
         Rect::from_center_size(more_icon_center, Vec2::new(14.0, 14.0)),
-        Color32::from_rgb(248, 250, 250),
+        Color32::from_rgb(228, 228, 228),
     );
     ui.painter().text(
         Pos2::new(
