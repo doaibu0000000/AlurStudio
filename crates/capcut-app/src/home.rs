@@ -86,7 +86,7 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
             Pos2::new((item_rect.min.x + 36.0).round(), item_rect.center().y.round()),
             Align2::LEFT_CENTER,
             item.label(),
-            FontId::new(11.5, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+            FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
             fg,
         );
 
