@@ -65,20 +65,25 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
             rgb(Palette::BG_WINDOW)
         };
 
-        let fg = if is_active {
+        let icon_fg = if is_active {
             Color32::WHITE
         } else {
-            Color32::from_rgb(214, 222, 222)
+            Color32::from_rgb(240, 242, 242)
+        };
+        let text_fg = if is_active {
+            Color32::from_rgb(228, 232, 232)
+        } else {
+            Color32::from_rgb(204, 208, 208)
         };
         let icon_center = Pos2::new((item_rect.min.x + 18.0).round(), item_rect.center().y.round());
         match item {
             SidebarNavItem::Home => {
                 let icon_rect = Rect::from_center_size(icon_center, Vec2::new(12.2, 14.2));
-                icons::draw_home_nav_icon(ui.painter(), icon_rect, fg, row_bg, is_active);
+                icons::draw_home_nav_icon(ui.painter(), icon_rect, icon_fg, row_bg, is_active);
             }
             SidebarNavItem::Templates => {
                 let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
-                icons::draw_templates_nav_icon(ui.painter(), icon_rect, fg, is_active);
+                icons::draw_templates_nav_icon(ui.painter(), icon_rect, icon_fg, is_active);
             }
         }
 
@@ -87,7 +92,7 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
             Align2::LEFT_CENTER,
             item.label(),
             FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-            fg,
+            text_fg,
         );
 
         if resp.clicked() {
