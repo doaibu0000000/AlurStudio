@@ -345,18 +345,18 @@ pub fn draw_home_nav_icon(
             cutout_color,
         );
     } else {
-        let inset = rect.shrink(0.7);
+        let inset = rect.shrink2(Vec2::new(0.65, 1.15));
         let inset_verts = [
             point_in(inset, 0.50, 0.00),
-            point_in(inset, 1.00, 0.37),
+            point_in(inset, 1.00, 0.34),
             point_in(inset, 1.00, 1.00),
             point_in(inset, 0.00, 1.00),
-            point_in(inset, 0.00, 0.37),
+            point_in(inset, 0.00, 0.34),
         ];
-        let outline = rounded_convex_polygon(&inset_verts, &[1.3, 1.2, 1.4, 1.4, 1.2]);
-        painter.add(Shape::closed_line(outline, Stroke::new(1.45, color)));
+        let outline = rounded_convex_polygon(&inset_verts, &[1.2, 1.1, 1.3, 1.3, 1.1]);
+        painter.add(Shape::closed_line(outline, Stroke::new(1.4, color)));
 
-        let door_stem = Rect::from_min_max(point_in(inset, 0.42, 0.63), point_in(inset, 0.58, 0.96));
+        let door_stem = Rect::from_min_max(point_in(inset, 0.43, 0.74), point_in(inset, 0.57, 0.98));
         painter.rect_filled(
             door_stem,
             CornerRadius {
