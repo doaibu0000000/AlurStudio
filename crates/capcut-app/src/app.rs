@@ -31,6 +31,8 @@ pub struct AlurStudioApp {
     account_summary: AccountSummary,
     active_nav: SidebarNavItem,
     more_tools_expanded: bool,
+    spaces_expanded: bool,
+    promo_slide: usize,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
 }
@@ -66,6 +68,8 @@ impl AlurStudioApp {
             account_summary: AccountSummary::default(),
             active_nav: SidebarNavItem::default(),
             more_tools_expanded: false,
+            spaces_expanded: false,
+            promo_slide: 0,
             brand_mark,
             profile_avatar,
         }
@@ -282,6 +286,8 @@ impl eframe::App for AlurStudioApp {
                             &mut self.account_summary,
                             &mut self.active_nav,
                             &mut self.more_tools_expanded,
+                            &mut self.spaces_expanded,
+                            &mut self.promo_slide,
                             self.profile_avatar.as_ref(),
                         );
                     });
