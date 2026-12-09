@@ -397,7 +397,7 @@ fn rounded_convex_polygon(vertices: &[Pos2], radii: &[f32]) -> Vec<Pos2> {
 pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, active: bool) {
     let left = rect.min.x.round();
     let top = rect.min.y.round();
-    let main_card = Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + 8.0, top + 14.0));
+    let main_card = Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + 8.8, top + 14.0));
     if active {
         painter.rect_filled(main_card, CornerRadius::same(1), color);
     } else {
@@ -409,13 +409,13 @@ pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, ac
         );
     }
     let mid_bar = Rect::from_min_max(
-        Pos2::new(left + 9.0, top + 2.0),
-        Pos2::new(left + 10.2, top + 12.0),
+        Pos2::new(left + 9.8, top + 2.0),
+        Pos2::new(left + 11.1, top + 12.0),
     );
     painter.rect_filled(mid_bar, CornerRadius::ZERO, color);
     let back_bar = Rect::from_min_max(
-        Pos2::new(left + 11.5, top + 3.0),
-        Pos2::new(left + 13.0, top + 11.0),
+        Pos2::new(left + 12.3, top + 3.0),
+        Pos2::new(left + 13.8, top + 11.0),
     );
     painter.rect_filled(back_bar, CornerRadius::ZERO, color);
 }
