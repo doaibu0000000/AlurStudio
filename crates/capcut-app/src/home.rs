@@ -37,67 +37,7 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
             Pos2::new(card_rect.min.x, top),
             Vec2::new(card_rect.width(), item_h),
         );
-        let resp = ui.interact(
-            item_rect,
-            egui::Id::NULL.with(("sidebar_nav", item.label())),
-            Sense::click(),
-        );
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-
-        let is_active = *active_nav == item;
-        let row_bg = if is_active {
-            let fill = if resp.hovered() {
-                Color32::from_rgb(26, 39, 41)
-            } else {
-                Color32::from_rgb(20, 30, 32)
-            };
-            ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), fill);
-            fill
-        } else if resp.hovered() {
-            let fill = Color32::from_rgb(16, 26, 28);
-            ui.painter()
-                .rect_filled(item_rect, CornerRadius::same(6), fill);
-            fill
-        } else {
-            rgb(Palette::BG_WINDOW)
-        };
-
-        let icon_fg = if is_active {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(248, 250, 250)
-        };
-        let text_fg = if is_active {
-            Color32::from_rgb(228, 232, 232)
-        } else {
-            Color32::from_rgb(204, 208, 208)
-        };
-        let icon_center = Pos2::new((item_rect.min.x + 18.0).round(), item_rect.center().y.round());
-        match item {
-            SidebarNavItem::Home => {
-                let icon_rect = Rect::from_center_size(icon_center, Vec2::new(12.2, 14.2));
-                icons::draw_home_nav_icon(ui.painter(), icon_rect, icon_fg, row_bg, is_active);
-            }
-            SidebarNavItem::Templates => {
-                let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
-                icons::draw_templates_nav_icon(ui.painter(), icon_rect, icon_fg, is_active);
-            }
-        }
-
-        ui.painter().text(
-            Pos2::new((item_rect.min.x + 36.0).round(), item_rect.center().y.round()),
-            Align2::LEFT_CENTER,
-            item.label(),
-            FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-            text_fg,
-        );
-
-        if resp.clicked() {
-            *active_nav = item;
-        }
+        paint_sidebar_nav_item(ui, item_rect, item, active_nav);
         top += item_h + item_gap;
     }
 
@@ -110,6 +50,158 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
         CornerRadius::ZERO,
         Color32::from_rgb(48, 54, 54),
     );
+
+    let header_y = (divider_y + 29.0).round();
+    ui.painter().text(
+        Pos2::new(card_rect.min.x, header_y),
+        Align2::LEFT_CENTER,
+        "Create with AI",
+        FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        Color32::from_rgb(145, 148, 148),
+    );
+
+    top = (header_y + 17.0).round();
+    for item in SidebarNavItem::AI_TOOLS {
+        let item_rect = Rect::from_min_size(
+            Pos2::new(card_rect.min.x, top),
+            Vec2::new(card_rect.width(), item_h),
+        );
+        paint_sidebar_nav_item(ui, item_rect, item, active_nav);
+        top += item_h + item_gap;
+    }
+
+    let more_rect = Rect::from_min_size(
+        Pos2::new(card_rect.min.x, top),
+        Vec2::new(card_rect.width(), item_h),
+    );
+    let more_resp = ui.interact(
+        more_rect,
+        egui::Id::NULL.with("sidebar_nav_more_tools"),
+        Sense::click(),
+    );
+    if more_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            more_rect,
+            CornerRadius::same(6),
+            Color32::from_rgb(16, 26, 28),
+        );
+    }
+    let more_icon_center = Pos2::new(
+        (more_rect.min.x + 18.0).round(),
+        more_rect.center().y.round(),
+    );
+    icons::draw_more_tools_icon(
+        ui.painter(),
+        Rect::from_center_size(more_icon_center, Vec2::new(14.0, 14.0)),
+        Color32::from_rgb(248, 250, 250),
+    );
+    ui.painter().text(
+        Pos2::new(
+            (more_rect.min.x + 36.0).round(),
+            more_rect.center().y.round(),
+        ),
+        Align2::LEFT_CENTER,
+        "More tools",
+        FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        Color32::from_rgb(204, 208, 208),
+    );
+    let caret_center = Pos2::new(
+        (more_rect.max.x - 16.0).round(),
+        more_rect.center().y.round(),
+    );
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(caret_center.x, caret_center.y - 2.5),
+            Pos2::new(caret_center.x + 4.0, caret_center.y + 2.0),
+            Pos2::new(caret_center.x - 4.0, caret_center.y + 2.0),
+        ],
+        Color32::from_rgb(104, 108, 108),
+        egui::Stroke::NONE,
+    ));
+}
+
+fn paint_sidebar_nav_item(
+    ui: &mut egui::Ui,
+    item_rect: Rect,
+    item: SidebarNavItem,
+    active_nav: &mut SidebarNavItem,
+) {
+    let resp = ui.interact(
+        item_rect,
+        egui::Id::NULL.with(("sidebar_nav", item.label())),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let is_active = *active_nav == item;
+    let row_bg = if is_active {
+        let fill = if resp.hovered() {
+            Color32::from_rgb(26, 39, 41)
+        } else {
+            Color32::from_rgb(20, 30, 32)
+        };
+        ui.painter()
+            .rect_filled(item_rect, CornerRadius::same(6), fill);
+        fill
+    } else if resp.hovered() {
+        let fill = Color32::from_rgb(16, 26, 28);
+        ui.painter()
+            .rect_filled(item_rect, CornerRadius::same(6), fill);
+        fill
+    } else {
+        rgb(Palette::BG_WINDOW)
+    };
+
+    let icon_fg = if is_active {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(248, 250, 250)
+    };
+    let text_fg = if is_active {
+        Color32::from_rgb(228, 232, 232)
+    } else {
+        Color32::from_rgb(204, 208, 208)
+    };
+    let icon_center = Pos2::new(
+        (item_rect.min.x + 18.0).round(),
+        item_rect.center().y.round(),
+    );
+    match item {
+        SidebarNavItem::Home => {
+            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(12.2, 14.2));
+            icons::draw_home_nav_icon(ui.painter(), icon_rect, icon_fg, row_bg, is_active);
+        }
+        SidebarNavItem::Templates => {
+            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
+            icons::draw_templates_nav_icon(ui.painter(), icon_rect, icon_fg, is_active);
+        }
+        SidebarNavItem::VideoStudio => {
+            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(15.0, 15.0));
+            icons::draw_video_studio_icon(ui.painter(), icon_rect, icon_fg);
+        }
+        SidebarNavItem::DesignStudio => {
+            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(15.0, 15.0));
+            icons::draw_design_studio_icon(ui.painter(), icon_rect, icon_fg);
+        }
+    }
+
+    ui.painter().text(
+        Pos2::new(
+            (item_rect.min.x + 36.0).round(),
+            item_rect.center().y.round(),
+        ),
+        Align2::LEFT_CENTER,
+        item.label(),
+        FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        text_fg,
+    );
+
+    if resp.clicked() {
+        *active_nav = item;
+    }
 }
 
 fn show_sidebar_profile_card(
