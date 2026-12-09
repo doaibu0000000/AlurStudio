@@ -8,13 +8,24 @@ use eframe::egui::{
     Stroke, Vec2,
 };
 
-use crate::app::{rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY, MEDIUM_FONT_FAMILY};
+use crate::app::{
+    rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY, ITALIC_HERO_FONT_FAMILY, MEDIUM_FONT_FAMILY,
+};
 use crate::icons;
+
+/// Interactive state for the Home workspace content (Omni Agent prompt and AI cards).
+#[derive(Debug, Default)]
+pub struct HomeWorkspaceState {
+    pub omni_prompt: String,
+    pub last_status_hint: Option<String>,
+}
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
 const CREATOR_SPONSOR_URL: &str = "https://github.com/sponsors/doaibu0000000";
 
-/// Renders the home workspace: left sidebar card, navigation items, footer widgets, and `+ Create project` banner.
+/// Renders the home workspace: left sidebar card, navigation items, footer widgets,
+/// pinned `+ Create project` banner, and scrollable Home content.
+#[allow(clippy::too_many_arguments)]
 pub fn show_workspace(
     ui: &mut egui::Ui,
     account: &mut AccountSummary,
@@ -22,6 +33,7 @@ pub fn show_workspace(
     more_tools_expanded: &mut bool,
     spaces_expanded: &mut bool,
     promo_slide: &mut usize,
+    home_state: &mut HomeWorkspaceState,
     avatar: Option<&egui::TextureHandle>,
 ) {
     let area = ui.available_rect_before_wrap();
@@ -35,7 +47,8 @@ pub fn show_workspace(
         more_tools_expanded,
         spaces_expanded,
     );
-    show_create_project_banner(ui, area);
+    let banner_rect = show_create_project_banner(ui, area);
+    show_main_home_content(ui, area, banner_rect, home_state);
 }
 
 fn show_sidebar_nav(
@@ -912,8 +925,8 @@ fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> R
     resp
 }
 
-/// Renders CapCut's hero `+ Create project` banner in the main workspace area.
-fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
+/// Renders CapCut's hero `+ Create project` banner in the main workspace area and returns its rect.
+fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) -> Rect {
     let left = area.min.x + LayoutMetrics::HERO_CONTENT_LEFT;
     let right = (area.max.x - 62.0).max(left + 320.0);
     let top = area.min.y;
@@ -971,6 +984,341 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
         (center_y - label_galley.size().y * 0.5 - 1.5).round(),
     );
     ui.painter().galley(text_pos, label_galley, label_color);
+
+    banner_rect
+}
+
+fn show_main_home_content(
+    ui: &mut egui::Ui,
+    area: Rect,
+    banner_rect: Rect,
+    state: &mut HomeWorkspaceState,
+) {
+    let scroll_top = (banner_rect.max.y + 2.0).round();
+    let scroll_viewport = Rect::from_min_max(
+        Pos2::new(banner_rect.min.x, scroll_top),
+        Pos2::new(banner_rect.max.x, area.max.y),
+    );
+    let content_w = scroll_viewport.width().max(320.0);
+    let row1_top_pad = 18.0;
+    let row1_h = 138.0;
+
+    let scroll_output = ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_viewport), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("home_main_scroll")
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                let (content_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(content_w, row1_top_pad + row1_h + 24.0),
+                    Sense::hover(),
+                );
+                let row1_rect = Rect::from_min_size(
+                    Pos2::new(content_rect.min.x, (content_rect.min.y + row1_top_pad).round()),
+                    Vec2::new(content_w, row1_h),
+                );
+                show_omni_and_quick_cards_row(ui, row1_rect, state);
+            })
+    });
+
+    if scroll_output.inner.state.clamped_offset().y > 2.0 {
+        let fade_rect = Rect::from_min_max(
+            scroll_viewport.min,
+            Pos2::new(scroll_viewport.max.x, (scroll_viewport.min.y + 18.0).min(scroll_viewport.max.y)),
+        );
+        let mut mesh = egui::Mesh::default();
+        let top_col = Color32::from_rgba_unmultiplied(6, 16, 19, 210);
+        let bot_col = Color32::from_rgba_unmultiplied(6, 16, 19, 0);
+        mesh.colored_vertex(fade_rect.left_top(), top_col);
+        mesh.colored_vertex(fade_rect.right_top(), top_col);
+        mesh.colored_vertex(fade_rect.right_bottom(), bot_col);
+        mesh.colored_vertex(fade_rect.left_bottom(), bot_col);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+    }
+}
+
+fn show_omni_and_quick_cards_row(
+    ui: &mut egui::Ui,
+    row_rect: Rect,
+    state: &mut HomeWorkspaceState,
+) {
+    let omni_w = (row_rect.width() * 0.436).round().max(260.0);
+    let omni_gap = 18.0;
+    let omni_rect = Rect::from_min_size(row_rect.min, Vec2::new(omni_w, row_rect.height()));
+
+    paint_rounded_gradient_card(
+        ui.painter(),
+        omni_rect,
+        10.0,
+        Color32::from_rgb(3, 80, 96),
+        Color32::from_rgb(4, 52, 62),
+        Color32::from_rgb(1, 89, 103),
+        Color32::from_rgb(6, 58, 71),
+    );
+    ui.painter().rect_stroke(
+        omni_rect,
+        CornerRadius::same(10),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 220, 232, 24)),
+        egui::StrokeKind::Inside,
+    );
+
+    let icon_rect = Rect::from_min_size(
+        Pos2::new((omni_rect.min.x + 15.0).round(), (omni_rect.min.y + 13.0).round()),
+        Vec2::splat(16.0),
+    );
+    icons::draw_omni_agent_icon(ui.painter(), icon_rect);
+    ui.painter().text(
+        Pos2::new((icon_rect.max.x + 8.0).round(), icon_rect.center().y.round()),
+        Align2::LEFT_CENTER,
+        "Omni Agent",
+        FontId::new(12.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+        Color32::from_rgb(230, 246, 248),
+    );
+    let new_pill = Rect::from_min_size(
+        Pos2::new((omni_rect.max.x - 45.0).round(), (omni_rect.min.y + 13.0).round()),
+        Vec2::new(31.0, 16.0),
+    );
+    ui.painter().rect(
+        new_pill,
+        CornerRadius::same(8),
+        Color32::from_rgba_unmultiplied(218, 152, 46, 18),
+        Stroke::new(1.0, Color32::from_rgb(208, 146, 46)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        new_pill.center(),
+        Align2::CENTER_CENTER,
+        "New",
+        FontId::new(9.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+        Color32::from_rgb(232, 168, 56),
+    );
+
+    ui.painter().text(
+        Pos2::new((omni_rect.min.x + 16.0).round(), (omni_rect.min.y + 52.0).round()),
+        Align2::LEFT_CENTER,
+        "Create and edit in one flow",
+        FontId::new(16.5, FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into())),
+        Color32::from_rgb(242, 250, 252),
+    );
+
+    let input_rect = Rect::from_min_max(
+        Pos2::new((omni_rect.min.x + 14.0).round(), (omni_rect.max.y - 54.0).round()),
+        Pos2::new((omni_rect.max.x - 14.0).round(), (omni_rect.max.y - 12.0).round()),
+    );
+    ui.painter().rect_filled(
+        input_rect,
+        CornerRadius::same(7),
+        Color32::from_rgba_unmultiplied(195, 236, 244, 30),
+    );
+
+    let submit_center = Pos2::new((input_rect.max.x - 20.0).round(), input_rect.center().y.round());
+    let submit_radius = 12.0;
+    let submit_rect = Rect::from_center_size(submit_center, Vec2::splat(submit_radius * 2.0));
+    let submit_resp = ui.interact(
+        submit_rect,
+        egui::Id::NULL.with("omni_agent_submit"),
+        Sense::click(),
+    );
+    if submit_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let text_edit_rect = Rect::from_min_max(
+        Pos2::new(input_rect.min.x + 11.0, input_rect.min.y + 9.0),
+        Pos2::new(submit_rect.min.x - 8.0, input_rect.max.y - 8.0),
+    );
+    let mut submitted = submit_resp.clicked();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(text_edit_rect), |ui| {
+        let edit_resp = ui.add(
+            egui::TextEdit::singleline(&mut state.omni_prompt)
+                .frame(egui::Frame::NONE)
+                .desired_width(text_edit_rect.width())
+                .font(FontId::new(11.8, FontFamily::Name(BODY_FONT_FAMILY.into())))
+                .text_color(Color32::from_rgb(236, 248, 250))
+                .hint_text(
+                    egui::RichText::new("Describe your idea or task")
+                        .color(Color32::from_rgb(122, 168, 176))
+                        .font(FontId::new(11.8, FontFamily::Name(BODY_FONT_FAMILY.into()))),
+                ),
+        );
+        if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submitted = true;
+        }
+    });
+    if submitted && !state.omni_prompt.trim().is_empty() {
+        state.last_status_hint = Some(format!("Omni Agent: {}", state.omni_prompt.trim()));
+        state.omni_prompt.clear();
+    }
+
+    let has_prompt = !state.omni_prompt.trim().is_empty();
+    let submit_bg = if has_prompt {
+        Color32::from_rgb(44, 214, 232)
+    } else if submit_resp.hovered() {
+        Color32::from_rgba_unmultiplied(195, 236, 244, 82)
+    } else {
+        Color32::from_rgba_unmultiplied(180, 224, 232, 60)
+    };
+    let arrow_col = if has_prompt {
+        Color32::from_rgb(6, 24, 28)
+    } else {
+        Color32::from_rgb(38, 86, 96)
+    };
+    ui.painter().circle_filled(submit_center, submit_radius, submit_bg);
+    let arrow_stroke = Stroke::new(1.6, arrow_col);
+    ui.painter().line_segment(
+        [
+            Pos2::new(submit_center.x, submit_center.y + 4.5),
+            Pos2::new(submit_center.x, submit_center.y - 4.5),
+        ],
+        arrow_stroke,
+    );
+    ui.painter().add(egui::Shape::line(
+        vec![
+            Pos2::new(submit_center.x - 3.6, submit_center.y - 1.0),
+            Pos2::new(submit_center.x, submit_center.y - 4.8),
+            Pos2::new(submit_center.x + 3.6, submit_center.y - 1.0),
+        ],
+        arrow_stroke,
+    ));
+
+    let cards_left = (omni_rect.max.x + omni_gap).round();
+    let cards_total_w = (row_rect.max.x - cards_left).max(200.0);
+    let card_gap = 14.0;
+    let card_w = ((cards_total_w - card_gap * 3.0) / 4.0).floor();
+
+    struct QuickCardSpec {
+        id: &'static str,
+        title: &'static str,
+        desc: &'static str,
+        hover_desc: &'static str,
+        badge: Option<&'static str>,
+    }
+    let quick_cards = [
+        QuickCardSpec {
+            id: "quick_ai_video",
+            title: "AI video",
+            desc: "Set ideas into\nmotion",
+            hover_desc: "Go cinematic in 1080p",
+            badge: Some("Ha..."),
+        },
+        QuickCardSpec {
+            id: "quick_ai_image",
+            title: "AI image",
+            desc: "Turn ideas into\nimagery",
+            hover_desc: "Create in any style",
+            badge: None,
+        },
+        QuickCardSpec {
+            id: "quick_extend_video",
+            title: "Extend vi...",
+            desc: "Seamlessly\nextend any ...",
+            hover_desc: "Drag end, add next",
+            badge: None,
+        },
+        QuickCardSpec {
+            id: "quick_ai_edit",
+            title: "AI edit",
+            desc: "Edit clips by\ndescribing it",
+            hover_desc: "Add, remove, change",
+            badge: None,
+        },
+    ];
+
+    for (idx, card) in quick_cards.iter().enumerate() {
+        let x = cards_left + (idx as f32) * (card_w + card_gap);
+        let w = if idx == 3 {
+            (row_rect.max.x - x).max(card_w)
+        } else {
+            card_w
+        };
+        let rect = Rect::from_min_size(Pos2::new(x, row_rect.min.y), Vec2::new(w, row_rect.height()));
+        let resp = ui.interact(rect, egui::Id::NULL.with(card.id), Sense::click());
+        let hovered = resp.hovered();
+        if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            state.last_status_hint = Some(card.title.to_owned());
+        }
+
+        let card_bg = if hovered {
+            Color32::from_rgb(24, 34, 37)
+        } else {
+            Color32::from_rgb(16, 23, 25)
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(10),
+            card_bg,
+            Stroke::new(1.0, Color32::from_rgb(24, 33, 36)),
+            egui::StrokeKind::Inside,
+        );
+
+        let tile = Rect::from_min_size(
+            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 14.0).round()),
+            Vec2::splat(30.0),
+        );
+        ui.painter().rect_filled(
+            tile,
+            CornerRadius::same(7),
+            if hovered {
+                Color32::from_rgb(32, 46, 50)
+            } else {
+                Color32::from_rgb(24, 34, 37)
+            },
+        );
+        let glyph_rect = Rect::from_center_size(tile.center(), Vec2::splat(16.0));
+        let glyph_col = Color32::from_rgb(228, 234, 236);
+        match idx {
+            0 => icons::draw_ai_video_icon(ui.painter(), glyph_rect, glyph_col),
+            1 => icons::draw_design_studio_icon(ui.painter(), glyph_rect, glyph_col),
+            2 => icons::draw_extend_video_icon(ui.painter(), glyph_rect, glyph_col),
+            _ => icons::draw_ai_edit_icon(ui.painter(), glyph_rect, glyph_col),
+        }
+
+        if let Some(badge) = card.badge {
+            let pill = Rect::from_min_size(
+                Pos2::new((rect.max.x - 38.0).round(), (rect.min.y + 8.0).round()),
+                Vec2::new(32.0, 15.0),
+            );
+            ui.painter().rect(
+                pill,
+                CornerRadius::same(7),
+                Color32::from_rgba_unmultiplied(218, 152, 46, 20),
+                Stroke::new(1.0, Color32::from_rgb(198, 138, 42)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                badge,
+                FontId::new(8.8, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+                Color32::from_rgb(232, 168, 56),
+            );
+        }
+
+        ui.painter().text(
+            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 72.0).round()),
+            Align2::LEFT_CENTER,
+            card.title,
+            FontId::new(12.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+            Color32::from_rgb(234, 238, 240),
+        );
+        let desc_text = if hovered { card.hover_desc } else { card.desc };
+        let desc_galley = ui.painter().layout(
+            desc_text.to_owned(),
+            FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+            Color32::from_rgb(122, 130, 134),
+            (rect.width() - 22.0).max(40.0),
+        );
+        ui.painter().galley(
+            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 87.0).round()),
+            desc_galley,
+            Color32::from_rgb(122, 130, 134),
+        );
+    }
 }
 
 fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, hover_t: f32) {
