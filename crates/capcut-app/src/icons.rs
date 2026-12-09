@@ -355,7 +355,7 @@ pub fn draw_home_nav_icon(
             point_in(inset, 0.00, 0.35),
         ];
         let outline = rounded_convex_polygon(&inset_verts, &[1.1, 1.0, 0.6, 0.6, 1.0]);
-        painter.add(Shape::closed_line(outline, Stroke::new(1.45, color)));
+        painter.add(Shape::closed_line(outline, Stroke::new(1.6, color)));
 
         let door_stem = Rect::from_min_max(point_in(inset, 0.43, 0.72), point_in(inset, 0.57, 0.99));
         painter.rect_filled(
