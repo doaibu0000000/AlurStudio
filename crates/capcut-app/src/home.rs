@@ -74,11 +74,11 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
         match item {
             SidebarNavItem::Home => {
                 let icon_rect = Rect::from_center_size(icon_center, Vec2::new(12.0, 13.0));
-                icons::draw_home_nav_icon(ui.painter(), icon_rect, fg, row_bg);
+                icons::draw_home_nav_icon(ui.painter(), icon_rect, fg, row_bg, is_active);
             }
             SidebarNavItem::Templates => {
                 let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
-                icons::draw_templates_nav_icon(ui.painter(), icon_rect, fg);
+                icons::draw_templates_nav_icon(ui.painter(), icon_rect, fg, is_active);
             }
         }
 
