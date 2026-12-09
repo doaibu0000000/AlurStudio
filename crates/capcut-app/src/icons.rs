@@ -313,12 +313,13 @@ pub fn draw_heart_outline_icon(painter: &Painter, center: Pos2, color: Color32) 
     painter.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
 }
 
-/// Draws the solid rounded CapCut-style Home house glyph inside `rect` (~12×13pt).
+/// Draws the CapCut-style Home house glyph (`filled` when active, `outline` when inactive).
 pub fn draw_home_nav_icon(
     painter: &Painter,
     rect: Rect,
     color: Color32,
     cutout_color: Color32,
+    active: bool,
 ) {
     let vertices = [
         point_in(rect, 0.50, 0.00),
@@ -328,20 +329,45 @@ pub fn draw_home_nav_icon(
         point_in(rect, 0.00, 0.37),
     ];
     let radii = [1.6, 1.5, 1.8, 1.8, 1.5];
-    let outline = rounded_convex_polygon(&vertices, &radii);
-    painter.add(Shape::convex_polygon(outline, color, Stroke::NONE));
+    if active {
+        let outline = rounded_convex_polygon(&vertices, &radii);
+        painter.add(Shape::convex_polygon(outline, color, Stroke::NONE));
 
-    let door = Rect::from_min_max(point_in(rect, 0.40, 0.69), point_in(rect, 0.60, 1.02));
-    painter.rect_filled(
-        door,
-        CornerRadius {
-            nw: 2,
-            ne: 2,
-            sw: 0,
-            se: 0,
-        },
-        cutout_color,
-    );
+        let door = Rect::from_min_max(point_in(rect, 0.40, 0.69), point_in(rect, 0.60, 1.02));
+        painter.rect_filled(
+            door,
+            CornerRadius {
+                nw: 2,
+                ne: 2,
+                sw: 0,
+                se: 0,
+            },
+            cutout_color,
+        );
+    } else {
+        let inset = rect.shrink(0.7);
+        let inset_verts = [
+            point_in(inset, 0.50, 0.00),
+            point_in(inset, 1.00, 0.37),
+            point_in(inset, 1.00, 1.00),
+            point_in(inset, 0.00, 1.00),
+            point_in(inset, 0.00, 0.37),
+        ];
+        let outline = rounded_convex_polygon(&inset_verts, &[1.3, 1.2, 1.4, 1.4, 1.2]);
+        painter.add(Shape::closed_line(outline, Stroke::new(1.45, color)));
+
+        let door_stem = Rect::from_min_max(point_in(inset, 0.42, 0.63), point_in(inset, 0.58, 0.96));
+        painter.rect_filled(
+            door_stem,
+            CornerRadius {
+                nw: 1,
+                ne: 1,
+                sw: 0,
+                se: 0,
+            },
+            color,
+        );
+    }
 }
 
 fn rounded_convex_polygon(vertices: &[Pos2], radii: &[f32]) -> Vec<Pos2> {
@@ -366,16 +392,19 @@ fn rounded_convex_polygon(vertices: &[Pos2], radii: &[f32]) -> Vec<Pos2> {
     out
 }
 
-/// Draws the stacked-cards outline Templates icon inside `rect` (~14×14pt).
-pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.6, color);
+/// Draws the stacked-cards Templates icon (`filled` when active, `outline` when inactive).
+pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, active: bool) {
     let main_card = Rect::from_min_max(point_in(rect, 0.00, 0.02), point_in(rect, 0.59, 0.98));
-    painter.rect_stroke(
-        main_card,
-        CornerRadius::same(2),
-        stroke,
-        StrokeKind::Inside,
-    );
+    if active {
+        painter.rect_filled(main_card, CornerRadius::same(2), color);
+    } else {
+        painter.rect_stroke(
+            main_card,
+            CornerRadius::same(2),
+            Stroke::new(1.6, color),
+            StrokeKind::Inside,
+        );
+    }
     let mid_bar = Rect::from_min_max(point_in(rect, 0.70, 0.14), point_in(rect, 0.82, 0.86));
     painter.rect_filled(mid_bar, CornerRadius::same(1), color);
     let back_bar = Rect::from_min_max(point_in(rect, 0.89, 0.27), point_in(rect, 1.00, 0.73));
