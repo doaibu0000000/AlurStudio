@@ -569,3 +569,42 @@ pub fn draw_marketing_tools_icon(
     );
     painter.circle_filled(point_in(rect, 0.48, 0.38), 1.8, cutout_color);
 }
+
+/// Draws the rounded folder outline icon with an inner accent line for "Library".
+pub fn draw_library_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.45, color);
+    let outline = vec![
+        point_in(rect, 0.08, 0.24),
+        point_in(rect, 0.14, 0.16),
+        point_in(rect, 0.39, 0.16),
+        point_in(rect, 0.49, 0.28),
+        point_in(rect, 0.86, 0.28),
+        point_in(rect, 0.92, 0.35),
+        point_in(rect, 0.92, 0.77),
+        point_in(rect, 0.86, 0.84),
+        point_in(rect, 0.14, 0.84),
+        point_in(rect, 0.08, 0.77),
+    ];
+    painter.add(Shape::closed_line(outline, stroke));
+    painter.line_segment(
+        [point_in(rect, 0.26, 0.66), point_in(rect, 0.48, 0.66)],
+        Stroke::new(1.35, color),
+    );
+}
+
+/// Draws the cloud outline icon for "Spaces" inside `rect` (~15×13pt).
+pub fn draw_spaces_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let mut pts = Vec::with_capacity(32);
+    let mut push_arc = |cx: f32, cy: f32, rx: f32, ry: f32, start_deg: f32, end_deg: f32, steps: usize| {
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let rad = (start_deg + (end_deg - start_deg) * t).to_radians();
+            pts.push(point_in(rect, cx + rx * rad.cos(), cy + ry * rad.sin()));
+        }
+    };
+    // Left lobe -> top dome -> right lobe -> flat base.
+    push_arc(0.28, 0.66, 0.19, 0.20, 90.0, 240.0, 7);
+    push_arc(0.51, 0.42, 0.23, 0.26, 200.0, 345.0, 10);
+    push_arc(0.75, 0.65, 0.17, 0.21, 290.0, 450.0, 7);
+    painter.add(Shape::closed_line(pts, Stroke::new(1.45, color)));
+}
