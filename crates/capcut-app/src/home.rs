@@ -13,11 +13,16 @@ use crate::app::{
 };
 use crate::icons;
 
-/// Interactive state for the Home workspace content (Omni Agent prompt, carousel, and AI cards).
+/// Interactive state for the Home workspace content (Omni Agent prompt, carousel, Projects toolbar).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
     pub omni_prompt: String,
     pub suite_offset: usize,
+    pub project_search_open: bool,
+    pub project_search_query: String,
+    pub project_view_grid: bool,
+    pub trash_active: bool,
+    pub project_sync_active: bool,
     pub last_status_hint: Option<String>,
 }
 
@@ -997,6 +1002,10 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) -> Rect {
     banner_rect
 }
 
+/// Renders the scrollable Home workspace below the pinned `+ Create project` banner:
+/// 1) Omni Agent + 4 AI quick-action cards
+/// 2) "AI-powered creative suite" carousel
+/// 3) "Projects" toolbar + empty-state canvas
 fn show_main_home_content(
     ui: &mut egui::Ui,
     area: Rect,
@@ -1010,12 +1019,23 @@ fn show_main_home_content(
         Pos2::new(banner_rect.max.x, area.max.y),
     );
     let content_w = scroll_viewport.width().max(320.0);
+
     let row1_top_pad = 18.0;
     let row1_h = 138.0;
     let suite_gap = 40.0;
     let suite_header_h = 26.0;
     let suite_card_h = 178.0;
-    let total_h = row1_top_pad + row1_h + suite_gap + suite_header_h + suite_card_h + 24.0;
+    let projects_gap = 44.0;
+    let projects_header_h = 30.0;
+    let projects_empty_h = 210.0;
+    let total_h = row1_top_pad
+        + row1_h
+        + suite_gap
+        + suite_header_h
+        + suite_card_h
+        + projects_gap
+        + projects_header_h
+        + projects_empty_h;
 
     let scroll_output = ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_viewport), |ui| {
         egui::ScrollArea::vertical()
@@ -1025,6 +1045,7 @@ fn show_main_home_content(
             .show(ui, |ui| {
                 let (content_rect, _) =
                     ui.allocate_exact_size(Vec2::new(content_w, total_h), Sense::hover());
+
                 let row1_rect = Rect::from_min_size(
                     Pos2::new(content_rect.min.x, (content_rect.min.y + row1_top_pad).round()),
                     Vec2::new(content_w, row1_h),
@@ -1037,9 +1058,17 @@ fn show_main_home_content(
                     Vec2::new(content_w, suite_header_h + suite_card_h),
                 );
                 show_creative_suite_section(ui, suite_rect, state, suite_textures);
+
+                let projects_top = (suite_rect.max.y + projects_gap).round();
+                let projects_rect = Rect::from_min_size(
+                    Pos2::new(content_rect.min.x, projects_top),
+                    Vec2::new(content_w, projects_header_h + projects_empty_h),
+                );
+                show_projects_section(ui, projects_rect, state);
             })
     });
 
+    // Subtle top fade right underneath the pinned `+ Create project` banner when scrolled.
     if scroll_output.inner.state.clamped_offset().y > 2.0 {
         let fade_rect = Rect::from_min_max(
             scroll_viewport.min,
@@ -1067,6 +1096,7 @@ fn show_omni_and_quick_cards_row(
     let omni_gap = 18.0;
     let omni_rect = Rect::from_min_size(row_rect.min, Vec2::new(omni_w, row_rect.height()));
 
+    // 1. Omni Agent teal gradient card
     paint_rounded_gradient_card(
         ui.painter(),
         omni_rect,
@@ -1083,6 +1113,7 @@ fn show_omni_and_quick_cards_row(
         egui::StrokeKind::Inside,
     );
 
+    // Header: cyan orbital mark + "Omni Agent" + outlined amber "New" pill
     let icon_rect = Rect::from_min_size(
         Pos2::new((omni_rect.min.x + 15.0).round(), (omni_rect.min.y + 13.0).round()),
         Vec2::splat(16.0),
@@ -1114,6 +1145,7 @@ fn show_omni_and_quick_cards_row(
         Color32::from_rgb(232, 168, 56),
     );
 
+    // Italic display tagline: "Create and edit in one flow"
     ui.painter().text(
         Pos2::new((omni_rect.min.x + 16.0).round(), (omni_rect.min.y + 52.0).round()),
         Align2::LEFT_CENTER,
@@ -1122,6 +1154,7 @@ fn show_omni_and_quick_cards_row(
         Color32::from_rgb(242, 250, 252),
     );
 
+    // Interactive prompt input bar + circular upward-arrow submit button
     let input_rect = Rect::from_min_max(
         Pos2::new((omni_rect.min.x + 14.0).round(), (omni_rect.max.y - 54.0).round()),
         Pos2::new((omni_rect.max.x - 14.0).round(), (omni_rect.max.y - 12.0).round()),
@@ -1202,6 +1235,7 @@ fn show_omni_and_quick_cards_row(
         arrow_stroke,
     ));
 
+    // 2. Four AI quick-action cards to the right of Omni Agent
     let cards_left = (omni_rect.max.x + omni_gap).round();
     let cards_total_w = (row_rect.max.x - cards_left).max(200.0);
     let card_gap = 14.0;
@@ -1275,6 +1309,7 @@ fn show_omni_and_quick_cards_row(
             egui::StrokeKind::Inside,
         );
 
+        // Top-left icon tile
         let tile = Rect::from_min_size(
             Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 14.0).round()),
             Vec2::splat(30.0),
@@ -1297,6 +1332,7 @@ fn show_omni_and_quick_cards_row(
             _ => icons::draw_ai_edit_icon(ui.painter(), glyph_rect, glyph_col),
         }
 
+        // Optional top-right amber pill badge (e.g. "Ha..." on AI video)
         if let Some(badge) = card.badge {
             let pill = Rect::from_min_size(
                 Pos2::new((rect.max.x - 38.0).round(), (rect.min.y + 8.0).round()),
@@ -1318,6 +1354,7 @@ fn show_omni_and_quick_cards_row(
             );
         }
 
+        // Title + 2-line description
         ui.painter().text(
             Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 72.0).round()),
             Align2::LEFT_CENTER,
@@ -1420,6 +1457,7 @@ fn show_creative_suite_section(
             state.last_status_hint = Some(card.title.to_owned());
         }
 
+        // Card container
         let footer_bg = if hovered {
             Color32::from_rgb(26, 28, 30)
         } else {
@@ -1427,6 +1465,7 @@ fn show_creative_suite_section(
         };
         ui.painter().rect_filled(card_rect, CornerRadius::same(8), footer_bg);
 
+        // Top thumbnail artwork
         let thumb_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_rect.width(), thumb_h));
         if let Some(tex) = card.texture {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -1443,6 +1482,7 @@ fn show_creative_suite_section(
             );
         }
 
+        // Footer title + subtitle
         ui.painter().text(
             Pos2::new((card_rect.min.x + 12.0).round(), (thumb_rect.max.y + 18.0).round()),
             Align2::LEFT_CENTER,
@@ -1463,6 +1503,7 @@ fn show_creative_suite_section(
         );
     }
 
+    // Right-edge soft fade + circular '>' next button (matching CapCut's carousel overlay)
     if state.suite_offset < max_offset {
         let fade_rect = Rect::from_min_max(
             Pos2::new(section_rect.max.x - 42.0, cards_top),
@@ -1507,6 +1548,7 @@ fn show_creative_suite_section(
         ));
     }
 
+    // Left '<' button when scrolled forward
     if state.suite_offset > 0 {
         let prev_center = Pos2::new((section_rect.min.x + 16.0).round(), (cards_top + thumb_h * 0.72).round());
         let prev_rect = Rect::from_center_size(prev_center, Vec2::splat(28.0));
@@ -1535,6 +1577,158 @@ fn show_creative_suite_section(
             Stroke::new(1.6, Color32::from_rgb(220, 224, 228)),
         ));
     }
+}
+
+fn show_projects_section(ui: &mut egui::Ui, section_rect: Rect, state: &mut HomeWorkspaceState) {
+    let header_center_y = (section_rect.min.y + 14.0).round();
+    ui.painter().text(
+        Pos2::new(section_rect.min.x, header_center_y),
+        Align2::LEFT_CENTER,
+        if state.trash_active { "Trash" } else { "Projects" },
+        FontId::new(15.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        Color32::from_rgb(240, 242, 244),
+    );
+
+    // Right-aligned Projects toolbar: [Search] [Grid ▾] [Trash] [Project sync]
+    let btn_h = 26.0;
+    let btn_top = (header_center_y - btn_h * 0.5).round();
+    let gap = 8.0;
+
+    let sync_w = 100.0;
+    let sync_rect = Rect::from_min_size(Pos2::new(section_rect.max.x - sync_w, btn_top), Vec2::new(sync_w, btn_h));
+    let sync_resp = paint_projects_toolbar_btn(ui, sync_rect, "projects_btn_sync", state.project_sync_active);
+    if sync_resp.clicked() {
+        state.project_sync_active = !state.project_sync_active;
+    }
+    icons::draw_project_sync_icon(
+        ui.painter(),
+        Rect::from_center_size(Pos2::new(sync_rect.min.x + 15.0, sync_rect.center().y), Vec2::new(14.0, 12.0)),
+        if state.project_sync_active {
+            Color32::from_rgb(66, 224, 242)
+        } else {
+            Color32::from_rgb(218, 220, 224)
+        },
+    );
+    ui.painter().text(
+        Pos2::new(sync_rect.min.x + 27.0, sync_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Project sync",
+        FontId::new(11.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+        Color32::from_rgb(220, 222, 226),
+    );
+
+    let trash_w = 64.0;
+    let trash_rect = Rect::from_min_size(Pos2::new(sync_rect.min.x - gap - trash_w, btn_top), Vec2::new(trash_w, btn_h));
+    let trash_resp = paint_projects_toolbar_btn(ui, trash_rect, "projects_btn_trash", state.trash_active);
+    if trash_resp.clicked() {
+        state.trash_active = !state.trash_active;
+    }
+    icons::draw_trash_icon(
+        ui.painter(),
+        Rect::from_center_size(Pos2::new(trash_rect.min.x + 14.0, trash_rect.center().y), Vec2::splat(13.0)),
+        Color32::from_rgb(218, 220, 224),
+    );
+    ui.painter().text(
+        Pos2::new(trash_rect.min.x + 25.0, trash_rect.center().y),
+        Align2::LEFT_CENTER,
+        "Trash",
+        FontId::new(11.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+        Color32::from_rgb(220, 222, 226),
+    );
+
+    let view_w = 40.0;
+    let view_rect = Rect::from_min_size(Pos2::new(trash_rect.min.x - gap - view_w, btn_top), Vec2::new(view_w, btn_h));
+    let view_resp = paint_projects_toolbar_btn(ui, view_rect, "projects_btn_view", false);
+    if view_resp.clicked() {
+        state.project_view_grid = !state.project_view_grid;
+    }
+    icons::draw_grid_view_icon(
+        ui.painter(),
+        Rect::from_center_size(Pos2::new(view_rect.min.x + 13.0, view_rect.center().y), Vec2::splat(12.5)),
+        Color32::from_rgb(218, 220, 224),
+    );
+    let caret_c = Pos2::new(view_rect.max.x - 10.0, view_rect.center().y);
+    ui.painter().add(egui::Shape::line(
+        vec![
+            Pos2::new(caret_c.x - 3.0, caret_c.y - 1.5),
+            Pos2::new(caret_c.x, caret_c.y + 1.8),
+            Pos2::new(caret_c.x + 3.0, caret_c.y - 1.5),
+        ],
+        Stroke::new(1.3, Color32::from_rgb(176, 180, 184)),
+    ));
+
+    let search_w = if state.project_search_open { 148.0 } else { 26.0 };
+    let search_rect = Rect::from_min_size(Pos2::new(view_rect.min.x - gap - search_w, btn_top), Vec2::new(search_w, btn_h));
+    let search_resp = paint_projects_toolbar_btn(ui, search_rect, "projects_btn_search", state.project_search_open);
+    icons::draw_search_icon(
+        ui.painter(),
+        Rect::from_center_size(Pos2::new(search_rect.min.x + 13.0, search_rect.center().y), Vec2::splat(13.0)),
+        Color32::from_rgb(218, 220, 224),
+    );
+    if state.project_search_open {
+        let edit_rect = Rect::from_min_max(
+            Pos2::new(search_rect.min.x + 24.0, search_rect.min.y + 4.0),
+            Pos2::new(search_rect.max.x - 6.0, search_rect.max.y - 4.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut state.project_search_query)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(edit_rect.width())
+                    .font(FontId::new(11.0, FontFamily::Name(BODY_FONT_FAMILY.into())))
+                    .text_color(Color32::from_rgb(232, 234, 236))
+                    .hint_text("Search projects"),
+            );
+            if edit.lost_focus() && state.project_search_query.is_empty() {
+                state.project_search_open = false;
+            }
+        });
+    } else if search_resp.clicked() {
+        state.project_search_open = true;
+    }
+
+    // Centered empty-state graphic + message
+    let empty_icon_center = Pos2::new(section_rect.center().x.round(), (section_rect.min.y + 104.0).round());
+    icons::draw_empty_projects_icon(
+        ui.painter(),
+        Rect::from_center_size(empty_icon_center, Vec2::new(56.0, 50.0)),
+        Color32::from_rgb(104, 106, 110),
+    );
+    let empty_msg = if state.trash_active {
+        "Deleted projects stay in Trash for 30 days before permanent removal."
+    } else if !state.project_search_query.trim().is_empty() {
+        "No projects match your search query."
+    } else {
+        "Project edited will be saved automatically. Start creating your own videos!"
+    };
+    ui.painter().text(
+        Pos2::new(section_rect.center().x.round(), (empty_icon_center.y + 48.0).round()),
+        Align2::CENTER_CENTER,
+        empty_msg,
+        FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        Color32::from_rgb(138, 140, 142),
+    );
+}
+
+fn paint_projects_toolbar_btn(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    active: bool,
+) -> Response {
+    let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let bg = if active {
+        Color32::from_rgb(28, 52, 58)
+    } else if resp.hovered() {
+        Color32::from_rgb(52, 52, 58)
+    } else {
+        Color32::from_rgb(39, 39, 43)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    resp
 }
 
 fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, hover_t: f32) {

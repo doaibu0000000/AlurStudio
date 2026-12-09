@@ -653,9 +653,12 @@ pub fn draw_ai_video_icon(painter: &Painter, rect: Rect, color: Color32) {
 /// Draws the horizontal clip-extension icon (`|<>|`) for "Extend video".
 pub fn draw_extend_video_icon(painter: &Painter, rect: Rect, color: Color32) {
     let stroke = Stroke::new(1.4, color);
+    // Left and right clip edge bars
     painter.line_segment([point_in(rect, 0.14, 0.18), point_in(rect, 0.14, 0.82)], stroke);
     painter.line_segment([point_in(rect, 0.86, 0.18), point_in(rect, 0.86, 0.82)], stroke);
+    // Center split stem
     painter.line_segment([point_in(rect, 0.50, 0.14), point_in(rect, 0.50, 0.86)], Stroke::new(1.2, color));
+    // Left chevron (<)
     painter.add(Shape::line(
         vec![
             point_in(rect, 0.36, 0.36),
@@ -664,6 +667,7 @@ pub fn draw_extend_video_icon(painter: &Painter, rect: Rect, color: Color32) {
         ],
         stroke,
     ));
+    // Right chevron (>)
     painter.add(Shape::line(
         vec![
             point_in(rect, 0.64, 0.36),
@@ -687,4 +691,84 @@ pub fn draw_ai_edit_icon(painter: &Painter, rect: Rect, color: Color32) {
     painter.add(Shape::closed_line(body, stroke));
     painter.line_segment([point_in(rect, 0.60, 0.26), point_in(rect, 0.74, 0.40)], Stroke::new(1.2, color));
     draw_four_point_sparkle(painter, point_in(rect, 0.24, 0.24), rect.width() * 0.14, color);
+}
+
+/// Draws the magnifying-glass search icon for the Projects toolbar.
+pub fn draw_search_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    let c = point_in(rect, 0.44, 0.44);
+    let r = rect.width().min(rect.height()) * 0.28;
+    let pts = circle_ring_points(c, r, 24);
+    painter.add(Shape::closed_line(pts, stroke));
+    painter.line_segment([point_in(rect, 0.65, 0.65), point_in(rect, 0.88, 0.88)], stroke);
+}
+
+/// Draws the 2×2 grid view switcher icon for the Projects toolbar.
+pub fn draw_grid_view_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.25, color);
+    let cells = [
+        (0.08, 0.08, 0.44, 0.44),
+        (0.56, 0.08, 0.92, 0.44),
+        (0.08, 0.56, 0.44, 0.92),
+        (0.56, 0.56, 0.92, 0.92),
+    ];
+    for (x0, y0, x1, y1) in cells {
+        let cell = Rect::from_min_max(point_in(rect, x0, y0), point_in(rect, x1, y1));
+        painter.rect_stroke(cell, CornerRadius::same(1), stroke, StrokeKind::Inside);
+    }
+}
+
+/// Draws the trash-can outline icon for the Projects "Trash" button.
+pub fn draw_trash_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    // Lid + handle
+    painter.line_segment([point_in(rect, 0.14, 0.26), point_in(rect, 0.86, 0.26)], stroke);
+    painter.add(Shape::line(
+        vec![
+            point_in(rect, 0.36, 0.26),
+            point_in(rect, 0.36, 0.14),
+            point_in(rect, 0.64, 0.14),
+            point_in(rect, 0.64, 0.26),
+        ],
+        stroke,
+    ));
+    // Bin body
+    painter.add(Shape::line(
+        vec![
+            point_in(rect, 0.24, 0.28),
+            point_in(rect, 0.28, 0.86),
+            point_in(rect, 0.72, 0.86),
+            point_in(rect, 0.76, 0.28),
+        ],
+        stroke,
+    ));
+    painter.line_segment([point_in(rect, 0.42, 0.44), point_in(rect, 0.42, 0.72)], Stroke::new(1.1, color));
+    painter.line_segment([point_in(rect, 0.58, 0.44), point_in(rect, 0.58, 0.72)], Stroke::new(1.1, color));
+}
+
+/// Draws the cloud-sync icon for the Projects "Project sync" button.
+pub fn draw_project_sync_icon(painter: &Painter, rect: Rect, color: Color32) {
+    draw_spaces_icon(painter, rect, color);
+    // Small sync checkmark/dot inside cloud
+    painter.add(Shape::line(
+        vec![
+            point_in(rect, 0.38, 0.60),
+            point_in(rect, 0.48, 0.70),
+            point_in(rect, 0.64, 0.50),
+        ],
+        Stroke::new(1.15, color),
+    ));
+}
+
+/// Draws CapCut's centered timeline-playhead empty-state graphic for the Projects section.
+pub fn draw_empty_projects_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    // Rounded horizontal timeline clip bar
+    let clip_rect = Rect::from_min_max(point_in(rect, 0.04, 0.30), point_in(rect, 0.96, 0.84));
+    painter.rect_stroke(clip_rect, CornerRadius::same(7), stroke, StrokeKind::Middle);
+    // Playhead pill handle at top center
+    let handle_rect = Rect::from_min_max(point_in(rect, 0.44, 0.04), point_in(rect, 0.56, 0.22));
+    painter.rect_stroke(handle_rect, CornerRadius::same(3), stroke, StrokeKind::Middle);
+    // Vertical playhead needle cutting through the clip bar
+    painter.line_segment([point_in(rect, 0.50, 0.22), point_in(rect, 0.50, 0.98)], stroke);
 }
