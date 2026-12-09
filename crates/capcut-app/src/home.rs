@@ -82,7 +82,7 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
                 icons::draw_home_nav_icon(ui.painter(), icon_rect, icon_fg, row_bg, is_active);
             }
             SidebarNavItem::Templates => {
-                let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
+                let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.5, 14.2));
                 icons::draw_templates_nav_icon(ui.painter(), icon_rect, icon_fg, is_active);
             }
         }
