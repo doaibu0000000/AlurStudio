@@ -492,18 +492,35 @@ pub fn draw_design_studio_icon(painter: &Painter, rect: Rect, color: Color32) {
     painter.circle_filled(point_in(rect, 0.56, 0.42), 1.1, color);
 }
 
-/// Draws the 2×2 rounded grid icon for More tools inside `rect` (~14×14pt).
+fn circle_ring_points(center: Pos2, radius: f32, segments: usize) -> Vec<Pos2> {
+    (0..segments)
+        .map(|i| {
+            let theta = std::f32::consts::TAU * (i as f32) / (segments as f32);
+            Pos2::new(
+                center.x + radius * theta.cos(),
+                center.y + radius * theta.sin(),
+            )
+        })
+        .collect()
+}
+
+/// Draws the 2×2 circular ring grid icon for More tools inside `rect` (~14×14pt).
 pub fn draw_more_tools_icon(painter: &Painter, rect: Rect, color: Color32) {
-    let stroke = Stroke::new(1.45, color);
-    let cells = [
-        (0.04, 0.04, 0.44, 0.44),
-        (0.56, 0.04, 0.96, 0.44),
-        (0.04, 0.56, 0.44, 0.96),
-        (0.56, 0.56, 0.96, 0.96),
+    let size = rect.width().min(rect.height());
+    // Use a 32-segment closed circle path with StrokeKind::Middle instead of `circle_stroke`,
+    // because epaint's `circle_stroke` strokes outside the radius and drops to an 8-gon below 2pt.
+    let mid_radius = size * (2.18 / 14.0);
+    let stroke_width = (size * (1.52 / 14.0)).max(1.2);
+    let stroke = Stroke::new(stroke_width, color);
+    let centers = [
+        (0.25, 0.25),
+        (0.75, 0.25),
+        (0.25, 0.75),
+        (0.75, 0.75),
     ];
-    for (x0, y0, x1, y1) in cells {
-        let cell = Rect::from_min_max(point_in(rect, x0, y0), point_in(rect, x1, y1));
-        painter.rect_stroke(cell, CornerRadius::same(2), stroke, StrokeKind::Inside);
+    for (cx, cy) in centers {
+        let pts = circle_ring_points(point_in(rect, cx, cy), mid_radius, 32);
+        painter.add(Shape::closed_line(pts, stroke));
     }
 }
 
