@@ -13,11 +13,19 @@ use crate::app::{
 };
 use crate::icons;
 
-/// Interactive state for the Home workspace content (Omni Agent prompt and AI cards).
+/// Interactive state for the Home workspace content (Omni Agent prompt, carousel, and AI cards).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
     pub omni_prompt: String,
+    pub suite_offset: usize,
     pub last_status_hint: Option<String>,
+}
+
+/// Embedded thumbnail textures for the "AI-powered creative suite" carousel cards.
+pub struct SuiteTextures {
+    pub video_generation: Option<egui::TextureHandle>,
+    pub video_studio: Option<egui::TextureHandle>,
+    pub design_studio: Option<egui::TextureHandle>,
 }
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -34,6 +42,7 @@ pub fn show_workspace(
     spaces_expanded: &mut bool,
     promo_slide: &mut usize,
     home_state: &mut HomeWorkspaceState,
+    suite_textures: &SuiteTextures,
     avatar: Option<&egui::TextureHandle>,
 ) {
     let area = ui.available_rect_before_wrap();
@@ -48,7 +57,7 @@ pub fn show_workspace(
         spaces_expanded,
     );
     let banner_rect = show_create_project_banner(ui, area);
-    show_main_home_content(ui, area, banner_rect, home_state);
+    show_main_home_content(ui, area, banner_rect, home_state, suite_textures);
 }
 
 fn show_sidebar_nav(
@@ -993,6 +1002,7 @@ fn show_main_home_content(
     area: Rect,
     banner_rect: Rect,
     state: &mut HomeWorkspaceState,
+    suite_textures: &SuiteTextures,
 ) {
     let scroll_top = (banner_rect.max.y + 2.0).round();
     let scroll_viewport = Rect::from_min_max(
@@ -1002,6 +1012,10 @@ fn show_main_home_content(
     let content_w = scroll_viewport.width().max(320.0);
     let row1_top_pad = 18.0;
     let row1_h = 138.0;
+    let suite_gap = 40.0;
+    let suite_header_h = 26.0;
+    let suite_card_h = 178.0;
+    let total_h = row1_top_pad + row1_h + suite_gap + suite_header_h + suite_card_h + 24.0;
 
     let scroll_output = ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_viewport), |ui| {
         egui::ScrollArea::vertical()
@@ -1009,15 +1023,20 @@ fn show_main_home_content(
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
-                let (content_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(content_w, row1_top_pad + row1_h + 24.0),
-                    Sense::hover(),
-                );
+                let (content_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(content_w, total_h), Sense::hover());
                 let row1_rect = Rect::from_min_size(
                     Pos2::new(content_rect.min.x, (content_rect.min.y + row1_top_pad).round()),
                     Vec2::new(content_w, row1_h),
                 );
                 show_omni_and_quick_cards_row(ui, row1_rect, state);
+
+                let suite_top = (row1_rect.max.y + suite_gap).round();
+                let suite_rect = Rect::from_min_size(
+                    Pos2::new(content_rect.min.x, suite_top),
+                    Vec2::new(content_w, suite_header_h + suite_card_h),
+                );
+                show_creative_suite_section(ui, suite_rect, state, suite_textures);
             })
     });
 
@@ -1318,6 +1337,203 @@ fn show_omni_and_quick_cards_row(
             desc_galley,
             Color32::from_rgb(122, 130, 134),
         );
+    }
+}
+
+fn show_creative_suite_section(
+    ui: &mut egui::Ui,
+    section_rect: Rect,
+    state: &mut HomeWorkspaceState,
+    suite_textures: &SuiteTextures,
+) {
+    ui.painter().text(
+        Pos2::new(section_rect.min.x, (section_rect.min.y + 8.0).round()),
+        Align2::LEFT_CENTER,
+        "AI-powered creative suite",
+        FontId::new(14.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        Color32::from_rgb(236, 240, 242),
+    );
+
+    let cards_top = (section_rect.min.y + 26.0).round();
+    let card_h = (section_rect.max.y - cards_top).max(140.0);
+    let card_gap = 18.0;
+    let card_w = ((section_rect.width() - card_gap * 2.0) / 3.0).floor();
+    let thumb_h = 118.0;
+
+    struct SuiteCardSpec<'a> {
+        id: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        texture: Option<&'a egui::TextureHandle>,
+        fallback_colors: (Color32, Color32),
+    }
+
+    let all_cards = [
+        SuiteCardSpec {
+            id: "suite_video_generation",
+            title: "Video generation",
+            subtitle: "Seedance 2.5 & HappyWan available",
+            texture: suite_textures.video_generation.as_ref(),
+            fallback_colors: (Color32::from_rgb(38, 72, 68), Color32::from_rgb(16, 36, 40)),
+        },
+        SuiteCardSpec {
+            id: "suite_video_studio",
+            title: "Video Studio",
+            subtitle: "Create sounds, voiceovers, dubbing, and more.",
+            texture: suite_textures.video_studio.as_ref(),
+            fallback_colors: (Color32::from_rgb(10, 126, 224), Color32::from_rgb(48, 178, 242)),
+        },
+        SuiteCardSpec {
+            id: "suite_design_studio",
+            title: "Design Studio",
+            subtitle: "Bring your imagination to life in the easiest way.",
+            texture: suite_textures.design_studio.as_ref(),
+            fallback_colors: (Color32::from_rgb(82, 206, 244), Color32::from_rgb(46, 152, 210)),
+        },
+        SuiteCardSpec {
+            id: "suite_enhance_quality",
+            title: "Enhance quality",
+            subtitle: "Personalized clarity, powered by smart AI.",
+            texture: suite_textures.video_generation.as_ref(),
+            fallback_colors: (Color32::from_rgb(24, 90, 118), Color32::from_rgb(14, 48, 66)),
+        },
+    ];
+
+    let max_offset = all_cards.len().saturating_sub(3);
+    state.suite_offset = state.suite_offset.min(max_offset);
+
+    for slot in 0..3 {
+        let card = &all_cards[state.suite_offset + slot];
+        let x = section_rect.min.x + (slot as f32) * (card_w + card_gap);
+        let w = if slot == 2 {
+            (section_rect.max.x - x).max(card_w)
+        } else {
+            card_w
+        };
+        let card_rect = Rect::from_min_size(Pos2::new(x, cards_top), Vec2::new(w, card_h));
+        let resp = ui.interact(card_rect, egui::Id::NULL.with((card.id, slot)), Sense::click());
+        let hovered = resp.hovered();
+        if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            state.last_status_hint = Some(card.title.to_owned());
+        }
+
+        let footer_bg = if hovered {
+            Color32::from_rgb(26, 28, 30)
+        } else {
+            Color32::from_rgb(19, 19, 20)
+        };
+        ui.painter().rect_filled(card_rect, CornerRadius::same(8), footer_bg);
+
+        let thumb_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_rect.width(), thumb_h));
+        if let Some(tex) = card.texture {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            ui.painter().image(tex.id(), thumb_rect, uv, Color32::WHITE);
+        } else {
+            paint_rounded_gradient_card(
+                ui.painter(),
+                thumb_rect,
+                8.0,
+                card.fallback_colors.0,
+                card.fallback_colors.1,
+                card.fallback_colors.0,
+                card.fallback_colors.1,
+            );
+        }
+
+        ui.painter().text(
+            Pos2::new((card_rect.min.x + 12.0).round(), (thumb_rect.max.y + 18.0).round()),
+            Align2::LEFT_CENTER,
+            card.title,
+            FontId::new(12.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+            Color32::from_rgb(232, 236, 238),
+        );
+        let sub_galley = ui.painter().layout(
+            card.subtitle.to_owned(),
+            FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+            Color32::from_rgb(122, 126, 128),
+            (card_rect.width() - 24.0).max(80.0),
+        );
+        ui.painter().galley(
+            Pos2::new((card_rect.min.x + 12.0).round(), (thumb_rect.max.y + 30.0).round()),
+            sub_galley,
+            Color32::from_rgb(122, 126, 128),
+        );
+    }
+
+    if state.suite_offset < max_offset {
+        let fade_rect = Rect::from_min_max(
+            Pos2::new(section_rect.max.x - 42.0, cards_top),
+            Pos2::new(section_rect.max.x, cards_top + card_h),
+        );
+        let mut fade = egui::Mesh::default();
+        let clear = Color32::from_rgba_unmultiplied(9, 9, 9, 0);
+        let dark = Color32::from_rgba_unmultiplied(9, 9, 9, 200);
+        fade.colored_vertex(fade_rect.left_top(), clear);
+        fade.colored_vertex(fade_rect.right_top(), dark);
+        fade.colored_vertex(fade_rect.right_bottom(), dark);
+        fade.colored_vertex(fade_rect.left_bottom(), clear);
+        fade.add_triangle(0, 1, 2);
+        fade.add_triangle(0, 2, 3);
+        ui.painter().add(egui::Shape::mesh(fade));
+
+        let next_center = Pos2::new((section_rect.max.x - 16.0).round(), (cards_top + thumb_h * 0.72).round());
+        let next_rect = Rect::from_center_size(next_center, Vec2::splat(28.0));
+        let next_resp = ui.interact(next_rect, egui::Id::NULL.with("suite_carousel_next"), Sense::click());
+        if next_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if next_resp.clicked() {
+            state.suite_offset = (state.suite_offset + 1).min(max_offset);
+        }
+        ui.painter().circle_filled(
+            next_center,
+            14.0,
+            if next_resp.hovered() {
+                Color32::from_rgba_unmultiplied(68, 74, 80, 235)
+            } else {
+                Color32::from_rgba_unmultiplied(46, 52, 56, 215)
+            },
+        );
+        ui.painter().add(egui::Shape::line(
+            vec![
+                Pos2::new(next_center.x - 2.5, next_center.y - 4.5),
+                Pos2::new(next_center.x + 2.5, next_center.y),
+                Pos2::new(next_center.x - 2.5, next_center.y + 4.5),
+            ],
+            Stroke::new(1.6, Color32::from_rgb(220, 224, 228)),
+        ));
+    }
+
+    if state.suite_offset > 0 {
+        let prev_center = Pos2::new((section_rect.min.x + 16.0).round(), (cards_top + thumb_h * 0.72).round());
+        let prev_rect = Rect::from_center_size(prev_center, Vec2::splat(28.0));
+        let prev_resp = ui.interact(prev_rect, egui::Id::NULL.with("suite_carousel_prev"), Sense::click());
+        if prev_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if prev_resp.clicked() {
+            state.suite_offset = state.suite_offset.saturating_sub(1);
+        }
+        ui.painter().circle_filled(
+            prev_center,
+            14.0,
+            if prev_resp.hovered() {
+                Color32::from_rgba_unmultiplied(68, 74, 80, 235)
+            } else {
+                Color32::from_rgba_unmultiplied(46, 52, 56, 215)
+            },
+        );
+        ui.painter().add(egui::Shape::line(
+            vec![
+                Pos2::new(prev_center.x + 2.5, prev_center.y - 4.5),
+                Pos2::new(prev_center.x - 2.5, prev_center.y),
+                Pos2::new(prev_center.x + 2.5, prev_center.y + 4.5),
+            ],
+            Stroke::new(1.6, Color32::from_rgb(220, 224, 228)),
+        ));
     }
 }
 
