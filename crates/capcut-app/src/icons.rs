@@ -414,8 +414,8 @@ pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, ac
     );
     painter.rect_filled(mid_bar, CornerRadius::ZERO, color);
     let back_bar = Rect::from_min_max(
-        Pos2::new(left + 11.5, top + 4.0),
-        Pos2::new(left + 12.8, top + 10.0),
+        Pos2::new(left + 11.5, top + 3.0),
+        Pos2::new(left + 13.0, top + 11.0),
     );
     painter.rect_filled(back_bar, CornerRadius::ZERO, color);
 }
