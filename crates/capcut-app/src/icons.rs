@@ -506,3 +506,49 @@ pub fn draw_more_tools_icon(painter: &Painter, rect: Rect, color: Color32) {
         painter.rect_stroke(cell, CornerRadius::same(2), stroke, StrokeKind::Inside);
     }
 }
+
+/// Draws the tilted 4-point sparkle/wand icon for the "Create with AI" submenu row.
+pub fn draw_create_with_ai_sub_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let center = point_in(rect, 0.46, 0.52);
+    let tips = [
+        point_in(rect, 0.22, 0.12),
+        point_in(rect, 0.88, 0.44),
+        point_in(rect, 0.56, 0.88),
+        point_in(rect, 0.10, 0.72),
+    ];
+    let mids = [
+        point_in(rect, 0.52, 0.42),
+        point_in(rect, 0.64, 0.64),
+        point_in(rect, 0.34, 0.76),
+        point_in(rect, 0.24, 0.48),
+    ];
+    for i in 0..4 {
+        let next = (i + 1) % 4;
+        painter.add(Shape::convex_polygon(
+            vec![center, tips[i], mids[i], tips[next]],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+/// Draws the rounded tag/bag icon with a small eyelet cutout for "Marketing tools".
+pub fn draw_marketing_tools_icon(
+    painter: &Painter,
+    rect: Rect,
+    color: Color32,
+    cutout_color: Color32,
+) {
+    let body = Rect::from_min_max(point_in(rect, 0.18, 0.12), point_in(rect, 0.82, 0.90));
+    painter.rect_filled(
+        body,
+        CornerRadius {
+            nw: 3,
+            ne: 1,
+            sw: 2,
+            se: 3,
+        },
+        color,
+    );
+    painter.circle_filled(point_in(rect, 0.48, 0.38), 1.8, cutout_color);
+}

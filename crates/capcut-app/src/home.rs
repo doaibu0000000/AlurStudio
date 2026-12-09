@@ -19,15 +19,21 @@ pub fn show_workspace(
     ui: &mut egui::Ui,
     account: &mut AccountSummary,
     active_nav: &mut SidebarNavItem,
+    more_tools_expanded: &mut bool,
     avatar: Option<&egui::TextureHandle>,
 ) {
     let area = ui.available_rect_before_wrap();
     let card_rect = show_sidebar_profile_card(ui, area, account, avatar);
-    show_sidebar_nav(ui, card_rect, active_nav);
+    show_sidebar_nav(ui, card_rect, active_nav, more_tools_expanded);
     show_create_project_banner(ui, area);
 }
 
-fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut SidebarNavItem) {
+fn show_sidebar_nav(
+    ui: &mut egui::Ui,
+    card_rect: Rect,
+    active_nav: &mut SidebarNavItem,
+    more_tools_expanded: &mut bool,
+) {
     let item_h = 32.0;
     let item_gap = 12.0;
     let mut top = (card_rect.max.y + 24.0).round();
@@ -106,19 +112,56 @@ fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut Sidebar
         FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
         Color32::from_rgb(204, 208, 208),
     );
+    if more_resp.clicked() {
+        *more_tools_expanded = !*more_tools_expanded;
+    }
+
     let caret_center = Pos2::new(
         (more_rect.max.x - 16.0).round(),
         more_rect.center().y.round(),
     );
-    ui.painter().add(egui::Shape::convex_polygon(
+    let caret_pts = if *more_tools_expanded {
         vec![
             Pos2::new(caret_center.x, caret_center.y - 2.5),
             Pos2::new(caret_center.x + 4.0, caret_center.y + 2.0),
             Pos2::new(caret_center.x - 4.0, caret_center.y + 2.0),
-        ],
+        ]
+    } else {
+        vec![
+            Pos2::new(caret_center.x - 4.0, caret_center.y - 2.0),
+            Pos2::new(caret_center.x + 4.0, caret_center.y - 2.0),
+            Pos2::new(caret_center.x, caret_center.y + 2.5),
+        ]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        caret_pts,
         Color32::from_rgb(104, 108, 108),
         egui::Stroke::NONE,
     ));
+
+    if *more_tools_expanded {
+        let mut sub_top = (more_rect.max.y + 8.0).round();
+        let sub_left = card_rect.min.x + 26.0;
+        let sub_width = card_rect.width() - 26.0;
+        let sub_height = (SidebarNavItem::MORE_TOOLS.len() as f32) * item_h
+            + ((SidebarNavItem::MORE_TOOLS.len() - 1) as f32) * item_gap;
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(more_icon_center.x, sub_top + 2.0),
+                Vec2::new(1.0, sub_height - 4.0),
+            ),
+            CornerRadius::ZERO,
+            Color32::from_rgb(48, 54, 54),
+        );
+        for item in SidebarNavItem::MORE_TOOLS {
+            let sub_rect = Rect::from_min_size(
+                Pos2::new(sub_left, sub_top),
+                Vec2::new(sub_width, item_h),
+            );
+            paint_sidebar_nav_item(ui, sub_rect, item, active_nav);
+            sub_top += item_h + item_gap;
+        }
+    }
 }
 
 fn paint_sidebar_nav_item(
@@ -185,6 +228,14 @@ fn paint_sidebar_nav_item(
         SidebarNavItem::DesignStudio => {
             let icon_rect = Rect::from_center_size(icon_center, Vec2::new(15.0, 15.0));
             icons::draw_design_studio_icon(ui.painter(), icon_rect, icon_fg);
+        }
+        SidebarNavItem::CreateWithAi => {
+            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
+            icons::draw_create_with_ai_sub_icon(ui.painter(), icon_rect, icon_fg);
+        }
+        SidebarNavItem::MarketingTools => {
+            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
+            icons::draw_marketing_tools_icon(ui.painter(), icon_rect, icon_fg, row_bg);
         }
     }
 
