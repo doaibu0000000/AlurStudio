@@ -312,3 +312,40 @@ pub fn draw_heart_outline_icon(painter: &Painter, center: Pos2, color: Color32) 
     ];
     painter.add(Shape::closed_line(pts, Stroke::new(1.3, color)));
 }
+
+/// Draws the solid CapCut-style Home house glyph inside `rect` (~13×14pt).
+pub fn draw_home_nav_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let roof = vec![
+        point_in(rect, 0.50, 0.00),
+        point_in(rect, 1.00, 0.44),
+        point_in(rect, 0.00, 0.44),
+    ];
+    painter.add(Shape::convex_polygon(roof, color, Stroke::NONE));
+
+    let left_wall = Rect::from_min_max(point_in(rect, 0.07, 0.43), point_in(rect, 0.38, 1.00));
+    let right_wall = Rect::from_min_max(point_in(rect, 0.62, 0.43), point_in(rect, 0.93, 1.00));
+    let door_lintel = Rect::from_min_max(point_in(rect, 0.37, 0.43), point_in(rect, 0.63, 0.63));
+    for part in [left_wall, right_wall, door_lintel] {
+        painter.rect_filled(part, CornerRadius::ZERO, color);
+    }
+}
+
+/// Draws the stacked-cards outline Templates icon inside `rect` (~14×14pt).
+pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    let main_card = Rect::from_min_max(point_in(rect, 0.00, 0.04), point_in(rect, 0.60, 0.96));
+    painter.rect_stroke(
+        main_card,
+        CornerRadius::same(2),
+        stroke,
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [point_in(rect, 0.78, 0.16), point_in(rect, 0.78, 0.84)],
+        stroke,
+    );
+    painter.line_segment(
+        [point_in(rect, 0.96, 0.28), point_in(rect, 0.96, 0.72)],
+        stroke,
+    );
+}

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use capcut_core::account::AccountSummary;
 use capcut_core::header::HeaderState;
+use capcut_core::nav::SidebarNavItem;
 use capcut_core::theme::{LayoutMetrics, Palette, Rgb};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, Frame, Margin,
@@ -28,6 +29,7 @@ pub const fn rgb(color: Rgb) -> Color32 {
 pub struct AlurStudioApp {
     header_state: HeaderState,
     account_summary: AccountSummary,
+    active_nav: SidebarNavItem,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
 }
@@ -61,6 +63,7 @@ impl AlurStudioApp {
         Self {
             header_state: HeaderState::default(),
             account_summary: AccountSummary::default(),
+            active_nav: SidebarNavItem::default(),
             brand_mark,
             profile_avatar,
         }
@@ -275,6 +278,7 @@ impl eframe::App for AlurStudioApp {
                         home::show_workspace(
                             ui,
                             &mut self.account_summary,
+                            &mut self.active_nav,
                             self.profile_avatar.as_ref(),
                         );
                     });
