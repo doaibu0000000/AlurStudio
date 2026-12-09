@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod header;
+pub mod nav;
 pub mod theme;
 
 /// Display name of the desktop video editor application.

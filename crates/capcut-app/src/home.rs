@@ -1,4 +1,5 @@
 use capcut_core::account::AccountSummary;
+use capcut_core::nav::SidebarNavItem;
 use capcut_core::theme::{LayoutMetrics, Palette};
 use eframe::egui::{
     self,
@@ -13,15 +14,85 @@ use crate::icons;
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
 const CREATOR_SPONSOR_URL: &str = "https://github.com/sponsors/doaibu0000000";
 
-/// Renders the home workspace: left sidebar account/Pro card and `+ Create project` hero banner.
+/// Renders the home workspace: left sidebar card, navigation items, and `+ Create project` banner.
 pub fn show_workspace(
     ui: &mut egui::Ui,
     account: &mut AccountSummary,
+    active_nav: &mut SidebarNavItem,
     avatar: Option<&egui::TextureHandle>,
 ) {
     let area = ui.available_rect_before_wrap();
-    show_sidebar_profile_card(ui, area, account, avatar);
+    let card_rect = show_sidebar_profile_card(ui, area, account, avatar);
+    show_sidebar_nav(ui, card_rect, active_nav);
     show_create_project_banner(ui, area);
+}
+
+fn show_sidebar_nav(ui: &mut egui::Ui, card_rect: Rect, active_nav: &mut SidebarNavItem) {
+    let item_h = 32.0;
+    let item_gap = 12.0;
+    let mut top = (card_rect.max.y + 24.0).round();
+
+    for item in SidebarNavItem::ALL {
+        let item_rect = Rect::from_min_size(
+            Pos2::new(card_rect.min.x, top),
+            Vec2::new(card_rect.width(), item_h),
+        );
+        let resp = ui.interact(
+            item_rect,
+            egui::Id::NULL.with(("sidebar_nav", item.label())),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        let is_active = *active_nav == item;
+        if is_active {
+            let fill = if resp.hovered() {
+                Color32::from_rgb(26, 39, 41)
+            } else {
+                Color32::from_rgb(20, 30, 32)
+            };
+            ui.painter()
+                .rect_filled(item_rect, CornerRadius::same(6), fill);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(
+                item_rect,
+                CornerRadius::same(6),
+                Color32::from_rgb(16, 26, 28),
+            );
+        }
+
+        let fg = if is_active {
+            Color32::from_rgb(244, 248, 248)
+        } else {
+            Color32::from_rgb(214, 222, 222)
+        };
+        let icon_center = Pos2::new((item_rect.min.x + 18.0).round(), item_rect.center().y.round());
+        match item {
+            SidebarNavItem::Home => {
+                let icon_rect = Rect::from_center_size(icon_center, Vec2::new(12.0, 14.0));
+                icons::draw_home_nav_icon(ui.painter(), icon_rect, fg);
+            }
+            SidebarNavItem::Templates => {
+                let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
+                icons::draw_templates_nav_icon(ui.painter(), icon_rect, fg);
+            }
+        }
+
+        ui.painter().text(
+            Pos2::new((item_rect.min.x + 36.0).round(), item_rect.center().y.round()),
+            Align2::LEFT_CENTER,
+            item.label(),
+            FontId::new(11.5, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
+            fg,
+        );
+
+        if resp.clicked() {
+            *active_nav = item;
+        }
+        top += item_h + item_gap;
+    }
 }
 
 fn show_sidebar_profile_card(
@@ -29,7 +100,7 @@ fn show_sidebar_profile_card(
     area: Rect,
     account: &mut AccountSummary,
     avatar: Option<&egui::TextureHandle>,
-) {
+) -> Rect {
     let left = (area.min.x + LayoutMetrics::SIDEBAR_CARD_LEFT_PADDING).round();
     let top = area.min.y.round();
     let card_rect = Rect::from_min_size(
@@ -245,6 +316,7 @@ fn show_sidebar_profile_card(
     if sponsor_resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_SPONSOR_URL));
     }
+    card_rect
 }
 
 fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> Response {
