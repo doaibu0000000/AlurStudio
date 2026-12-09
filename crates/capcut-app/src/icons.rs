@@ -619,3 +619,72 @@ pub fn draw_invite_friends_icon(painter: &Painter, rect: Rect, color: Color32) {
     painter.add(Shape::closed_line(vec![tip, left, fold, bottom], stroke));
     painter.line_segment([tip, fold], Stroke::new(1.25, color));
 }
+
+/// Draws the 4-petal cyan orbital mark for the "Omni Agent" card header.
+pub fn draw_omni_agent_icon(painter: &Painter, rect: Rect) {
+    let cyan = Color32::from_rgb(66, 224, 242);
+    let soft = Color32::from_rgb(132, 238, 250);
+    let r = rect.width().min(rect.height()) * 0.165;
+    painter.circle_filled(point_in(rect, 0.50, 0.22), r, cyan);
+    painter.circle_filled(point_in(rect, 0.50, 0.78), r, cyan);
+    painter.circle_filled(point_in(rect, 0.22, 0.50), r, soft);
+    painter.circle_filled(point_in(rect, 0.78, 0.50), r, soft);
+    painter.circle_stroke(
+        rect.center(),
+        rect.width().min(rect.height()) * 0.22,
+        Stroke::new(1.1, Color32::from_rgba_unmultiplied(120, 238, 250, 160)),
+    );
+}
+
+/// Draws the rounded video frame with centered play triangle + sparkle for "AI video".
+pub fn draw_ai_video_icon(painter: &Painter, rect: Rect, color: Color32) {
+    draw_open_sparkle_frame(painter, rect, color);
+    painter.add(Shape::convex_polygon(
+        vec![
+            point_in(rect, 0.40, 0.34),
+            point_in(rect, 0.68, 0.52),
+            point_in(rect, 0.40, 0.70),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+/// Draws the horizontal clip-extension icon (`|<>|`) for "Extend video".
+pub fn draw_extend_video_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    painter.line_segment([point_in(rect, 0.14, 0.18), point_in(rect, 0.14, 0.82)], stroke);
+    painter.line_segment([point_in(rect, 0.86, 0.18), point_in(rect, 0.86, 0.82)], stroke);
+    painter.line_segment([point_in(rect, 0.50, 0.14), point_in(rect, 0.50, 0.86)], Stroke::new(1.2, color));
+    painter.add(Shape::line(
+        vec![
+            point_in(rect, 0.36, 0.36),
+            point_in(rect, 0.24, 0.50),
+            point_in(rect, 0.36, 0.64),
+        ],
+        stroke,
+    ));
+    painter.add(Shape::line(
+        vec![
+            point_in(rect, 0.64, 0.36),
+            point_in(rect, 0.76, 0.50),
+            point_in(rect, 0.64, 0.64),
+        ],
+        stroke,
+    ));
+}
+
+/// Draws the slanted magic pencil + sparkle icon for "AI edit".
+pub fn draw_ai_edit_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let body = vec![
+        point_in(rect, 0.22, 0.78),
+        point_in(rect, 0.30, 0.56),
+        point_in(rect, 0.70, 0.16),
+        point_in(rect, 0.84, 0.30),
+        point_in(rect, 0.44, 0.70),
+    ];
+    painter.add(Shape::closed_line(body, stroke));
+    painter.line_segment([point_in(rect, 0.60, 0.26), point_in(rect, 0.74, 0.40)], Stroke::new(1.2, color));
+    draw_four_point_sparkle(painter, point_in(rect, 0.24, 0.24), rect.width() * 0.14, color);
+}

@@ -15,6 +15,8 @@ use crate::{header, home};
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
 /// Custom geometric sans font family name for hero headings like "Create project".
 pub const HERO_FONT_FAMILY: &str = "AlurStudioHero";
+/// Italic semibold display font family for "Create and edit in one flow".
+pub const ITALIC_HERO_FONT_FAMILY: &str = "AlurStudioItalicHero";
 /// Custom geometric sans medium font family name for UI labels and buttons.
 pub const MEDIUM_FONT_FAMILY: &str = "AlurStudioMedium";
 /// Custom geometric sans regular font family name for clean body/status copy.
@@ -33,6 +35,7 @@ pub struct AlurStudioApp {
     more_tools_expanded: bool,
     spaces_expanded: bool,
     promo_slide: usize,
+    home_state: home::HomeWorkspaceState,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
 }
@@ -70,6 +73,7 @@ impl AlurStudioApp {
             more_tools_expanded: false,
             spaces_expanded: false,
             promo_slide: 0,
+            home_state: home::HomeWorkspaceState::default(),
             brand_mark,
             profile_avatar,
         }
@@ -143,6 +147,26 @@ fn configure_fonts(ctx: &egui::Context) {
                 vec!["segoe_ui_semibold".to_owned()],
             );
         }
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisbi.ttf") {
+            fonts.font_data.insert(
+                "segoe_ui_semibold_italic".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+            fonts.families.insert(
+                FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into()),
+                vec!["segoe_ui_semibold_italic".to_owned()],
+            );
+        }
+    }
+
+    if !fonts
+        .families
+        .contains_key(&FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into()))
+    {
+        fonts.families.insert(
+            FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into()),
+            vec!["inter_semibold".to_owned()],
+        );
     }
 
     if !fonts
@@ -288,6 +312,7 @@ impl eframe::App for AlurStudioApp {
                             &mut self.more_tools_expanded,
                             &mut self.spaces_expanded,
                             &mut self.promo_slide,
+                            &mut self.home_state,
                             self.profile_avatar.as_ref(),
                         );
                     });
