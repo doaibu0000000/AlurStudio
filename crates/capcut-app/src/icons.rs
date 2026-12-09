@@ -323,17 +323,17 @@ pub fn draw_home_nav_icon(
 ) {
     let vertices = [
         point_in(rect, 0.50, 0.00),
-        point_in(rect, 1.00, 0.37),
+        point_in(rect, 1.00, 0.40),
         point_in(rect, 1.00, 1.00),
         point_in(rect, 0.00, 1.00),
-        point_in(rect, 0.00, 0.37),
+        point_in(rect, 0.00, 0.40),
     ];
-    let radii = [1.6, 1.5, 1.8, 1.8, 1.5];
+    let radii = [1.5, 1.4, 1.7, 1.7, 1.4];
     if active {
         let outline = rounded_convex_polygon(&vertices, &radii);
         painter.add(Shape::convex_polygon(outline, color, Stroke::NONE));
 
-        let door = Rect::from_min_max(point_in(rect, 0.40, 0.69), point_in(rect, 0.60, 1.02));
+        let door = Rect::from_min_max(point_in(rect, 0.42, 0.72), point_in(rect, 0.58, 1.02));
         painter.rect_filled(
             door,
             CornerRadius {
@@ -394,19 +394,19 @@ fn rounded_convex_polygon(vertices: &[Pos2], radii: &[f32]) -> Vec<Pos2> {
 
 /// Draws the stacked-cards Templates icon (`filled` when active, `outline` when inactive).
 pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, active: bool) {
-    let main_card = Rect::from_min_max(point_in(rect, 0.00, 0.02), point_in(rect, 0.59, 0.98));
+    let main_card = Rect::from_min_max(point_in(rect, 0.00, 0.04), point_in(rect, 0.59, 0.96));
     if active {
         painter.rect_filled(main_card, CornerRadius::same(2), color);
     } else {
         painter.rect_stroke(
             main_card,
             CornerRadius::same(2),
-            Stroke::new(1.6, color),
+            Stroke::new(1.65, color),
             StrokeKind::Inside,
         );
     }
-    let mid_bar = Rect::from_min_max(point_in(rect, 0.70, 0.14), point_in(rect, 0.82, 0.86));
+    let mid_bar = Rect::from_min_max(point_in(rect, 0.69, 0.16), point_in(rect, 0.82, 0.84));
     painter.rect_filled(mid_bar, CornerRadius::same(1), color);
-    let back_bar = Rect::from_min_max(point_in(rect, 0.89, 0.27), point_in(rect, 1.00, 0.73));
+    let back_bar = Rect::from_min_max(point_in(rect, 0.89, 0.28), point_in(rect, 1.00, 0.72));
     painter.rect_filled(back_bar, CornerRadius::same(1), color);
 }
