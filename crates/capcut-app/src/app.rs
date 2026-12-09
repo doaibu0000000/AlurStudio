@@ -36,6 +36,7 @@ pub struct AlurStudioApp {
     spaces_expanded: bool,
     promo_slide: usize,
     home_state: home::HomeWorkspaceState,
+    suite_textures: home::SuiteTextures,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
 }
@@ -62,6 +63,23 @@ impl AlurStudioApp {
             "alurstudio_profile_avatar",
             include_bytes!("../assets/profile-avatar.png"),
         );
+        let suite_textures = home::SuiteTextures {
+            video_generation: load_png_texture(
+                &cc.egui_ctx,
+                "alurstudio_suite_video_gen",
+                include_bytes!("../assets/suite-video-gen.png"),
+            ),
+            video_studio: load_png_texture(
+                &cc.egui_ctx,
+                "alurstudio_suite_video_studio",
+                include_bytes!("../assets/suite-video-studio.png"),
+            ),
+            design_studio: load_png_texture(
+                &cc.egui_ctx,
+                "alurstudio_suite_design_studio",
+                include_bytes!("../assets/suite-design-studio.png"),
+            ),
+        };
 
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
@@ -74,6 +92,7 @@ impl AlurStudioApp {
             spaces_expanded: false,
             promo_slide: 0,
             home_state: home::HomeWorkspaceState::default(),
+            suite_textures,
             brand_mark,
             profile_avatar,
         }
@@ -313,6 +332,7 @@ impl eframe::App for AlurStudioApp {
                             &mut self.spaces_expanded,
                             &mut self.promo_slide,
                             &mut self.home_state,
+                            &self.suite_textures,
                             self.profile_avatar.as_ref(),
                         );
                     });
