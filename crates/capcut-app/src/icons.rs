@@ -323,17 +323,17 @@ pub fn draw_home_nav_icon(
 ) {
     let vertices = [
         point_in(rect, 0.50, 0.00),
-        point_in(rect, 1.00, 0.40),
+        point_in(rect, 1.00, 0.36),
         point_in(rect, 1.00, 1.00),
         point_in(rect, 0.00, 1.00),
-        point_in(rect, 0.00, 0.40),
+        point_in(rect, 0.00, 0.36),
     ];
-    let radii = [1.5, 1.4, 1.7, 1.7, 1.4];
+    let radii = [1.0, 1.0, 1.2, 1.2, 1.0];
     if active {
         let outline = rounded_convex_polygon(&vertices, &radii);
         painter.add(Shape::convex_polygon(outline, color, Stroke::NONE));
 
-        let door = Rect::from_min_max(point_in(rect, 0.42, 0.72), point_in(rect, 0.58, 1.02));
+        let door = Rect::from_min_max(point_in(rect, 0.42, 0.74), point_in(rect, 0.58, 1.02));
         painter.rect_filled(
             door,
             CornerRadius {
