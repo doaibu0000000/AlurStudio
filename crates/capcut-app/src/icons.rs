@@ -409,13 +409,13 @@ pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, ac
         );
     }
     let mid_bar = Rect::from_min_max(
-        Pos2::new(left + 9.4, top + 2.0),
-        Pos2::new(left + 10.6, top + 12.0),
+        Pos2::new(left + 9.0, top + 2.0),
+        Pos2::new(left + 10.2, top + 12.0),
     );
     painter.rect_filled(mid_bar, CornerRadius::ZERO, color);
     let back_bar = Rect::from_min_max(
-        Pos2::new(left + 12.0, top + 4.0),
-        Pos2::new(left + 13.4, top + 10.0),
+        Pos2::new(left + 11.5, top + 4.0),
+        Pos2::new(left + 12.8, top + 10.0),
     );
     painter.rect_filled(back_bar, CornerRadius::ZERO, color);
 }
