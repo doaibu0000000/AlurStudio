@@ -6,11 +6,15 @@ pub enum SidebarNavItem {
     #[default]
     Home,
     Templates,
+    VideoStudio,
+    DesignStudio,
 }
 
 impl SidebarNavItem {
-    /// Ordered sidebar navigation entries shown under the profile card.
+    /// Primary top-level navigation entries shown above the divider.
     pub const ALL: [Self; 2] = [Self::Home, Self::Templates];
+    /// AI creation entries shown under the "Create with AI" section.
+    pub const AI_TOOLS: [Self; 2] = [Self::VideoStudio, Self::DesignStudio];
 
     /// Display label for the navigation row.
     #[must_use]
@@ -18,6 +22,8 @@ impl SidebarNavItem {
         match self {
             Self::Home => "Home",
             Self::Templates => "Templates",
+            Self::VideoStudio => "Video Studio",
+            Self::DesignStudio => "Design Studio",
         }
     }
 }
@@ -30,7 +36,10 @@ mod tests {
     fn default_sidebar_nav_is_home() {
         assert_eq!(SidebarNavItem::default(), SidebarNavItem::Home);
         assert_eq!(SidebarNavItem::ALL.len(), 2);
+        assert_eq!(SidebarNavItem::AI_TOOLS.len(), 2);
         assert_eq!(SidebarNavItem::Home.label(), "Home");
         assert_eq!(SidebarNavItem::Templates.label(), "Templates");
+        assert_eq!(SidebarNavItem::VideoStudio.label(), "Video Studio");
+        assert_eq!(SidebarNavItem::DesignStudio.label(), "Design Studio");
     }
 }

@@ -419,3 +419,90 @@ pub fn draw_templates_nav_icon(painter: &Painter, rect: Rect, color: Color32, ac
     );
     painter.rect_filled(back_bar, CornerRadius::ZERO, color);
 }
+
+fn draw_open_sparkle_frame(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.45, color);
+    let pts = vec![
+        point_in(rect, 0.56, 0.06),
+        point_in(rect, 0.14, 0.06),
+        point_in(rect, 0.06, 0.14),
+        point_in(rect, 0.06, 0.86),
+        point_in(rect, 0.14, 0.94),
+        point_in(rect, 0.86, 0.94),
+        point_in(rect, 0.94, 0.86),
+        point_in(rect, 0.94, 0.44),
+    ];
+    painter.add(Shape::line(pts, stroke));
+    draw_four_point_sparkle(painter, point_in(rect, 0.82, 0.18), rect.width() * 0.18, color);
+}
+
+fn draw_four_point_sparkle(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let inner = radius * 0.34;
+    let pts = vec![
+        Pos2::new(center.x, center.y - radius),
+        Pos2::new(center.x + inner, center.y - inner),
+        Pos2::new(center.x + radius, center.y),
+        Pos2::new(center.x + inner, center.y + inner),
+        Pos2::new(center.x, center.y + radius),
+        Pos2::new(center.x - inner, center.y + inner),
+        Pos2::new(center.x - radius, center.y),
+        Pos2::new(center.x - inner, center.y - inner),
+    ];
+    painter.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Draws the Video Studio filmstrip + sparkle icon inside `rect` (~15×15pt).
+pub fn draw_video_studio_icon(painter: &Painter, rect: Rect, color: Color32) {
+    draw_open_sparkle_frame(painter, rect, color);
+    let inner = Stroke::new(1.3, color);
+    painter.line_segment(
+        [point_in(rect, 0.28, 0.06), point_in(rect, 0.28, 0.94)],
+        inner,
+    );
+    painter.line_segment(
+        [point_in(rect, 0.06, 0.36), point_in(rect, 0.28, 0.36)],
+        inner,
+    );
+    painter.line_segment(
+        [point_in(rect, 0.06, 0.64), point_in(rect, 0.28, 0.64)],
+        inner,
+    );
+    painter.line_segment(
+        [point_in(rect, 0.72, 0.48), point_in(rect, 0.72, 0.94)],
+        inner,
+    );
+    painter.line_segment(
+        [point_in(rect, 0.72, 0.68), point_in(rect, 0.94, 0.68)],
+        inner,
+    );
+}
+
+/// Draws the Design Studio mountain-frame + sparkle icon inside `rect` (~15×15pt).
+pub fn draw_design_studio_icon(painter: &Painter, rect: Rect, color: Color32) {
+    draw_open_sparkle_frame(painter, rect, color);
+    let inner = Stroke::new(1.4, color);
+    painter.add(Shape::line(
+        vec![
+            point_in(rect, 0.08, 0.84),
+            point_in(rect, 0.38, 0.48),
+            point_in(rect, 0.72, 0.90),
+        ],
+        inner,
+    ));
+    painter.circle_filled(point_in(rect, 0.56, 0.42), 1.1, color);
+}
+
+/// Draws the 2×2 rounded grid icon for More tools inside `rect` (~14×14pt).
+pub fn draw_more_tools_icon(painter: &Painter, rect: Rect, color: Color32) {
+    let stroke = Stroke::new(1.45, color);
+    let cells = [
+        (0.04, 0.04, 0.44, 0.44),
+        (0.56, 0.04, 0.96, 0.44),
+        (0.04, 0.56, 0.44, 0.96),
+        (0.56, 0.56, 0.96, 0.96),
+    ];
+    for (x0, y0, x1, y1) in cells {
+        let cell = Rect::from_min_max(point_in(rect, x0, y0), point_in(rect, x1, y1));
+        painter.rect_stroke(cell, CornerRadius::same(2), stroke, StrokeKind::Inside);
+    }
+}
