@@ -279,7 +279,8 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, resp.hovered());
+    let hover_t = ui.ctx().animate_bool(resp.id, resp.hovered());
+    paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, hover_t);
 
     // Center lockup: dark tile with cyan `+` + Inter SemiBold "Create project"
     let label_color = Color32::from_rgb(1, 13, 13);
@@ -322,11 +323,13 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) {
     ui.painter().galley(text_pos, label_galley, label_color);
 }
 
-fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, hovered: bool) {
+fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, hover_t: f32) {
     let cols: usize = 36;
     let rows: usize = 12;
     let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let hover_lift = if hovered { 8.0 } else { 0.0 };
+    let hover_r = 8.0 * hover_t;
+    let hover_g = 21.0 * hover_t;
+    let hover_b = 24.0 * hover_t;
 
     // CapCut banner gradient: bright aqua left -> vivid electric cyan mid -> diagonal light beam -> teal right
     let sample_color = |p: Pos2| -> Color32 {
@@ -363,9 +366,9 @@ fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, h
         let glow = (1.0 - s_dist) * (1.0 - 0.78 * v);
 
         Color32::from_rgb(
-            (base_r + glow * 142.0 + hover_lift).clamp(0.0, 255.0) as u8,
-            (base_g + glow * 32.0 + hover_lift * 0.4).clamp(0.0, 255.0) as u8,
-            (base_b + glow * 14.0 + hover_lift * 0.3).clamp(0.0, 255.0) as u8,
+            (base_r + glow * 142.0 + hover_r).clamp(0.0, 255.0) as u8,
+            (base_g + glow * 32.0 + hover_g).clamp(0.0, 255.0) as u8,
+            (base_b + glow * 14.0 + hover_b).clamp(0.0, 255.0) as u8,
         )
     };
 
