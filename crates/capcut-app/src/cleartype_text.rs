@@ -111,7 +111,7 @@ impl ClearTypeTextCache {
 
     /// Paints a smooth left-centered label filled with CapCut Ultra's exact REA holographic gradient
     /// (`linear-gradient(99.15deg, #EFAEFF -2.85%, #43E0FF 43.26%, #43E0FF 76.45%, #A7FFA1 111.34%)`).
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn paint_left_center_ultra(
         &mut self,
         ui: &egui::Ui,
@@ -885,8 +885,12 @@ mod win_dwrite {
             }
 
             // Matches CapCut's Qt6 `QSGHiQSubPixelDistanceFieldTextMaterial` RGB fringe balance
-            // (`avgFringe` ~62–67 on Medium labels, preserving exact mean luminance).
-            const SUBPIXEL_FRINGE_LEVEL: f32 = 0.85;
+            // (`avgFringe` ~62–67 on solid Medium labels, reduced to 0.30 on saturated multi-hue
+            // Ultra gradient text so `#EFAEFF -> #43E0FF -> #A7FFA1` stays pure without brown edges).
+            let subpixel_fringe_level: f32 = match fill {
+                TextFill::Solid(_) => 0.85,
+                TextFill::UltraGradient => 0.30,
+            };
             let mut rgba = Vec::with_capacity(w * h * 4);
             for (idx, triple) in alpha_rgb.chunks_exact(3).enumerate() {
                 let ar_u = triple[0];
@@ -903,9 +907,9 @@ mod win_dwrite {
                     let ag = ag_u as f32 / 255.0;
                     let ab = ab_u as f32 / 255.0;
                     let lum = (ar + ag + ab) / 3.0;
-                    let cr = lum + (ar - lum) * SUBPIXEL_FRINGE_LEVEL;
-                    let cg = lum + (ag - lum) * SUBPIXEL_FRINGE_LEVEL;
-                    let cb = lum + (ab - lum) * SUBPIXEL_FRINGE_LEVEL;
+                    let cr = lum + (ar - lum) * subpixel_fringe_level;
+                    let cg = lum + (ag - lum) * subpixel_fringe_level;
+                    let cb = lum + (ab - lum) * subpixel_fringe_level;
                     let r = qt_srgb_subpixel_blend(bg.r(), fg.r(), cr);
                     let g = qt_srgb_subpixel_blend(bg.g(), fg.g(), cg);
                     let b = qt_srgb_subpixel_blend(bg.b(), fg.b(), cb);

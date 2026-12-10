@@ -448,8 +448,8 @@ const SPACES_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     color: WHITE,
 }];
 
-// Exact CapCut `:/VipBiz/core/component/resources/cc/ultra/ultra.svg` (14×14, clean symmetrical Ultra diamond, no checkmark)
-const ULTRA_DIAMOND_BODY_PATH: &str = "M10.6477 2.625C10.7441 2.625 10.8344 2.67473 10.885 2.75684L12.6174 5.56836C12.6848 5.67797 12.6684 5.82011 12.5774 5.91113L7.1965 11.2939C7.08794 11.4023 6.91147 11.4024 6.80295 11.2939L1.42209 5.91113C1.33112 5.82013 1.3147 5.67796 1.38205 5.56836L3.11447 2.75684C3.16509 2.67471 3.25531 2.62502 3.35178 2.625H10.6477ZM6.99924 2.625C6.98666 4.38635 5.56235 5.81069 3.801 5.82324C5.56237 5.83579 6.98669 7.26109 6.99924 9.02246C7.01178 7.26108 8.43708 5.83579 10.1985 5.82324C8.43709 5.8107 7.01181 4.38636 6.99924 2.625Z";
+// Exact CapCut `:/VipBiz/core/component/resources/cc/ultra/ultra_subscribed.svg` (14×14, rendered at 18×18 for crisp 4-point star + white checkmark)
+const ULTRA_DIAMOND_BODY_PATH: &str = "M10.6133 2.47461C10.7111 2.47485 10.8021 2.5261 10.8535 2.60938L12.6162 5.46777C12.6848 5.57911 12.6674 5.72374 12.5752 5.81641L12.4326 5.95801C12.4239 5.96161 12.4149 5.96491 12.4062 5.96875L12.2939 6.02637C10.8769 6.85291 9.75373 7.83026 9.02342 8.55078L8.291 8.04297L8.19529 7.98242C7.74376 7.72572 7.17516 7.77363 6.7744 8.10059L6.69041 8.17383C6.22617 8.62768 6.20047 9.35761 6.63279 9.84277C6.8374 10.0723 7.17217 10.4531 7.52537 10.8672L7.10252 11.291C6.99208 11.4015 6.81257 11.4015 6.70213 11.291L1.22947 5.81641C1.13696 5.72376 1.11976 5.57925 1.18846 5.46777L2.95115 2.60938C3.00263 2.52617 3.09354 2.47472 3.19139 2.47461H10.6133ZM6.90233 2.55078C6.89186 4.01974 5.70328 5.20811 4.23436 5.21875C5.70317 5.22938 6.89169 6.41791 6.90233 7.88672C6.91297 6.4178 8.10134 5.22921 9.5703 5.21875C8.10122 5.20829 6.91279 4.01985 6.90233 2.55078Z";
 
 const ULTRA_GRADIENT_PRIMARY: &[(f32, [u8; 4])] = &[
     (0.00379232, [0xFF, 0xC8, 0xFA, 255]),
@@ -465,20 +465,24 @@ const ULTRA_GRADIENT_SHEEN: &[(f32, [u8; 4])] = &[
 ];
 
 const PRO_DIAMOND_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M12.9558 6.88819C12.9162 6.78925 12.7968 6.74801 12.7043 6.80243C11.1562 7.71324 9.97551 8.82407 9.32257 9.51382C9.19992 9.64338 8.99946 9.66573 8.85279 9.56318L7.73279 8.78017C7.60669 8.69201 7.4347 8.70629 7.32541 8.81401C7.20655 8.93115 7.2 9.11891 7.31051 9.24392C7.65021 9.62822 8.36361 10.4449 8.91863 11.1454C9.06837 11.3343 9.36287 11.329 9.50277 11.133C10.3483 9.94831 11.2859 8.79236 12.9398 7.13303C12.9889 7.08376 13.0046 7.00994 12.9788 6.94562L12.9558 6.88819Z",
+        color: WHITE,
+    },
     DrawOp::FillMultiLinearGradient {
         path: ULTRA_DIAMOND_BODY_PATH,
-        x0: 2.35129,
-        y0: 3.44533,
-        x1: 13.2889,
-        y1: 7.82091,
+        x0: 2.33411,
+        y0: 3.43119,
+        x1: 13.0827,
+        y1: 7.73081,
         stops: ULTRA_GRADIENT_PRIMARY,
     },
     DrawOp::FillMultiLinearGradient {
         path: ULTRA_DIAMOND_BODY_PATH,
-        x0: 3.99196,
-        y0: 6.17976,
-        x1: 3.17485,
-        y1: 9.73527,
+        x0: 3.94639,
+        y0: 6.11851,
+        x1: 3.1433,
+        y1: 9.61272,
         stops: ULTRA_GRADIENT_SHEEN,
     },
 ];
@@ -1464,22 +1468,20 @@ mod tests {
             }
         }
         let diamond = rasterize_linear_rect(14.0, 14.0, 18, 18, PRO_DIAMOND_OPS);
-        assert!(alpha_sum(&diamond) > 14_000, "diamond icon rasterized unexpectedly empty");
-        // Regression guard for CapCut REA `ultra.svg` (clean symmetrical Ultra diamond, NO checkmark):
+        assert!(alpha_sum(&diamond) > 12_000, "diamond icon rasterized unexpectedly empty");
+        // Regression guard for CapCut REA `ultra_subscribed.svg` at 18×18:
         // - pastel pink-lavender on left facet
         // - vivid cyan-green on right facet
-        // - clean transparent 4-point star cutout dead center
-        // - symmetric bottom facets with NO white checkmark overlay on bottom-right
-        let left_pink = diamond.pixels()[7 * 18 + 3];
+        // - crisp transparent 4-point star cutout in center
+        // - crisp white checkmark at bottom-right
+        let left_pink = diamond.pixels()[6 * 18 + 4];
         assert!(left_pink.a() > 200 && left_pink.r() > 190 && left_pink.b() > 200, "expected pastel pink-lavender on left");
-        let right_green_cyan = diamond.pixels()[7 * 18 + 14];
-        assert!(right_green_cyan.a() > 200 && right_green_cyan.g() > 190, "expected vivid cyan-green on right");
-        let star_center = diamond.pixels()[7 * 18 + 9];
-        assert!(star_center.a() < 30, "expected transparent 4-point star cutout in center of Ultra diamond");
-        let bottom_tip = diamond.pixels()[13 * 18 + 9];
-        assert!(bottom_tip.a() > 180 && bottom_tip.b() > 180, "expected symmetrical cyan bottom tip");
-        let bottom_right_outside = diamond.pixels()[13 * 18 + 14];
-        assert_eq!(bottom_right_outside.a(), 0, "expected NO checkmark outside bottom-right facet of Ultra diamond");
+        let right_cyan_green = diamond.pixels()[6 * 18 + 13];
+        assert!(right_cyan_green.a() > 200 && right_cyan_green.g() > 190, "expected vivid cyan-green on right");
+        let star_center = diamond.pixels()[6 * 18 + 9];
+        assert!(star_center.a() < 40, "expected transparent 4-point star cutout in center of Ultra diamond");
+        let check_px = diamond.pixels()[13 * 18 + 12];
+        assert!(check_px.a() > 160 && check_px.r() > 200 && check_px.g() > 200 && check_px.b() > 200, "expected crisp white checkmark at bottom-right");
         let sw = rasterize_icon(24.0, 24, SWITCH_EDITION_OPS);
         assert!(alpha_sum(&sw) > 3_000, "switch icon rasterized unexpectedly empty");
         let inv = rasterize_icon(18.0, 18, INVITE_FRIENDS_OPS);

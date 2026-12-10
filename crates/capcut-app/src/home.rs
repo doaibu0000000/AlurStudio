@@ -1862,10 +1862,10 @@ fn show_sidebar_profile_card(
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
 
-    // Lower section: CapCut REA `ultra.svg` (clean symmetrical holographic Ultra diamond, no
-    // checkmark, 18×18 @ body_y+6 so ink is 14.5×11.2px aligned to content_left), crisp white
-    // `#FFFFFF` tier label (12px CapCut Medium/SemiBold), 2-line description (10px CapCut Regular
-    // `#949494`, line-height 12px), and 24px action buttons (r=6).
+    // Lower section: CapCut REA `ultra_subscribed.svg` (18×18 @ body_y+6 for crisp 4-point star
+    // cutout + bottom-right white checkmark), holographic Ultra gradient tier label (12px CapCut
+    // Medium `#EFAEFF -> #43E0FF -> #A7FFA1`), 2-line description (10px CapCut Regular `#949494`,
+    // line-height 12px), and 24px action buttons (r=6).
     let pad_x = 10.0;
     let content_left = (body_rect.min.x + pad_x).round();
     let diamond_rect = Rect::from_min_size(
@@ -1875,13 +1875,12 @@ fn show_sidebar_profile_card(
     ui.painter()
         .image(sidebar_icons.pro_diamond.id(), diamond_rect, uv, Color32::WHITE);
 
-    cleartype_text.paint_left_center_w(
+    cleartype_text.paint_left_center_ultra(
         ui,
         Pos2::new((content_left + 19.0).round(), (body_rect.min.y + 15.0).round()),
         &account.plan_label,
         12.0,
         CtWeight::Medium,
-        Color32::WHITE,
         body_bg,
     );
 
