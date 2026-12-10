@@ -19,12 +19,18 @@ pub enum CtWeight {
     SemiBold,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TextFill {
+    Solid(Color32),
+    UltraGradient,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {
     text: String,
     pixel_size_tenths: u16,
     weight: CtWeight,
-    fg: Color32,
+    fill: TextFill,
     bg: Color32,
 }
 
@@ -74,7 +80,9 @@ impl ClearTypeTextCache {
     ) {
         #[cfg(target_os = "windows")]
         {
-            if let Some(entry) = self.get_or_render(ui.ctx(), text, pixel_size, weight, fg, bg) {
+            if let Some(entry) =
+                self.get_or_render(ui.ctx(), text, pixel_size, weight, TextFill::Solid(fg), bg)
+            {
                 let baseline_y = (pos.y + entry.cap_height_logical * 0.5).round();
                 let left = (pos.x + entry.offset_from_baseline.x).round();
                 let top = (baseline_y + entry.offset_from_baseline.y).round();
@@ -98,6 +106,49 @@ impl ClearTypeTextCache {
             text,
             egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
             fg,
+        );
+    }
+
+    /// Paints a smooth left-centered label filled with CapCut Ultra's exact REA holographic gradient
+    /// (`linear-gradient(99.15deg, #EFAEFF -2.85%, #43E0FF 43.26%, #43E0FF 76.45%, #A7FFA1 111.34%)`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_left_center_ultra(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        bg: Color32,
+    ) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render(
+                ui.ctx(),
+                text,
+                pixel_size,
+                weight,
+                TextFill::UltraGradient,
+                bg,
+            ) {
+                let baseline_y = (pos.y + entry.cap_height_logical * 0.5).round();
+                let left = (pos.x + entry.offset_from_baseline.x).round();
+                let top = (baseline_y + entry.offset_from_baseline.y).round();
+                let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                ui.painter()
+                    .image(entry.texture.id(), rect, uv, Color32::WHITE);
+                return;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = bg;
+        ui.painter().text(
+            pos,
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())),
+            Color32::from_rgb(67, 224, 255),
         );
     }
 
@@ -128,7 +179,9 @@ impl ClearTypeTextCache {
     ) {
         #[cfg(target_os = "windows")]
         {
-            if let Some(entry) = self.get_or_render(ui.ctx(), text, pixel_size, weight, fg, bg) {
+            if let Some(entry) =
+                self.get_or_render(ui.ctx(), text, pixel_size, weight, TextFill::Solid(fg), bg)
+            {
                 let origin_x = (center.x - entry.logical_advance * 0.5).round();
                 let baseline_y = (center.y + entry.cap_height_logical * 0.5).round();
                 let left = (origin_x + entry.offset_from_baseline.x).round();
@@ -168,7 +221,9 @@ impl ClearTypeTextCache {
     ) -> f32 {
         #[cfg(target_os = "windows")]
         {
-            if let Some(entry) = self.get_or_render(ui.ctx(), text, pixel_size, weight, fg, bg) {
+            if let Some(entry) =
+                self.get_or_render(ui.ctx(), text, pixel_size, weight, TextFill::Solid(fg), bg)
+            {
                 return entry.logical_advance;
             }
         }
@@ -241,7 +296,7 @@ impl ClearTypeTextCache {
         text: &str,
         pixel_size: f32,
         weight: CtWeight,
-        fg: Color32,
+        fill: TextFill,
         bg: Color32,
     ) -> Option<&CachedLabel> {
         let ppp = ctx.pixels_per_point().max(0.5);
@@ -256,25 +311,27 @@ impl ClearTypeTextCache {
             text: text.to_owned(),
             pixel_size_tenths: (pixel_size * 10.0).round() as u16,
             weight,
-            fg,
+            fill,
             bg: qbg,
         };
         if !self.entries.contains_key(&key) {
             let rendered =
-                win_dwrite::rasterize_dwrite_label(text, pixel_size, weight, ppp, fg, qbg)?;
+                win_dwrite::rasterize_dwrite_label(text, pixel_size, weight, ppp, fill, qbg)?;
             let wtag = match weight {
                 CtWeight::Regular => "r",
                 CtWeight::Medium => "m",
                 CtWeight::SemiBold => "sb",
             };
+            let ftag = match fill {
+                TextFill::Solid(fg) => format!("{:02x}{:02x}{:02x}", fg.r(), fg.g(), fg.b()),
+                TextFill::UltraGradient => "ultra".to_owned(),
+            };
             let tex_id = format!(
-                "dw_lbl_{}_{}_{}_{:02x}{:02x}{:02x}_{:02x}{:02x}{:02x}",
+                "dw_lbl_{}_{}_{}_{}_{:02x}{:02x}{:02x}",
                 text,
                 wtag,
                 key.pixel_size_tenths,
-                fg.r(),
-                fg.g(),
-                fg.b(),
+                ftag,
                 qbg.r(),
                 qbg.g(),
                 qbg.b()
@@ -309,7 +366,45 @@ mod win_dwrite {
 
     use eframe::egui::{Color32, ColorImage};
 
-    use super::CtWeight;
+    use super::{CtWeight, TextFill};
+
+    /// Evaluates CapCut Ultra's exact REA `scrollTextColor` gradient:
+    /// `linear-gradient(99.15deg, #EFAEFF -2.85%, #43E0FF 43.26%, #43E0FF 76.45%, #A7FFA1 111.34%)`.
+    #[inline]
+    fn sample_ultra_text_gradient(x: usize, y: usize, w: usize, h: usize) -> Color32 {
+        // CSS 99.15deg direction vector: (sin 99.15°, -cos 99.15°) = (0.9873, +0.1590)
+        const DX: f32 = 0.9873;
+        const DY: f32 = 0.1590;
+        let wf = (w.max(1) as f32) - 1.0;
+        let hf = (h.max(1) as f32) - 1.0;
+        let denom = (DX * wf + DY * hf).max(1.0);
+        let t = (DX * (x as f32) + DY * (y as f32)) / denom;
+
+        const STOPS: [(f32, [f32; 3]); 4] = [
+            (-0.0285, [239.0, 174.0, 255.0]), // #EFAEFF
+            (0.4326, [67.0, 224.0, 255.0]),   // #43E0FF
+            (0.7645, [67.0, 224.0, 255.0]),   // #43E0FF
+            (1.1134, [167.0, 255.0, 161.0]),  // #A7FFA1
+        ];
+        if t <= STOPS[0].0 {
+            let c = STOPS[0].1;
+            return Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8);
+        }
+        for pair in STOPS.windows(2) {
+            let (t0, c0) = pair[0];
+            let (t1, c1) = pair[1];
+            if t <= t1 {
+                let f = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                return Color32::from_rgb(
+                    (c0[0] + (c1[0] - c0[0]) * f).round() as u8,
+                    (c0[1] + (c1[1] - c0[1]) * f).round() as u8,
+                    (c0[2] + (c1[2] - c0[2]) * f).round() as u8,
+                );
+            }
+        }
+        let c = STOPS[STOPS.len() - 1].1;
+        Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+    }
 
     static INTER_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
     static INTER_MEDIUM_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
@@ -507,7 +602,7 @@ mod win_dwrite {
         pixel_size: f32,
         weight: CtWeight,
         ppp: f32,
-        fg: Color32,
+        fill: TextFill,
         bg: Color32,
     ) -> Option<RasterizedLabel> {
         let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
@@ -793,13 +888,17 @@ mod win_dwrite {
             // (`avgFringe` ~62–67 on Medium labels, preserving exact mean luminance).
             const SUBPIXEL_FRINGE_LEVEL: f32 = 0.85;
             let mut rgba = Vec::with_capacity(w * h * 4);
-            for triple in alpha_rgb.chunks_exact(3) {
+            for (idx, triple) in alpha_rgb.chunks_exact(3).enumerate() {
                 let ar_u = triple[0];
                 let ag_u = triple[1];
                 let ab_u = triple[2];
                 if ar_u == 0 && ag_u == 0 && ab_u == 0 {
                     rgba.extend_from_slice(&[0, 0, 0, 0]);
                 } else {
+                    let fg = match fill {
+                        TextFill::Solid(c) => c,
+                        TextFill::UltraGradient => sample_ultra_text_gradient(idx % w, idx / w, w, h),
+                    };
                     let ar = ar_u as f32 / 255.0;
                     let ag = ag_u as f32 / 255.0;
                     let ab = ab_u as f32 / 255.0;
@@ -843,7 +942,7 @@ mod win_dwrite {
                     Color32::from_rgb(148, 148, 148),
                 ),
             ] {
-                let res = rasterize_dwrite_label(text, sz, weight, 1.0, fg, bg)
+                let res = rasterize_dwrite_label(text, sz, weight, 1.0, TextFill::Solid(fg), bg)
                     .expect("DirectWrite NATURAL_SYMMETRIC should rasterize");
                 assert!(res.phys_w >= 45);
                 assert!(res.phys_h >= 7 && res.phys_h <= 16);
@@ -858,6 +957,31 @@ mod win_dwrite {
                 assert!(opaque_cnt > 80);
                 assert!(subpixel_cnt > 15, "expected DirectWrite subpixel antialiasing");
             }
+            let ultra = rasterize_dwrite_label(
+                "Pendukung",
+                12.0,
+                CtWeight::Medium,
+                1.0,
+                TextFill::UltraGradient,
+                bg,
+            )
+            .expect("Ultra gradient label should rasterize");
+            let px = ultra.image.pixels();
+            let left_pink = px
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| (*i % ultra.phys_w) < ultra.phys_w / 4 && p.a() == 255 && p.r() > 140 && p.b() > 150)
+                .count();
+            let mid_cyan = px
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| {
+                    let x = *i % ultra.phys_w;
+                    x > ultra.phys_w / 3 && x < (ultra.phys_w * 3) / 4 && p.a() == 255 && p.g() > 130 && p.b() > 150 && p.r() < 120
+                })
+                .count();
+            assert!(left_pink > 5, "expected #EFAEFF pink-lavender pixels on left of Ultra label");
+            assert!(mid_cyan > 5, "expected #43E0FF cyan pixels in middle of Ultra label");
         }
     }
 }
