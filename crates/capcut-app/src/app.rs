@@ -81,6 +81,18 @@ impl AlurStudioApp {
                 "alurstudio_suite_design_studio",
                 include_bytes!("../assets/suite-design-studio.png"),
             ),
+            promo_banners: [
+                load_png_texture(
+                    &cc.egui_ctx,
+                    "alurstudio_promo_banner_1",
+                    include_bytes!("../assets/promo-banner-1.png"),
+                ),
+                load_png_texture(
+                    &cc.egui_ctx,
+                    "alurstudio_promo_banner_2",
+                    include_bytes!("../assets/promo-banner-2.png"),
+                ),
+            ],
         };
 
         let sidebar_icons = svg_icons::SidebarIconTextures::load(&cc.egui_ctx);
