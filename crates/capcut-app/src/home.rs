@@ -1071,7 +1071,7 @@ fn show_sidebar_footer(
             (invite_rect.min.x + 40.0).round(),
             invite_rect.center().y.round(),
         ),
-        "Invite friends",
+        "Gabung Komunitas",
         12.0,
         Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
         invite_bg,
