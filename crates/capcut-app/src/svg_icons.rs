@@ -29,6 +29,7 @@ pub struct SidebarIconTextures {
     pub pro_diamond: TextureHandle,
     pub switch_edition: TextureHandle,
     pub invite_friends: TextureHandle,
+    pub arrow_down: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -135,6 +136,14 @@ impl SidebarIconTextures {
                     18.0,
                     ((out_size as f32) * (18.0 / 16.0)).round().max(18.0) as usize,
                     INVITE_FRIENDS_OPS,
+                ),
+            ),
+            arrow_down: upload(
+                "sb_icon_arrow_down",
+                rasterize_icon(
+                    12.0,
+                    ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize,
+                    ARROW_DOWN_OPS,
                 ),
             ),
         }
@@ -299,6 +308,12 @@ const SWITCH_EDITION_OPS: &[DrawOp] = &[
         color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
     },
 ];
+
+// Exact CapCut `:/HomeScene/resources/new_ui/arrow_down.svg` (12×12 rounded dropdown caret)
+const ARROW_DOWN_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M6.73738 8.19583L9.96414 4.67572C10.5521 4.03432 10.0971 3 9.22699 3H2.77346C1.90335 3 1.44835 4.03432 2.0363 4.67573L5.26307 8.19583C5.6594 8.6282 6.34104 8.6282 6.73738 8.19583Z",
+    color: WHITE,
+}];
 
 // Exact CapCut `:/HomeScene/resources/icon_fission_tab.svg` (18×18 paper plane, nonzero fill)
 const INVITE_FRIENDS_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
@@ -861,5 +876,7 @@ mod tests {
         assert!(alpha_sum(&sw) > 3_000, "switch icon rasterized unexpectedly empty");
         let inv = rasterize_icon(18.0, 18, INVITE_FRIENDS_OPS);
         assert!(alpha_sum(&inv) > 6_000, "invite friends icon rasterized unexpectedly empty");
+        let arr = rasterize_icon(12.0, 12, ARROW_DOWN_OPS);
+        assert!(alpha_sum(&arr) > 4_000, "arrow_down icon rasterized unexpectedly empty");
     }
 }
