@@ -313,9 +313,11 @@ fn show_share_history_modal(
     let tab_id = egui::Id::NULL.with("share_history_tab");
     let sort_open_id = egui::Id::NULL.with("share_history_sort_open");
     let sort_idx_id = egui::Id::NULL.with("share_history_sort_idx");
+    let dwm_hwnd_id = egui::Id::NULL.with("share_history_dwm_hwnd");
     let mut active_tab: usize = ui.ctx().data(|d| d.get_temp::<usize>(tab_id)).unwrap_or(0);
     let mut sort_open: bool = ui.ctx().data(|d| d.get_temp::<bool>(sort_open_id)).unwrap_or(false);
     let mut sort_idx: usize = ui.ctx().data(|d| d.get_temp::<usize>(sort_idx_id)).unwrap_or(0);
+    let last_dwm_hwnd: isize = ui.ctx().data(|d| d.get_temp::<isize>(dwm_hwnd_id)).unwrap_or(0);
 
     let viewport_id = egui::ViewportId::from_hash_of("share_history_window");
     let builder = egui::ViewportBuilder::default()
@@ -327,13 +329,18 @@ fn show_share_history_modal(
         .with_transparent(false);
 
     let mut close_window = false;
+    let mut configured_hwnd = last_dwm_hwnd;
     ui.ctx()
         .show_viewport_immediate(viewport_id, builder, |vui, _class| {
+            configured_hwnd =
+                crate::app::configure_modal_windows_surface("Share history", configured_hwnd);
             let bg = egui::Color32::from_rgb(18, 18, 18); // exact CapCut `#121212`
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            // Windows 11 DWM renders the single 1px `#2F2F2F` rounded border; keep inner frame
+            // borderless so there is no double 2px border or square stroke inside rounded corners.
             let frame = egui::Frame::NONE
                 .fill(bg)
-                .stroke(Stroke::new(1.0, egui::Color32::from_rgb(42, 42, 45)))
+                .stroke(Stroke::NONE)
                 .inner_margin(Margin::ZERO);
 
             egui::CentralPanel::default()
@@ -731,9 +738,15 @@ fn show_share_history_modal(
             }
         });
 
+    if configured_hwnd != last_dwm_hwnd {
+        ui.ctx().data_mut(|d| d.insert_temp(dwm_hwnd_id, configured_hwnd));
+    }
     if close_window || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.active_utility = None;
-        ui.ctx().data_mut(|d| d.insert_temp(sort_open_id, false));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(sort_open_id, false);
+            d.insert_temp(dwm_hwnd_id, 0_isize);
+        });
     }
 }
 

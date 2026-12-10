@@ -225,6 +225,41 @@ fn configure_fonts(ctx: &egui::Context) {
 
 #[cfg(target_os = "windows")]
 static ORIG_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(target_os = "windows")]
+static MODAL_ORIG_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn modal_nccalcsize_wndproc(
+    hwnd: isize,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CallWindowProcW(
+            prev: isize,
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    // Eliminate winit's 1px top non-client strip (`#202020`) on undecorated secondary windows so
+    // Windows 11 DWM paints only a single crisp 1px `#2F2F2F` rounded border and 1:1 pixels.
+    if msg == WM_NCCALCSIZE && wparam != 0 {
+        return 0;
+    }
+
+    let orig = MODAL_ORIG_WNDPROC.load(std::sync::atomic::Ordering::Acquire);
+    if orig != 0 {
+        unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+    } else {
+        0
+    }
+}
 
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn crisp_nccalcsize_wndproc(
@@ -260,6 +295,27 @@ unsafe extern "system" fn crisp_nccalcsize_wndproc(
         0
     }
 }
+
+#[cfg(target_os = "windows")]
+const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+#[cfg(target_os = "windows")]
+const DWMWA_BORDER_COLOR: u32 = 34;
+#[cfg(target_os = "windows")]
+const DWMWCP_DONOTROUND: u32 = 1;
+#[cfg(target_os = "windows")]
+const DWMWCP_ROUND: u32 = 2;
+/// CapCut Desktop main window (`HomePageX`): sharp 90° corners (`DWMWCP_DONOTROUND`) with subtle
+/// dark teal-charcoal 1px edge (`#182024`, Win32 COLORREF `0x00BBGGRR = 0x0024_2018`).
+#[cfg(target_os = "windows")]
+const MAIN_WINDOW_CORNER_PREFERENCE: u32 = DWMWCP_DONOTROUND;
+#[cfg(target_os = "windows")]
+const MAIN_WINDOW_BORDER_COLORREF: u32 = 0x0024_2018;
+/// CapCut Desktop floating modal (`HomePageSharedRecordX`): 8px rounded corners (`DWMWCP_ROUND`)
+/// with a single crisp 1px `#2F2F2F` border (`0x002F_2F2F`) and no inner egui stroke.
+#[cfg(target_os = "windows")]
+const MODAL_WINDOW_CORNER_PREFERENCE: u32 = DWMWCP_ROUND;
+#[cfg(target_os = "windows")]
+const MODAL_WINDOW_BORDER_COLORREF: u32 = 0x002F_2F2F;
 
 #[cfg(target_os = "windows")]
 fn configure_windows_surface(app_title: &str) {
@@ -327,13 +383,8 @@ fn configure_windows_surface(app_title: &str) {
     const SWP_NOZORDER: u32 = 0x0004;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_FRAMECHANGED: u32 = 0x0020;
-    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-    const DWMWA_BORDER_COLOR: u32 = 34;
-    const DWMWCP_ROUND: u32 = 2;
     // Win32 COLORREF is 0x00BBGGRR: #00191D => R=0x00, G=0x19, B=0x1D.
     const BG_COLORREF: u32 = 0x001D_1900;
-    // RGB(53, 55, 58) => Win32 COLORREF is 0x00BBGGRR = 0x003A_3735.
-    const BORDER_COLORREF: u32 = 0x003A_3735;
 
     // SAFETY: `hwnd` is a valid top-level window handle; GDI/DWM handles are valid for process lifetime.
     unsafe {
@@ -359,13 +410,13 @@ fn configure_windows_surface(app_title: &str) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            &DWMWCP_ROUND,
+            &MAIN_WINDOW_CORNER_PREFERENCE,
             std::mem::size_of::<u32>() as u32,
         );
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,
-            &BORDER_COLORREF,
+            &MAIN_WINDOW_BORDER_COLORREF,
             std::mem::size_of::<u32>() as u32,
         );
         let _ = SetWindowPos(
@@ -380,6 +431,93 @@ fn configure_windows_surface(app_title: &str) {
     }
 }
 
+/// Applies CapCut's exact Windows 11 DWM rounded corners (`DWMWCP_ROUND`) and single 1px `#2F2F2F`
+/// border to secondary floating modal windows (such as `Share history`), returning the configured
+/// `HWND` so repeated frames skip redundant DWM calls until a new modal window is created.
+#[cfg(target_os = "windows")]
+pub(crate) fn configure_modal_windows_surface(window_title: &str, last_hwnd: isize) -> isize {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            pv_attribute: *const u32,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = OsStr::new(window_title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16; `hwnd` is checked for non-zero before DWM calls.
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    if hwnd == 0 || hwnd == last_hwnd {
+        return hwnd;
+    }
+
+    const GWLP_WNDPROC: i32 = -4;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
+    // SAFETY: `hwnd` is a valid top-level secondary window owned by this process.
+    unsafe {
+        let hook_ptr = modal_nccalcsize_wndproc as *const () as isize;
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, hook_ptr);
+        if prev != 0 && prev != hook_ptr {
+            MODAL_ORIG_WNDPROC.store(prev, std::sync::atomic::Ordering::Release);
+        }
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &MODAL_WINDOW_CORNER_PREFERENCE,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &MODAL_WINDOW_BORDER_COLORREF,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+    hwnd
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn configure_modal_windows_surface(_window_title: &str, last_hwnd: isize) -> isize {
+    last_hwnd
+}
+
 impl eframe::App for AlurStudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         egui::Rgba::from(rgb(Palette::BG_WINDOW)).to_array()
@@ -389,7 +527,7 @@ impl eframe::App for AlurStudioApp {
         let is_maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         let outer_rect = ui.max_rect();
 
-        // Windows 11 DWM handles the single 1px rounded outer border; keep inner frame borderless.
+        // Windows 11 DWM handles the exact 90° square outer border (`#182024`); keep inner frame borderless.
         let container_frame = Frame::new()
             .fill(Color32::from_rgb(9, 9, 9))
             .corner_radius(CornerRadius::ZERO)
@@ -552,5 +690,20 @@ fn handle_window_resize_edges(ui: &mut egui::Ui, rect: Rect) {
         if response.drag_started_by(egui::PointerButton::Primary) {
             ui.send_viewport_cmd(ViewportCommand::BeginResize(direction));
         }
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dwm_window_frame_constants_match_capcut_rea_measurements() {
+        // Main window (`HomePageX`): sharp 90° square corners + subtle dark teal edge `#182024`
+        assert_eq!(MAIN_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+        assert_eq!(MAIN_WINDOW_BORDER_COLORREF, 0x0024_2018);
+        // Floating modal (`HomePageSharedRecordX`): rounded corners + single 1px `#2F2F2F` edge
+        assert_eq!(MODAL_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        assert_eq!(MODAL_WINDOW_BORDER_COLORREF, 0x002F_2F2F);
     }
 }
