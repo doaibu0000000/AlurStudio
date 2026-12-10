@@ -1603,25 +1603,24 @@ fn show_sidebar_profile_card(
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
 
-    // Lower section: CapCut REA `subscribed_svip_icon.svg` (16×14 @ body_y+8), tier label (12px
-    // CapCut Medium `#A58AFF`, baseline @ body_y+20), 2-line description (10px CapCut Regular
-    // `#949494`, line-height 12px, baselines @ body_y+35 / +47), and 24px action buttons (r=6).
+    // Lower section: CapCut REA `ultra_subscribed.svg` (16×16 @ body_y+7), tier label (12px
+    // CapCut Medium with Ultra holographic gradient `#EFAEFF -> #43E0FF -> #A7FFA1`), 2-line
+    // description (10px CapCut Regular `#949494`, line-height 12px), and 24px action buttons (r=6).
     let pad_x = 10.0;
     let content_left = (body_rect.min.x + pad_x).round();
     let diamond_rect = Rect::from_min_size(
-        Pos2::new(content_left, (body_rect.min.y + 8.0).round()),
-        Vec2::new(16.0, 14.0),
+        Pos2::new(content_left, (body_rect.min.y + 7.0).round()),
+        Vec2::splat(16.0),
     );
     ui.painter()
         .image(sidebar_icons.pro_diamond.id(), diamond_rect, uv, Color32::WHITE);
 
-    cleartype_text.paint_left_center_w(
+    cleartype_text.paint_left_center_ultra(
         ui,
         Pos2::new((content_left + 18.0).round(), (diamond_rect.center().y + 1.0).round()),
         &account.plan_label,
         12.0,
         CtWeight::Medium,
-        Color32::from_rgb(165, 138, 255), // exact CapCut REA `#A58AFF`
         body_bg,
     );
 

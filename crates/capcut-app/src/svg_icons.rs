@@ -111,13 +111,7 @@ impl SidebarIconTextures {
             spaces: upload("sb_icon_spaces", rasterize_icon(24.0, out_size, SPACES_OPS)),
             pro_diamond: upload(
                 "sb_icon_pro_diamond",
-                rasterize_icon_rect(
-                    16.0,
-                    14.0,
-                    out_size,
-                    ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize,
-                    PRO_DIAMOND_OPS,
-                ),
+                rasterize_linear_rect(14.0, 14.0, out_size, out_size, PRO_DIAMOND_OPS),
             ),
             switch_edition: upload(
                 "sb_icon_switch_edition",
@@ -167,14 +161,13 @@ impl SidebarIconTextures {
 pub(crate) enum DrawOp {
     FillEvenOdd { path: &'static str, color: Color32 },
     FillNonZero { path: &'static str, color: Color32 },
-    FillLinearGradient {
+    FillMultiLinearGradient {
         path: &'static str,
         x0: f32,
         y0: f32,
         x1: f32,
         y1: f32,
-        c0: Color32,
-        c1: Color32,
+        stops: &'static [(f32, [u8; 4])],
     },
     Stroke { path: &'static str, width: f32, color: Color32 },
     Ellipse { cx: f32, cy: f32, rx: f32, ry: f32, color: Color32 },
@@ -286,24 +279,42 @@ const SPACES_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     color: WHITE,
 }];
 
-// Exact CapCut `:/VipBiz/core/component/resources/cc/userinfo/subscribed_svip_icon.svg` (16×14)
+// Exact CapCut `:/VipBiz/core/component/resources/cc/ultra/ultra_subscribed.svg` (14×14)
+const ULTRA_DIAMOND_BODY_PATH: &str = "M10.6133 2.47461C10.7111 2.47485 10.8021 2.5261 10.8535 2.60938L12.6162 5.46777C12.6848 5.57911 12.6674 5.72374 12.5752 5.81641L12.4326 5.95801C12.4239 5.96161 12.4149 5.96491 12.4062 5.96875L12.2939 6.02637C10.8769 6.85291 9.75373 7.83026 9.02342 8.55078L8.291 8.04297L8.19529 7.98242C7.74376 7.72572 7.17516 7.77363 6.7744 8.10059L6.69041 8.17383C6.22617 8.62768 6.20047 9.35761 6.63279 9.84277C6.8374 10.0723 7.17217 10.4531 7.52537 10.8672L7.10252 11.291C6.99208 11.4015 6.81257 11.4015 6.70213 11.291L1.22947 5.81641C1.13696 5.72376 1.11976 5.57925 1.18846 5.46777L2.95115 2.60938C3.00263 2.52617 3.09354 2.47472 3.19139 2.47461H10.6133ZM6.90233 2.55078C6.89186 4.01974 5.70328 5.20811 4.23436 5.21875C5.70317 5.22938 6.89169 6.41791 6.90233 7.88672C6.91297 6.4178 8.10134 5.22921 9.5703 5.21875C8.10122 5.20829 6.91279 4.01985 6.90233 2.55078Z";
+
+const ULTRA_GRADIENT_PRIMARY: &[(f32, [u8; 4])] = &[
+    (0.00379232, [0xFF, 0xC8, 0xFA, 255]),
+    (0.323097, [0xC8, 0xBE, 0xFF, 255]),
+    (0.475793, [0x76, 0xC8, 0xFF, 255]),
+    (0.639139, [0x00, 0xDD, 0xEC, 255]),
+    (1.0, [0x11, 0xFF, 0x00, 255]),
+];
+
+const ULTRA_GRADIENT_SHEEN: &[(f32, [u8; 4])] = &[
+    (0.0, [0xFF, 0xFF, 0xFF, 0]),
+    (1.0, [0x19, 0xE9, 0xFF, 153]), // `#19E9FF` at fill-opacity="0.6"
+];
+
 const PRO_DIAMOND_OPS: &[DrawOp] = &[
-    DrawOp::FillLinearGradient {
-        path: "M12.0899 2C12.2284 2 12.357 2.07162 12.4299 2.18934L14.3328 5.26091C14.4307 5.41905 14.4068 5.62385 14.2749 5.75508L14.2668 5.76316C14.2244 5.80533 14.1743 5.83862 14.1218 5.86725C14.108 5.87476 14.0943 5.88257 14.0807 5.89069C12.6629 6.73552 11.5061 7.71764 10.6902 8.50716C10.5144 8.67724 10.2425 8.70144 10.0428 8.56015L9.53854 8.2033C8.99842 7.8211 8.26155 7.88331 7.79315 8.35067C7.2861 8.8566 7.25749 9.669 7.72912 10.2092C7.89016 10.3937 8.12358 10.663 8.38545 10.9713C8.55347 11.1691 8.54007 11.4626 8.35613 11.6457L8.28225 11.7192C8.1262 11.8745 7.87397 11.8745 7.71792 11.7192L1.72526 5.75508C1.59341 5.62385 1.56943 5.41905 1.66739 5.26091L3.57026 2.18934C3.64319 2.07162 3.77182 2 3.9103 2H12.0899ZM9.69453 9.53873C9.93216 9.70688 9.96079 10.0486 9.75446 10.254L9.53922 10.4682C9.46038 10.5467 9.3313 10.5409 9.25949 10.4559C9.10518 10.2734 8.95843 10.1017 8.82723 9.9493C8.71899 9.82358 8.62134 9.71097 8.53877 9.61616L8.48243 9.55155C8.35731 9.40824 8.3648 9.19293 8.49947 9.05856C8.62331 8.935 8.81811 8.91855 8.96091 9.0196L9.69453 9.53873Z",
-        x0: 12.496,
-        y0: 1.85949,
-        x1: 7.43738,
-        y1: 15.3481,
-        c0: Color32::from_rgb(0xA8, 0x75, 0xFF),
-        c1: Color32::from_rgb(0x6D, 0x8C, 0xFF),
-    },
-    DrawOp::FillEvenOdd {
-        path: "M8.62891 4.93228C9.73637 4.93228 10.8493 6.06606 10.8493 7.1207C10.8493 6.072 11.9655 4.93228 13.0493 4.93228C11.9655 4.93228 10.8493 3.81909 10.8493 2.7207C10.8493 3.81959 9.74826 4.93228 8.62891 4.93228Z",
-        color: WHITE,
-    },
     DrawOp::FillNonZero {
-        path: "M14.8788 6.84867C14.8339 6.73523 14.6987 6.68798 14.5939 6.75043C12.6293 7.92107 11.1868 9.37934 10.522 10.124L8.96222 9.02027C8.81942 8.91923 8.62461 8.93568 8.50078 9.05924C8.36611 9.19361 8.35862 9.40892 8.48374 9.55223C8.86834 9.99276 9.67604 10.929 10.3044 11.732C10.4739 11.9486 10.8075 11.9424 10.966 11.7176C11.9242 10.3587 12.9866 9.03283 14.8605 7.12943C14.9161 7.07291 14.934 6.98826 14.9048 6.91451L14.8788 6.84867Z",
+        path: "M12.9558 6.88819C12.9162 6.78925 12.7968 6.74801 12.7043 6.80243C11.1562 7.71324 9.97551 8.82407 9.32257 9.51382C9.19992 9.64338 8.99946 9.66573 8.85279 9.56318L7.73279 8.78017C7.60669 8.69201 7.4347 8.70629 7.32541 8.81401C7.20655 8.93115 7.2 9.11891 7.31051 9.24392C7.65021 9.62822 8.36361 10.4449 8.91863 11.1454C9.06837 11.3343 9.36287 11.329 9.50277 11.133C10.3483 9.94831 11.2859 8.79236 12.9398 7.13303C12.9889 7.08376 13.0046 7.00994 12.9788 6.94562L12.9558 6.88819Z",
         color: WHITE,
+    },
+    DrawOp::FillMultiLinearGradient {
+        path: ULTRA_DIAMOND_BODY_PATH,
+        x0: 2.33411,
+        y0: 3.43119,
+        x1: 13.0827,
+        y1: 7.73081,
+        stops: ULTRA_GRADIENT_PRIMARY,
+    },
+    DrawOp::FillMultiLinearGradient {
+        path: ULTRA_DIAMOND_BODY_PATH,
+        x0: 3.94639,
+        y0: 6.11851,
+        x1: 3.1433,
+        y1: 9.61272,
+        stops: ULTRA_GRADIENT_SHEEN,
     },
 ];
 
@@ -341,16 +352,6 @@ const INVITE_FRIENDS_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
 
 fn rasterize_icon(viewbox: f32, out_size: usize, ops: &[DrawOp]) -> ColorImage {
     rasterize_icon_rect_impl(viewbox, viewbox, out_size, out_size, ops, false)
-}
-
-fn rasterize_icon_rect(
-    vb_w: f32,
-    vb_h: f32,
-    out_w: usize,
-    out_h: usize,
-    ops: &[DrawOp],
-) -> ColorImage {
-    rasterize_icon_rect_impl(vb_w, vb_h, out_w, out_h, ops, false)
 }
 
 /// Rasterizes vector `ops` with pure linear antialiasing and accurate RGBA colors (no white-on-black lift).
@@ -483,7 +484,7 @@ fn rasterize_icon_rect_impl(
                     }
                 }
             }
-            DrawOp::FillLinearGradient { path, x0, y0, x1, y1, c0, c1 } => {
+            DrawOp::FillMultiLinearGradient { path, x0, y0, x1, y1, stops } => {
                 let subpaths = parse_and_flatten(path, scale_x, scale_y);
                 let edges = collect_edges(&subpaths);
                 let gx0 = x0 * scale_x;
@@ -510,14 +511,7 @@ fn rasterize_icon_rect_impl(
                             if sx >= pair[0] && sx <= pair[1] {
                                 let gt = (((sx - gx0) * gdx + (sy - gy0) * gdy) / glen_sq)
                                     .clamp(0.0, 1.0);
-                                let lerp = |a: u8, b: u8| -> u8 {
-                                    (a as f32 + (b as f32 - a as f32) * gt).round() as u8
-                                };
-                                let col = Color32::from_rgb(
-                                    lerp(c0.r(), c1.r()),
-                                    lerp(c0.g(), c1.g()),
-                                    lerp(c0.b(), c1.b()),
-                                );
+                                let col = sample_gradient_stops(stops, gt);
                                 blend_pixel(
                                     &mut r_buf,
                                     &mut g_buf,
@@ -596,7 +590,7 @@ fn rasterize_icon_rect_impl(
     let keep_linear = linear_color
         || ops
             .iter()
-            .any(|op| matches!(op, DrawOp::FillLinearGradient { .. }));
+            .any(|op| matches!(op, DrawOp::FillMultiLinearGradient { .. }));
     for oy in 0..out_h {
         for ox in 0..out_w {
             let mut pr = 0.0_f32;
@@ -639,6 +633,36 @@ fn rasterize_icon_rect_impl(
         }
     }
     ColorImage::from_rgba_unmultiplied([out_w, out_h], &rgba)
+}
+
+fn sample_gradient_stops(stops: &[(f32, [u8; 4])], t: f32) -> Color32 {
+    if stops.is_empty() {
+        return Color32::TRANSPARENT;
+    }
+    if t <= stops[0].0 {
+        let c = stops[0].1;
+        return Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+    }
+    for w in stops.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        if t <= t1 {
+            let f = if (t1 - t0).abs() > 1e-6 {
+                ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let lerp = |a: u8, b: u8| -> u8 { (a as f32 + (b as f32 - a as f32) * f).round() as u8 };
+            return Color32::from_rgba_unmultiplied(
+                lerp(c0[0], c1[0]),
+                lerp(c0[1], c1[1]),
+                lerp(c0[2], c1[2]),
+                lerp(c0[3], c1[3]),
+            );
+        }
+    }
+    let c = stops.last().unwrap().1;
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }
 
 fn collect_edges(subpaths: &[Vec<(f32, f32)>]) -> Vec<(f32, f32, f32, f32)> {
@@ -930,17 +954,17 @@ mod tests {
                 assert!(alpha_sum(&img) > min_alpha, "icon rasterized unexpectedly empty");
             }
         }
-        let diamond = rasterize_icon_rect(16.0, 14.0, 16, 14, PRO_DIAMOND_OPS);
+        let diamond = rasterize_linear_rect(14.0, 14.0, 16, 16, PRO_DIAMOND_OPS);
         assert!(alpha_sum(&diamond) > 10_000, "diamond icon rasterized unexpectedly empty");
-        // Verify subscribed purple gradient (`#A875FF -> #6D8CFF`, high blue channel) and white checkmark
-        let purple_px = diamond
-            .pixels()
-            .iter()
-            .filter(|p| p.a() > 180 && p.b() > 200 && p.r() > 90 && p.g() < 160)
-            .count();
-        assert!(purple_px > 20, "expected purple gradient pixels in subscribed Pro diamond");
-        let check_px = diamond.pixels()[10 * 16 + 10];
-        assert!(check_px.a() > 150 && check_px.g() > 180, "expected white checkmark at bottom-right");
+        // Verify Ultra holographic gradient (pink left + cyan right), dark center star cutout, and white checkmark
+        let left_pink = diamond.pixels()[5 * 16 + 4];
+        assert!(left_pink.a() > 200 && left_pink.r() > 180 && left_pink.b() > 200, "expected pastel pink-lavender on left");
+        let right_cyan = diamond.pixels()[6 * 16 + 11];
+        assert!(right_cyan.a() > 200 && right_cyan.g() > 180 && right_cyan.b() > 160, "expected vivid cyan on right");
+        let star_center = diamond.pixels()[6 * 16 + 8];
+        assert!(star_center.a() < 80, "expected transparent 4-point star cutout in center of Ultra diamond");
+        let check_px = diamond.pixels()[11 * 16 + 10];
+        assert!(check_px.a() > 140 && check_px.g() > 160, "expected white checkmark at bottom-right");
         let sw = rasterize_icon(24.0, 24, SWITCH_EDITION_OPS);
         assert!(alpha_sum(&sw) > 3_000, "switch icon rasterized unexpectedly empty");
         let inv = rasterize_icon(18.0, 18, INVITE_FRIENDS_OPS);
