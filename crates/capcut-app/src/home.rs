@@ -11,11 +11,506 @@ use eframe::egui::{
 use crate::app::{
     rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY, ITALIC_HERO_FONT_FAMILY, MEDIUM_FONT_FAMILY,
 };
+use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::icons;
+use crate::svg_icons::SidebarIconTextures;
 
-/// Interactive state for the Home workspace content (Omni Agent prompt, carousel, Projects toolbar).
+/// CapCut 9.9 scroll & `ScrollBar.qml` parameters measured live via REA Frida.
+const SCROLL_FLICK_DECELERATION: f32 = 1500.0;
+const SCROLL_MAX_FLICK_VELOCITY: f32 = 2500.0;
+const SCROLL_DRAG_THRESHOLD: f32 = 6.0;
+const SCROLL_SB_TRACK_WIDTH: f32 = 10.0;
+const SCROLL_SB_PADDING: f32 = 2.0;
+const SCROLL_SB_HANDLE_WIDTH: f32 = 6.0;
+const SCROLL_SB_MIN_THUMB_H: f32 = 10.0;
+const SCROLL_SB_ACTIVE_OPACITY: f32 = 0.75;
+const SCROLL_SB_PAUSE_SECS: f64 = 0.45;
+const SCROLL_SB_FADE_SECS: f64 = 0.20;
+const SIDEBAR_FADE_MASK_HEIGHT: f32 = 16.0;
+
+/// Per-pane scroll profile matching CapCut's distinct sidebar vs main Home behaviors.
+#[derive(Debug, Clone, Copy)]
+pub struct CapCutScrollConfig {
+    /// Vertical pixels scrolled per standard mouse wheel detent (`±120`).
+    pub wheel_step_per_notch: f32,
+    /// Optional smooth wheel ease-out deceleration (`None` = instant step like `HomePageTabControlX`).
+    pub wheel_smooth_decel: Option<f32>,
+    /// Whether mouse wheel scrolling activates the `ScrollBar` (`false` on sidebar, `true` on main Home).
+    pub wheel_activates_scrollbar: bool,
+}
+
+/// CapCut left sidebar (`HomePageTabControlX`): instant 90px wheel step, scrollbar hidden on wheel.
+const SIDEBAR_SCROLL_CONFIG: CapCutScrollConfig = CapCutScrollConfig {
+    wheel_step_per_notch: 90.0,
+    wheel_smooth_decel: None,
+    wheel_activates_scrollbar: false,
+};
+
+/// CapCut right main Home (`VEGridView`): smooth 72px wheel glide, scrollbar visible on wheel & drag.
+const MAIN_HOME_SCROLL_CONFIG: CapCutScrollConfig = CapCutScrollConfig {
+    wheel_step_per_notch: 72.0,
+    wheel_smooth_decel: Some(5500.0),
+    wheel_activates_scrollbar: true,
+};
+
+/// Queries live OS hardware mouse button state on Windows so a lost `WM_*BUTTONUP` after
+/// `WM_CAPTURECHANGED` / `StartDrag` / focus loss can never leave `egui`'s cached drag state stuck.
+#[cfg(target_os = "windows")]
+fn os_mouse_button_down(secondary: bool) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    const SM_SWAPBUTTON: i32 = 23;
+    // SAFETY: Pure Win32 queries with no pointer arguments.
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let vkey = match (secondary, swapped) {
+            (false, false) | (true, true) => VK_LBUTTON,
+            (true, false) | (false, true) => VK_RBUTTON,
+        };
+        (GetAsyncKeyState(vkey) as u16 & 0x8000) != 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn os_mouse_button_down(_secondary: bool) -> bool {
+    true
+}
+
+/// Frame snapshot of pointer & wheel inputs passed into [`CapCutScrollState::step_frame`].
+#[derive(Debug, Clone, Copy)]
+struct ScrollFrameInput {
+    now: f64,
+    dt: f32,
+    focused: bool,
+    pointer_pos: Option<Pos2>,
+    primary_pressed: bool,
+    primary_down: bool,
+    secondary_pressed: bool,
+    secondary_down: bool,
+    wheel_dy: f32,
+    allow_primary_content_drag: bool,
+}
+
+/// Output flags from [`CapCutScrollState::step_frame`].
+#[derive(Debug, Clone, Copy)]
+struct ScrollFrameOutcome {
+    sb_hovered: bool,
+    allow_item_interact: bool,
+    needs_repaint: bool,
+}
+
+/// Scroll state replicating CapCut's `QQuickFlickable` + `ScrollBar.qml` physics.
+#[derive(Debug, Default)]
+pub struct CapCutScrollState {
+    pub scroll_y: f32,
+    pub velocity_y: f32,
+    pub wheel_target_y: Option<f32>,
+    pub drag_origin_y: Option<f32>,
+    pub drag_last_y: f32,
+    pub drag_active: bool,
+    pub drag_button_secondary: bool,
+    pub sb_dragging: bool,
+    pub sb_drag_grab_offset: f32,
+    pub sb_active_prev: bool,
+    pub sb_inactive_since: Option<f64>,
+    pub sb_opacity: f32,
+    pub suppress_click: bool,
+}
+
+impl CapCutScrollState {
+    /// Returns `true` if this scroll container currently owns an active pointer drag.
+    #[must_use]
+    pub const fn is_pointer_dragging(&self) -> bool {
+        self.sb_dragging || self.drag_active || self.drag_origin_y.is_some()
+    }
+
+    /// Cancels any active drag immediately (used on focus loss or hardware button release).
+    pub fn cancel_drag(&mut self) {
+        if self.drag_active {
+            self.suppress_click = true;
+        }
+        self.drag_origin_y = None;
+        self.drag_active = false;
+        self.sb_dragging = false;
+        self.velocity_y = 0.0;
+    }
+
+    /// Converts an `egui::Event::MouseWheel` delta into CapCut's exact vertical scroll delta.
+    #[must_use]
+    pub fn wheel_scroll_delta(
+        cfg: CapCutScrollConfig,
+        unit: egui::MouseWheelUnit,
+        delta_y: f32,
+        viewport_h: f32,
+    ) -> f32 {
+        match unit {
+            egui::MouseWheelUnit::Line => -delta_y * cfg.wheel_step_per_notch,
+            egui::MouseWheelUnit::Point => -delta_y * (cfg.wheel_step_per_notch / 120.0),
+            egui::MouseWheelUnit::Page => -delta_y * viewport_h,
+        }
+    }
+
+    /// Computes `(thumb_y_rel, thumb_h)` relative to `viewport.min.y` matching Qt `ScrollBar.qml`.
+    #[must_use]
+    pub fn scrollbar_thumb_geometry(viewport_h: f32, content_h: f32, scroll_y: f32) -> (f32, f32) {
+        let inner_h = (viewport_h - 2.0 * SCROLL_SB_PADDING).max(SCROLL_SB_MIN_THUMB_H);
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        if content_h <= 0.0 || max_scroll <= 0.0 {
+            return (SCROLL_SB_PADDING, inner_h);
+        }
+        let thumb_h = ((viewport_h / content_h) * inner_h).clamp(SCROLL_SB_MIN_THUMB_H, inner_h);
+        let travel = (inner_h - thumb_h).max(0.0);
+        let progress = (scroll_y / max_scroll).clamp(0.0, 1.0);
+        (SCROLL_SB_PADDING + progress * travel, thumb_h)
+    }
+
+    /// Advances the Qt `ScrollBar.qml` opacity state machine (`0.75` active -> `450ms` pause -> `200ms` fade).
+    /// Returns `true` while an animation needs repaint.
+    pub fn update_scrollbar_opacity(&mut self, active_now: bool, now: f64) -> bool {
+        let mut needs_repaint = false;
+        if active_now {
+            self.sb_opacity = SCROLL_SB_ACTIVE_OPACITY;
+            self.sb_inactive_since = None;
+        } else {
+            if self.sb_active_prev {
+                self.sb_inactive_since = Some(now);
+            }
+            if let Some(since) = self.sb_inactive_since {
+                let elapsed = (now - since).max(0.0);
+                if elapsed < SCROLL_SB_PAUSE_SECS {
+                    self.sb_opacity = SCROLL_SB_ACTIVE_OPACITY;
+                    needs_repaint = true;
+                } else if elapsed < SCROLL_SB_PAUSE_SECS + SCROLL_SB_FADE_SECS {
+                    let t = ((elapsed - SCROLL_SB_PAUSE_SECS) / SCROLL_SB_FADE_SECS) as f32;
+                    self.sb_opacity = (SCROLL_SB_ACTIVE_OPACITY * (1.0 - t))
+                        .clamp(0.0, SCROLL_SB_ACTIVE_OPACITY);
+                    needs_repaint = true;
+                } else {
+                    self.sb_opacity = 0.0;
+                    self.sb_inactive_since = None;
+                }
+            } else {
+                self.sb_opacity = 0.0;
+            }
+        }
+        self.sb_active_prev = active_now;
+        needs_repaint
+    }
+
+    /// Collects frame input from `egui` and validates button-down flags against live OS hardware state.
+    fn read_egui_input(
+        ui: &egui::Ui,
+        cfg: CapCutScrollConfig,
+        hit_viewport: Rect,
+        allow_primary_content_drag: bool,
+    ) -> ScrollFrameInput {
+        let viewport_h = hit_viewport.height();
+        let (
+            now,
+            dt,
+            focused,
+            pointer_pos,
+            primary_pressed,
+            egui_primary_down,
+            secondary_pressed,
+            egui_secondary_down,
+            wheel_dy,
+        ) = ui.input(|i| {
+            let pos = i.pointer.interact_pos().or_else(|| i.pointer.hover_pos());
+            let mut wheel_sum = 0.0_f32;
+            if pos.is_some_and(|p| hit_viewport.contains(p)) {
+                for ev in &i.events {
+                    if let egui::Event::MouseWheel { unit, delta, .. } = ev {
+                        wheel_sum += Self::wheel_scroll_delta(cfg, *unit, delta.y, viewport_h);
+                    }
+                }
+            }
+            (
+                i.time,
+                i.stable_dt.clamp(0.0, 0.05),
+                i.focused,
+                pos,
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.secondary_pressed(),
+                i.pointer.secondary_down(),
+                wheel_sum,
+            )
+        });
+
+        let primary_down = focused && egui_primary_down && os_mouse_button_down(false);
+        let secondary_down = focused && egui_secondary_down && os_mouse_button_down(true);
+
+        ScrollFrameInput {
+            now,
+            dt,
+            focused,
+            pointer_pos,
+            primary_pressed: primary_pressed && primary_down,
+            primary_down,
+            secondary_pressed: secondary_pressed && secondary_down,
+            secondary_down,
+            wheel_dy,
+            allow_primary_content_drag,
+        }
+    }
+
+    /// Runs one frame of CapCut scroll physics, scrollbar drag, wheel handling, and fade state.
+    fn step_frame(
+        &mut self,
+        cfg: CapCutScrollConfig,
+        hit_viewport: Rect,
+        sb_track_rect: Rect,
+        content_h: f32,
+        other_pane_dragging: bool,
+        input: ScrollFrameInput,
+    ) -> ScrollFrameOutcome {
+        let viewport_h = sb_track_rect.height();
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        if let Some(target) = self.wheel_target_y {
+            self.wheel_target_y = Some(target.clamp(0.0, max_scroll));
+        }
+
+        let mut needs_repaint = false;
+        let pointer_in_hit = input.pointer_pos.is_some_and(|p| hit_viewport.contains(p));
+        let sb_hovered =
+            max_scroll > 0.5 && input.pointer_pos.is_some_and(|p| sb_track_rect.contains(p));
+
+        let (thumb_y_rel, thumb_h) =
+            Self::scrollbar_thumb_geometry(viewport_h, content_h, self.scroll_y);
+        let inner_top = sb_track_rect.min.y + SCROLL_SB_PADDING;
+        let inner_h = (viewport_h - 2.0 * SCROLL_SB_PADDING).max(SCROLL_SB_MIN_THUMB_H);
+        let thumb_travel = (inner_h - thumb_h).max(0.0);
+        let thumb_rect_initial = Rect::from_min_size(
+            Pos2::new(
+                sb_track_rect.max.x - SCROLL_SB_PADDING - SCROLL_SB_HANDLE_WIDTH,
+                sb_track_rect.min.y + thumb_y_rel,
+            ),
+            Vec2::new(SCROLL_SB_HANDLE_WIDTH, thumb_h),
+        );
+
+        // Immediately abort any drag if window lost focus, cursor vanished, or another pane owns drag.
+        if !input.focused || input.pointer_pos.is_none() || other_pane_dragging || max_scroll <= 0.5
+        {
+            self.cancel_drag();
+            if max_scroll <= 0.5 {
+                self.velocity_y = 0.0;
+                self.wheel_target_y = None;
+            }
+        }
+
+        // 1. Scrollbar thumb / track direct drag.
+        if max_scroll > 0.5 && !other_pane_dragging && input.primary_pressed && sb_hovered {
+            if let Some(p) = input.pointer_pos {
+                self.sb_dragging = true;
+                self.velocity_y = 0.0;
+                self.wheel_target_y = None;
+                self.drag_origin_y = None;
+                self.drag_active = false;
+                self.sb_drag_grab_offset = if thumb_rect_initial.contains(p) {
+                    p.y - thumb_rect_initial.min.y
+                } else {
+                    thumb_h * 0.5
+                };
+            }
+        }
+        if self.sb_dragging {
+            if input.primary_down {
+                if let Some(p) = input.pointer_pos {
+                    let target_thumb_rel =
+                        (p.y - self.sb_drag_grab_offset - inner_top).clamp(0.0, thumb_travel);
+                    self.scroll_y = if thumb_travel > 0.0 {
+                        (target_thumb_rel / thumb_travel) * max_scroll
+                    } else {
+                        0.0
+                    };
+                }
+            } else {
+                self.sb_dragging = false;
+            }
+        }
+
+        // 2. Content click-and-drag scrolling with Qt `QQuickFlickable` momentum.
+        if !self.sb_dragging && !other_pane_dragging && max_scroll > 0.5 {
+            if input.primary_pressed
+                && input.allow_primary_content_drag
+                && pointer_in_hit
+                && !sb_hovered
+            {
+                if let Some(p) = input.pointer_pos {
+                    self.drag_origin_y = Some(p.y);
+                    self.drag_last_y = p.y;
+                    self.drag_active = false;
+                    self.drag_button_secondary = false;
+                    self.velocity_y = 0.0;
+                    self.wheel_target_y = None;
+                }
+            } else if input.secondary_pressed && pointer_in_hit {
+                if let Some(p) = input.pointer_pos {
+                    self.drag_origin_y = Some(p.y);
+                    self.drag_last_y = p.y;
+                    self.drag_active = false;
+                    self.drag_button_secondary = true;
+                    self.velocity_y = 0.0;
+                    self.wheel_target_y = None;
+                }
+            }
+
+            if let Some(origin_y) = self.drag_origin_y {
+                let btn_down = if self.drag_button_secondary {
+                    input.secondary_down
+                } else {
+                    input.primary_down
+                };
+                if btn_down {
+                    if let Some(p) = input.pointer_pos {
+                        let threshold = if self.drag_button_secondary {
+                            2.0
+                        } else {
+                            SCROLL_DRAG_THRESHOLD
+                        };
+                        if !self.drag_active && (p.y - origin_y).abs() >= threshold {
+                            self.drag_active = true;
+                        }
+                        if self.drag_active {
+                            let dy = self.drag_last_y - p.y;
+                            self.scroll_y = (self.scroll_y + dy).clamp(0.0, max_scroll);
+                            if input.dt > 0.0001 {
+                                let inst_vel = (dy / input.dt)
+                                    .clamp(-SCROLL_MAX_FLICK_VELOCITY, SCROLL_MAX_FLICK_VELOCITY);
+                                self.velocity_y = self.velocity_y * 0.5 + inst_vel * 0.5;
+                            }
+                            self.drag_last_y = p.y;
+                        }
+                    }
+                } else {
+                    if self.drag_active {
+                        self.suppress_click = true;
+                    }
+                    self.drag_origin_y = None;
+                    self.drag_active = false;
+                    if self.velocity_y.abs() < 40.0 {
+                        self.velocity_y = 0.0;
+                    }
+                }
+            }
+        }
+
+        // 3. Kinetic flick deceleration (`flickDeceleration = 1500 px/s²`, `StopAtBounds`).
+        if !self.drag_active && !self.sb_dragging && self.velocity_y.abs() > 1.0 {
+            let prev_y = self.scroll_y;
+            self.scroll_y = (self.scroll_y + self.velocity_y * input.dt).clamp(0.0, max_scroll);
+            let decel = SCROLL_FLICK_DECELERATION * input.dt;
+            let hit_bound = (self.scroll_y - prev_y).abs() < 0.001
+                && (self.scroll_y <= 0.0 || self.scroll_y >= max_scroll);
+            if self.velocity_y.abs() <= decel || hit_bound {
+                self.velocity_y = 0.0;
+            } else {
+                self.velocity_y -= self.velocity_y.signum() * decel;
+            }
+            needs_repaint = true;
+        }
+
+        // 4. Mouse wheel scrolling: instant 90px on sidebar (`sbOp = 0`), smooth 72px glide on main Home (`sbOp = 0.75`).
+        let mut wheel_triggered_sb = false;
+        if !self.sb_dragging && max_scroll > 0.5 && input.wheel_dy.abs() > 0.0 {
+            self.velocity_y = 0.0;
+            if cfg.wheel_smooth_decel.is_some() {
+                let base = self.wheel_target_y.unwrap_or(self.scroll_y);
+                self.wheel_target_y = Some((base + input.wheel_dy).clamp(0.0, max_scroll));
+            } else {
+                self.scroll_y = (self.scroll_y + input.wheel_dy).clamp(0.0, max_scroll);
+                self.wheel_target_y = None;
+            }
+            if cfg.wheel_activates_scrollbar {
+                wheel_triggered_sb = true;
+            }
+        }
+
+        // 5. Smooth wheel ease-out glide (`VEGridView` main Home).
+        let mut wheel_gliding = false;
+        if let (Some(decel), Some(target)) = (cfg.wheel_smooth_decel, self.wheel_target_y) {
+            let rem = target - self.scroll_y;
+            if rem.abs() <= 0.25 {
+                self.scroll_y = target;
+                self.wheel_target_y = None;
+            } else {
+                let speed = (2.0 * decel * rem.abs())
+                    .sqrt()
+                    .clamp(80.0, SCROLL_MAX_FLICK_VELOCITY);
+                let step = (speed * input.dt).min(rem.abs());
+                self.scroll_y = (self.scroll_y + rem.signum() * step).clamp(0.0, max_scroll);
+                wheel_gliding = true;
+                needs_repaint = true;
+            }
+        }
+
+        // 6. Qt `ScrollBar.qml` opacity state machine.
+        let wheel_sb_active = cfg.wheel_activates_scrollbar && (wheel_triggered_sb || wheel_gliding);
+        let sb_active_now = max_scroll > 0.5
+            && (self.drag_active
+                || self.velocity_y.abs() > 1.0
+                || sb_hovered
+                || self.sb_dragging
+                || wheel_sb_active);
+        if self.update_scrollbar_opacity(sb_active_now, input.now) {
+            needs_repaint = true;
+        }
+
+        let allow_item_interact = !self.drag_active
+            && !self.suppress_click
+            && !self.sb_dragging
+            && !sb_hovered
+            && !other_pane_dragging;
+
+        ScrollFrameOutcome {
+            sb_hovered,
+            allow_item_interact,
+            needs_repaint,
+        }
+    }
+
+    /// Paints the Qt `ScrollBar.qml` 6px rounded `#a0a0a0` thumb inside `sb_track_rect`.
+    fn paint_scrollbar(&self, ui: &egui::Ui, sb_track_rect: Rect, content_h: f32) {
+        let viewport_h = sb_track_rect.height();
+        let max_scroll = (content_h - viewport_h).max(0.0);
+        if max_scroll <= 0.5 || self.sb_opacity <= 0.005 {
+            return;
+        }
+        let (thumb_y_rel, thumb_h) =
+            Self::scrollbar_thumb_geometry(viewport_h, content_h, self.scroll_y);
+        let thumb_rect = Rect::from_min_size(
+            Pos2::new(
+                sb_track_rect.max.x - SCROLL_SB_PADDING - SCROLL_SB_HANDLE_WIDTH,
+                sb_track_rect.min.y + thumb_y_rel,
+            ),
+            Vec2::new(SCROLL_SB_HANDLE_WIDTH, thumb_h),
+        );
+        let alpha = (self.sb_opacity * 255.0).round().clamp(0.0, 255.0) as u8;
+        let thumb_color = if self.sb_dragging {
+            Color32::from_rgba_unmultiplied(128, 128, 128, alpha)
+        } else {
+            Color32::from_rgba_unmultiplied(160, 160, 160, alpha)
+        };
+        ui.painter()
+            .rect_filled(thumb_rect, CornerRadius::same(3), thumb_color);
+        if self.sb_dragging {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+    }
+}
+
+/// Interactive state for the Home workspace content (sidebar + main Home scroll, Omni Agent, carousel, Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
+    pub sidebar_scroll: CapCutScrollState,
+    pub main_scroll: CapCutScrollState,
     pub omni_prompt: String,
     pub suite_offset: usize,
     pub project_search_open: bool,
@@ -48,283 +543,450 @@ pub fn show_workspace(
     promo_slide: &mut usize,
     home_state: &mut HomeWorkspaceState,
     suite_textures: &SuiteTextures,
+    sidebar_icons: &mut SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
     avatar: Option<&egui::TextureHandle>,
 ) {
     let area = ui.available_rect_before_wrap();
-    let card_rect = show_sidebar_profile_card(ui, area, account, avatar);
-    let footer_top = show_sidebar_footer(ui, area, card_rect, promo_slide);
+    sidebar_icons.ensure_scale(ui.ctx());
+    let card_rect =
+        show_sidebar_profile_card(ui, area, account, sidebar_icons, cleartype_text, avatar);
+    let footer_top =
+        show_sidebar_footer(ui, area, card_rect, promo_slide, sidebar_icons, cleartype_text);
+    let main_dragging = home_state.main_scroll.is_pointer_dragging();
     show_sidebar_nav(
         ui,
+        area,
         card_rect,
         footer_top,
         active_nav,
         more_tools_expanded,
         spaces_expanded,
+        &mut home_state.sidebar_scroll,
+        sidebar_icons,
+        cleartype_text,
+        main_dragging,
     );
-    let banner_rect = show_create_project_banner(ui, area);
-    show_main_home_content(ui, area, banner_rect, home_state, suite_textures);
+    show_main_home_content(ui, area, home_state, suite_textures);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_sidebar_nav(
     ui: &mut egui::Ui,
+    area: Rect,
     card_rect: Rect,
     footer_top: f32,
     active_nav: &mut SidebarNavItem,
     more_tools_expanded: &mut bool,
     spaces_expanded: &mut bool,
+    scroll: &mut CapCutScrollState,
+    sidebar_icons: &mut SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    other_pane_dragging: bool,
 ) {
+    sidebar_icons.ensure_scale(ui.ctx());
     let nav_top = (card_rect.max.y + 24.0).round();
-    let nav_bottom = (footer_top - 10.0).max(nav_top + 40.0).round();
+    let nav_bottom = (footer_top - 19.0).max(nav_top + 40.0).round();
     let nav_viewport = Rect::from_min_max(
         Pos2::new(card_rect.min.x, nav_top),
         Pos2::new(card_rect.max.x, nav_bottom),
     );
+    let viewport_h = nav_viewport.height();
 
     let item_h = 32.0;
     let item_gap = 12.0;
+    let row_stride = item_h + item_gap; // 44.0 px exact CapCut row slot
 
-    // Precompute total scrollable content height so `ScrollArea` has exact bounds.
-    let mut content_h = (SidebarNavItem::ALL.len() as f32) * (item_h + item_gap)
-        + 12.0 // divider 1 top offset
-        + 29.0 // "Create with AI" header offset
-        + 17.0 // gap to AI_TOOLS
-        + (SidebarNavItem::AI_TOOLS.len() as f32) * (item_h + item_gap)
-        + item_h; // "More tools" row
+    let space_sub_stride = 42.0; // CapCut `HomePageCCTabViewX`: 40px header + 2*42px subitems = 124px
+    // Precompute total scrollable content height matching CapCut's `HomePageTabControlX` (612px default).
+    let mut content_h = (SidebarNavItem::ALL.len() as f32) * row_stride
+        + 12.0 // divider 1 top offset (y = 100)
+        + 48.0 // divider 1 -> Video Studio (header center at +31, items at +48)
+        + (SidebarNavItem::AI_TOOLS.len() as f32) * row_stride
+        + row_stride; // "More tools" row slot (44px)
     if *more_tools_expanded {
-        content_h += 8.0
-            + (SidebarNavItem::MORE_TOOLS.len() as f32) * item_h
-            + ((SidebarNavItem::MORE_TOOLS.len() - 1) as f32) * item_gap;
+        content_h += (SidebarNavItem::MORE_TOOLS.len() as f32) * row_stride;
     }
-    content_h += item_gap
-        + 12.0 // divider 2 top offset
-        + 29.0 // "Management" header offset
-        + 17.0 // gap to MANAGEMENT
-        + (SidebarNavItem::MANAGEMENT.len() as f32) * (item_h + item_gap)
-        + item_h; // "Spaces" row
+    content_h += 12.0 // divider 2 top offset
+        + 48.0 // divider 2 -> Library (header center at +31, items at +48)
+        + (SidebarNavItem::MANAGEMENT.len() as f32) * row_stride
+        + 40.0; // "Spaces" row height (40px in CapCut)
     if *spaces_expanded {
-        content_h += 8.0
-            + (SidebarNavItem::SPACES.len() as f32) * item_h
-            + ((SidebarNavItem::SPACES.len() - 1) as f32) * item_gap;
+        content_h += (SidebarNavItem::SPACES.len() as f32) * space_sub_stride;
     }
-    content_h += 12.0; // bottom breathing room inside scroll viewport
+    content_h += 16.0; // CapCut bottom breathing room (total = 612px -> thumb = 119.1px)
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(nav_viewport), |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("sidebar_nav_scroll")
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                let (content_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(card_rect.width(), content_h),
-                    Sense::hover(),
-                );
-                let mut top = content_rect.min.y.round();
-
-                for item in SidebarNavItem::ALL {
-                    let item_rect = Rect::from_min_size(
-                        Pos2::new(content_rect.min.x, top),
-                        Vec2::new(content_rect.width(), item_h),
-                    );
-                    paint_sidebar_nav_item(ui, item_rect, item, active_nav);
-                    top += item_h + item_gap;
-                }
-
-                let divider_y = (top + 12.0).round();
-                ui.painter().rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new(content_rect.min.x, divider_y),
-                        Vec2::new(content_rect.width(), 1.25),
-                    ),
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(48, 54, 54),
-                );
-
-                let header_y = (divider_y + 29.0).round();
-                ui.painter().text(
-                    Pos2::new(content_rect.min.x, header_y),
-                    Align2::LEFT_CENTER,
-                    "Create with AI",
-                    FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-                    Color32::from_rgb(145, 148, 148),
-                );
-
-                top = (header_y + 17.0).round();
-                for item in SidebarNavItem::AI_TOOLS {
-                    let item_rect = Rect::from_min_size(
-                        Pos2::new(content_rect.min.x, top),
-                        Vec2::new(content_rect.width(), item_h),
-                    );
-                    paint_sidebar_nav_item(ui, item_rect, item, active_nav);
-                    top += item_h + item_gap;
-                }
-
-                let more_rect = Rect::from_min_size(
-                    Pos2::new(content_rect.min.x, top),
-                    Vec2::new(content_rect.width(), item_h),
-                );
-                paint_expandable_row(
-                    ui,
-                    more_rect,
-                    "sidebar_nav_more_tools",
-                    "More tools",
-                    more_tools_expanded,
-                    |painter, icon_center| {
-                        icons::draw_more_tools_icon(
-                            painter,
-                            Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0)),
-                            Color32::from_rgb(228, 228, 228),
-                        );
-                    },
-                );
-                top += item_h;
-
-                if *more_tools_expanded {
-                    let mut sub_top = (more_rect.max.y + 8.0).round();
-                    let sub_left = content_rect.min.x + 26.0;
-                    let sub_width = content_rect.width() - 26.0;
-                    let sub_height = (SidebarNavItem::MORE_TOOLS.len() as f32) * item_h
-                        + ((SidebarNavItem::MORE_TOOLS.len() - 1) as f32) * item_gap;
-                    let line_x = (more_rect.min.x + 18.0).round();
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(line_x, sub_top + 2.0),
-                            Vec2::new(1.0, sub_height - 4.0),
-                        ),
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(48, 54, 54),
-                    );
-                    for item in SidebarNavItem::MORE_TOOLS {
-                        let sub_rect = Rect::from_min_size(
-                            Pos2::new(sub_left, sub_top),
-                            Vec2::new(sub_width, item_h),
-                        );
-                        paint_sidebar_nav_item(ui, sub_rect, item, active_nav);
-                        sub_top += item_h + item_gap;
-                    }
-                    top = more_rect.max.y + 8.0 + sub_height;
-                }
-
-                top += item_gap;
-                let mgmt_divider_y = (top + 12.0).round();
-                ui.painter().rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new(content_rect.min.x, mgmt_divider_y),
-                        Vec2::new(content_rect.width(), 1.25),
-                    ),
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(48, 54, 54),
-                );
-
-                let mgmt_header_y = (mgmt_divider_y + 29.0).round();
-                ui.painter().text(
-                    Pos2::new(content_rect.min.x, mgmt_header_y),
-                    Align2::LEFT_CENTER,
-                    "Management",
-                    FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-                    Color32::from_rgb(145, 148, 148),
-                );
-
-                top = (mgmt_header_y + 17.0).round();
-                for item in SidebarNavItem::MANAGEMENT {
-                    let item_rect = Rect::from_min_size(
-                        Pos2::new(content_rect.min.x, top),
-                        Vec2::new(content_rect.width(), item_h),
-                    );
-                    paint_sidebar_nav_item(ui, item_rect, item, active_nav);
-                    top += item_h + item_gap;
-                }
-
-                let spaces_rect = Rect::from_min_size(
-                    Pos2::new(content_rect.min.x, top),
-                    Vec2::new(content_rect.width(), item_h),
-                );
-                paint_expandable_row(
-                    ui,
-                    spaces_rect,
-                    "sidebar_nav_spaces",
-                    "Spaces",
-                    spaces_expanded,
-                    |painter, icon_center| {
-                        icons::draw_spaces_icon(
-                            painter,
-                            Rect::from_center_size(icon_center, Vec2::new(15.0, 13.0)),
-                            Color32::from_rgb(228, 228, 228),
-                        );
-                    },
-                );
-
-                if *spaces_expanded {
-                    let mut sub_top = (spaces_rect.max.y + 8.0).round();
-                    let sub_left = content_rect.min.x + 26.0;
-                    let sub_width = content_rect.width() - 26.0;
-                    let sub_height = (SidebarNavItem::SPACES.len() as f32) * item_h
-                        + ((SidebarNavItem::SPACES.len() - 1) as f32) * item_gap;
-                    let line_x = (spaces_rect.min.x + 18.0).round();
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(line_x, sub_top + 2.0),
-                            Vec2::new(1.0, (sub_height - 4.0).max(8.0)),
-                        ),
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(48, 54, 54),
-                    );
-                    for item in SidebarNavItem::SPACES {
-                        let sub_rect = Rect::from_min_size(
-                            Pos2::new(sub_left, sub_top),
-                            Vec2::new(sub_width, item_h),
-                        );
-                        paint_sidebar_nav_item(ui, sub_rect, item, active_nav);
-                        sub_top += item_h + item_gap;
-                    }
-                }
-            });
-    });
-
-    // Subtle bottom fade over the scrollable nav viewport so clipped items transition smoothly.
-    let fade_rect = Rect::from_min_max(
-        Pos2::new(nav_viewport.min.x, (nav_viewport.max.y - 16.0).max(nav_viewport.min.y)),
+    let max_scroll = (content_h - viewport_h).max(0.0);
+    let sb_track_rect = Rect::from_min_max(
+        Pos2::new(nav_viewport.max.x - SCROLL_SB_TRACK_WIDTH, nav_viewport.min.y),
         nav_viewport.max,
     );
-    let mut fade_mesh = egui::Mesh::default();
-    let idx = fade_mesh.vertices.len() as u32;
-    let clear = Color32::from_rgba_unmultiplied(9, 9, 9, 0);
-    let solid = Color32::from_rgb(9, 9, 9);
-    fade_mesh.colored_vertex(fade_rect.left_top(), clear);
-    fade_mesh.colored_vertex(fade_rect.right_top(), clear);
-    fade_mesh.colored_vertex(fade_rect.right_bottom(), solid);
-    fade_mesh.colored_vertex(fade_rect.left_bottom(), solid);
-    fade_mesh.add_triangle(idx, idx + 1, idx + 2);
-    fade_mesh.add_triangle(idx, idx + 2, idx + 3);
-    ui.painter().add(egui::Shape::mesh(fade_mesh));
+    let frame_input =
+        CapCutScrollState::read_egui_input(ui, SIDEBAR_SCROLL_CONFIG, nav_viewport, true);
+    let outcome = scroll.step_frame(
+        SIDEBAR_SCROLL_CONFIG,
+        nav_viewport,
+        sb_track_rect,
+        content_h,
+        other_pane_dragging,
+        frame_input,
+    );
+    if outcome.needs_repaint {
+        ui.ctx().request_repaint();
+    }
+    let _ = outcome.sb_hovered;
+    let allow_item_interact = outcome.allow_item_interact;
+
+    // 6. Render clipped navigation list inside `nav_viewport`.
+    ui.scope_builder(egui::UiBuilder::new().max_rect(nav_viewport), |ui| {
+        ui.set_clip_rect(nav_viewport);
+        let content_left = nav_viewport.min.x;
+        let content_width = nav_viewport.width();
+        let mut top = (nav_viewport.min.y - scroll.scroll_y).round();
+
+        for item in SidebarNavItem::ALL {
+            let item_rect = Rect::from_min_size(
+                Pos2::new(content_left, top),
+                Vec2::new(content_width, item_h),
+            );
+            paint_sidebar_nav_item(
+                ui,
+                area,
+                item_rect,
+                nav_viewport,
+                allow_item_interact,
+                item,
+                active_nav,
+                sidebar_icons,
+                cleartype_text,
+            );
+            top += row_stride;
+        }
+
+        let divider_y = (top + 12.0).round();
+        paint_crisp_rect(
+            ui.painter(),
+            Rect::from_min_size(
+                Pos2::new(content_left, divider_y),
+                Vec2::new(content_width, 1.0),
+            ),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 31),
+        );
+
+        let header_y = (divider_y + 31.0).round();
+        cleartype_text.paint_left_center(
+            ui,
+            Pos2::new(content_left, header_y),
+            "Create with AI",
+            11.0,
+            Color32::from_rgb(148, 148, 148),
+            sample_sidebar_bg_color(area, header_y),
+        );
+
+        top = (divider_y + 48.0).round();
+        for item in SidebarNavItem::AI_TOOLS {
+            let item_rect = Rect::from_min_size(
+                Pos2::new(content_left, top),
+                Vec2::new(content_width, item_h),
+            );
+            paint_sidebar_nav_item(
+                ui,
+                area,
+                item_rect,
+                nav_viewport,
+                allow_item_interact,
+                item,
+                active_nav,
+                sidebar_icons,
+                cleartype_text,
+            );
+            top += row_stride;
+        }
+
+        let more_rect = Rect::from_min_size(
+            Pos2::new(content_left, top),
+            Vec2::new(content_width, item_h),
+        );
+        paint_expandable_row(
+            ui,
+            area,
+            more_rect,
+            nav_viewport,
+            allow_item_interact,
+            "sidebar_nav_more_tools",
+            "More tools",
+            more_tools_expanded,
+            &sidebar_icons.more_tools_normal,
+            cleartype_text,
+            226,
+            12.0,
+        );
+        top += row_stride;
+
+        if *more_tools_expanded {
+            let sub_start_y = top;
+            let sub_left = content_left + 32.0;
+            let sub_width = content_width - 32.0;
+            let sub_count = SidebarNavItem::MORE_TOOLS.len();
+            let guide_h = if sub_count > 0 {
+                ((sub_count - 1) as f32) * row_stride + item_h
+            } else {
+                0.0
+            };
+            let line_x = (content_left + 22.0).round();
+            if guide_h > 0.0 {
+                paint_crisp_rect(
+                    ui.painter(),
+                    Rect::from_min_size(Pos2::new(line_x, sub_start_y), Vec2::new(1.0, guide_h)),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 31),
+                );
+            }
+            for item in SidebarNavItem::MORE_TOOLS {
+                let sub_rect = Rect::from_min_size(
+                    Pos2::new(sub_left, top),
+                    Vec2::new(sub_width, item_h),
+                );
+                paint_sidebar_nav_item(
+                    ui,
+                    area,
+                    sub_rect,
+                    nav_viewport,
+                    allow_item_interact,
+                    item,
+                    active_nav,
+                    sidebar_icons,
+                    cleartype_text,
+                );
+                top += row_stride;
+            }
+        }
+
+        let mgmt_divider_y = (top + 12.0).round();
+        paint_crisp_rect(
+            ui.painter(),
+            Rect::from_min_size(
+                Pos2::new(content_left, mgmt_divider_y),
+                Vec2::new(content_width, 1.0),
+            ),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 31),
+        );
+
+        let mgmt_header_y = (mgmt_divider_y + 31.0).round();
+        cleartype_text.paint_left_center(
+            ui,
+            Pos2::new(content_left, mgmt_header_y),
+            "Management",
+            11.0,
+            Color32::from_rgb(148, 148, 148),
+            sample_sidebar_bg_color(area, mgmt_header_y),
+        );
+
+        top = (mgmt_divider_y + 48.0).round();
+        for item in SidebarNavItem::MANAGEMENT {
+            let item_rect = Rect::from_min_size(
+                Pos2::new(content_left, top),
+                Vec2::new(content_width, item_h),
+            );
+            paint_sidebar_nav_item(
+                ui,
+                area,
+                item_rect,
+                nav_viewport,
+                allow_item_interact,
+                item,
+                active_nav,
+                sidebar_icons,
+                cleartype_text,
+            );
+            top += row_stride;
+        }
+
+        let spaces_rect = Rect::from_min_size(
+            Pos2::new(content_left, top),
+            Vec2::new(content_width, 40.0),
+        );
+        paint_expandable_row(
+            ui,
+            area,
+            spaces_rect,
+            nav_viewport,
+            allow_item_interact,
+            "sidebar_nav_spaces",
+            "Spaces",
+            spaces_expanded,
+            &sidebar_icons.spaces,
+            cleartype_text,
+            255,
+            11.0,
+        );
+        top += 40.0;
+
+        if *spaces_expanded {
+            // CapCut `HomePageCCTabViewX`: no vertical guide line, full-width 40px rows,
+            // amber 14×14 rounded square (`#ffaf02`, r=2) at x+16 and `+` 16×16 at x+14, text at x+42.
+            for item in SidebarNavItem::SPACES {
+                let sub_rect = Rect::from_min_size(
+                    Pos2::new(content_left, top),
+                    Vec2::new(content_width, 40.0),
+                );
+                paint_sidebar_nav_item(
+                    ui,
+                    area,
+                    sub_rect,
+                    nav_viewport,
+                    allow_item_interact,
+                    item,
+                    active_nav,
+                    sidebar_icons,
+                    cleartype_text,
+                );
+                top += space_sub_stride;
+            }
+        }
+    });
+
+    scroll.suppress_click = false;
+
+    // 7. CapCut `ScrollBar_QMLTYPE_1` handle (`z: 0`, 6px pill, r=3, `#a0a0a0`, active opacity `0.75`).
+    scroll.paint_scrollbar(ui, sb_track_rect, content_h);
+
+    // 8. CapCut `HomePageTabControlX` top & bottom 16px `#121212` vertical fade masks (`z: 2`):
+    // painted OVER both the scrolled nav items AND the scrollbar handle (matching CapCut's live
+    // QQuickRectangle nodes `0x26ec15737f0` & `0x26ec1573bb0`: `#121212` <-> `#00121212`).
+    // Hidden when `scroll_y == 0`; both visible whenever `scroll_y > 0`.
+    if max_scroll > 0.5 && scroll.scroll_y > 0.5 {
+        let fade_solid = Color32::from_rgb(18, 18, 18); // exact CapCut REA `#121212`
+        let fade_clear = Color32::from_rgba_unmultiplied(18, 18, 18, 0); // exact CapCut REA `#00121212`
+        let top_fade_rect = Rect::from_min_max(
+            nav_viewport.min,
+            Pos2::new(
+                nav_viewport.max.x,
+                (nav_viewport.min.y + SIDEBAR_FADE_MASK_HEIGHT).min(nav_viewport.max.y),
+            ),
+        );
+        paint_vertical_fade(ui.painter(), top_fade_rect, fade_solid, fade_clear);
+
+        let bot_fade_rect = Rect::from_min_max(
+            Pos2::new(
+                nav_viewport.min.x,
+                (nav_viewport.max.y - SIDEBAR_FADE_MASK_HEIGHT).max(nav_viewport.min.y),
+            ),
+            nav_viewport.max,
+        );
+        paint_vertical_fade(ui.painter(), bot_fade_rect, fade_clear, fade_solid);
+    }
 }
 
+/// Samples the top-teal-to-charcoal window background color at a given Y coordinate.
+fn sample_sidebar_bg_color(area: Rect, y: f32) -> Color32 {
+    let win_top = area.min.y - LayoutMetrics::HEADER_HEIGHT;
+    let win_h = (area.max.y - win_top).max(1.0);
+    let fade_top = area.min.y - 1.0;
+    let fade_bot = (win_top + win_h * 0.59).max(fade_top + 1.0);
+    let t = ((y - fade_top) / (fade_bot - fade_top)).clamp(0.0, 1.0);
+    let top_col = rgb(Palette::BG_WINDOW);
+    let bot_col = Color32::from_rgb(9, 9, 9);
+    let lerp = |a: u8, b: u8| -> u8 { (a as f32 + (b as f32 - a as f32) * t).round() as u8 };
+    Color32::from_rgb(
+        lerp(top_col.r(), bot_col.r()),
+        lerp(top_col.g(), bot_col.g()),
+        lerp(top_col.b(), bot_col.b()),
+    )
+}
+
+/// Paints a pixel-exact unfeathered axis-aligned rectangle (for razor-sharp 1px hairlines).
+fn paint_crisp_rect(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rect.left_top(), color);
+    mesh.colored_vertex(rect.right_top(), color);
+    mesh.colored_vertex(rect.right_bottom(), color);
+    mesh.colored_vertex(rect.left_bottom(), color);
+    mesh.add_triangle(idx, idx + 1, idx + 2);
+    mesh.add_triangle(idx, idx + 2, idx + 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_vertical_fade(painter: &egui::Painter, rect: Rect, top_col: Color32, bot_col: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rect.left_top(), top_col);
+    mesh.colored_vertex(rect.right_top(), top_col);
+    mesh.colored_vertex(rect.right_bottom(), bot_col);
+    mesh.colored_vertex(rect.left_bottom(), bot_col);
+    mesh.add_triangle(idx, idx + 1, idx + 2);
+    mesh.add_triangle(idx, idx + 2, idx + 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn blend_white_alpha(bg: Color32, alpha: u8) -> Color32 {
+    let a = alpha as f32 / 255.0;
+    let mix = |c: u8| (c as f32 * (1.0 - a) + 255.0 * a).round() as u8;
+    Color32::from_rgb(mix(bg.r()), mix(bg.g()), mix(bg.b()))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_expandable_row(
     ui: &mut egui::Ui,
+    area: Rect,
     row_rect: Rect,
+    clip_rect: Rect,
+    allow_interact: bool,
     id_salt: &str,
     label: &str,
     expanded: &mut bool,
-    draw_icon: impl FnOnce(&egui::Painter, Pos2),
+    icon_tex: &egui::TextureHandle,
+    cleartype_text: &mut ClearTypeTextCache,
+    normal_alpha: u8,
+    font_size: f32,
 ) {
-    let resp = ui.interact(row_rect, egui::Id::NULL.with(id_salt), Sense::click());
-    if resp.hovered() {
+    let hit_rect = row_rect.intersect(clip_rect);
+    let (hovered, clicked) = if allow_interact && hit_rect.is_positive() {
+        let resp = ui.interact(hit_rect, egui::Id::NULL.with(id_salt), Sense::click());
+        (resp.hovered(), resp.clicked())
+    } else {
+        (false, false)
+    };
+    if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         ui.painter().rect_filled(
             row_rect,
             CornerRadius::same(6),
-            Color32::from_rgb(16, 26, 28),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 15),
         );
     }
-    let icon_center = Pos2::new((row_rect.min.x + 18.0).round(), row_rect.center().y.round());
-    draw_icon(ui.painter(), icon_center);
-    ui.painter().text(
-        Pos2::new((row_rect.min.x + 36.0).round(), row_rect.center().y.round()),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        Color32::from_rgb(204, 208, 208),
+    let icon_rect = Rect::from_min_size(
+        Pos2::new((row_rect.min.x + 8.0).round(), (row_rect.center().y - 8.0).round()),
+        Vec2::splat(16.0),
     );
-    if resp.clicked() {
+    let icon_tint = if hovered {
+        Color32::WHITE
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, normal_alpha)
+    };
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(icon_tex.id(), icon_rect, uv, icon_tint);
+
+    let text_fg = if hovered {
+        Color32::from_rgb(224, 224, 224)
+    } else {
+        Color32::from_rgb(204, 204, 204)
+    };
+    let base_bg = sample_sidebar_bg_color(area, row_rect.center().y);
+    let text_bg = if hovered {
+        blend_white_alpha(base_bg, 15)
+    } else {
+        base_bg
+    };
+    cleartype_text.paint_left_center(
+        ui,
+        Pos2::new((row_rect.min.x + 34.0).round(), row_rect.center().y.round()),
+        label,
+        font_size,
+        text_fg,
+        text_bg,
+    );
+    if clicked {
         *expanded = !*expanded;
     }
 
@@ -344,7 +1006,7 @@ fn paint_expandable_row(
     };
     ui.painter().add(egui::Shape::convex_polygon(
         caret_pts,
-        Color32::from_rgb(104, 108, 108),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 51), // exact CapCut arrow_down fill-opacity=0.2
         egui::Stroke::NONE,
     ));
 }
@@ -356,14 +1018,17 @@ fn show_sidebar_footer(
     area: Rect,
     card_rect: Rect,
     promo_slide: &mut usize,
+    sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
 ) -> f32 {
     let invite_h = 40.0;
-    let footer_gap = 10.0;
+    let footer_gap = 8.0;
     let banner_h = 80.0;
-    let bottom_pad = 14.0;
+    let bottom_pad = 20.0;
     let footer_top = (area.max.y - bottom_pad - banner_h - footer_gap - invite_h).round();
 
-    // 1. "Invite friends" bordered card with floating orange "New" badge.
+    // 1. "Invite friends" bordered card matching CapCut REA `icon_fission_tab.svg` (18×18 @ +14,+11),
+    // DirectWrite `#fafafa` 12px Medium text at +40, and 1px `#171717` border (radius 4).
     let invite_rect = Rect::from_min_size(
         Pos2::new(card_rect.min.x, footer_top),
         Vec2::new(card_rect.width(), invite_h),
@@ -381,29 +1046,35 @@ fn show_sidebar_footer(
     };
     ui.painter().rect(
         invite_rect,
-        CornerRadius::same(6),
+        CornerRadius::same(4),
         invite_bg,
-        Stroke::new(1.0, Color32::from_rgb(36, 38, 38)),
+        Stroke::new(1.0, Color32::from_rgb(23, 23, 23)),
         egui::StrokeKind::Inside,
     );
-    let plane_center = Pos2::new(
-        (invite_rect.min.x + 22.0).round(),
-        invite_rect.center().y.round(),
-    );
-    icons::draw_invite_friends_icon(
-        ui.painter(),
-        Rect::from_center_size(plane_center, Vec2::new(14.0, 14.0)),
-        Color32::from_rgb(230, 232, 232),
-    );
-    ui.painter().text(
+    let icon_rect = Rect::from_min_size(
         Pos2::new(
-            (invite_rect.min.x + 39.0).round(),
-            (invite_rect.center().y + 1.0).round(),
+            (invite_rect.min.x + 14.0).round(),
+            (invite_rect.min.y + 11.0).round(),
         ),
-        Align2::LEFT_CENTER,
+        Vec2::splat(18.0),
+    );
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(
+        sidebar_icons.invite_friends.id(),
+        icon_rect,
+        uv,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 230), // exact CapCut fill-opacity=0.9
+    );
+    cleartype_text.paint_left_center(
+        ui,
+        Pos2::new(
+            (invite_rect.min.x + 40.0).round(),
+            invite_rect.center().y.round(),
+        ),
         "Invite friends",
-        FontId::new(12.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-        Color32::from_rgb(240, 242, 242),
+        12.0,
+        Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
+        invite_bg,
     );
 
     let badge_rect = Rect::from_min_size(
@@ -601,113 +1272,190 @@ fn paint_rounded_gradient_card(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_sidebar_nav_item(
     ui: &mut egui::Ui,
+    area: Rect,
     item_rect: Rect,
+    clip_rect: Rect,
+    allow_interact: bool,
     item: SidebarNavItem,
     active_nav: &mut SidebarNavItem,
+    sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let resp = ui.interact(
-        item_rect,
-        egui::Id::NULL.with(("sidebar_nav", item.label())),
-        Sense::click(),
-    );
-    if resp.hovered() {
+    let hit_rect = item_rect.intersect(clip_rect);
+    let (hovered, clicked) = if allow_interact && hit_rect.is_positive() {
+        let resp = ui.interact(
+            hit_rect,
+            egui::Id::NULL.with(("sidebar_nav", item.label())),
+            Sense::click(),
+        );
+        (resp.hovered(), resp.clicked())
+    } else {
+        (false, false)
+    };
+    if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
     let is_active = *active_nav == item;
-    let row_bg = if is_active {
-        let fill = if resp.hovered() {
-            Color32::from_rgb(26, 39, 41)
-        } else {
-            Color32::from_rgb(20, 30, 32)
-        };
-        ui.painter()
-            .rect_filled(item_rect, CornerRadius::same(6), fill);
-        fill
-    } else if resp.hovered() {
-        let fill = Color32::from_rgb(16, 26, 28);
-        ui.painter()
-            .rect_filled(item_rect, CornerRadius::same(6), fill);
-        fill
-    } else {
-        rgb(Palette::BG_WINDOW)
-    };
-
-    let icon_fg = if is_active {
-        Color32::WHITE
-    } else {
-        Color32::from_rgb(248, 250, 250)
-    };
-    let text_fg = if is_active {
-        Color32::from_rgb(228, 232, 232)
-    } else {
-        Color32::from_rgb(204, 208, 208)
-    };
-    let icon_center = Pos2::new(
-        (item_rect.min.x + 18.0).round(),
-        item_rect.center().y.round(),
-    );
-    match item {
-        SidebarNavItem::Home => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(12.2, 14.2));
-            icons::draw_home_nav_icon(ui.painter(), icon_rect, icon_fg, row_bg, is_active);
-        }
-        SidebarNavItem::Templates => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
-            icons::draw_templates_nav_icon(ui.painter(), icon_rect, icon_fg, is_active);
-        }
-        SidebarNavItem::VideoStudio => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(15.0, 15.0));
-            icons::draw_video_studio_icon(ui.painter(), icon_rect, icon_fg);
-        }
-        SidebarNavItem::DesignStudio => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(15.0, 15.0));
-            icons::draw_design_studio_icon(ui.painter(), icon_rect, icon_fg);
-        }
-        SidebarNavItem::CreateWithAi => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
-            icons::draw_create_with_ai_sub_icon(ui.painter(), icon_rect, icon_fg);
-        }
-        SidebarNavItem::MarketingTools => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.0, 14.0));
-            icons::draw_marketing_tools_icon(ui.painter(), icon_rect, icon_fg, row_bg);
-        }
-        SidebarNavItem::Library => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.5, 13.0));
-            icons::draw_library_icon(ui.painter(), icon_rect, icon_fg);
-        }
-        SidebarNavItem::PersonalSpace => {
-            let icon_rect = Rect::from_center_size(icon_center, Vec2::new(14.5, 12.5));
-            icons::draw_spaces_icon(ui.painter(), icon_rect, icon_fg);
-        }
+    if is_active || hovered {
+        // Exact CapCut `selectedColor` & `hoverColor`: `#0fffffff`, `radius: 6`
+        ui.painter().rect_filled(
+            item_rect,
+            CornerRadius::same(6),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+        );
     }
 
-    ui.painter().text(
-        Pos2::new(
-            (item_rect.min.x + 36.0).round(),
-            item_rect.center().y.round(),
-        ),
-        Align2::LEFT_CENTER,
+    let text_fg = if is_active || hovered {
+        Color32::from_rgb(224, 224, 224) // `#e0e0e0`
+    } else {
+        Color32::from_rgb(204, 204, 204) // `#cccccc`
+    };
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+    let text_left = match item {
+        SidebarNavItem::PersonalSpace => {
+            // Exact CapCut `HomePageCCTabViewX`: `rect(14x14 @16,13): col=#ffaf02 r=2` + white "D"
+            let badge_rect = Rect::from_min_size(
+                Pos2::new((item_rect.min.x + 16.0).round(), (item_rect.center().y - 7.0).round()),
+                Vec2::splat(14.0),
+            );
+            let badge_bg = Color32::from_rgb(255, 175, 2);
+            ui.painter()
+                .rect_filled(badge_rect, CornerRadius::same(2), badge_bg);
+            cleartype_text.paint_center(
+                ui,
+                badge_rect.center(),
+                "D",
+                10.0,
+                Color32::WHITE,
+                badge_bg,
+            );
+            (item_rect.min.x + 42.0).round()
+        }
+        SidebarNavItem::CreateOrJoinSpace => {
+            let icon_rect = Rect::from_min_size(
+                Pos2::new((item_rect.min.x + 14.0).round(), (item_rect.center().y - 8.0).round()),
+                Vec2::splat(16.0),
+            );
+            // Exact CapCut `create_join_team.svg`: pure white (`#ffffff`, no opacity fade)
+            ui.painter()
+                .image(sidebar_icons.create_or_join.id(), icon_rect, uv, Color32::WHITE);
+            (item_rect.min.x + 42.0).round()
+        }
+        _ => {
+            let icon_rect = Rect::from_min_size(
+                Pos2::new((item_rect.min.x + 8.0).round(), (item_rect.center().y - 8.0).round()),
+                Vec2::splat(16.0),
+            );
+            // Exact CapCut live framebuffer brightness:
+            // - `<g opacity="0.7">` SVGs (`Home`, `Templates`, `Video Studio`, `Design Studio`, `Library`) -> 226
+            // - `<g opacity="0.6">` SVGs (`Create with AI`, `Marketing tools`) -> 214 (hover 0.8 -> 236)
+            // - `*_clicked.svg` / `*_hover.svg` -> 255 (Library hover SVG retains 0.7 -> 226)
+            let (tex, alpha) = match item {
+                SidebarNavItem::Home => (
+                    if is_active {
+                        &sidebar_icons.home_selected
+                    } else {
+                        &sidebar_icons.home_normal
+                    },
+                    if is_active || hovered { 255 } else { 226 },
+                ),
+                SidebarNavItem::Templates => (
+                    if is_active {
+                        &sidebar_icons.templates_selected
+                    } else {
+                        &sidebar_icons.templates_normal
+                    },
+                    if is_active || hovered { 255 } else { 226 },
+                ),
+                SidebarNavItem::VideoStudio => (
+                    if is_active {
+                        &sidebar_icons.video_studio_selected
+                    } else {
+                        &sidebar_icons.video_studio_normal
+                    },
+                    if is_active || hovered { 255 } else { 226 },
+                ),
+                SidebarNavItem::DesignStudio => (
+                    if is_active {
+                        &sidebar_icons.design_studio_selected
+                    } else {
+                        &sidebar_icons.design_studio_normal
+                    },
+                    if is_active || hovered { 255 } else { 226 },
+                ),
+                SidebarNavItem::CreateWithAi => (
+                    &sidebar_icons.create_with_ai,
+                    if is_active {
+                        255
+                    } else if hovered {
+                        236
+                    } else {
+                        214
+                    },
+                ),
+                SidebarNavItem::MarketingTools => (
+                    &sidebar_icons.marketing_tools,
+                    if is_active {
+                        255
+                    } else if hovered {
+                        236
+                    } else {
+                        214
+                    },
+                ),
+                SidebarNavItem::Library => (
+                    if is_active {
+                        &sidebar_icons.library_selected
+                    } else {
+                        &sidebar_icons.library_normal
+                    },
+                    if is_active { 255 } else { 226 },
+                ),
+                SidebarNavItem::PersonalSpace | SidebarNavItem::CreateOrJoinSpace => unreachable!(),
+            };
+            let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+            ui.painter().image(tex.id(), icon_rect, uv, tint);
+            (item_rect.min.x + 34.0).round()
+        }
+    };
+
+    let base_bg = sample_sidebar_bg_color(area, item_rect.center().y);
+    let text_bg = if is_active || hovered {
+        blend_white_alpha(base_bg, 15)
+    } else {
+        base_bg
+    };
+    cleartype_text.paint_left_center(
+        ui,
+        Pos2::new(text_left, item_rect.center().y.round()),
         item.label(),
-        FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        12.0,
         text_fg,
+        text_bg,
     );
 
-    if resp.clicked() {
+    if clicked {
         *active_nav = item;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_sidebar_profile_card(
     ui: &mut egui::Ui,
     area: Rect,
     account: &mut AccountSummary,
+    sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
     avatar: Option<&egui::TextureHandle>,
 ) -> Rect {
     let left = (area.min.x + LayoutMetrics::SIDEBAR_CARD_LEFT_PADDING).round();
-    let top = area.min.y.round();
+    // Exact CapCut `absY = 44` (`HEADER_HEIGHT = 42` + 2px top breathing offset).
+    let top = (area.min.y + 2.0).round();
     let card_rect = Rect::from_min_size(
         Pos2::new(left, top),
         Vec2::new(
@@ -716,7 +1464,7 @@ fn show_sidebar_profile_card(
         ),
     );
 
-    let header_height = 49.0;
+    let header_height = 48.0; // Exact CapCut REA: card absY=44, body absY=92 (48px header + 92px body)
     let header_rect = Rect::from_min_max(
         card_rect.min,
         Pos2::new(card_rect.max.x, card_rect.min.y + header_height),
@@ -726,6 +1474,8 @@ fn show_sidebar_profile_card(
         card_rect.max,
     );
 
+    let header_bg = rgb(Palette::CARD_HEADER_BG);
+    let body_bg = rgb(Palette::CARD_BODY_BG);
     let painter = ui.painter();
     painter.rect_filled(
         header_rect,
@@ -735,7 +1485,7 @@ fn show_sidebar_profile_card(
             sw: 0,
             se: 0,
         },
-        rgb(Palette::CARD_HEADER_BG),
+        header_bg,
     );
     painter.rect_filled(
         body_rect,
@@ -745,10 +1495,10 @@ fn show_sidebar_profile_card(
             sw: 8,
             se: 8,
         },
-        rgb(Palette::CARD_BODY_BG),
+        body_bg,
     );
 
-    // Upper section: 32×32 circular avatar, name + user ID, and 24×24 account-switch circle.
+    // Upper section: 32×32 circular avatar, display name + subtitle, and 24×24 switch circle.
     let avatar_radius = 16.0;
     let avatar_center = Pos2::new(
         (header_rect.min.x + 10.0 + avatar_radius).round(),
@@ -762,33 +1512,27 @@ fn show_sidebar_profile_card(
         icons::draw_fallback_avatar(painter, avatar_center, avatar_radius);
     }
 
-    let text_left = (avatar_center.x + avatar_radius + 9.0).round();
-    let name_color = Color32::from_rgb(246, 249, 248);
-    let mut name_job = LayoutJob::single_section(
-        account.display_name.clone(),
-        TextFormat {
-            font_id: FontId::new(11.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
-            color: name_color,
-            extra_letter_spacing: 0.2,
-            ..Default::default()
-        },
+    // Exact CapCut REA specs for profile header rendered via DirectWrite NATURAL_SYMMETRIC:
+    // - Name: `#e0e0e0`, 11px Medium (`weight: 500`), `x = card_left + 50`
+    // - Subtitle: `#949494`, 10.5px Regular (`weight: 400`, fits cleanly in 92px before switch btn)
+    let text_left = (card_rect.min.x + 50.0).round();
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(text_left, (header_rect.min.y + 15.5).round()),
+        &account.display_name,
+        11.0,
+        CtWeight::Medium,
+        Color32::from_rgb(224, 224, 224),
+        header_bg,
     );
-    name_job.wrap.max_width = f32::INFINITY;
-    let name_galley = ui.painter().layout_job(name_job);
-    painter.galley(
-        Pos2::new(
-            text_left,
-            (header_rect.center().y - 8.5 - name_galley.size().y * 0.5).round(),
-        ),
-        name_galley,
-        name_color,
-    );
-    painter.text(
-        Pos2::new(text_left, (header_rect.center().y + 6.5).round()),
-        Align2::LEFT_CENTER,
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(text_left, (header_rect.min.y + 32.5).round()),
         &account.user_id,
-        FontId::new(9.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        rgb(Palette::TEXT_MUTED),
+        10.3,
+        CtWeight::Regular,
+        Color32::from_rgb(148, 148, 148),
+        header_bg,
     );
 
     let switch_radius = 12.0;
@@ -812,49 +1556,49 @@ fn show_sidebar_profile_card(
     };
     ui.painter()
         .circle_filled(switch_center, switch_radius, switch_fill);
-    icons::draw_switch_account_icon(
-        ui.painter(),
-        switch_center,
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(
+        sidebar_icons.switch_edition.id(),
+        switch_rect,
+        uv,
         Color32::from_rgb(224, 226, 228),
     );
     if switch_resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
 
-    // Lower Pro section: metallic diamond + "Pro", status copy, and "Join Pro" button.
+    // Lower section: CapCut REA `expired_svip_icon.svg` (16×14 @ body_y+8), tier label (12px
+    // CapCut Medium `#ffffff`, baseline @ body_y+20), 2-line description (10px CapCut Regular
+    // `#949494`, line-height 12px, baselines @ body_y+35 / +47), and 24px action buttons (r=6).
     let pad_x = 10.0;
     let content_left = (body_rect.min.x + pad_x).round();
     let diamond_rect = Rect::from_min_size(
-        Pos2::new(content_left + 1.0, (body_rect.min.y + 11.5).round()),
-        Vec2::new(14.0, 9.5),
+        Pos2::new(content_left, (body_rect.min.y + 8.0).round()),
+        Vec2::new(16.0, 14.0),
     );
-    icons::draw_pro_diamond_icon(ui.painter(), diamond_rect);
+    ui.painter()
+        .image(sidebar_icons.pro_diamond.id(), diamond_rect, uv, Color32::WHITE);
 
-    ui.painter().text(
-        Pos2::new((diamond_rect.max.x + 5.0).round(), diamond_rect.center().y.round()),
-        Align2::LEFT_CENTER,
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((content_left + 18.0).round(), (diamond_rect.center().y + 1.0).round()),
         &account.plan_label,
-        FontId::new(11.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-        Color32::from_rgb(248, 250, 250),
+        12.0,
+        CtWeight::Medium,
+        Color32::WHITE,
+        body_bg,
     );
 
-    let status_color = Color32::from_rgb(134, 140, 136);
-    let mut status_job = LayoutJob::single_section(
-        account.status_message.clone(),
-        TextFormat {
-            font_id: FontId::new(9.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-            color: status_color,
-            line_height: Some(12.5),
-            extra_letter_spacing: 0.15,
-            ..Default::default()
-        },
-    );
-    status_job.wrap.max_width = body_rect.width() - pad_x * 2.0;
-    let status_galley = ui.painter().layout_job(status_job);
-    ui.painter().galley(
-        Pos2::new(content_left, (diamond_rect.max.y + 5.5).round()),
-        status_galley,
-        status_color,
+    cleartype_text.paint_wrapped_top_left(
+        ui,
+        Pos2::new(content_left, (body_rect.min.y + 25.0).round()),
+        body_rect.width() - pad_x * 2.0,
+        12.0,
+        &account.status_message,
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(148, 148, 148),
+        body_bg,
     );
 
     let btn_row_rect = Rect::from_min_max(
@@ -875,34 +1619,35 @@ fn show_sidebar_profile_card(
         btn_row_rect.max,
     );
 
-    let follow_resp = paint_sidebar_action_button(ui, follow_rect, "sidebar_follow_btn");
-    let btn_text_color = Color32::from_rgb(210, 218, 216);
-    let btn_font = FontId::new(10.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into()));
-    ui.painter().text(
+    let btn_text_color = Color32::from_rgb(224, 224, 224); // exact CapCut `#e0e0e0`
+    let (follow_resp, follow_bg) =
+        paint_sidebar_action_button(ui, follow_rect, "sidebar_follow_btn");
+    cleartype_text.paint_center_w(
+        ui,
         follow_rect.center(),
-        Align2::CENTER_CENTER,
         account.follow_label(),
-        btn_font.clone(),
+        11.0,
+        CtWeight::Medium,
         btn_text_color,
+        follow_bg,
     );
     if follow_resp.clicked() {
         account.toggle_follow();
     }
 
-    let sponsor_resp = paint_sidebar_action_button(ui, sponsor_rect, "sidebar_sponsor_btn");
-    let mut sponsor_job = LayoutJob::single_section(
-        account.sponsor_label.clone(),
-        TextFormat {
-            font_id: btn_font,
-            color: btn_text_color,
-            ..Default::default()
-        },
+    let (sponsor_resp, sponsor_bg) =
+        paint_sidebar_action_button(ui, sponsor_rect, "sidebar_sponsor_btn");
+    let sponsor_text_w = cleartype_text.measure_width(
+        ui,
+        &account.sponsor_label,
+        11.0,
+        CtWeight::Medium,
+        btn_text_color,
+        sponsor_bg,
     );
-    sponsor_job.wrap.max_width = f32::INFINITY;
-    let sponsor_galley = ui.painter().layout_job(sponsor_job);
     let heart_w = 10.0;
     let icon_gap = 5.0;
-    let content_w = heart_w + icon_gap + sponsor_galley.size().x;
+    let content_w = heart_w + icon_gap + sponsor_text_w;
     let start_x = (sponsor_rect.center().x - content_w * 0.5).round();
     let heart_center = Pos2::new(start_x + heart_w * 0.5, sponsor_rect.center().y.round());
     icons::draw_heart_outline_icon(
@@ -910,13 +1655,14 @@ fn show_sidebar_profile_card(
         heart_center,
         Color32::from_rgb(219, 97, 162),
     );
-    ui.painter().galley(
-        Pos2::new(
-            (start_x + heart_w + icon_gap).round(),
-            (sponsor_rect.center().y - sponsor_galley.size().y * 0.5 - 0.5).round(),
-        ),
-        sponsor_galley,
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((start_x + heart_w + icon_gap).round(), sponsor_rect.center().y.round()),
+        &account.sponsor_label,
+        11.0,
+        CtWeight::Medium,
         btn_text_color,
+        sponsor_bg,
     );
     if sponsor_resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_SPONSOR_URL));
@@ -924,7 +1670,11 @@ fn show_sidebar_profile_card(
     card_rect
 }
 
-fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> Response {
+fn paint_sidebar_action_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_key: &str,
+) -> (Response, Color32) {
     let resp = ui.interact(rect, egui::Id::NULL.with(id_key), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -935,28 +1685,33 @@ fn paint_sidebar_action_button(ui: &mut egui::Ui, rect: Rect, id_key: &str) -> R
         rgb(Palette::CARD_BUTTON_BG)
     };
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(5), fill);
-    resp
+        .rect_filled(rect, CornerRadius::same(6), fill);
+    (resp, fill)
 }
 
-/// Renders CapCut's hero `+ Create project` banner in the main workspace area and returns its rect.
-fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) -> Rect {
-    let left = area.min.x + LayoutMetrics::HERO_CONTENT_LEFT;
-    let right = (area.max.x - 62.0).max(left + 320.0);
-    let top = area.min.y;
-    let height = 148.0;
-    let banner_rect = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, top + height));
-
-    let resp = ui.interact(
-        banner_rect,
-        egui::Id::NULL.with("create_project_hero_banner"),
-        Sense::click(),
-    );
-    if resp.hovered() {
+/// Paints CapCut's hero `+ Create project` banner inside the scrollable main Home view.
+fn paint_create_project_banner(
+    ui: &mut egui::Ui,
+    banner_rect: Rect,
+    clip_rect: Rect,
+    allow_interact: bool,
+) {
+    let hit_rect = banner_rect.intersect(clip_rect);
+    let hovered = if allow_interact && hit_rect.is_positive() {
+        let resp = ui.interact(
+            hit_rect,
+            egui::Id::NULL.with("create_project_hero_banner"),
+            Sense::click(),
+        );
+        resp.hovered()
+    } else {
+        false
+    };
+    if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    let hover_t = if resp.hovered() { 1.0 } else { 0.0 };
+    let hover_t = if hovered { 1.0 } else { 0.0 };
     paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, hover_t);
 
     // Center lockup: dark tile with cyan `+` + Inter SemiBold "Create project"
@@ -998,93 +1753,105 @@ fn show_create_project_banner(ui: &mut egui::Ui, area: Rect) -> Rect {
         (center_y - label_galley.size().y * 0.5 - 1.5).round(),
     );
     ui.painter().galley(text_pos, label_galley, label_color);
-
-    banner_rect
 }
 
-/// Renders the scrollable Home workspace below the pinned `+ Create project` banner:
+/// Renders CapCut's scrollable right-hand main Home workspace (`VEGridView_QMLTYPE_265`):
+/// 0) `+ Create project` hero banner (scrolls together with page content, matching CapCut)
 /// 1) Omni Agent + 4 AI quick-action cards
 /// 2) "AI-powered creative suite" carousel
 /// 3) "Projects" toolbar + empty-state canvas
+/// Plus CapCut's right-edge `ScrollBar_QMLTYPE_1` (visible on BOTH wheel scroll and drag).
 fn show_main_home_content(
     ui: &mut egui::Ui,
     area: Rect,
-    banner_rect: Rect,
     state: &mut HomeWorkspaceState,
     suite_textures: &SuiteTextures,
 ) {
-    let scroll_top = (banner_rect.max.y + 2.0).round();
-    let scroll_viewport = Rect::from_min_max(
-        Pos2::new(banner_rect.min.x, scroll_top),
-        Pos2::new(banner_rect.max.x, area.max.y),
+    let left = (area.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round();
+    let content_right = (area.max.x - 60.0).max(left + 320.0).round();
+    let content_w = (content_right - left).max(320.0);
+
+    // Match CapCut `VEGridView`: y=44..640 (h=596), scrollbar track x=1124..1134 (16px right of content).
+    let viewport_top = (area.min.y + 3.0).round();
+    let viewport_bottom = (area.max.y - 8.0).max(viewport_top + 120.0).round();
+    let sb_track_left = (content_right + 16.0).min(area.max.x - SCROLL_SB_TRACK_WIDTH).round();
+    let sb_track_rect = Rect::from_min_max(
+        Pos2::new(sb_track_left, viewport_top),
+        Pos2::new(sb_track_left + SCROLL_SB_TRACK_WIDTH, viewport_bottom),
     );
-    let content_w = scroll_viewport.width().max(320.0);
+    let main_viewport = Rect::from_min_max(
+        Pos2::new(left, viewport_top),
+        Pos2::new(area.max.x, viewport_bottom),
+    );
+    let content_clip = Rect::from_min_max(
+        Pos2::new(left, viewport_top),
+        Pos2::new(content_right, viewport_bottom),
+    );
 
-    let row1_top_pad = 18.0;
-    let row1_h = 138.0;
-    let suite_gap = 40.0;
-    let suite_header_h = 26.0;
-    let suite_card_h = 178.0;
-    let projects_gap = 44.0;
-    let projects_header_h = 30.0;
-    let projects_empty_h = 210.0;
-    let total_h = row1_top_pad
-        + row1_h
-        + suite_gap
-        + suite_header_h
-        + suite_card_h
-        + projects_gap
-        + projects_header_h
-        + projects_empty_h;
+    // Exact CapCut `VEGridView` vertical layout (`contentH = 854` -> thumb = 413.2px on 596px viewport).
+    let banner_h = 144.0;
+    let row1_top = 164.0;
+    let row1_h = 136.0;
+    let suite_top = 364.0;
+    let suite_h = 210.0;
+    let projects_top = 638.0;
+    let projects_h = 216.0;
+    let total_h = projects_top + projects_h; // 854.0 px exact CapCut `contentHeight`
 
-    let scroll_output = ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_viewport), |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("home_main_scroll")
-            .auto_shrink([false, false])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                let (content_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(content_w, total_h), Sense::hover());
+    let sidebar_dragging = state.sidebar_scroll.is_pointer_dragging();
+    let allow_primary_drag = !ui.ctx().egui_wants_keyboard_input();
+    let frame_input = CapCutScrollState::read_egui_input(
+        ui,
+        MAIN_HOME_SCROLL_CONFIG,
+        main_viewport,
+        allow_primary_drag,
+    );
+    let outcome = state.main_scroll.step_frame(
+        MAIN_HOME_SCROLL_CONFIG,
+        main_viewport,
+        sb_track_rect,
+        total_h,
+        sidebar_dragging,
+        frame_input,
+    );
+    if outcome.needs_repaint {
+        ui.ctx().request_repaint();
+    }
+    let _ = outcome.sb_hovered;
 
-                let row1_rect = Rect::from_min_size(
-                    Pos2::new(content_rect.min.x, (content_rect.min.y + row1_top_pad).round()),
-                    Vec2::new(content_w, row1_h),
-                );
-                show_omni_and_quick_cards_row(ui, row1_rect, state);
+    let scroll_y = state.main_scroll.scroll_y;
+    let allow_main_interact = outcome.allow_item_interact;
 
-                let suite_top = (row1_rect.max.y + suite_gap).round();
-                let suite_rect = Rect::from_min_size(
-                    Pos2::new(content_rect.min.x, suite_top),
-                    Vec2::new(content_w, suite_header_h + suite_card_h),
-                );
-                show_creative_suite_section(ui, suite_rect, state, suite_textures);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content_clip), |ui| {
+        ui.set_clip_rect(content_clip);
+        let origin_y = (viewport_top - scroll_y).round();
 
-                let projects_top = (suite_rect.max.y + projects_gap).round();
-                let projects_rect = Rect::from_min_size(
-                    Pos2::new(content_rect.min.x, projects_top),
-                    Vec2::new(content_w, projects_header_h + projects_empty_h),
-                );
-                show_projects_section(ui, projects_rect, state);
-            })
+        let banner_rect = Rect::from_min_size(Pos2::new(left, origin_y), Vec2::new(content_w, banner_h));
+        paint_create_project_banner(ui, banner_rect, content_clip, allow_main_interact);
+
+        let row1_rect = Rect::from_min_size(
+            Pos2::new(left, (origin_y + row1_top).round()),
+            Vec2::new(content_w, row1_h),
+        );
+        show_omni_and_quick_cards_row(ui, row1_rect, state);
+
+        let suite_rect = Rect::from_min_size(
+            Pos2::new(left, (origin_y + suite_top).round()),
+            Vec2::new(content_w, suite_h),
+        );
+        show_creative_suite_section(ui, suite_rect, state, suite_textures);
+
+        let projects_rect = Rect::from_min_size(
+            Pos2::new(left, (origin_y + projects_top).round()),
+            Vec2::new(content_w, projects_h),
+        );
+        show_projects_section(ui, projects_rect, state);
     });
 
-    // Subtle top fade right underneath the pinned `+ Create project` banner when scrolled.
-    if scroll_output.inner.state.clamped_offset().y > 2.0 {
-        let fade_rect = Rect::from_min_max(
-            scroll_viewport.min,
-            Pos2::new(scroll_viewport.max.x, (scroll_viewport.min.y + 18.0).min(scroll_viewport.max.y)),
-        );
-        let mut mesh = egui::Mesh::default();
-        let top_col = Color32::from_rgba_unmultiplied(6, 16, 19, 210);
-        let bot_col = Color32::from_rgba_unmultiplied(6, 16, 19, 0);
-        mesh.colored_vertex(fade_rect.left_top(), top_col);
-        mesh.colored_vertex(fade_rect.right_top(), top_col);
-        mesh.colored_vertex(fade_rect.right_bottom(), bot_col);
-        mesh.colored_vertex(fade_rect.left_bottom(), bot_col);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
-    }
+    state.main_scroll.suppress_click = false;
+
+    // Right-edge CapCut `ScrollBar_QMLTYPE_1` (6px pill, r=3, `#a0a0a0`, visible on wheel & drag).
+    state.main_scroll.paint_scrollbar(ui, sb_track_rect, total_h);
 }
 
 fn show_omni_and_quick_cards_row(
@@ -1391,11 +2158,11 @@ fn show_creative_suite_section(
         Color32::from_rgb(236, 240, 242),
     );
 
-    let cards_top = (section_rect.min.y + 26.0).round();
+    let cards_top = (section_rect.min.y + 36.0).round();
     let card_h = (section_rect.max.y - cards_top).max(140.0);
     let card_gap = 18.0;
     let card_w = ((section_rect.width() - card_gap * 2.0) / 3.0).floor();
-    let thumb_h = 118.0;
+    let thumb_h = 114.0;
 
     struct SuiteCardSpec<'a> {
         id: &'static str,
@@ -1848,4 +2615,228 @@ fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, h
     }
 
     painter.add(egui::Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_and_main_wheel_steps_match_capcut_rea_measurements() {
+        // Sidebar (`HomePageTabControlX`): exact 90px per notch
+        assert!((CapCutScrollState::wheel_scroll_delta(SIDEBAR_SCROLL_CONFIG, egui::MouseWheelUnit::Line, -1.0, 272.0) - 90.0).abs() < 1e-4);
+        assert!((CapCutScrollState::wheel_scroll_delta(SIDEBAR_SCROLL_CONFIG, egui::MouseWheelUnit::Line, -0.5, 272.0) - 45.0).abs() < 1e-4);
+        assert!((CapCutScrollState::wheel_scroll_delta(SIDEBAR_SCROLL_CONFIG, egui::MouseWheelUnit::Line, -2.0, 272.0) - 180.0).abs() < 1e-4);
+
+        // Main Home (`VEGridView`): exact 72px per notch
+        assert!((CapCutScrollState::wheel_scroll_delta(MAIN_HOME_SCROLL_CONFIG, egui::MouseWheelUnit::Line, -1.0, 596.0) - 72.0).abs() < 1e-4);
+        assert!((CapCutScrollState::wheel_scroll_delta(MAIN_HOME_SCROLL_CONFIG, egui::MouseWheelUnit::Line, 1.0, 596.0) + 72.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scrollbar_thumb_geometry_matches_capcut_sidebar_and_main_live_dumps() {
+        // Sidebar REA dump: viewport=272, contentH=612, contentY=13 -> y=7.6928, h=119.1111
+        let (y_rel, h) = CapCutScrollState::scrollbar_thumb_geometry(272.0, 612.0, 13.0);
+        assert!((h - 119.1111).abs() < 0.01, "expected 119.1111, got {h}");
+        assert!((y_rel - 7.6928).abs() < 0.01, "expected 7.6928, got {y_rel}");
+
+        // Main Home REA dump: viewport=596, contentH=854, relY=55 -> y≈40.13, h≈413.18
+        let (main_y, main_h) = CapCutScrollState::scrollbar_thumb_geometry(596.0, 854.0, 55.0);
+        assert!((main_h - 413.18).abs() < 0.05, "expected 413.18, got {main_h}");
+        assert!((main_y - 40.13).abs() < 0.05, "expected 40.13, got {main_y}");
+    }
+
+    #[test]
+    fn wheel_activates_scrollbar_on_main_home_but_not_on_sidebar() {
+        let sidebar_vp = Rect::from_min_size(Pos2::new(16.0, 209.0), Vec2::new(180.0, 272.0));
+        let sidebar_sb = Rect::from_min_max(Pos2::new(186.0, 209.0), Pos2::new(196.0, 481.0));
+        let mut sidebar = CapCutScrollState::default();
+        sidebar.step_frame(
+            SIDEBAR_SCROLL_CONFIG,
+            sidebar_vp,
+            sidebar_sb,
+            612.0,
+            false,
+            ScrollFrameInput {
+                now: 1.0,
+                dt: 0.016,
+                focused: true,
+                pointer_pos: Some(Pos2::new(100.0, 320.0)),
+                primary_pressed: false,
+                primary_down: false,
+                secondary_pressed: false,
+                secondary_down: false,
+                wheel_dy: 90.0,
+                allow_primary_content_drag: true,
+            },
+        );
+        assert!((sidebar.scroll_y - 90.0).abs() < 1e-3);
+        assert_eq!(sidebar.sb_opacity, 0.0);
+
+        let main_vp = Rect::from_min_size(Pos2::new(240.0, 44.0), Vec2::new(928.0, 596.0));
+        let main_sb = Rect::from_min_size(Pos2::new(1124.0, 44.0), Vec2::new(10.0, 596.0));
+        let mut main = CapCutScrollState::default();
+        let mut t = 1.0;
+        main.step_frame(
+            MAIN_HOME_SCROLL_CONFIG,
+            main_vp,
+            main_sb,
+            854.0,
+            false,
+            ScrollFrameInput {
+                now: t,
+                dt: 0.016,
+                focused: true,
+                pointer_pos: Some(Pos2::new(600.0, 320.0)),
+                primary_pressed: false,
+                primary_down: false,
+                secondary_pressed: false,
+                secondary_down: false,
+                wheel_dy: 72.0,
+                allow_primary_content_drag: true,
+            },
+        );
+        // Scrollbar immediately activates to 0.75 on main Home wheel scroll
+        assert!((main.sb_opacity - 0.75).abs() < 1e-4);
+        // Simulate glide to completion (~200ms) -> lands at exact 72.0px
+        for _ in 0..20 {
+            t += 0.016;
+            main.step_frame(
+                MAIN_HOME_SCROLL_CONFIG,
+                main_vp,
+                main_sb,
+                854.0,
+                false,
+                ScrollFrameInput {
+                    now: t,
+                    dt: 0.016,
+                    focused: true,
+                    pointer_pos: Some(Pos2::new(600.0, 320.0)),
+                    primary_pressed: false,
+                    primary_down: false,
+                    secondary_pressed: false,
+                    secondary_down: false,
+                    wheel_dy: 0.0,
+                    allow_primary_content_drag: true,
+                },
+            );
+        }
+        assert!((main.scroll_y - 72.0).abs() < 0.01, "expected 72.0, got {}", main.scroll_y);
+    }
+
+    #[test]
+    fn unpressed_cursor_movement_never_drags_after_release_or_focus_loss() {
+        let vp = Rect::from_min_size(Pos2::new(16.0, 209.0), Vec2::new(180.0, 272.0));
+        let sb = Rect::from_min_max(Pos2::new(186.0, 209.0), Pos2::new(196.0, 481.0));
+        let mut s = CapCutScrollState::default();
+
+        // Start secondary drag inside sidebar
+        s.step_frame(
+            SIDEBAR_SCROLL_CONFIG,
+            vp,
+            sb,
+            612.0,
+            false,
+            ScrollFrameInput {
+                now: 1.0,
+                dt: 0.016,
+                focused: true,
+                pointer_pos: Some(Pos2::new(100.0, 350.0)),
+                primary_pressed: false,
+                primary_down: false,
+                secondary_pressed: true,
+                secondary_down: true,
+                wheel_dy: 0.0,
+                allow_primary_content_drag: true,
+            },
+        );
+        s.step_frame(
+            SIDEBAR_SCROLL_CONFIG,
+            vp,
+            sb,
+            612.0,
+            false,
+            ScrollFrameInput {
+                now: 1.016,
+                dt: 0.016,
+                focused: true,
+                pointer_pos: Some(Pos2::new(100.0, 300.0)),
+                primary_pressed: false,
+                primary_down: false,
+                secondary_pressed: false,
+                secondary_down: true,
+                wheel_dy: 0.0,
+                allow_primary_content_drag: true,
+            },
+        );
+        assert!(s.drag_active);
+        let y_after_drag = s.scroll_y;
+        assert!(y_after_drag > 0.0);
+
+        // Simulate focus loss / button no longer physically held while moving cursor over Create project
+        s.step_frame(
+            SIDEBAR_SCROLL_CONFIG,
+            vp,
+            sb,
+            612.0,
+            false,
+            ScrollFrameInput {
+                now: 1.032,
+                dt: 0.016,
+                focused: false,
+                pointer_pos: Some(Pos2::new(700.0, 150.0)),
+                primary_pressed: false,
+                primary_down: false,
+                secondary_pressed: false,
+                secondary_down: false,
+                wheel_dy: 0.0,
+                allow_primary_content_drag: true,
+            },
+        );
+        assert!(!s.drag_active);
+        assert!(s.drag_origin_y.is_none());
+        // Stop any residual velocity and verify unpressed cursor sweeps do not move scroll_y
+        s.velocity_y = 0.0;
+        let locked_y = s.scroll_y;
+        s.step_frame(
+            SIDEBAR_SCROLL_CONFIG,
+            vp,
+            sb,
+            612.0,
+            false,
+            ScrollFrameInput {
+                now: 1.1,
+                dt: 0.016,
+                focused: true,
+                pointer_pos: Some(Pos2::new(700.0, 420.0)),
+                primary_pressed: false,
+                primary_down: false,
+                secondary_pressed: false,
+                secondary_down: false,
+                wheel_dy: 0.0,
+                allow_primary_content_drag: true,
+            },
+        );
+        assert_eq!(s.scroll_y, locked_y);
+    }
+
+    #[test]
+    fn scrollbar_opacity_matches_qt_basic_scrollbar_timing() {
+        let mut s = CapCutScrollState::default();
+        assert_eq!(s.sb_opacity, 0.0);
+
+        assert!(!s.update_scrollbar_opacity(true, 1.0));
+        assert!((s.sb_opacity - 0.75).abs() < 1e-4);
+
+        assert!(s.update_scrollbar_opacity(false, 1.0));
+        assert!((s.sb_opacity - 0.75).abs() < 1e-4);
+        assert!(s.update_scrollbar_opacity(false, 1.40));
+        assert!((s.sb_opacity - 0.75).abs() < 1e-4);
+
+        assert!(s.update_scrollbar_opacity(false, 1.55));
+        assert!((s.sb_opacity - 0.375).abs() < 1e-3);
+
+        assert!(!s.update_scrollbar_opacity(false, 1.66));
+        assert_eq!(s.sb_opacity, 0.0);
+    }
 }

@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod cleartype_text;
 mod header;
 mod home;
 mod icons;
+mod svg_icons;
 
 use capcut_core::theme::LayoutMetrics;
 use capcut_core::{APP_ID, APP_NAME};

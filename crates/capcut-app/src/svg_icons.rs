@@ -1,0 +1,865 @@
+//! Pure-Rust supersampled SVG path rasterizer for CapCut-identical sidebar icons
+//! (both unselected/normal and selected/active variants measured live via REA Frida).
+//! Rasterizes 1:1 to physical display pixels (`16 × pixels_per_point`) from a `128×128`
+//! subpixel grid with dark-mode `2*a - a²` coverage lift so thin `1.32px` strokes match
+//! CapCut's crisp, bright rendering without bilinear downscale blur.
+
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
+
+/// Pre-rasterized physical-pixel (`16 × pixels_per_point`) sidebar icon textures.
+pub struct SidebarIconTextures {
+    raster_size: usize,
+    pub home_normal: TextureHandle,
+    pub home_selected: TextureHandle,
+    pub templates_normal: TextureHandle,
+    pub templates_selected: TextureHandle,
+    pub video_studio_normal: TextureHandle,
+    pub video_studio_selected: TextureHandle,
+    pub design_studio_normal: TextureHandle,
+    pub design_studio_selected: TextureHandle,
+    pub more_tools_normal: TextureHandle,
+    #[allow(dead_code)]
+    pub more_tools_selected: TextureHandle,
+    pub create_with_ai: TextureHandle,
+    pub marketing_tools: TextureHandle,
+    pub library_normal: TextureHandle,
+    pub library_selected: TextureHandle,
+    pub spaces: TextureHandle,
+    pub create_or_join: TextureHandle,
+    pub pro_diamond: TextureHandle,
+    pub switch_edition: TextureHandle,
+    pub invite_friends: TextureHandle,
+}
+
+fn desired_raster_size(pixels_per_point: f32) -> usize {
+    (16.0 * pixels_per_point).round().clamp(16.0, 64.0) as usize
+}
+
+impl SidebarIconTextures {
+    /// Rasterizes all sidebar icons at the display's exact physical pixel size (~1–2 ms total).
+    pub fn load(ctx: &egui::Context) -> Self {
+        Self::load_at_size(ctx, desired_raster_size(ctx.pixels_per_point()))
+    }
+
+    /// Re-rasterizes icons at 1:1 physical resolution if the window DPI scale factor changes.
+    pub fn ensure_scale(&mut self, ctx: &egui::Context) {
+        let target = desired_raster_size(ctx.pixels_per_point());
+        if self.raster_size != target {
+            *self = Self::load_at_size(ctx, target);
+        }
+    }
+
+    fn load_at_size(ctx: &egui::Context, out_size: usize) -> Self {
+        let upload = |id: &str, img: ColorImage| {
+            // 1:1 physical pixel mapping on integer-aligned 16×16 rects -> NEAREST avoids blur.
+            ctx.load_texture(id, img, TextureOptions::NEAREST)
+        };
+        Self {
+            raster_size: out_size,
+            home_normal: upload("sb_icon_home_normal", rasterize_icon(16.0, out_size, HOME_NORMAL_OPS)),
+            home_selected: upload("sb_icon_home_selected", rasterize_icon(16.0, out_size, HOME_SELECTED_OPS)),
+            templates_normal: upload(
+                "sb_icon_templates_normal",
+                rasterize_icon(16.0, out_size, TEMPLATES_NORMAL_OPS),
+            ),
+            templates_selected: upload(
+                "sb_icon_templates_selected",
+                rasterize_icon(16.0, out_size, TEMPLATES_SELECTED_OPS),
+            ),
+            video_studio_normal: upload(
+                "sb_icon_video_studio_normal",
+                rasterize_icon(16.0, out_size, VIDEO_STUDIO_NORMAL_OPS),
+            ),
+            video_studio_selected: upload(
+                "sb_icon_video_studio_selected",
+                rasterize_icon(16.0, out_size, VIDEO_STUDIO_SELECTED_OPS),
+            ),
+            design_studio_normal: upload(
+                "sb_icon_design_studio_normal",
+                rasterize_icon(16.0, out_size, DESIGN_STUDIO_NORMAL_OPS),
+            ),
+            design_studio_selected: upload(
+                "sb_icon_design_studio_selected",
+                rasterize_icon(16.0, out_size, DESIGN_STUDIO_SELECTED_OPS),
+            ),
+            more_tools_normal: upload(
+                "sb_icon_more_tools_normal",
+                rasterize_icon(16.0, out_size, MORE_TOOLS_NORMAL_OPS),
+            ),
+            more_tools_selected: upload(
+                "sb_icon_more_tools_selected",
+                rasterize_icon(16.0, out_size, MORE_TOOLS_SELECTED_OPS),
+            ),
+            create_with_ai: upload(
+                "sb_icon_create_with_ai",
+                rasterize_icon(16.0, out_size, CREATE_WITH_AI_OPS),
+            ),
+            marketing_tools: upload(
+                "sb_icon_marketing_tools",
+                rasterize_icon(16.0, out_size, MARKETING_TOOLS_OPS),
+            ),
+            library_normal: upload(
+                "sb_icon_library_normal",
+                rasterize_icon(16.0, out_size, LIBRARY_NORMAL_OPS),
+            ),
+            library_selected: upload(
+                "sb_icon_library_selected",
+                rasterize_icon(16.0, out_size, LIBRARY_SELECTED_OPS),
+            ),
+            spaces: upload("sb_icon_spaces", rasterize_icon(24.0, out_size, SPACES_OPS)),
+            create_or_join: upload(
+                "sb_icon_create_or_join",
+                rasterize_icon(24.0, out_size, CREATE_OR_JOIN_OPS),
+            ),
+            pro_diamond: upload(
+                "sb_icon_pro_diamond",
+                rasterize_icon_rect(
+                    16.0,
+                    14.0,
+                    out_size,
+                    ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize,
+                    PRO_DIAMOND_OPS,
+                ),
+            ),
+            switch_edition: upload(
+                "sb_icon_switch_edition",
+                rasterize_icon(
+                    24.0,
+                    ((out_size as f32) * 1.5).round().max(24.0) as usize,
+                    SWITCH_EDITION_OPS,
+                ),
+            ),
+            invite_friends: upload(
+                "sb_icon_invite_friends",
+                rasterize_icon(
+                    18.0,
+                    ((out_size as f32) * (18.0 / 16.0)).round().max(18.0) as usize,
+                    INVITE_FRIENDS_OPS,
+                ),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DrawOp {
+    FillEvenOdd { path: &'static str, color: Color32 },
+    FillNonZero { path: &'static str, color: Color32 },
+    FillLinearGradient {
+        path: &'static str,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        c0: Color32,
+        c1: Color32,
+    },
+    Stroke { path: &'static str, width: f32, color: Color32 },
+    Ellipse { cx: f32, cy: f32, rx: f32, ry: f32, color: Color32 },
+}
+
+const WHITE: Color32 = Color32::WHITE;
+const BLACK: Color32 = Color32::BLACK;
+
+const HOME_NORMAL_OPS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2.5 6.77424C2.5 6.46597 2.64218 6.17492 2.88535 5.98544L7.38535 2.47895C7.74674 2.19735 8.25326 2.19735 8.61465 2.47895L13.1146 5.98544C13.3578 6.17492 13.5 6.46597 13.5 6.77424V13C13.5 13.5523 13.0523 14 12.5 14H3.5C2.94771 14 2.5 13.5523 2.5 13V6.77424Z",
+        width: 1.32,
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M7.30078 10.7C7.30078 10.3134 7.61418 10 8.00078 10C8.38738 10 8.70078 10.3134 8.70078 10.7V13.3C8.70078 13.6866 8.38738 14 8.00078 14C7.61418 14 7.30078 13.6866 7.30078 13.3V10.7Z",
+        color: WHITE,
+    },
+];
+
+const HOME_SELECTED_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M7.0166 1.9336C7.59481 1.48307 8.40519 1.48307 8.9834 1.9336L13.4834 5.43946C13.8724 5.74261 14.0996 6.20894 14.0996 6.70215V12.9277C14.0996 13.8114 13.3837 14.5273 12.5 14.5273H10C9.44772 14.5273 9 14.0796 9 13.5273V10.9277C8.99998 10.3755 8.55227 9.92774 8 9.92774C7.44773 9.92774 7.00002 10.3755 7 10.9277V13.5273C7 14.0796 6.55228 14.5273 6 14.5273H3.5C2.61634 14.5273 1.90039 13.8114 1.90039 12.9277V6.70215C1.90041 6.20894 2.12755 5.74261 2.5166 5.43946L7.0166 1.9336Z",
+    color: WHITE,
+}];
+
+const TEMPLATES_NORMAL_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M8 1.33984C8.91679 1.33984 9.66016 2.08321 9.66016 3V13C9.66016 13.9168 8.91679 14.6602 8 14.6602H3C2.08321 14.6602 1.33984 13.9168 1.33984 13V3C1.33984 2.08321 2.08321 1.33984 3 1.33984H8ZM3 2.66016C2.81222 2.66016 2.66016 2.81222 2.66016 3V13C2.66016 13.1878 2.81222 13.3398 3 13.3398H8C8.18778 13.3398 8.33984 13.1878 8.33984 13V3C8.33984 2.81222 8.18778 2.66016 8 2.66016H3ZM11.5 2.83984C11.8645 2.83984 12.1602 3.13549 12.1602 3.5V12.5C12.1602 12.8645 11.8645 13.1602 11.5 13.1602C11.1355 13.1602 10.8398 12.8645 10.8398 12.5V3.5C10.8398 3.13549 11.1355 2.83984 11.5 2.83984ZM14 4.33984C14.3645 4.33984 14.6602 4.63549 14.6602 5V11C14.6602 11.3645 14.3645 11.6602 14 11.6602C13.6355 11.6602 13.3398 11.3645 13.3398 11V5C13.3398 4.63549 13.6355 4.33984 14 4.33984Z",
+    color: WHITE,
+}];
+
+const TEMPLATES_SELECTED_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M8.33301 1.40039C9.03257 1.40039 9.59961 1.96743 9.59961 2.66699V13.333C9.59961 14.0326 9.03257 14.5996 8.33301 14.5996H2.66699C1.96743 14.5996 1.40039 14.0326 1.40039 13.333V2.66699C1.40039 1.96743 1.96743 1.40039 2.66699 1.40039H8.33301ZM11.5 2.83984C11.8645 2.83984 12.1602 3.13549 12.1602 3.5V12.5C12.1602 12.8645 11.8645 13.1602 11.5 13.1602C11.1355 13.1602 10.8398 12.8645 10.8398 12.5V3.5C10.8398 3.13549 11.1355 2.83984 11.5 2.83984ZM14 4.83984C14.3645 4.83984 14.6602 5.13549 14.6602 5.5V10.5C14.6602 10.8645 14.3645 11.1602 14 11.1602C13.6355 11.1602 13.3398 10.8645 13.3398 10.5V5.5C13.3398 5.13549 13.6355 4.83984 14 4.83984Z",
+    color: WHITE,
+}];
+
+const SPARKLE_TOP_RIGHT: &str = "M13.0673 0.127184C13.1301 -0.042395 13.3699 -0.0423947 13.4327 0.127185L13.7188 0.900297C13.9555 1.54008 14.4599 2.04451 15.0997 2.28125L15.8728 2.56732C16.0424 2.63007 16.0424 2.86993 15.8728 2.93268L15.0997 3.21875C14.4599 3.45549 13.9555 3.95992 13.7188 4.5997L13.4327 5.37282C13.3699 5.54239 13.1301 5.54239 13.0673 5.37282L12.7812 4.5997C12.5445 3.95992 12.0401 3.45549 11.4003 3.21875L10.6272 2.93268C10.4576 2.86993 10.4576 2.63007 10.6272 2.56732L11.4003 2.28125C12.0401 2.04451 12.5445 1.54008 12.7812 0.900296L13.0673 0.127184Z";
+
+const VIDEO_STUDIO_NORMAL_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd { path: SPARKLE_TOP_RIGHT, color: WHITE },
+    DrawOp::FillEvenOdd {
+        path: "M8.44238 1.6001C8.80667 1.60035 9.10156 1.89688 9.10156 2.26123C9.1013 2.62536 8.80651 2.92113 8.44238 2.92139H5.74414C5.74575 2.94016 5.75 2.95884 5.75 2.97803V13.0845H6.53516C6.53841 13.0844 6.54165 13.0835 6.54492 13.0835H10.252C10.2503 13.0644 10.2461 13.0454 10.2461 13.0259V7.20459C10.2461 6.84015 10.5418 6.54454 10.9062 6.54443C11.2708 6.54443 11.5664 6.84008 11.5664 7.20459V9.50146C11.5871 9.49951 11.6077 9.49561 11.6289 9.49561H13.8086C13.8317 9.49561 13.8544 9.49914 13.877 9.50146V7.20459C13.8771 6.84028 14.1728 6.54454 14.5371 6.54443C14.9015 6.54443 15.1971 6.84022 15.1973 7.20459V12.3042C15.1968 13.4634 14.2569 14.4036 13.0977 14.4038H2.45898C1.5426 14.4037 0.799349 13.6609 0.798828 12.7446V3.26123C0.798829 2.3445 1.54228 1.6002 2.45898 1.6001H8.44238ZM4.36523 10.8159H2.18555C2.16302 10.8159 2.14109 10.8113 2.11914 10.8091V12.7446C2.11966 12.9319 2.27162 13.0844 2.45898 13.0845H4.42969V10.8091C4.40843 10.8111 4.38703 10.8159 4.36523 10.8159ZM13.8086 10.8159H11.6289C11.6077 10.8159 11.5871 10.811 11.5664 10.8091V13.0259C11.5664 13.0454 11.5622 13.0644 11.5605 13.0835H13.0977C13.5279 13.0833 13.8765 12.7344 13.877 12.3042V10.8081C13.8544 10.8104 13.8317 10.8159 13.8086 10.8159ZM4.36523 6.50928H2.18555C2.16301 6.50927 2.14109 6.50465 2.11914 6.50244V9.50146C2.14107 9.49926 2.16304 9.49561 2.18555 9.49561H4.36523C4.38701 9.49561 4.40845 9.4994 4.42969 9.50146V6.50244C4.40843 6.50451 4.38704 6.50928 4.36523 6.50928ZM2.45898 2.92139C2.2713 2.92149 2.11914 3.07352 2.11914 3.26123V5.1958C2.14109 5.19359 2.16301 5.18897 2.18555 5.18896H4.36523C4.387 5.18897 4.40846 5.19276 4.42969 5.19482V2.97803C4.42969 2.95885 4.43394 2.94015 4.43555 2.92139H2.45898Z",
+        color: WHITE,
+    },
+];
+
+const VIDEO_STUDIO_SELECTED_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M8.46094 1.60156H10.3564L10.2803 1.62988C9.24011 2.0148 9.2401 3.4852 10.2803 3.87012L11.0537 4.15625C11.4195 4.29172 11.7083 4.58045 11.8438 4.94629L12.1299 5.71973C12.5148 6.75989 13.9852 6.7599 14.3701 5.71973L14.6562 4.94629C14.7597 4.66688 14.9528 4.43287 15.2012 4.27734V7.80273H15.1973V12.3047C15.1965 13.4636 14.2567 14.4041 13.0977 14.4043H2.45898C1.54277 14.4042 0.799613 13.6612 0.798828 12.7451V3.26172C0.798829 2.34499 1.54228 1.59971 2.45898 1.59961H8.44238C8.4486 1.59961 8.45476 1.60139 8.46094 1.60156ZM2.11914 12.7451C2.11992 12.9322 2.27178 13.0849 2.45898 13.085H4.42969V10.8096H2.11914V12.7451ZM13.8086 10.8164H11.6289C11.6077 10.8164 11.5871 10.8115 11.5664 10.8096V13.0264C11.5664 13.0392 11.5642 13.0519 11.5625 13.0645V13.084H13.0977C13.5277 13.0838 13.8762 12.7346 13.877 12.3047V10.8086C13.8544 10.8109 13.8317 10.8164 13.8086 10.8164ZM2.11914 9.50195H4.42969V6.50781H4.38379C4.37762 6.50842 4.37147 6.50977 4.36523 6.50977H2.18555C2.16303 6.50976 2.14108 6.50514 2.11914 6.50293V9.50195ZM11.5625 7.16602C11.5632 7.17883 11.5664 7.19208 11.5664 7.20508V9.50195C11.5871 9.49999 11.6077 9.4961 11.6289 9.49609H13.8086C13.8317 9.49609 13.8544 9.49963 13.877 9.50195V7.20508C13.877 7.19869 13.8787 7.19189 13.8789 7.18555V6.50781H11.5625V7.16602ZM2.45898 2.92188C2.2713 2.92198 2.11914 3.07401 2.11914 3.26172V5.19629C2.14109 5.19408 2.16301 5.18946 2.18555 5.18945H4.07422V5.1875H4.42969V2.97852C4.42969 2.95951 4.43391 2.94047 4.43555 2.92188H2.45898Z",
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd { path: SPARKLE_TOP_RIGHT, color: WHITE },
+];
+
+const DESIGN_STUDIO_NORMAL_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M8.52832 1C8.89274 1.0001 9.18848 1.29571 9.18848 1.66016C9.18836 2.0245 8.89267 2.32021 8.52832 2.32031H2.66016C2.47238 2.32031 2.32031 2.47238 2.32031 2.66016V10.7461L4.85156 8.21484C5.48291 7.58349 6.50097 7.56437 7.15527 8.17188L13.0859 13.6797H13.3398C13.5275 13.6796 13.6796 13.5275 13.6797 13.3398V7.47168C13.6798 7.10734 13.9755 6.81169 14.3398 6.81152C14.7042 6.81162 14.9999 7.1073 15 7.47168V13.3398C14.9999 14.2565 14.2565 14.9999 13.3398 15H2.66016C1.74344 15 1.00012 14.2565 1 13.3398V2.66016C1 1.74337 1.74336 1 2.66016 1H8.52832ZM6.25684 9.13965C6.12282 9.01521 5.91447 9.01912 5.78516 9.14844L2.32031 12.6133V13.3398C2.32043 13.5275 2.47245 13.6797 2.66016 13.6797H11.1465L6.25684 9.13965ZM10.4336 4.66699C11.0411 4.66699 11.5341 5.15913 11.5342 5.7666C11.5341 6.37409 11.0411 6.86621 10.4336 6.86621C9.82628 6.866 9.33402 6.37396 9.33398 5.7666C9.33399 5.75058 9.33526 5.73461 9.33594 5.71875C9.33506 5.70162 9.33399 5.68434 9.33398 5.66699C9.33398 5.11471 9.7817 4.66699 10.334 4.66699C10.3514 4.66699 10.3686 4.66807 10.3857 4.66895C10.4016 4.66826 10.4175 4.667 10.4336 4.66699ZM13.0674 0.126954C13.1302 -0.0423181 13.3698 -0.042318 13.4326 0.126954L13.7188 0.900392C13.9555 1.54011 14.4599 2.04451 15.0996 2.28125L15.873 2.56738C16.0423 2.63023 16.0423 2.86977 15.873 2.93262L15.0996 3.21875C14.4599 3.45549 13.9555 3.9599 13.7188 4.59961L13.4326 5.37305C13.3698 5.54234 13.1302 5.54234 13.0674 5.37305L12.7812 4.59961C12.5445 3.9599 12.0401 3.45549 11.4004 3.21875L10.627 2.93262C10.4577 2.86977 10.4577 2.63023 10.627 2.56738L11.4004 2.28125C12.0401 2.04451 12.5445 1.54011 12.7812 0.900392L13.0674 0.126954Z",
+    color: WHITE,
+}];
+
+const DESIGN_STUDIO_SELECTED_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M11.5664 1C11.4257 1.15099 11.2517 1.27045 11.0537 1.34375L10.2803 1.62988C9.24011 2.0148 9.2401 3.4852 10.2803 3.87012L11.0537 4.15625C11.4195 4.29172 11.7083 4.58045 11.8438 4.94629L12.1299 5.71973C12.5148 6.75989 13.9852 6.7599 14.3701 5.71973L14.6562 4.94629C14.7296 4.74812 14.8488 4.57343 15 4.43262V13.3408C14.9999 14.2575 14.2565 15.0009 13.3398 15.001H2.66016C1.74345 15.0009 1.0001 14.2575 1 13.3408V2.66113C1.00004 1.7444 1.74342 1.00101 2.66016 1.00098H3.98145C3.98763 1.00092 3.99381 1 4 1H11.5664ZM6.65039 8.5498C6.2757 8.23276 5.72617 8.23526 5.35352 8.55469L2.84961 10.7002C2.62797 10.8902 2.5 11.168 2.5 11.46V12.5C2.5 13.0523 2.94772 13.5 3.5 13.5H11.1348C11.6005 13.5 11.8136 12.919 11.458 12.6182L6.65039 8.5498ZM10.0996 5C9.49241 5.00021 9.00021 5.49241 9 6.09961C9 6.70699 9.49228 7.19998 10.0996 7.2002C10.7071 7.2002 11.2002 6.70712 11.2002 6.09961C11.2 5.49228 10.707 5 10.0996 5Z",
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd { path: SPARKLE_TOP_RIGHT, color: WHITE },
+];
+
+const MORE_TOOLS_NORMAL_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M4.5 8.59009C6.10715 8.59009 7.41016 9.8931 7.41016 11.5002C7.41016 13.1074 6.10715 14.4104 4.5 14.4104C2.89285 14.4104 1.58984 13.1074 1.58984 11.5002C1.58984 9.8931 2.89285 8.59009 4.5 8.59009ZM11.5 8.59009C13.1071 8.59009 14.4102 9.8931 14.4102 11.5002C14.4102 13.1074 13.1071 14.4104 11.5 14.4104C9.89285 14.4104 8.58984 13.1074 8.58984 11.5002C8.58984 9.8931 9.89285 8.59009 11.5 8.59009ZM4.5 9.9104C3.62187 9.9104 2.91016 10.6221 2.91016 11.5002C2.91016 12.3784 3.62187 13.0901 4.5 13.0901C5.37813 13.0901 6.08984 12.3784 6.08984 11.5002C6.08984 10.6221 5.37813 9.9104 4.5 9.9104ZM11.5 9.9104C10.6219 9.9104 9.91016 10.6221 9.91016 11.5002C9.91016 12.3784 10.6219 13.0901 11.5 13.0901C12.3781 13.0901 13.0898 12.3784 13.0898 11.5002C13.0898 10.6221 12.3781 9.9104 11.5 9.9104ZM4.5 1.59009C6.10715 1.59009 7.41016 2.8931 7.41016 4.50024C7.41016 6.10739 6.10715 7.4104 4.5 7.4104C2.89285 7.4104 1.58984 6.10739 1.58984 4.50024C1.58984 2.8931 2.89285 1.59009 4.5 1.59009ZM11.5 1.59009C13.1071 1.59009 14.4102 2.8931 14.4102 4.50024C14.4102 6.10739 13.1071 7.4104 11.5 7.4104C9.89285 7.4104 8.58984 6.10739 8.58984 4.50024C8.58984 2.8931 9.89285 1.59009 11.5 1.59009ZM4.5 2.9104C3.62187 2.9104 2.91016 3.62211 2.91016 4.50024C2.91016 5.37838 3.62187 6.09009 4.5 6.09009C5.37813 6.09009 6.08984 5.37838 6.08984 4.50024C6.08984 3.62211 5.37813 2.9104 4.5 2.9104ZM11.5 2.9104C10.6219 2.9104 9.91016 3.62211 9.91016 4.50024C9.91016 5.37838 10.6219 6.09009 11.5 6.09009C12.3781 6.09009 13.0898 5.37838 13.0898 4.50024C13.0898 3.62211 12.3781 2.9104 11.5 2.9104Z",
+    color: WHITE,
+}];
+
+const MORE_TOOLS_SELECTED_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M4.5 8.59009C6.10715 8.59009 7.41016 9.8931 7.41016 11.5002C7.41016 13.1074 6.10715 14.4104 4.5 14.4104C2.89285 14.4104 1.58984 13.1074 1.58984 11.5002C1.58984 9.8931 2.89285 8.59009 4.5 8.59009ZM11.5 8.59009C13.1071 8.59009 14.4102 9.8931 14.4102 11.5002C14.4102 13.1074 13.1071 14.4104 11.5 14.4104C9.89285 14.4104 8.58984 13.1074 8.58984 11.5002C8.58984 9.8931 9.89285 8.59009 11.5 8.59009ZM4.5 1.59009C6.10715 1.59009 7.41016 2.8931 7.41016 4.50024C7.41016 6.10739 6.10715 7.4104 4.5 7.4104C2.89285 7.4104 1.58984 6.10739 1.58984 4.50024C1.58984 2.8931 2.89285 1.59009 4.5 1.59009ZM11.5 1.59009C13.1071 1.59009 14.4102 2.8931 14.4102 4.50024C14.4102 6.10739 13.1071 7.4104 11.5 7.4104C9.89285 7.4104 8.58984 6.10739 8.58984 4.50024C8.58984 2.8931 9.89285 1.59009 11.5 1.59009Z",
+    color: WHITE,
+}];
+
+const CREATE_WITH_AI_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M8.49365 9.97955C6.56827 10.9182 4.79048 11.5629 3.71668 11.813C3.63418 11.826 3.55141 11.8434 3.4684 11.8609C3.31719 11.8927 3.1652 11.9247 3.01271 11.93C2.54419 11.8987 2.31844 11.282 2.67532 10.9637C5.06786 8.84114 5.69722 6.38243 4.3801 2.43939C4.32657 2.28024 4.39795 2.10648 4.5488 2.0334C4.69965 1.96032 4.8797 2.01067 4.97216 2.15033C7.26089 5.61916 9.70371 6.57731 12.8586 5.99592C13.0922 5.95208 13.3274 6.07062 13.4361 6.28336C13.6394 6.69055 13.3178 6.96503 13.0295 7.21108C12.9768 7.25607 12.9252 7.3001 12.8781 7.34383C12.0184 8.03727 10.4174 9.04089 8.49365 9.97955ZM8.86314 10.63C9.81853 10.1622 10.6636 9.62958 11.3611 9.09691L11.3595 9.09854C10.5728 10.2613 10.0846 11.5881 10.2776 12.9003C10.3052 13.0822 10.2127 13.2592 10.0472 13.3404C9.88017 13.4183 9.68228 13.3794 9.55414 13.2462C8.62632 12.2718 7.29461 11.8203 5.90612 11.7164C6.81772 11.4874 7.838 11.1301 8.86314 10.63Z",
+    color: WHITE,
+}];
+
+const MARKETING_TOOLS_OPS: &[DrawOp] = &[
+    DrawOp::Ellipse { cx: 7.70355, cy: 5.8668, rx: 2.25238, ry: 2.15, color: BLACK },
+    DrawOp::FillEvenOdd {
+        path: "M12.5586 2.00248C12.6887 2.00251 12.7542 2.00232 12.7842 2.02787C12.8101 2.05013 12.8241 2.08367 12.8213 2.11771C12.818 2.15701 12.7716 2.20311 12.6787 2.29447L12.1152 2.84818C11.9274 3.03293 11.8338 3.12571 11.7666 3.23393C11.707 3.32992 11.6624 3.43468 11.6357 3.54447C11.6057 3.6683 11.6055 3.80051 11.6055 4.064V8.35697C11.6055 10.3136 11.6055 11.2921 11.2256 12.0415C10.8914 12.7007 10.358 13.238 9.70117 13.5767C8.95442 13.9617 7.97609 13.9683 6.01953 13.982L3.68359 13.9986C3.6179 13.999 3.5848 13.9994 3.55957 13.9869C3.53734 13.9757 3.51918 13.9572 3.50781 13.9351C3.49489 13.9099 3.49414 13.8763 3.49414 13.8101V7.9683C3.49414 5.87928 3.49478 4.83448 3.90137 4.03666C4.25902 3.335 4.82946 2.7642 5.53125 2.40678C6.32916 2.00046 7.37398 2.00097 9.46289 2.0015L12.5586 2.00248ZM7.70215 3.71635C6.4583 3.71647 5.4502 4.6794 5.4502 5.86674C5.45024 7.05404 6.45833 8.01701 7.70215 8.01713C8.94608 8.01713 9.95503 7.05411 9.95508 5.86674C9.95508 4.67933 8.9461 3.71635 7.70215 3.71635ZM7.68555 4.54936C8.43734 4.54966 9.04672 5.13248 9.04688 5.85014C9.04661 6.5677 8.43727 7.14963 7.68555 7.14994C7.68085 7.14994 7.67559 7.14902 7.6709 7.14896V4.54936C7.67558 4.54931 7.68086 4.54936 7.68555 4.54936Z",
+        color: WHITE,
+    },
+];
+
+const LIBRARY_NORMAL_OPS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2 3.5C2 2.94771 2.44772 2.5 3 2.5H7C7.31476 2.5 7.61115 2.64819 7.8 2.9L8.7 4.1C8.88885 4.35181 9.18524 4.5 9.5 4.5H13C13.5523 4.5 14 4.94772 14 5.5V12.5C14 13.0523 13.5523 13.5 13 13.5H3C2.44772 13.5 2 13.0523 2 12.5L2 3.5Z",
+        width: 1.32,
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M3.5 10.16C3.5 9.79549 3.79549 9.5 4.16 9.5L7.34 9.5C7.70451 9.5 8 9.79549 8 10.16C8 10.5245 7.70451 10.82 7.34 10.82H4.16C3.79549 10.82 3.5 10.5245 3.5 10.16Z",
+        color: WHITE,
+    },
+];
+
+const LIBRARY_SELECTED_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M7 1.83984C7.5225 1.83984 8.01463 2.08591 8.32812 2.50391L9.22754 3.7041C9.29175 3.78972 9.39298 3.83984 9.5 3.83984H13C13.9168 3.83984 14.6602 4.58321 14.6602 5.5V12.5C14.6602 13.4168 13.9168 14.1602 13 14.1602H3C2.08321 14.1602 1.33984 13.4168 1.33984 12.5V3.5C1.33984 2.58321 2.08321 1.83984 3 1.83984H7ZM3.16016 9.5C2.79565 9.5 2.5 9.79565 2.5 10.1602C2.50008 10.5246 2.7957 10.8203 3.16016 10.8203H7.33984C7.7043 10.8203 7.99992 10.5246 8 10.1602C8 9.79565 7.70435 9.5 7.33984 9.5H3.16016Z",
+    color: WHITE,
+}];
+
+const SPACES_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M12 5C9.23858 5 7 7.23858 7 10C7 10.3256 7.03098 10.6429 7.08988 10.9496L7.26885 11.8816L6.34747 12.1091C4.71186 12.5128 3.5 13.9911 3.5 15.75C3.5 17.8211 5.17893 19.5 7.25 19.5H16.75C18.8211 19.5 20.5 17.8211 20.5 15.75C20.5 13.9911 19.2881 12.5128 17.6525 12.1091L16.7311 11.8816L16.9101 10.9496C16.969 10.6429 17 10.3256 17 10C17 7.23858 14.7614 5 12 5ZM5 10C5 6.13401 8.13401 3 12 3C15.866 3 19 6.13401 19 10C19 10.1515 18.9952 10.3019 18.9857 10.4511C21.0504 11.3234 22.5 13.3664 22.5 15.75C22.5 18.9256 19.9256 21.5 16.75 21.5H7.25C4.07436 21.5 1.5 18.9256 1.5 15.75C1.5 13.3664 2.94957 11.3234 5.01434 10.4511C5.00482 10.3019 5 10.1515 5 10Z",
+    color: WHITE,
+}];
+
+const CREATE_OR_JOIN_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M13 11V4H11V11H4V13H11V20H13V13H20V11H13Z",
+    color: WHITE,
+}];
+
+// Exact CapCut `:/VipBiz/core/component/resources/cc/userinfo/expired_svip_icon.svg` (16×14)
+const PRO_DIAMOND_OPS: &[DrawOp] = &[
+    DrawOp::FillLinearGradient {
+        path: "M12.3844 2.11597C12.3397 2.04387 12.2609 2 12.1761 2H3.8239C3.73909 2 3.6603 2.04387 3.61563 2.11597L1.60248 5.36556C1.54247 5.46242 1.55716 5.58786 1.63792 5.66824L7.82717 11.828C7.92276 11.9231 8.07724 11.9231 8.17283 11.828L14.3621 5.66824C14.4428 5.58786 14.4575 5.46242 14.3975 5.36556L12.3844 2.11597Z",
+        x0: -0.120536,
+        y0: -5.57143,
+        x1: 11.3364,
+        y1: 10.6072,
+        c0: Color32::from_rgb(0xE4, 0xE4, 0xE4),
+        c1: Color32::from_rgb(0x8B, 0x8B, 0x8B),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M7.71875 5.34691C9.07003 5.34691 10.428 6.7303 10.428 8.01712C10.428 6.73755 11.7899 5.34691 13.1123 5.34691C11.7899 5.34691 10.428 3.98864 10.428 2.64844C10.428 3.98925 9.08454 5.34691 7.71875 5.34691Z",
+        color: WHITE,
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/switch_edition.svg` (24×24 arrows; circle bg painted in UI)
+const SWITCH_EDITION_OPS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M7 10.1889L17 10.1889L14.2222 7.4111",
+        width: 1.3,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M17 13.5222L7 13.5222L9.77778 16.3",
+        width: 1.3,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/icon_fission_tab.svg` (18×18 paper plane, nonzero fill)
+const INVITE_FRIENDS_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: "M14.1859 3.58266L14.9341 3.63358C14.9518 3.37384 14.8335 3.12351 14.6216 2.97224C14.4098 2.82098 14.1346 2.79042 13.8947 2.89151L14.1859 3.58266ZM13.3685 15.5957L12.9108 16.1898C13.13 16.3586 13.4243 16.3931 13.6765 16.2795C13.9288 16.1658 14.098 15.9226 14.1167 15.6466L13.3685 15.5957ZM1.68469 8.85002L1.39347 8.15887C1.13285 8.26868 0.956157 8.51577 0.936503 8.7979C0.916849 9.08003 1.05757 9.34923 1.30046 9.49412L1.68469 8.85002ZM6.33249 11.5334L5.7989 11.0064C5.67489 11.1319 5.59912 11.2972 5.58492 11.4731L6.33249 11.5334ZM5.28483 15.1904C5.2515 15.6033 5.55917 15.965 5.97204 15.9983C6.38491 16.0317 6.74663 15.724 6.77996 15.3111L5.28483 15.1904ZM13.4376 3.53175L12.6202 15.5447L14.1167 15.6466L14.9341 3.63358L13.4376 3.53175ZM1.97591 9.54117L14.4771 4.27382L13.8947 2.89151L1.39347 8.15887L1.97591 9.54117ZM13.8261 15.0015L9.61171 11.7553L8.69638 12.9437L12.9108 16.1898L13.8261 15.0015ZM4.60841 9.72083L2.06892 8.20592L1.30046 9.49412L3.83995 11.009L4.60841 9.72083ZM13.6523 3.05561L5.7989 11.0064L6.86608 12.0605L14.7195 4.10971L13.6523 3.05561ZM5.58492 11.4731L5.28483 15.1904L6.77996 15.3111L7.08006 11.5938L5.58492 11.4731Z",
+    color: WHITE,
+}];
+
+fn rasterize_icon(viewbox: f32, out_size: usize, ops: &[DrawOp]) -> ColorImage {
+    rasterize_icon_rect(viewbox, viewbox, out_size, out_size, ops)
+}
+
+fn rasterize_icon_rect(
+    vb_w: f32,
+    vb_h: f32,
+    out_w: usize,
+    out_h: usize,
+    ops: &[DrawOp],
+) -> ColorImage {
+    let supersample = (128 / out_w.max(out_h)).max(4);
+    let grid_w = out_w * supersample;
+    let grid_h = out_h * supersample;
+
+    let mut r_buf = vec![0.0_f32; grid_w * grid_h];
+    let mut g_buf = vec![0.0_f32; grid_w * grid_h];
+    let mut b_buf = vec![0.0_f32; grid_w * grid_h];
+    let mut a_buf = vec![0.0_f32; grid_w * grid_h];
+
+    let scale_x = (grid_w as f32) / vb_w;
+    let scale_y = (grid_h as f32) / vb_h;
+    let scale = scale_x.min(scale_y);
+
+    for &op in ops {
+        match op {
+            DrawOp::Ellipse { cx, cy, rx, ry, color } => {
+                let scx = cx * scale_x;
+                let scy = cy * scale_y;
+                let srx = (rx * scale_x).max(0.5);
+                let sry = (ry * scale_y).max(0.5);
+                let min_x = (scx - srx).floor().max(0.0) as usize;
+                let max_x = (scx + srx).ceil().min((grid_w - 1) as f32) as usize;
+                let min_y = (scy - sry).floor().max(0.0) as usize;
+                let max_y = (scy + sry).ceil().min((grid_h - 1) as f32) as usize;
+                for y in min_y..=max_y {
+                    let dy = (y as f32 + 0.5 - scy) / sry;
+                    for x in min_x..=max_x {
+                        let dx = (x as f32 + 0.5 - scx) / srx;
+                        if dx * dx + dy * dy <= 1.0 {
+                            blend_pixel(&mut r_buf, &mut g_buf, &mut b_buf, &mut a_buf, y * grid_w + x, color);
+                        }
+                    }
+                }
+            }
+            DrawOp::FillEvenOdd { path, color } => {
+                let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                let edges = collect_edges(&subpaths);
+                let mut xs: Vec<f32> = Vec::with_capacity(32);
+                for y in 0..grid_h {
+                    let sy = y as f32 + 0.5;
+                    xs.clear();
+                    for &(x0, y0, x1, y1) in &edges {
+                        if (y0 <= sy && sy < y1) || (y1 <= sy && sy < y0) {
+                            let t = (sy - y0) / (y1 - y0);
+                            xs.push(x0 + t * (x1 - x0));
+                        }
+                    }
+                    xs.sort_by(|a, b| a.total_cmp(b));
+                    for pair in xs.chunks_exact(2) {
+                        let x_start = pair[0].floor().max(0.0) as usize;
+                        let x_end = pair[1].ceil().min(grid_w as f32) as usize;
+                        for x in x_start..x_end {
+                            let sx = x as f32 + 0.5;
+                            if sx >= pair[0] && sx <= pair[1] {
+                                blend_pixel(
+                                    &mut r_buf,
+                                    &mut g_buf,
+                                    &mut b_buf,
+                                    &mut a_buf,
+                                    y * grid_w + x,
+                                    color,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            DrawOp::FillNonZero { path, color } => {
+                let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                let edges = collect_edges(&subpaths);
+                let mut xs: Vec<(f32, i32)> = Vec::with_capacity(32);
+                for y in 0..grid_h {
+                    let sy = y as f32 + 0.5;
+                    xs.clear();
+                    for &(x0, y0, x1, y1) in &edges {
+                        if (y0 <= sy && sy < y1) || (y1 <= sy && sy < y0) {
+                            let t = (sy - y0) / (y1 - y0);
+                            let dir = if y1 > y0 { 1 } else { -1 };
+                            xs.push((x0 + t * (x1 - x0), dir));
+                        }
+                    }
+                    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut winding = 0_i32;
+                    for i in 0..xs.len().saturating_sub(1) {
+                        winding += xs[i].1;
+                        if winding != 0 {
+                            let x0 = xs[i].0;
+                            let x1 = xs[i + 1].0;
+                            let x_start = x0.floor().max(0.0) as usize;
+                            let x_end = x1.ceil().min(grid_w as f32) as usize;
+                            for x in x_start..x_end {
+                                let sx = x as f32 + 0.5;
+                                if sx >= x0 && sx <= x1 {
+                                    blend_pixel(
+                                        &mut r_buf,
+                                        &mut g_buf,
+                                        &mut b_buf,
+                                        &mut a_buf,
+                                        y * grid_w + x,
+                                        color,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DrawOp::FillLinearGradient { path, x0, y0, x1, y1, c0, c1 } => {
+                let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                let edges = collect_edges(&subpaths);
+                let gx0 = x0 * scale_x;
+                let gy0 = y0 * scale_y;
+                let gdx = (x1 - x0) * scale_x;
+                let gdy = (y1 - y0) * scale_y;
+                let glen_sq = (gdx * gdx + gdy * gdy).max(1e-6);
+                let mut xs: Vec<f32> = Vec::with_capacity(32);
+                for y in 0..grid_h {
+                    let sy = y as f32 + 0.5;
+                    xs.clear();
+                    for &(ex0, ey0, ex1, ey1) in &edges {
+                        if (ey0 <= sy && sy < ey1) || (ey1 <= sy && sy < ey0) {
+                            let t = (sy - ey0) / (ey1 - ey0);
+                            xs.push(ex0 + t * (ex1 - ex0));
+                        }
+                    }
+                    xs.sort_by(|a, b| a.total_cmp(b));
+                    for pair in xs.chunks_exact(2) {
+                        let x_start = pair[0].floor().max(0.0) as usize;
+                        let x_end = pair[1].ceil().min(grid_w as f32) as usize;
+                        for x in x_start..x_end {
+                            let sx = x as f32 + 0.5;
+                            if sx >= pair[0] && sx <= pair[1] {
+                                let gt = (((sx - gx0) * gdx + (sy - gy0) * gdy) / glen_sq)
+                                    .clamp(0.0, 1.0);
+                                let lerp = |a: u8, b: u8| -> u8 {
+                                    (a as f32 + (b as f32 - a as f32) * gt).round() as u8
+                                };
+                                let col = Color32::from_rgb(
+                                    lerp(c0.r(), c1.r()),
+                                    lerp(c0.g(), c1.g()),
+                                    lerp(c0.b(), c1.b()),
+                                );
+                                blend_pixel(
+                                    &mut r_buf,
+                                    &mut g_buf,
+                                    &mut b_buf,
+                                    &mut a_buf,
+                                    y * grid_w + x,
+                                    col,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            DrawOp::Stroke { path, width, color } => {
+                let subpaths = parse_and_flatten(path, scale_x, scale_y);
+                let is_closed = path.trim_end().ends_with(['Z', 'z']);
+                let half_w = width * scale * 0.5;
+                let half_w_sq = half_w * half_w;
+                let mut segs: Vec<(f32, f32, f32, f32)> = Vec::new();
+                for sp in &subpaths {
+                    for w in sp.windows(2) {
+                        segs.push((w[0].0, w[0].1, w[1].0, w[1].1));
+                    }
+                    if is_closed && sp.len() >= 2 {
+                        let l = *sp.last().unwrap();
+                        let f = sp[0];
+                        segs.push((l.0, l.1, f.0, f.1));
+                    }
+                }
+                for &(x0, y0, x1, y1) in &segs {
+                    let min_x = (x0.min(x1) - half_w).floor().max(0.0) as usize;
+                    let max_x = (x0.max(x1) + half_w).ceil().min((grid_w - 1) as f32) as usize;
+                    let min_y = (y0.min(y1) - half_w).floor().max(0.0) as usize;
+                    let max_y = (y0.max(y1) + half_w).ceil().min((grid_h - 1) as f32) as usize;
+                    let dx = x1 - x0;
+                    let dy = y1 - y0;
+                    let len_sq = dx * dx + dy * dy;
+                    for y in min_y..=max_y {
+                        let py = y as f32 + 0.5;
+                        for x in min_x..=max_x {
+                            let px = x as f32 + 0.5;
+                            let t = if len_sq > 1e-6 {
+                                (((px - x0) * dx + (py - y0) * dy) / len_sq).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let cx = x0 + t * dx;
+                            let cy = y0 + t * dy;
+                            let dsq = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+                            if dsq <= half_w_sq {
+                                blend_pixel(
+                                    &mut r_buf,
+                                    &mut g_buf,
+                                    &mut b_buf,
+                                    &mut a_buf,
+                                    y * grid_w + x,
+                                    color,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Box-filter down from supersampled subpixel grid to exact physical pixels,
+    // applying dark-mode white-on-black coverage lift (`2*c - c²`, matching `epaint` text AA
+    // and CapCut's crisp 1.32px stroke luminance `~199/226`).
+    let dark_mode_lift = |c: f32| -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        2.0 * c - c * c
+    };
+    let mut rgba = Vec::with_capacity(out_w * out_h * 4);
+    let inv_samples = 1.0 / ((supersample * supersample) as f32);
+    let has_gradient = ops
+        .iter()
+        .any(|op| matches!(op, DrawOp::FillLinearGradient { .. }));
+    for oy in 0..out_h {
+        for ox in 0..out_w {
+            let mut pr = 0.0_f32;
+            let mut pg = 0.0_f32;
+            let mut pb = 0.0_f32;
+            let mut pa = 0.0_f32;
+            for sy in 0..supersample {
+                let row = (oy * supersample + sy) * grid_w;
+                for sx in 0..supersample {
+                    let idx = row + ox * supersample + sx;
+                    let a = a_buf[idx];
+                    pr += r_buf[idx] * a;
+                    pg += g_buf[idx] * a;
+                    pb += b_buf[idx] * a;
+                    pa += a;
+                }
+            }
+            let avg_a = (pa * inv_samples).clamp(0.0, 1.0);
+            if avg_a <= 1e-4 {
+                rgba.extend_from_slice(&[0, 0, 0, 0]);
+            } else {
+                let (ur, ug, ub, ua) = if has_gradient {
+                    // Preserve exact SVG linear-gradient midtones (`#E4E4E4 -> #8B8B8B`).
+                    (
+                        ((pr / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        ((pg / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        ((pb / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (avg_a * 255.0).round() as u8,
+                    )
+                } else {
+                    (
+                        (dark_mode_lift(pr / pa) * 255.0).round() as u8,
+                        (dark_mode_lift(pg / pa) * 255.0).round() as u8,
+                        (dark_mode_lift(pb / pa) * 255.0).round() as u8,
+                        (dark_mode_lift(avg_a) * 255.0).round() as u8,
+                    )
+                };
+                rgba.extend_from_slice(&[ur, ug, ub, ua]);
+            }
+        }
+    }
+    ColorImage::from_rgba_unmultiplied([out_w, out_h], &rgba)
+}
+
+fn collect_edges(subpaths: &[Vec<(f32, f32)>]) -> Vec<(f32, f32, f32, f32)> {
+    let mut edges = Vec::new();
+    for sp in subpaths {
+        if sp.len() < 2 {
+            continue;
+        }
+        for w in sp.windows(2) {
+            let (x0, y0) = w[0];
+            let (x1, y1) = w[1];
+            if (y1 - y0).abs() > 1e-6 {
+                edges.push((x0, y0, x1, y1));
+            }
+        }
+        let (lx, ly) = *sp.last().unwrap();
+        let (fx, fy) = sp[0];
+        if (fy - ly).abs() > 1e-6 {
+            edges.push((lx, ly, fx, fy));
+        }
+    }
+    edges
+}
+
+#[inline]
+fn blend_pixel(
+    r_buf: &mut [f32],
+    g_buf: &mut [f32],
+    b_buf: &mut [f32],
+    a_buf: &mut [f32],
+    idx: usize,
+    color: Color32,
+) {
+    r_buf[idx] = color.r() as f32 / 255.0;
+    g_buf[idx] = color.g() as f32 / 255.0;
+    b_buf[idx] = color.b() as f32 / 255.0;
+    a_buf[idx] = 1.0;
+}
+
+/// Parses an SVG path containing `M/L/H/V/C/Z` commands and flattens cubics to polylines.
+fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>> {
+    let bytes = d.as_bytes();
+    let mut i = 0usize;
+    let mut cmd = 0u8;
+    let mut cx = 0.0_f32;
+    let mut cy = 0.0_f32;
+    let mut sx = 0.0_f32;
+    let mut sy = 0.0_f32;
+    let mut subpaths: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut cur: Vec<(f32, f32)> = Vec::new();
+
+    let skip_sep = |idx: &mut usize| {
+        while *idx < bytes.len()
+            && matches!(bytes[*idx], b' ' | b'\t' | b'\r' | b'\n' | b',')
+        {
+            *idx += 1;
+        }
+    };
+
+    let read_num = |idx: &mut usize| -> Option<f32> {
+        skip_sep(idx);
+        let start = *idx;
+        if *idx < bytes.len() && matches!(bytes[*idx], b'+' | b'-') {
+            *idx += 1;
+        }
+        let mut saw_digit = false;
+        while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+            saw_digit = true;
+            *idx += 1;
+        }
+        if *idx < bytes.len() && bytes[*idx] == b'.' {
+            *idx += 1;
+            while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+                saw_digit = true;
+                *idx += 1;
+            }
+        }
+        if !saw_digit {
+            *idx = start;
+            return None;
+        }
+        if *idx < bytes.len() && matches!(bytes[*idx], b'e' | b'E') {
+            let exp_start = *idx;
+            *idx += 1;
+            if *idx < bytes.len() && matches!(bytes[*idx], b'+' | b'-') {
+                *idx += 1;
+            }
+            let mut exp_digits = false;
+            while *idx < bytes.len() && bytes[*idx].is_ascii_digit() {
+                exp_digits = true;
+                *idx += 1;
+            }
+            if !exp_digits {
+                *idx = exp_start;
+            }
+        }
+        d[start..*idx].parse::<f32>().ok()
+    };
+
+    loop {
+        skip_sep(&mut i);
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i].is_ascii_alphabetic() {
+            cmd = bytes[i];
+            i += 1;
+        }
+        match cmd {
+            b'M' | b'm' => {
+                if !cur.is_empty() {
+                    subpaths.push(std::mem::take(&mut cur));
+                }
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else {
+                    break;
+                };
+                if cmd == b'm' {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                sx = cx;
+                sy = cy;
+                cur.push((cx * scale_x, cy * scale_y));
+                cmd = if cmd == b'm' { b'l' } else { b'L' };
+            }
+            b'L' | b'l' => {
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else {
+                    break;
+                };
+                if cmd == b'l' {
+                    cx += x;
+                    cy += y;
+                } else {
+                    cx = x;
+                    cy = y;
+                }
+                cur.push((cx * scale_x, cy * scale_y));
+            }
+            b'H' | b'h' => {
+                let Some(x) = read_num(&mut i) else {
+                    break;
+                };
+                cx = if cmd == b'h' { cx + x } else { x };
+                cur.push((cx * scale_x, cy * scale_y));
+            }
+            b'V' | b'v' => {
+                let Some(y) = read_num(&mut i) else {
+                    break;
+                };
+                cy = if cmd == b'v' { cy + y } else { y };
+                cur.push((cx * scale_x, cy * scale_y));
+            }
+            b'C' | b'c' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                ) else {
+                    break;
+                };
+                let (p0x, p0y) = (cx, cy);
+                let (p1x, p1y, p2x, p2y, p3x, p3y) = if cmd == b'c' {
+                    (cx + x1, cy + y1, cx + x2, cy + y2, cx + x3, cy + y3)
+                } else {
+                    (x1, y1, x2, y2, x3, y3)
+                };
+                const STEPS: usize = 16;
+                for s in 1..=STEPS {
+                    let t = s as f32 / STEPS as f32;
+                    let mt = 1.0 - t;
+                    let mt2 = mt * mt;
+                    let t2 = t * t;
+                    let bx = mt2 * mt * p0x
+                        + 3.0 * mt2 * t * p1x
+                        + 3.0 * mt * t2 * p2x
+                        + t2 * t * p3x;
+                    let by = mt2 * mt * p0y
+                        + 3.0 * mt2 * t * p1y
+                        + 3.0 * mt * t2 * p2y
+                        + t2 * t * p3y;
+                    cur.push((bx * scale_x, by * scale_y));
+                }
+                cx = p3x;
+                cy = p3y;
+            }
+            b'Z' | b'z' => {
+                cx = sx;
+                cy = sy;
+                if !cur.is_empty() {
+                    subpaths.push(std::mem::take(&mut cur));
+                }
+                cmd = 0;
+            }
+            _ => break,
+        }
+    }
+    if !cur.is_empty() {
+        subpaths.push(cur);
+    }
+    subpaths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alpha_sum(img: &ColorImage) -> u64 {
+        img.pixels().iter().map(|p| p.a() as u64).sum()
+    }
+
+    fn pixel_alpha(img: &ColorImage, x: usize, y: usize) -> u8 {
+        let w = img.width();
+        img.pixels()[y * w + x].a()
+    }
+
+    #[test]
+    fn selected_icons_are_solid_filled_and_unselected_are_outlined() {
+        let home_n = rasterize_icon(16.0, 32, HOME_NORMAL_OPS);
+        let home_s = rasterize_icon(16.0, 32, HOME_SELECTED_OPS);
+        assert!(alpha_sum(&home_s) > alpha_sum(&home_n) * 3 / 2);
+        // Hollow interior in normal Home (8, 7) -> (16, 14) in 32×32; solid in selected Home
+        assert_eq!(pixel_alpha(&home_n, 16, 14), 0);
+        assert_eq!(pixel_alpha(&home_s, 16, 14), 255);
+
+        let tmpl_n = rasterize_icon(16.0, 32, TEMPLATES_NORMAL_OPS);
+        let tmpl_s = rasterize_icon(16.0, 32, TEMPLATES_SELECTED_OPS);
+        assert_eq!(pixel_alpha(&tmpl_n, 11, 16), 0);
+        assert_eq!(pixel_alpha(&tmpl_s, 11, 16), 255);
+
+        // At 1× (16×16) dark-mode coverage lift keeps thin 1.32px strokes bright (alpha >= 215, matching CapCut's ~199/226)
+        let tmpl_1x = rasterize_icon(16.0, 16, TEMPLATES_NORMAL_OPS);
+        assert!(pixel_alpha(&tmpl_1x, 1, 8) >= 215);
+        assert!(pixel_alpha(&tmpl_1x, 2, 8) >= 215);
+        assert_eq!(pixel_alpha(&tmpl_1x, 5, 8), 0);
+
+        let vid_n = rasterize_icon(16.0, 32, VIDEO_STUDIO_NORMAL_OPS);
+        let vid_s = rasterize_icon(16.0, 32, VIDEO_STUDIO_SELECTED_OPS);
+        assert!(alpha_sum(&vid_s) > alpha_sum(&vid_n));
+
+        let des_n = rasterize_icon(16.0, 32, DESIGN_STUDIO_NORMAL_OPS);
+        let des_s = rasterize_icon(16.0, 32, DESIGN_STUDIO_SELECTED_OPS);
+        assert!(alpha_sum(&des_s) > alpha_sum(&des_n));
+
+        let lib_n = rasterize_icon(16.0, 32, LIBRARY_NORMAL_OPS);
+        let lib_s = rasterize_icon(16.0, 32, LIBRARY_SELECTED_OPS);
+        assert_eq!(pixel_alpha(&lib_n, 16, 14), 0);
+        assert_eq!(pixel_alpha(&lib_s, 16, 14), 255);
+        // Cutout pill bar at (5.5, 10.16) -> (11, 20) in 32×32 is hollow in selected Library
+        assert_eq!(pixel_alpha(&lib_s, 11, 20), 0);
+
+        let mt_n = rasterize_icon(16.0, 32, MORE_TOOLS_NORMAL_OPS);
+        let mt_s = rasterize_icon(16.0, 32, MORE_TOOLS_SELECTED_OPS);
+        assert_eq!(pixel_alpha(&mt_n, 9, 9), 0);
+        assert_eq!(pixel_alpha(&mt_s, 9, 9), 255);
+    }
+
+    #[test]
+    fn all_remaining_sidebar_icons_rasterize_cleanly() {
+        for out_size in [16, 32] {
+            for (vb, ops) in [
+                (16.0, CREATE_WITH_AI_OPS),
+                (16.0, MARKETING_TOOLS_OPS),
+                (24.0, SPACES_OPS),
+                (24.0, CREATE_OR_JOIN_OPS),
+            ] {
+                let img = rasterize_icon(vb, out_size, ops);
+                let min_alpha = if out_size == 16 { 1_500 } else { 5_000 };
+                assert!(alpha_sum(&img) > min_alpha, "icon rasterized unexpectedly empty");
+            }
+        }
+        let diamond = rasterize_icon_rect(16.0, 14.0, 16, 14, PRO_DIAMOND_OPS);
+        assert!(alpha_sum(&diamond) > 10_000, "diamond icon rasterized unexpectedly empty");
+        let sw = rasterize_icon(24.0, 24, SWITCH_EDITION_OPS);
+        assert!(alpha_sum(&sw) > 3_000, "switch icon rasterized unexpectedly empty");
+        let inv = rasterize_icon(18.0, 18, INVITE_FRIENDS_OPS);
+        assert!(alpha_sum(&inv) > 6_000, "invite friends icon rasterized unexpectedly empty");
+    }
+}
