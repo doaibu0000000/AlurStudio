@@ -2,10 +2,8 @@ use capcut_core::account::AccountSummary;
 use capcut_core::nav::SidebarNavItem;
 use capcut_core::theme::{LayoutMetrics, Palette};
 use eframe::egui::{
-    self,
-    text::{LayoutJob, TextFormat},
-    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Response, Sense,
-    Stroke, Vec2,
+    self, Align2, Color32, ColorImage, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect,
+    Response, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
 };
 
 use crate::app::{rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY};
@@ -630,12 +628,79 @@ impl PromoCarouselState {
     }
 }
 
+/// Cached 1:1 physical-pixel idle & hover textures for CapCut's `+ Create project` hero (`144px`)
+/// and sticky (`88px`) banners (`EMRoundedImage` `r=8` + `QUIShapeRectangle` `Alpha10B`/`White0A`).
+#[derive(Default)]
+struct CreateBannerSlot {
+    key: (usize, usize),
+    idle: Option<TextureHandle>,
+    hover: Option<TextureHandle>,
+}
+
+/// Dual-slot texture cache (hero + sticky) for the `+ Create project` banner.
+#[derive(Default)]
+pub struct CreateBannerTextureCache {
+    hero: CreateBannerSlot,
+    sticky: CreateBannerSlot,
+}
+
+impl std::fmt::Debug for CreateBannerTextureCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateBannerTextureCache")
+            .field("hero_key", &self.hero.key)
+            .field("sticky_key", &self.sticky.key)
+            .finish()
+    }
+}
+
+impl CreateBannerTextureCache {
+    fn get_or_build(
+        &mut self,
+        ctx: &egui::Context,
+        is_sticky: bool,
+        logical_size: Vec2,
+        radius: f32,
+        is_bright: bool,
+    ) -> &TextureHandle {
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let phys_w = (logical_size.x * ppp).round().max(16.0) as usize;
+        let phys_h = (logical_size.y * ppp).round().max(16.0) as usize;
+        let slot = if is_sticky {
+            &mut self.sticky
+        } else {
+            &mut self.hero
+        };
+        if slot.key != (phys_w, phys_h) || slot.idle.is_none() || slot.hover.is_none() {
+            let tag = if is_sticky { "sticky" } else { "hero" };
+            let idle_img = build_create_banner_image(phys_w, phys_h, ppp, radius, false);
+            let hover_img = build_create_banner_image(phys_w, phys_h, ppp, radius, true);
+            slot.idle = Some(ctx.load_texture(
+                format!("create_banner_{tag}_idle_{phys_w}x{phys_h}"),
+                idle_img,
+                TextureOptions::NEAREST,
+            ));
+            slot.hover = Some(ctx.load_texture(
+                format!("create_banner_{tag}_hover_{phys_w}x{phys_h}"),
+                hover_img,
+                TextureOptions::NEAREST,
+            ));
+            slot.key = (phys_w, phys_h);
+        }
+        if is_bright {
+            slot.hover.as_ref().expect("hover texture built above")
+        } else {
+            slot.idle.as_ref().expect("idle texture built above")
+        }
+    }
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll and Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
     pub sidebar_scroll: CapCutScrollState,
     pub main_scroll: CapCutScrollState,
     pub sticky_create_banner: StickyCreateBannerState,
+    pub create_banner_textures: CreateBannerTextureCache,
     pub promo_carousel: PromoCarouselState,
     pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
     pub project_search_open: bool,
@@ -1976,7 +2041,13 @@ fn paint_sidebar_action_button(
 }
 
 /// Paints CapCut's `+ Create project` banner (either the `144px` scrolling hero banner or
-/// the `88px` sticky compact overlay `startProjectHover`).
+/// the `88px` sticky compact overlay `startProjectHover`) matching `HomePageOpenProjectNewUI.qml`:
+/// - Idle (`noHoverColor`): `LVColor.Alpha10B` (`#1A000000`, `0.89804x`) over stretched cyan sheen
+/// - Hover (`hoverColor`): `"transparent"` (full `1.000x` vivid cyan sheen) + `PointingHand`
+/// - Pressed (`onClicked`): returns to `LVColor.Alpha10B` (`#1A000000`) tactile press shade
+/// - Border: `1px` `LVColor.White0A` (`#14FAFAFA`) around smooth SDF `r = 8` rounded corners
+/// - Lockup: `btn_startproject.svg` (`36×36` / `26×26`, `#0D0D0D @ 0.90`) + `12px` gap +
+///   DirectWrite ClearType Bold (`700`) `"Create project"` (`24px` / `18px`, `#0D0D0D`).
 #[allow(clippy::too_many_arguments)]
 fn paint_create_project_banner(
     ui: &mut egui::Ui,
@@ -1984,6 +2055,9 @@ fn paint_create_project_banner(
     clip_rect: Rect,
     allow_interact: bool,
     id_salt: &str,
+    is_sticky: bool,
+    banner_textures: &mut CreateBannerTextureCache,
+    cleartype_text: &mut ClearTypeTextCache,
     icon_tex: &egui::TextureHandle,
     icon_size: f32,
     font_size: f32,
@@ -1994,50 +2068,47 @@ fn paint_create_project_banner(
         return;
     }
     let hit_rect = banner_rect.intersect(clip_rect);
-    let hovered = if allow_interact && hit_rect.is_positive() {
+    let (hovered, pressed) = if allow_interact && hit_rect.is_positive() {
         let resp = ui.interact(
             hit_rect,
             egui::Id::NULL.with(id_salt),
             Sense::click(),
         );
-        resp.hovered()
+        (resp.hovered(), resp.is_pointer_button_down_on())
     } else {
-        false
+        (false, false)
     };
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
-    let hover_t = if hovered { 1.0 } else { 0.0 };
-    paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, hover_t, alpha);
-
-    // Exact CapCut `borderWidth: 1; borderColor: LVColor.White0A (#14fafafa)`
-    let border_alpha = (20.0 * alpha).round().clamp(0.0, 255.0) as u8;
-    ui.painter().rect_stroke(
+    let is_bright = hovered && !pressed;
+    let banner_tex =
+        banner_textures.get_or_build(ui.ctx(), is_sticky, banner_rect.size(), 8.0, is_bright);
+    let alpha_u8 = (255.0 * alpha).round().clamp(0.0, 255.0) as u8;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(
+        banner_tex.id(),
         banner_rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(250, 250, 250, border_alpha)),
-        egui::StrokeKind::Inside,
+        uv,
+        Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8),
     );
 
-    // Center lockup matching CapCut QML: `btn_startproject.svg` (`36×36` hero / `26×26` sticky,
-    // `#0D0D0D` @ 0.9 opacity with punched-out `+`) + `12px` gap + `"Create project"` (`24px` / `18px` `#0D0D0D`).
-    let text_alpha = (255.0 * alpha).round().clamp(0.0, 255.0) as u8;
-    let label_color = Color32::from_rgba_unmultiplied(13, 13, 13, text_alpha);
-    let mut job = LayoutJob::single_section(
-        "Create project".to_owned(),
-        TextFormat {
-            font_id: FontId::new(font_size, FontFamily::Name(HERO_FONT_FAMILY.into())),
-            color: label_color,
-            extra_letter_spacing: 0.25,
-            ..Default::default()
-        },
+    // Center lockup: `btn_startproject.svg` (`36×36` hero / `26×26` sticky, `#0D0D0D` @ 0.9 opacity)
+    // + `12px` gap + DirectWrite ClearType Bold (`700`) `"Create project"` (`24px` / `18px`, `#0D0D0D`).
+    let label_fg = Color32::from_rgb(13, 13, 13);
+    let fallback_bg = sample_cyan_banner_interior_color(0.54, 0.5, is_bright);
+    let label_w = cleartype_text.measure_width(
+        ui,
+        "Create project",
+        font_size,
+        CtWeight::Bold,
+        label_fg,
+        fallback_bg,
     );
-    job.wrap.max_width = f32::INFINITY;
-    let label_galley = ui.painter().layout_job(job);
 
     let gap = 12.0;
-    let total_w = icon_size + gap + label_galley.size().x;
+    let total_w = icon_size + gap + label_w;
     let start_x = (banner_rect.center().x - total_w * 0.5).round();
     let center_y = banner_rect.center().y.round();
 
@@ -2046,7 +2117,6 @@ fn paint_create_project_banner(
         Vec2::splat(icon_size),
     );
     let icon_alpha = (230.0 * alpha).round().clamp(0.0, 255.0) as u8;
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     ui.painter().image(
         icon_tex.id(),
         icon_rect,
@@ -2054,11 +2124,26 @@ fn paint_create_project_banner(
         Color32::from_rgba_unmultiplied(13, 13, 13, icon_alpha),
     );
 
-    let text_pos = Pos2::new(
-        (icon_rect.max.x + gap).round(),
-        (center_y - label_galley.size().y * 0.5 - 1.0).round(),
+    let text_pos = Pos2::new((icon_rect.max.x + gap).round(), center_y);
+    let text_pos_rel = Pos2::new(text_pos.x - banner_rect.min.x, text_pos.y - banner_rect.min.y);
+    let bw = banner_rect.width().max(1.0);
+    let bh = banner_rect.height().max(1.0);
+    let bg_tag = ((bw.round() as u64) << 20)
+        | ((bh.round() as u64) << 4)
+        | (u64::from(is_sticky) << 1)
+        | u64::from(is_bright);
+    cleartype_text.paint_left_center_w_bg_fn(
+        ui,
+        text_pos,
+        text_pos_rel,
+        "Create project",
+        font_size,
+        CtWeight::Bold,
+        label_fg,
+        alpha_u8,
+        bg_tag,
+        |rel_x, rel_y| sample_cyan_banner_interior_color(rel_x / bw, rel_y / bh, is_bright),
     );
-    ui.painter().galley(text_pos, label_galley, label_color);
 }
 
 /// Renders CapCut's scrollable right-hand main Home workspace (`HomePageOpenProjectNewUI` + `VEGridView`):
@@ -2151,6 +2236,9 @@ fn show_main_home_content(
             content_clip,
             allow_scrolled_interact,
             "create_project_hero_banner",
+            false,
+            &mut state.create_banner_textures,
+            cleartype_text,
             &sidebar_icons.start_project_hero,
             36.0,
             24.0,
@@ -2201,6 +2289,9 @@ fn show_main_home_content(
             area,
             allow_main_interact,
             "create_project_sticky_banner",
+            true,
+            &mut state.create_banner_textures,
+            cleartype_text,
             &sidebar_icons.start_project_sticky,
             26.0,
             18.0,
@@ -2655,116 +2746,174 @@ fn paint_projects_toolbar_btn(
     (resp, bg)
 }
 
-fn paint_rounded_cyan_banner(
-    painter: &egui::Painter,
-    rect: Rect,
+/// Exact CapCut REA `LVColor.Alpha10B` (`#1A000000` -> `26/255`) idle/press overlay opacity.
+const CREATE_BANNER_IDLE_DARK_ALPHA: f32 = 26.0 / 255.0;
+/// Exact CapCut REA `LVColor.White0A` (`#14FAFAFA` -> `20/255`) 1px border overlay opacity.
+const CREATE_BANNER_BORDER_WHITE_ALPHA: f32 = 20.0 / 255.0;
+
+/// Dense 25×7 color field extracted from CapCut's `start_project_background.jpg` sheen and
+/// reconstructed smoothly with Catmull-Rom bicubic interpolation (zero bilinear creases).
+const CYAN_BANNER_GRID: [[[u8; 3]; 25]; 7] = [
+    [[116,239,251], [107,236,250], [101,234,251], [92,233,249], [86,231,249], [78,228,249], [72,227,249], [64,222,248], [63,223,247], [72,223,248], [86,225,249], [108,228,251], [129,233,253], [145,237,254], [149,236,252], [147,236,254], [139,235,251], [130,231,249], [115,228,246], [90,219,241], [69,211,235], [50,205,234], [37,201,232], [30,196,231], [25,195,232]],
+    [[112,238,252], [107,237,251], [99,235,251], [92,231,250], [84,231,249], [77,228,249], [70,224,248], [63,223,249], [54,222,248], [51,219,246], [54,219,247], [66,221,249], [91,226,250], [117,231,252], [134,234,251], [140,236,252], [133,233,249], [121,230,247], [102,223,240], [81,216,236], [60,209,233], [44,203,230], [34,199,231], [30,196,231], [26,195,230]],
+    [[111,239,252], [105,237,252], [97,234,250], [91,232,250], [82,230,250], [75,227,250], [66,225,247], [59,223,248], [53,221,248], [45,218,248], [39,217,247], [38,216,248], [48,217,246], [72,222,250], [100,226,248], [121,230,250], [124,230,246], [110,226,241], [92,220,236], [73,214,231], [55,209,230], [43,203,227], [35,200,229], [29,198,229], [26,196,232]],
+    [[109,237,250], [102,235,250], [96,233,251], [86,231,250], [80,229,249], [73,227,249], [65,223,248], [58,222,249], [50,220,246], [43,217,246], [36,215,247], [28,212,246], [25,212,245], [32,212,245], [51,216,246], [81,221,246], [101,227,242], [99,223,238], [83,221,234], [66,214,229], [52,207,225], [42,204,227], [37,203,229], [30,199,230], [26,196,231]],
+    [[106,236,250], [99,235,251], [92,233,250], [85,230,249], [78,229,250], [70,226,249], [63,223,247], [56,222,248], [48,219,247], [42,217,248], [34,215,246], [25,212,245], [20,210,246], [14,210,244], [18,208,245], [38,211,245], [66,218,241], [78,219,236], [76,219,230], [61,215,227], [47,209,221], [41,206,225], [37,203,227], [32,202,227], [25,198,232]],
+    [[104,236,249], [97,234,250], [91,232,250], [83,230,250], [76,226,249], [69,225,248], [59,223,248], [53,221,248], [45,219,246], [37,216,248], [31,214,246], [24,212,247], [16,208,245], [9,207,244], [2,205,245], [8,206,243], [26,211,241], [49,216,238], [59,217,228], [55,216,224], [50,212,221], [41,209,222], [37,206,224], [33,200,227], [28,199,229]],
+    [[102,235,249], [96,233,251], [89,229,249], [80,229,249], [71,227,249], [64,222,247], [57,222,249], [51,221,247], [42,218,247], [36,214,247], [28,213,247], [21,211,247], [15,209,244], [7,206,244], [1,204,244], [1,204,244], [7,206,243], [21,209,239], [37,213,232], [47,214,224], [46,213,219], [41,211,219], [37,208,223], [32,204,223], [28,200,228]],
+];
+
+#[inline]
+fn catmull_rom(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+#[inline]
+fn sample_cyan_banner_raw_rgb(u: f32, v: f32) -> [f32; 3] {
+    const GW: usize = 25;
+    const GH: usize = 7;
+    let fx = u.clamp(0.0, 1.0) * ((GW - 1) as f32);
+    let fy = v.clamp(0.0, 1.0) * ((GH - 1) as f32);
+    let ix = (fx.floor() as usize).min(GW - 2);
+    let iy = (fy.floor() as usize).min(GH - 2);
+    let tx = fx - ix as f32;
+    let ty = fy - iy as f32;
+
+    let mut out = [0.0_f32; 3];
+    for ch in 0..3 {
+        let mut rows = [0.0_f32; 4];
+        for (k, dy) in [-1_isize, 0, 1, 2].into_iter().enumerate() {
+            let yy = (iy as isize + dy).clamp(0, (GH - 1) as isize) as usize;
+            let x0 = (ix as isize - 1).clamp(0, (GW - 1) as isize) as usize;
+            let x1 = ix;
+            let x2 = ix + 1;
+            let x3 = (ix + 2).min(GW - 1);
+            rows[k] = catmull_rom(
+                CYAN_BANNER_GRID[yy][x0][ch] as f32,
+                CYAN_BANNER_GRID[yy][x1][ch] as f32,
+                CYAN_BANNER_GRID[yy][x2][ch] as f32,
+                CYAN_BANNER_GRID[yy][x3][ch] as f32,
+                tx,
+            );
+        }
+        out[ch] = catmull_rom(rows[0], rows[1], rows[2], rows[3], ty).clamp(0.0, 255.0);
+    }
+    out
+}
+
+/// Samples the exact interior cyan RGB of the `+ Create project` banner at normalized `(u, v)`
+/// for idle (`is_bright = false`, `LVColor.Alpha10B` `#1A000000`) or hover (`is_bright = true`).
+#[inline]
+fn sample_cyan_banner_interior_color(u: f32, v: f32, is_bright: bool) -> Color32 {
+    let raw = sample_cyan_banner_raw_rgb(u, v);
+    let shade = if is_bright {
+        1.0
+    } else {
+        1.0 - CREATE_BANNER_IDLE_DARK_ALPHA
+    };
+    Color32::from_rgb(
+        (raw[0] * shade).round().clamp(0.0, 255.0) as u8,
+        (raw[1] * shade).round().clamp(0.0, 255.0) as u8,
+        (raw[2] * shade).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+#[inline]
+fn rounded_box_sdf(px: f32, py: f32, w: f32, h: f32, r: f32) -> f32 {
+    let cx = w * 0.5;
+    let cy = h * 0.5;
+    let qx = (px - cx).abs() - (cx - r);
+    let qy = (py - cy).abs() - (cy - r);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    outside + inside - r
+}
+
+/// Builds a 1:1 physical-pixel `ColorImage` for CapCut's `+ Create project` banner with:
+/// - Smooth 25×7 Catmull-Rom cyan diagonal sheen
+/// - 4×4 subpixel-antialiased analytical SDF `radius = 8` rounded corners (`EMRoundedImage`)
+/// - Exact `QUIShapeRectangle` `noHoverColor` (`#1A000000`) / `hoverColor` (`transparent`) +
+///   `1px` `LVColor.White0A` (`#14FAFAFA`) outer rim matching CapCut's live framebuffer to ±1 RGB.
+fn build_create_banner_image(
+    phys_w: usize,
+    phys_h: usize,
+    ppp: f32,
     radius: f32,
-    hover_t: f32,
-    alpha: f32,
-) {
-    let cols: usize = 36;
-    let rows: usize = 12;
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    // Exact CapCut `noHoverColor: #1a000000` (0.90x luminance) -> `hoverColor: transparent` (1.00x).
-    let shade = 0.90 + 0.10 * hover_t.clamp(0.0, 1.0);
-    let alpha_u8 = (255.0 * alpha.clamp(0.0, 1.0)).round() as u8;
-
-    // 9×5 bilinear color profile matching CapCut's `start_project_background.jpg` diagonal cyan sheen.
-    const GRID: [[[f32; 3]; 9]; 5] = [
-        [[116.0, 240.0, 252.0], [93.0, 233.0, 250.0], [72.0, 227.0, 249.0], [72.0, 224.0, 248.0], [130.0, 232.0, 254.0], [146.0, 237.0, 255.0], [114.0, 227.0, 245.0], [51.0, 206.0, 234.0], [26.0, 196.0, 232.0]],
-        [[113.0, 239.0, 253.0], [91.0, 232.0, 250.0], [69.0, 225.0, 248.0], [48.0, 219.0, 247.0], [70.0, 221.0, 250.0], [133.0, 233.0, 249.0], [99.0, 222.0, 240.0], [43.0, 203.0, 229.0], [26.0, 196.0, 232.0]],
-        [[110.0, 238.0, 251.0], [86.0, 231.0, 250.0], [65.0, 223.0, 248.0], [43.0, 218.0, 247.0], [25.0, 212.0, 245.0], [83.0, 222.0, 245.0], [82.0, 220.0, 233.0], [42.0, 204.0, 227.0], [27.0, 195.0, 231.0]],
-        [[105.0, 237.0, 250.0], [84.0, 231.0, 251.0], [62.0, 224.0, 249.0], [39.0, 217.0, 247.0], [17.0, 209.0, 245.0], [20.0, 208.0, 245.0], [67.0, 218.0, 229.0], [41.0, 208.0, 224.0], [28.0, 198.0, 231.0]],
-        [[103.0, 236.0, 251.0], [80.0, 229.0, 249.0], [58.0, 222.0, 249.0], [36.0, 215.0, 247.0], [15.0, 209.0, 245.0], [1.0, 204.0, 244.0], [38.0, 213.0, 232.0], [42.0, 210.0, 219.0], [29.0, 200.0, 228.0]],
-    ];
-
-    let sample_color = |p: Pos2| -> Color32 {
-        let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0) * 8.0;
-        let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0) * 4.0;
-        let x0 = (u.floor() as usize).min(7);
-        let y0 = (v.floor() as usize).min(3);
-        let tx = u - x0 as f32;
-        let ty = v - y0 as f32;
-        let c00 = GRID[y0][x0];
-        let c10 = GRID[y0][x0 + 1];
-        let c01 = GRID[y0 + 1][x0];
-        let c11 = GRID[y0 + 1][x0 + 1];
-        let bilerp = |ch: usize| -> u8 {
-            let top = c00[ch] + (c10[ch] - c00[ch]) * tx;
-            let bot = c01[ch] + (c11[ch] - c01[ch]) * tx;
-            ((top + (bot - top) * ty) * shade).round().clamp(0.0, 255.0) as u8
-        };
-        Color32::from_rgba_unmultiplied(bilerp(0), bilerp(1), bilerp(2), alpha_u8)
+    is_bright: bool,
+) -> ColorImage {
+    let wf = phys_w as f32;
+    let hf = phys_h as f32;
+    let r = (radius * ppp).min(wf * 0.5).min(hf * 0.5);
+    let border_w = (1.0 * ppp).max(1.0);
+    let inv_w = 1.0 / (wf - 1.0).max(1.0);
+    let inv_h = 1.0 / (hf - 1.0).max(1.0);
+    let interior_shade = if is_bright {
+        1.0
+    } else {
+        1.0 - CREATE_BANNER_IDLE_DARK_ALPHA
+    };
+    let border_shade = if is_bright {
+        1.0
+    } else {
+        1.0 - 0.5 * CREATE_BANNER_IDLE_DARK_ALPHA
     };
 
-    // Subdivide the inner rectangle [min + r .. max - r] plus clean outer edge bands & corner fans
-    let mut mesh = egui::Mesh::default();
-    let inner_min_x = rect.min.x + r;
-    let inner_max_x = (rect.max.x - r).max(inner_min_x + 1.0);
-    let inner_min_y = rect.min.y + r;
-    let inner_max_y = (rect.max.y - r).max(inner_min_y + 1.0);
-
-    let x_stops: Vec<f32> = std::iter::once(rect.min.x)
-        .chain((0..=cols).map(|i| inner_min_x + (inner_max_x - inner_min_x) * (i as f32 / cols as f32)))
-        .chain(std::iter::once(rect.max.x))
-        .collect();
-    let y_stops: Vec<f32> = std::iter::once(rect.min.y)
-        .chain((0..=rows).map(|i| inner_min_y + (inner_max_y - inner_min_y) * (i as f32 / rows as f32)))
-        .chain(std::iter::once(rect.max.y))
-        .collect();
-
-    let total_cols = x_stops.len();
-    let total_rows = y_stops.len();
-    for &y in &y_stops {
-        for &x in &x_stops {
-            let pos = Pos2::new(x, y);
-            mesh.colored_vertex(pos, sample_color(pos));
-        }
-    }
-
-    let stride = total_cols as u32;
-    for iy in 0..(total_rows - 1) as u32 {
-        for ix in 0..(total_cols - 1) as u32 {
-            // Skip the 4 corner cells so we replace them with smooth circular fans
-            let is_corner_cell = (ix == 0 || ix == (total_cols - 2) as u32)
-                && (iy == 0 || iy == (total_rows - 2) as u32);
-            if is_corner_cell {
+    let mut rgba = vec![0u8; phys_w * phys_h * 4];
+    for iy in 0..phys_h {
+        let py_center = iy as f32 + 0.5;
+        let v = (iy as f32 * inv_h).clamp(0.0, 1.0);
+        for ix in 0..phys_w {
+            let px_center = ix as f32 + 0.5;
+            let sdf_c = rounded_box_sdf(px_center, py_center, wf, hf, r);
+            if sdf_c > 1.0 {
                 continue;
             }
-            let a = iy * stride + ix;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            mesh.add_triangle(a, b, d);
-            mesh.add_triangle(a, d, c);
+            let (cov, border_frac) = if sdf_c <= -(border_w + 1.0) {
+                (1.0_f32, 0.0_f32)
+            } else {
+                let mut inside_cnt = 0u32;
+                let mut border_cnt = 0u32;
+                for sy in 0..4 {
+                    let py = iy as f32 + (sy as f32 + 0.5) * 0.25;
+                    for sx in 0..4 {
+                        let px = ix as f32 + (sx as f32 + 0.5) * 0.25;
+                        let s = rounded_box_sdf(px, py, wf, hf, r);
+                        if s <= 0.0 {
+                            inside_cnt += 1;
+                            if s > -border_w {
+                                border_cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if inside_cnt == 0 {
+                    continue;
+                }
+                (inside_cnt as f32 / 16.0, border_cnt as f32 / inside_cnt as f32)
+            };
+
+            let u = (ix as f32 * inv_w).clamp(0.0, 1.0);
+            let raw = sample_cyan_banner_raw_rgb(u, v);
+            let shade = interior_shade * (1.0 - border_frac) + border_shade * border_frac;
+            let b_alpha = CREATE_BANNER_BORDER_WHITE_ALPHA * border_frac;
+            let mix = |c: f32| -> u8 {
+                ((c * shade) * (1.0 - b_alpha) + 250.0 * b_alpha)
+                    .round()
+                    .clamp(0.0, 255.0) as u8
+            };
+            let off = (iy * phys_w + ix) * 4;
+            rgba[off] = mix(raw[0]);
+            rgba[off + 1] = mix(raw[1]);
+            rgba[off + 2] = mix(raw[2]);
+            rgba[off + 3] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
-
-    // Add crisp circular triangle fans for all 4 rounded corners
-    let corner_defs = [
-        (Pos2::new(inner_max_x, inner_min_y), -std::f32::consts::FRAC_PI_2, 0.0),
-        (Pos2::new(inner_max_x, inner_max_y), 0.0, std::f32::consts::FRAC_PI_2),
-        (Pos2::new(inner_min_x, inner_max_y), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
-        (Pos2::new(inner_min_x, inner_min_y), std::f32::consts::PI, std::f32::consts::PI * 1.5),
-    ];
-    let steps = 12usize;
-    for (pivot, a0, a1) in corner_defs {
-        let p_idx = mesh.vertices.len() as u32;
-        mesh.colored_vertex(pivot, sample_color(pivot));
-        for s in 0..steps {
-            let t0 = a0 + (a1 - a0) * (s as f32 / steps as f32);
-            let t1 = a0 + (a1 - a0) * ((s + 1) as f32 / steps as f32);
-            let pt0 = Pos2::new(pivot.x + r * t0.cos(), pivot.y + r * t0.sin());
-            let pt1 = Pos2::new(pivot.x + r * t1.cos(), pivot.y + r * t1.sin());
-            let i0 = mesh.vertices.len() as u32;
-            mesh.colored_vertex(pt0, sample_color(pt0));
-            let i1 = mesh.vertices.len() as u32;
-            mesh.colored_vertex(pt1, sample_color(pt1));
-            mesh.add_triangle(p_idx, i0, i1);
-        }
-    }
-
-    painter.add(egui::Shape::mesh(mesh));
+    ColorImage::from_rgba_unmultiplied([phys_w, phys_h], &rgba)
 }
 
 #[cfg(test)]
@@ -3199,5 +3348,40 @@ mod tests {
         assert_eq!(slide, 1);
         let (_, _) = carousel.step(&mut slide, 2, 21.0, false);
         assert_eq!(slide, 0);
+    }
+
+    #[test]
+    fn create_project_banner_idle_and_hover_match_capcut_rea_measurements() {
+        let idle = build_create_banner_image(868, 144, 1.0, 8.0, false);
+        let hover = build_create_banner_image(868, 144, 1.0, 8.0, true);
+        let px = |img: &ColorImage, x: usize, y: usize| img.pixels()[y * 868 + x];
+
+        // Smooth analytical SDF `r=8` corner matching CapCut `EMRoundedImage`
+        assert_eq!(px(&idle, 0, 0).a(), 0);
+        let c22 = px(&idle, 2, 2).a();
+        assert!((140..=215).contains(&c22), "expected smooth corner AA at (2,2), got alpha={c22}");
+        assert_eq!(px(&idle, 4, 4).a(), 255);
+
+        // Idle top/bottom/left/right 1px `White0A` borders match CapCut live pixels to ±3 RGB
+        let top_mid = px(&idle, 434, 0);
+        assert!(top_mid.r().abs_diff(134) <= 3 && top_mid.g().abs_diff(223) <= 3 && top_mid.b().abs_diff(242) <= 3,
+            "top_mid={top_mid:?}");
+        let bot_mid = px(&idle, 434, 143);
+        assert!(bot_mid.r().abs_diff(33) <= 3 && bot_mid.g().abs_diff(203) <= 3 && bot_mid.b().abs_diff(234) <= 3,
+            "bot_mid={bot_mid:?}");
+        let left_mid = px(&idle, 0, 72);
+        assert!(left_mid.r().abs_diff(116) <= 3 && left_mid.g().abs_diff(228) <= 3 && left_mid.b().abs_diff(240) <= 3,
+            "left_mid={left_mid:?}");
+        let right_mid = px(&idle, 867, 72);
+        assert!(right_mid.r().abs_diff(43) <= 3 && right_mid.g().abs_diff(191) <= 3 && right_mid.b().abs_diff(222) <= 3,
+            "right_mid={right_mid:?}");
+
+        // Hover removes `LVColor.Alpha10B` (#1A000000 -> 0.89804x) brightening interior to 1.000x
+        let idle_in = px(&idle, 108, 38);
+        let hover_in = px(&hover, 108, 38);
+        assert!(hover_in.g() > idle_in.g() + 18 && hover_in.b() > idle_in.b() + 20,
+            "hover={hover_in:?} should brighten visibly over idle={idle_in:?}");
+        let ratio = idle_in.b() as f32 / hover_in.b() as f32;
+        assert!((ratio - 0.898).abs() < 0.015, "expected ~0.898 Alpha10B ratio, got {ratio}");
     }
 }

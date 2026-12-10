@@ -10,13 +10,14 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2};
 
-/// Font weight matching CapCut's REA-measured `QFont::weight` (`400` Regular, `500` Medium, `600` SemiBold).
+/// Font weight matching CapCut's REA-measured `QFont::weight` (`400` Regular, `500` Medium, `600` SemiBold, `700` Bold).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CtWeight {
     Regular,
     Medium,
     #[allow(dead_code)]
     SemiBold,
+    Bold,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,6 +33,7 @@ struct CacheKey {
     weight: CtWeight,
     fill: TextFill,
     bg: Color32,
+    bg_tag: u64,
 }
 
 struct CachedLabel {
@@ -98,7 +100,7 @@ impl ClearTypeTextCache {
         let family = match weight {
             CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
             CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
-            CtWeight::SemiBold => crate::app::HERO_FONT_FAMILY,
+            CtWeight::SemiBold | CtWeight::Bold => crate::app::HERO_FONT_FAMILY,
         };
         ui.painter().text(
             pos,
@@ -106,6 +108,69 @@ impl ClearTypeTextCache {
             text,
             egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
             fg,
+        );
+    }
+
+    /// Paints a smooth left-centered label whose DirectWrite ClearType subpixel antialiasing
+    /// samples the exact per-pixel background color via `sample_bg(rel_x, rel_y)` (in coordinates
+    /// relative to a container origin, with `pos_rel` giving `pos` relative to that container).
+    /// Cached by `bg_tag` so gradient banners stay 100% seam-free on both idle and hover states.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_left_center_w_bg_fn<F>(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        pos_rel: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        tint_alpha: u8,
+        bg_tag: u64,
+        sample_bg: F,
+    ) where
+        F: Fn(f32, f32) -> Color32,
+    {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render_bg_fn(
+                ui.ctx(),
+                text,
+                pixel_size,
+                weight,
+                TextFill::Solid(fg),
+                bg_tag,
+                pos_rel,
+                &sample_bg,
+            ) {
+                let baseline_y = (pos.y + entry.cap_height_logical * 0.5).round();
+                let left = (pos.x + entry.offset_from_baseline.x).round();
+                let top = (baseline_y + entry.offset_from_baseline.y).round();
+                let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                ui.painter().image(
+                    entry.texture.id(),
+                    rect,
+                    uv,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, tint_alpha),
+                );
+                return;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (pos_rel, bg_tag, sample_bg);
+        let family = match weight {
+            CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
+            CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
+            CtWeight::SemiBold | CtWeight::Bold => crate::app::HERO_FONT_FAMILY,
+        };
+        let col = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), tint_alpha);
+        ui.painter().text(
+            pos,
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
+            col,
         );
     }
 
@@ -198,7 +263,7 @@ impl ClearTypeTextCache {
         let family = match weight {
             CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
             CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
-            CtWeight::SemiBold => crate::app::HERO_FONT_FAMILY,
+            CtWeight::SemiBold | CtWeight::Bold => crate::app::HERO_FONT_FAMILY,
         };
         ui.painter().text(
             center,
@@ -231,7 +296,7 @@ impl ClearTypeTextCache {
         let family = match weight {
             CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
             CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
-            CtWeight::SemiBold => crate::app::HERO_FONT_FAMILY,
+            CtWeight::SemiBold | CtWeight::Bold => crate::app::HERO_FONT_FAMILY,
         };
         let galley = ui.painter().layout_no_wrap(
             text.to_owned(),
@@ -313,14 +378,23 @@ impl ClearTypeTextCache {
             weight,
             fill,
             bg: qbg,
+            bg_tag: 0,
         };
         if !self.entries.contains_key(&key) {
-            let rendered =
-                win_dwrite::rasterize_dwrite_label(text, pixel_size, weight, ppp, fill, qbg)?;
+            let rendered = win_dwrite::rasterize_dwrite_label(
+                text,
+                pixel_size,
+                weight,
+                ppp,
+                fill,
+                Pos2::ZERO,
+                &|_, _| qbg,
+            )?;
             let wtag = match weight {
                 CtWeight::Regular => "r",
                 CtWeight::Medium => "m",
                 CtWeight::SemiBold => "sb",
+                CtWeight::Bold => "b",
             };
             let ftag = match fill {
                 TextFill::Solid(fg) => format!("{:02x}{:02x}{:02x}", fg.r(), fg.g(), fg.b()),
@@ -356,6 +430,74 @@ impl ClearTypeTextCache {
         }
         self.entries.get(&key)
     }
+
+    #[cfg(target_os = "windows")]
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_render_bg_fn(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fill: TextFill,
+        bg_tag: u64,
+        pos_rel: Pos2,
+        sample_bg: &dyn Fn(f32, f32) -> Color32,
+    ) -> Option<&CachedLabel> {
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let scale_key = (ppp * 100.0).round() as u32;
+        if self.scale_key != scale_key {
+            self.entries.clear();
+            self.scale_key = scale_key;
+        }
+        let key = CacheKey {
+            text: text.to_owned(),
+            pixel_size_tenths: (pixel_size * 10.0).round() as u16,
+            weight,
+            fill,
+            bg: Color32::TRANSPARENT,
+            bg_tag: bg_tag.max(1),
+        };
+        if !self.entries.contains_key(&key) {
+            let rendered = win_dwrite::rasterize_dwrite_label(
+                text,
+                pixel_size,
+                weight,
+                ppp,
+                fill,
+                pos_rel,
+                sample_bg,
+            )?;
+            let wtag = match weight {
+                CtWeight::Regular => "r",
+                CtWeight::Medium => "m",
+                CtWeight::SemiBold => "sb",
+                CtWeight::Bold => "b",
+            };
+            let tex_id = format!(
+                "dw_bgfn_{}_{}_{}_{:x}",
+                text, wtag, key.pixel_size_tenths, key.bg_tag
+            );
+            let texture = ctx.load_texture(tex_id, rendered.image, egui::TextureOptions::NEAREST);
+            self.entries.insert(
+                key.clone(),
+                CachedLabel {
+                    texture,
+                    logical_size: Vec2::new(
+                        rendered.phys_w as f32 / ppp,
+                        rendered.phys_h as f32 / ppp,
+                    ),
+                    logical_advance: rendered.advance_logical,
+                    offset_from_baseline: Vec2::new(
+                        rendered.bounds_left_px as f32 / ppp,
+                        rendered.bounds_top_px as f32 / ppp,
+                    ),
+                    cap_height_logical: rendered.cap_height_logical,
+                },
+            );
+        }
+        self.entries.get(&key)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -364,7 +506,7 @@ mod win_dwrite {
     use std::os::windows::ffi::OsStrExt;
     use std::sync::OnceLock;
 
-    use eframe::egui::{Color32, ColorImage};
+    use eframe::egui::{Color32, ColorImage, Pos2};
 
     use super::{CtWeight, TextFill};
 
@@ -603,7 +745,8 @@ mod win_dwrite {
         weight: CtWeight,
         ppp: f32,
         fill: TextFill,
-        bg: Color32,
+        pos_rel: Pos2,
+        sample_bg: &dyn Fn(f32, f32) -> Color32,
     ) -> Option<RasterizedLabel> {
         let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
         if codepoints.is_empty() {
@@ -612,9 +755,10 @@ mod win_dwrite {
         let (_, has_med, has_semi) = ensure_inter_fonts_registered();
         // DirectWrite ink measurements show CapCut's `CapCutSansText` is optically ~100 weight
         // units heavier than `Inter` at 10–12px (`CapCutSansText-Regular` 400 ≈ `Inter-Medium`
-        // 500; `CapCutSansText-Medium` 500 ≈ `Inter-SemiBold` 600).
-        let (face_str, gdi_weight) = match weight {
-            CtWeight::Regular => (if has_med { "Inter Medium" } else { "Segoe UI" }, 500_i32),
+        // 500; `CapCutSansText-Medium` 500 ≈ `Inter-SemiBold` 600; `CapCutSansText-Bold` 700 ≈
+        // `Inter-SemiBold` with `DWRITE_FONT_SIMULATIONS_BOLD`).
+        let (face_str, gdi_weight, simulate_bold) = match weight {
+            CtWeight::Regular => (if has_med { "Inter Medium" } else { "Segoe UI" }, 500_i32, false),
             CtWeight::Medium | CtWeight::SemiBold => (
                 if has_semi {
                     "Inter SemiBold"
@@ -622,6 +766,16 @@ mod win_dwrite {
                     "Segoe UI Semibold"
                 },
                 600_i32,
+                false,
+            ),
+            CtWeight::Bold => (
+                if has_semi {
+                    "Inter SemiBold"
+                } else {
+                    "Segoe UI"
+                },
+                if has_semi { 600_i32 } else { 700_i32 },
+                has_semi,
             ),
         };
         let face = encode_wide_nul(face_str);
@@ -714,6 +868,58 @@ mod win_dwrite {
             if hr_ff < 0 || font_face.is_null() {
                 com_release(factory);
                 return None;
+            }
+
+            // For `CtWeight::Bold` (matching CapCut's `font.weight: 700` on `Create project`),
+            // derive a DirectWrite bold-simulated face (`DWRITE_FONT_SIMULATIONS_BOLD = 1`) from
+            // `Inter-SemiBold` using verified `IDWriteFontFace` (slots 3/4/5) + `IDWriteFactory::CreateFontFace` (slot 9).
+            if simulate_bold {
+                const DWRITE_FONT_SIMULATIONS_BOLD: u32 = 1;
+                let get_type: extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(com_vtable_fn(font_face, 3));
+                let get_files: extern "system" fn(*mut c_void, *mut u32, *mut *mut c_void) -> i32 =
+                    std::mem::transmute(com_vtable_fn(font_face, 4));
+                let get_index: extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(com_vtable_fn(font_face, 5));
+                let create_font_face: extern "system" fn(
+                    *mut c_void,
+                    u32,
+                    u32,
+                    *const *mut c_void,
+                    u32,
+                    u32,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(com_vtable_fn(factory, 9));
+
+                let mut num_files: u32 = 0;
+                if get_files(font_face, &mut num_files, std::ptr::null_mut()) >= 0
+                    && num_files > 0
+                    && num_files <= 8
+                {
+                    let mut files = vec![std::ptr::null_mut::<c_void>(); num_files as usize];
+                    if get_files(font_face, &mut num_files, files.as_mut_ptr()) >= 0 {
+                        let ff_type = get_type(font_face);
+                        let ff_index = get_index(font_face);
+                        let mut bold_face: *mut c_void = std::ptr::null_mut();
+                        if create_font_face(
+                            factory,
+                            ff_type,
+                            num_files,
+                            files.as_ptr(),
+                            ff_index,
+                            DWRITE_FONT_SIMULATIONS_BOLD,
+                            &mut bold_face,
+                        ) >= 0
+                            && !bold_face.is_null()
+                        {
+                            com_release(font_face);
+                            font_face = bold_face;
+                        }
+                    }
+                    for f in files {
+                        com_release(f);
+                    }
+                }
             }
 
             // IDWriteFontFace::GetMetrics (slot 8)
@@ -891,6 +1097,9 @@ mod win_dwrite {
                 TextFill::Solid(_) => 0.85,
                 TextFill::UltraGradient => 0.30,
             };
+            let baseline_rel_y = (pos_rel.y + cap_height_logical * 0.5).round();
+            let left_rel = (pos_rel.x + bounds.left as f32 / ppp).round();
+            let top_rel = (baseline_rel_y + bounds.top as f32 / ppp).round();
             let mut rgba = Vec::with_capacity(w * h * 4);
             for (idx, triple) in alpha_rgb.chunks_exact(3).enumerate() {
                 let ar_u = triple[0];
@@ -899,10 +1108,16 @@ mod win_dwrite {
                 if ar_u == 0 && ag_u == 0 && ab_u == 0 {
                     rgba.extend_from_slice(&[0, 0, 0, 0]);
                 } else {
+                    let px_x = idx % w;
+                    let px_y = idx / w;
                     let fg = match fill {
                         TextFill::Solid(c) => c,
-                        TextFill::UltraGradient => sample_ultra_text_gradient(idx % w, idx / w, w, h),
+                        TextFill::UltraGradient => sample_ultra_text_gradient(px_x, px_y, w, h),
                     };
+                    let bg = sample_bg(
+                        left_rel + (px_x as f32 + 0.5) / ppp,
+                        top_rel + (px_y as f32 + 0.5) / ppp,
+                    );
                     let ar = ar_u as f32 / 255.0;
                     let ag = ag_u as f32 / 255.0;
                     let ab = ab_u as f32 / 255.0;
@@ -946,8 +1161,16 @@ mod win_dwrite {
                     Color32::from_rgb(148, 148, 148),
                 ),
             ] {
-                let res = rasterize_dwrite_label(text, sz, weight, 1.0, TextFill::Solid(fg), bg)
-                    .expect("DirectWrite NATURAL_SYMMETRIC should rasterize");
+                let res = rasterize_dwrite_label(
+                    text,
+                    sz,
+                    weight,
+                    1.0,
+                    TextFill::Solid(fg),
+                    Pos2::ZERO,
+                    &|_, _| bg,
+                )
+                .expect("DirectWrite NATURAL_SYMMETRIC should rasterize");
                 assert!(res.phys_w >= 45);
                 assert!(res.phys_h >= 7 && res.phys_h <= 16);
                 assert!(res.advance_logical > 45.0);
@@ -967,7 +1190,8 @@ mod win_dwrite {
                 CtWeight::Medium,
                 1.0,
                 TextFill::UltraGradient,
-                bg,
+                Pos2::ZERO,
+                &|_, _| bg,
             )
             .expect("Ultra gradient label should rasterize");
             let px = ultra.image.pixels();
@@ -986,6 +1210,29 @@ mod win_dwrite {
                 .count();
             assert!(left_pink > 5, "expected #EFAEFF pink-lavender pixels on left of Ultra label");
             assert!(mid_cyan > 5, "expected #43E0FF cyan pixels in middle of Ultra label");
+
+            // Bold 24px `Create project` lockup matching CapCut `startProjectText` (`#0D0D0D`, weight 700)
+            let hero_bg = Color32::from_rgb(48, 198, 222);
+            let hero = rasterize_dwrite_label(
+                "Create project",
+                24.0,
+                CtWeight::Bold,
+                1.0,
+                TextFill::Solid(Color32::from_rgb(13, 13, 13)),
+                Pos2::ZERO,
+                &|_, _| hero_bg,
+            )
+            .expect("Bold 24px DirectWrite hero label should rasterize");
+            assert!(
+                (152.0..=176.0).contains(&hero.advance_logical),
+                "unexpected Create project advance: {}",
+                hero.advance_logical
+            );
+            assert!(
+                (15.0..=19.0).contains(&hero.cap_height_logical),
+                "unexpected Create project cap height: {}",
+                hero.cap_height_logical
+            );
         }
     }
 }
