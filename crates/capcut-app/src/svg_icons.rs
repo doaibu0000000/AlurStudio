@@ -49,6 +49,9 @@ pub struct SidebarIconTextures {
     pub header_win_maximize: TextureHandle,
     pub header_win_restore: TextureHandle,
     pub header_win_close: TextureHandle,
+    pub share_files: TextureHandle,
+    pub share_sort: TextureHandle,
+    pub share_empty_cloud: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -277,6 +280,25 @@ impl SidebarIconTextures {
                 upload(
                     "hdr_win_close",
                     rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_CLOSE_OPS),
+                )
+            },
+            share_files: upload(
+                "share_icon_files",
+                rasterize_linear_rect(16.0, 16.0, out_size, out_size, SHARE_FILES_OPS),
+            ),
+            share_sort: {
+                let w = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
+                let h = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
+                upload(
+                    "share_icon_sort",
+                    rasterize_linear_rect(14.0, 12.0, w, h, SHARE_SORT_OPS),
+                )
+            },
+            share_empty_cloud: {
+                let sz = out_size * 6; // exact 96×96 at 100% DPI (`no_backuped.svg`)
+                upload(
+                    "share_icon_empty_cloud",
+                    rasterize_linear_rect(96.0, 96.0, sz, sz, SHARE_EMPTY_CLOUD_OPS),
                 )
             },
         }
@@ -676,6 +698,70 @@ const HEADER_WIN_CLOSE_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
     color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
 }];
 
+// Exact CapCut `:/HomeScene/resources/share_files_icon.svg` (16×16, `#FAFAFA`)
+const SHARE_FILES_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M3.33325 4.00033H12.6666C13.0348 4.00033 13.3333 4.2988 13.3333 4.66699V8.7223C13.8119 8.80259 14.2617 8.96789 14.6666 9.20212V4.66699C14.6666 3.56242 13.7712 2.66699 12.6666 2.66699H3.33325C2.22868 2.66699 1.33325 3.56242 1.33325 4.66699V11.3337C1.33325 12.4382 2.22868 13.3337 3.33325 13.3337H8.72189C8.68552 13.1169 8.66659 12.8941 8.66659 12.667C8.66659 12.4399 8.68552 12.2171 8.72189 12.0003H3.33325C2.96506 12.0003 2.66659 11.7018 2.66659 11.3337V4.66699C2.66659 4.2988 2.96506 4.00033 3.33325 4.00033Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M13.6666 12.0003C14.2189 12.0003 14.6666 11.5526 14.6666 11.0003C14.6666 10.448 14.2189 10.0003 13.6666 10.0003C13.142 10.0003 12.7118 10.4042 12.6699 10.9179L11.1615 11.7979C11.0155 11.7146 10.8466 11.667 10.6665 11.667C10.1143 11.667 9.66659 12.1147 9.66659 12.667C9.66659 13.2193 10.1143 13.667 10.6665 13.667C10.8466 13.667 11.0155 13.6194 11.1614 13.5361L12.6699 14.4161C12.7118 14.9298 13.1421 15.3337 13.6666 15.3337C14.2189 15.3337 14.6666 14.8859 14.6666 14.3337C14.6666 13.7814 14.2189 13.3337 13.6666 13.3337C13.4832 13.3337 13.3114 13.383 13.1636 13.4692L11.7885 12.667L13.1636 11.8648C13.3114 11.951 13.4832 12.0003 13.6666 12.0003Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillNonZero {
+        path: "M10.208 8.289C10.4303 8.1607 10.4303 7.83995 10.208 7.71165L7.16659 5.95567C6.94436 5.82737 6.66659 5.98774 6.66659 6.24434V9.75631C6.66659 10.0129 6.94436 10.1733 7.16659 10.045L10.208 8.289Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/menu_sort.svg` (14×12, `#FAFAFA`, stroke 1.4)
+const SHARE_SORT_OPS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M10.0388 0.870086L10.0388 11.1289L13.1165 8.11764",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M0.883545 2H6.88354",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M0.883545 6H6.88354",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M0.883545 10H6.88354",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/no_backuped.svg` (96×96, Share history empty cloud)
+const SHARE_EMPTY_CLOUD_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M19.8,13h56c3.9,0,7,3.1,7,7v56c0,3.9-3.1,7-7,7h-56c-3.9,0-7-3.1-7-7V20C12.8,16.1,15.9,13,19.8,13z",
+        color: Color32::from_rgb(0x34, 0x36, 0x3B),
+    },
+    DrawOp::FillNonZero {
+        path: "M75.8,84C75.8,84,75.8,84,75.8,84l0-2c0.6,0,1.1-0.1,1.7-0.2l0.6,1.9C77.3,83.9,76.5,84,75.8,84z M73.8,84h-2v-2h2V84z M69.8,84h-2v-2h2V84z M65.8,84h-2v-2h2V84z M61.8,84h-2v-2h2V84z M57.8,84h-2v-2h2V84z M53.8,84h-2v-2h2V84z M49.8,84h-2v-2h2V84z M45.8,84h-2v-2h2V84z M41.8,84h-2v-2h2V84z M37.8,84h-2v-2h2V84z M33.8,84h-2v-2h2V84z M29.8,84h-2v-2h2V84z M25.8,84h-2v-2h2V84z M21.8,84h-2v-2h2V84z M17.5,83.7c-0.7-0.2-1.4-0.5-2.1-0.9l1.1-1.7c0.5,0.3,1,0.5,1.6,0.7L17.5,83.7z M80.1,82.7L79,81c0.5-0.3,0.9-0.7,1.3-1.1l1.5,1.3C81.3,81.8,80.7,82.3,80.1,82.7z M13.7,81.2c-0.5-0.6-0.9-1.2-1.2-1.9l1.8-0.8c0.2,0.5,0.5,1,0.9,1.4L13.7,81.2z M83,79.3l-1.8-0.8c0.2-0.5,0.4-1.1,0.5-1.6l2,0.3C83.6,77.9,83.4,78.6,83,79.3z M11.8,77.1c-0.1-0.4-0.1-0.8-0.1-1.1v-1h2v1c0,0.3,0,0.6,0.1,0.9L11.8,77.1z M83.8,75h-2v-2h2V75z M13.8,73h-2v-2h2V73z M83.8,71h-2v-2h2V71z M13.8,69h-2v-2h2V69z M83.8,67h-2v-2h2V67z M13.8,65h-2v-2h2V65z M83.8,63h-2v-2h2V63z M13.8,61h-2v-2h2V61z M83.8,59h-2v-2h2V59z M13.8,57h-2v-2h2V57z M83.8,55h-2v-2h2V55z M13.8,53h-2v-2h2V53z M83.8,51h-2v-2h2V51z M13.8,49h-2v-2h2V49z M83.8,47h-2v-2h2V47z M13.8,45h-2v-2h2V45z M83.8,43h-2v-2h2V43z M13.8,41h-2v-2h2V41z M83.8,39h-2v-2h2V39z M13.8,37h-2v-2h2V37z M83.8,35h-2v-2h2V35z M13.8,33h-2v-2h2V33z M83.8,31h-2v-2h2V31z M13.8,29h-2v-2h2V29z M83.8,27h-2v-2h2V27z M13.8,25h-2v-2h2V25z M83.8,23h-2v-2h2V23z M13.8,21h-2v-1c0-0.4,0-0.8,0.1-1.1l2,0.3c0,0.3-0.1,0.6-0.1,0.9V21z M81.7,19.1c-0.1-0.6-0.2-1.1-0.5-1.6l1.8-0.8c0.3,0.7,0.5,1.4,0.6,2.2L81.7,19.1z M14.3,17.5l-1.8-0.8c0.3-0.7,0.7-1.3,1.2-1.9l1.5,1.3C14.8,16.5,14.5,17,14.3,17.5z M80.3,16.1c-0.4-0.4-0.8-0.8-1.3-1.1l1.1-1.7c0.6,0.4,1.2,0.9,1.7,1.5L80.3,16.1z M16.5,15l-1.1-1.7c0.6-0.4,1.3-0.7,2.1-0.9l0.6,1.9C17.5,14.4,17,14.6,16.5,15z M77.5,14.2c-0.5-0.2-1.1-0.2-1.7-0.2l0-2c0.8,0,1.5,0.1,2.3,0.3L77.5,14.2z M73.8,14h-2v-2h2V14z M69.8,14h-2v-2h2V14z M65.8,14h-2v-2h2V14z M61.8,14h-2v-2h2V14z M57.8,14h-2v-2h2V14z M53.8,14h-2v-2h2V14z M49.8,14h-2v-2h2V14z M45.8,14h-2v-2h2V14z M41.8,14h-2v-2h2V14z M37.8,14h-2v-2h2V14z M33.8,14h-2v-2h2V14z M29.8,14h-2v-2h2V14z M25.8,14h-2v-2h2V14z M21.8,14h-2v-2h2V14z",
+        color: Color32::from_rgb(0x60, 0x69, 0x73),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M81.2,9.1C81.6,9,81.9,9,82.2,9s0.7,0,1,0.1V5c-0.3,0-0.7,0-1,0s-0.7,0-1,0V9.1z M88.6,7.3l-2.9,2.9c0.5,0.4,1,0.9,1.4,1.4L90,8.7C89.6,8.2,89.1,7.7,88.6,7.3z M92.2,14h-4c0.1,0.3,0.1,0.7,0.1,1s0,0.7-0.1,1h4c0-0.3,0-0.7,0-1S92.2,14.3,92.2,14z",
+        color: Color32::from_rgb(0x60, 0x69, 0x73),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M58.1,42.8c0,0.1,0,0.2,0,0.3c4.5,1.1,7.8,5.2,7.8,10c0,5.7-4.6,10.3-10.3,10.3H40c-5.7,0-10.3-4.6-10.3-10.3c0-4.8,3.3-8.9,7.8-10c0-0.1,0-0.2,0-0.3c0-5.7,4.6-10.3,10.3-10.3C53.5,32.5,58.1,37.1,58.1,42.8z",
+        color: Color32::from_rgb(0x66, 0x68, 0x70),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M56.1,43L56.1,43L56,44.7l1.6,0.4c0.3,0.1,0.6,0.2,0.9,0.3l0.7-1.9c-0.4-0.1-0.7-0.2-1.1-0.3c0,0,0-0.1,0-0.1L56.1,43z M57.7,39.8l-1.9,0.6c-0.2-0.5-0.4-1-0.6-1.5l1.8-0.9C57.2,38.6,57.5,39.2,57.7,39.8z M55.8,36.3l-1.5,1.3c-0.3-0.4-0.7-0.8-1.2-1.2l1.3-1.5C54.8,35.3,55.3,35.8,55.8,36.3z M52.6,33.7l-0.9,1.8c-0.5-0.3-1-0.5-1.5-0.6l0.6-1.9C51.4,33.1,52,33.4,52.6,33.7z M48.8,32.5l-0.2,2c-0.3,0-0.5,0-0.8,0c-0.3,0-0.6,0-0.8,0l-0.2-2c0.3,0,0.7,0,1,0C48.1,32.5,48.4,32.5,48.8,32.5z M44.8,32.9l0.6,1.9c-0.5,0.2-1,0.4-1.5,0.6l-0.9-1.8C43.5,33.4,44.1,33.1,44.8,32.9z M41.2,34.8l1.3,1.5c-0.4,0.3-0.8,0.7-1.2,1.2l-1.5-1.3C40.2,35.8,40.7,35.3,41.2,34.8z M38.6,38l1.8,0.9c-0.3,0.5-0.5,1-0.6,1.5l-1.9-0.6C38.1,39.2,38.3,38.6,38.6,38z M36.3,43.5l0.7,1.9c0.3-0.1,0.6-0.2,0.9-0.3l1.6-0.4l0-1.6l0-0.1l-2,0c0,0,0,0.1,0,0.1C37.1,43.3,36.7,43.4,36.3,43.5z M37.4,42.9l2,0l0-0.1c0-0.3,0-0.6,0-0.8l-2-0.2C37.4,42.2,37.4,42.5,37.4,42.9C37.4,42.9,37.4,42.9,37.4,42.9z M58,41.8l-2,0.2c0,0.3,0,0.5,0,0.8l0,0.1l2,0c0,0,0-0.1,0-0.1C58.1,42.5,58.1,42.2,58,41.8z M61.2,44.5l-1.1,1.7c0.5,0.3,1,0.7,1.4,1.2l1.4-1.4C62.4,45.4,61.8,44.9,61.2,44.5z M64.3,47.8l-1.7,1c0.3,0.5,0.6,1.1,0.8,1.7l1.9-0.6C65,49.1,64.7,48.4,64.3,47.8z M65.8,52l-2,0.2c0,0.3,0,0.6,0,0.9c0,0.3,0,0.6,0,0.8l2,0.2c0-0.3,0-0.7,0-1C65.8,52.8,65.8,52.4,65.8,52z M65.4,56.2l-1.9-0.6c-0.2,0.5-0.4,1-0.6,1.5l1.8,0.9C64.9,57.4,65.2,56.8,65.4,56.2z M63.5,59.7L62,58.5c-0.3,0.4-0.7,0.8-1.2,1.2l1.3,1.5C62.6,60.7,63.1,60.2,63.5,59.7z M60.4,62.3l-0.9-1.8c-0.5,0.3-1,0.5-1.5,0.6l0.6,1.9C59.2,62.9,59.8,62.6,60.4,62.3z M56.5,63.5l-0.2-2c-0.3,0-0.5,0-0.8,0h-1v2h1C55.9,63.5,56.2,63.5,56.5,63.5z M52.6,63.5v-2h-1.9v2H52.6z M48.7,63.5v-2h-1.9v2H48.7z M44.9,63.5v-2h-1.9v2H44.9z M41,63.5v-2h-1c-0.3,0-0.6,0-0.8,0l-0.2,2c0.3,0,0.7,0,1,0H41z M37,63.1l0.6-1.9c-0.5-0.2-1-0.4-1.5-0.6l-0.9,1.8C35.7,62.6,36.4,62.9,37,63.1z M33.5,61.2l1.3-1.5c-0.4-0.3-0.8-0.7-1.2-1.2L32,59.7C32.4,60.2,32.9,60.7,33.5,61.2z M30.9,58l1.8-0.9c-0.3-0.5-0.5-1-0.6-1.5l-1.9,0.6C30.3,56.8,30.6,57.4,30.9,58z M29.7,54.2l2-0.2c0-0.3,0-0.5,0-0.8c0-0.3,0-0.6,0-0.9l-2-0.2c0,0.4-0.1,0.8-0.1,1.1C29.7,53.5,29.7,53.8,29.7,54.2z M30.2,49.8l1.9,0.6c0.2-0.6,0.5-1.1,0.8-1.7l-1.7-1C30.8,48.4,30.5,49.1,30.2,49.8z M32.6,46l1.4,1.4c0.4-0.4,0.9-0.8,1.4-1.2l-1.1-1.7C33.7,44.9,33.1,45.4,32.6,46z",
+        color: Color32::from_rgb(0x8F, 0x96, 0xA2),
+    },
+];
+
 fn rasterize_icon(viewbox: f32, out_size: usize, ops: &[DrawOp]) -> ColorImage {
     rasterize_icon_rect_impl(viewbox, viewbox, out_size, out_size, ops, false)
 }
@@ -1044,7 +1130,7 @@ fn blend_pixel(
     }
 }
 
-/// Parses an SVG path containing `M/L/H/V/C/Z` commands and flattens cubics to polylines.
+/// Parses an SVG path containing `M/L/H/V/C/S/Z` commands and flattens cubics to polylines.
 fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>> {
     let bytes = d.as_bytes();
     let mut i = 0usize;
@@ -1053,6 +1139,9 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
     let mut cy = 0.0_f32;
     let mut sx = 0.0_f32;
     let mut sy = 0.0_f32;
+    let mut last_c2x = 0.0_f32;
+    let mut last_c2y = 0.0_f32;
+    let mut prev_cubic = false;
     let mut subpaths: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut cur: Vec<(f32, f32)> = Vec::new();
 
@@ -1132,6 +1221,7 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
                 sy = cy;
                 cur.push((cx * scale_x, cy * scale_y));
                 cmd = if cmd == b'm' { b'l' } else { b'L' };
+                prev_cubic = false;
             }
             b'L' | b'l' => {
                 let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else {
@@ -1145,6 +1235,7 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
                     cy = y;
                 }
                 cur.push((cx * scale_x, cy * scale_y));
+                prev_cubic = false;
             }
             b'H' | b'h' => {
                 let Some(x) = read_num(&mut i) else {
@@ -1152,6 +1243,7 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
                 };
                 cx = if cmd == b'h' { cx + x } else { x };
                 cur.push((cx * scale_x, cy * scale_y));
+                prev_cubic = false;
             }
             b'V' | b'v' => {
                 let Some(y) = read_num(&mut i) else {
@@ -1159,6 +1251,7 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
                 };
                 cy = if cmd == b'v' { cy + y } else { y };
                 cur.push((cx * scale_x, cy * scale_y));
+                prev_cubic = false;
             }
             b'C' | b'c' => {
                 let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x3), Some(y3)) = (
@@ -1195,6 +1288,51 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
                 }
                 cx = p3x;
                 cy = p3y;
+                last_c2x = p2x;
+                last_c2y = p2y;
+                prev_cubic = true;
+            }
+            b'S' | b's' => {
+                let (Some(x2), Some(y2), Some(x3), Some(y3)) = (
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                ) else {
+                    break;
+                };
+                let (p0x, p0y) = (cx, cy);
+                let (p1x, p1y) = if prev_cubic {
+                    (2.0 * cx - last_c2x, 2.0 * cy - last_c2y)
+                } else {
+                    (cx, cy)
+                };
+                let (p2x, p2y, p3x, p3y) = if cmd == b's' {
+                    (cx + x2, cy + y2, cx + x3, cy + y3)
+                } else {
+                    (x2, y2, x3, y3)
+                };
+                const STEPS: usize = 16;
+                for s in 1..=STEPS {
+                    let t = s as f32 / STEPS as f32;
+                    let mt = 1.0 - t;
+                    let mt2 = mt * mt;
+                    let t2 = t * t;
+                    let bx = mt2 * mt * p0x
+                        + 3.0 * mt2 * t * p1x
+                        + 3.0 * mt * t2 * p2x
+                        + t2 * t * p3x;
+                    let by = mt2 * mt * p0y
+                        + 3.0 * mt2 * t * p1y
+                        + 3.0 * mt * t2 * p2y
+                        + t2 * t * p3y;
+                    cur.push((bx * scale_x, by * scale_y));
+                }
+                cx = p3x;
+                cy = p3y;
+                last_c2x = p2x;
+                last_c2y = p2y;
+                prev_cubic = true;
             }
             b'Z' | b'z' => {
                 cx = sx;
@@ -1203,6 +1341,7 @@ fn parse_and_flatten(d: &str, scale_x: f32, scale_y: f32) -> Vec<Vec<(f32, f32)>
                     subpaths.push(std::mem::take(&mut cur));
                 }
                 cmd = 0;
+                prev_cubic = false;
             }
             _ => break,
         }
@@ -1322,5 +1461,9 @@ mod tests {
         assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_MAXIMIZE_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_RESTORE_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_CLOSE_OPS)) > 4_000);
+        // Share history modal SVGs (`share_files_icon.svg`, `menu_sort.svg`, `no_backuped.svg`)
+        assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, SHARE_FILES_OPS)) > 12_000);
+        assert!(alpha_sum(&rasterize_linear_rect(14.0, 12.0, 14, 12, SHARE_SORT_OPS)) > 4_000);
+        assert!(alpha_sum(&rasterize_linear_rect(96.0, 96.0, 96, 96, SHARE_EMPTY_CLOUD_OPS)) > 1_000_000);
     }
 }
