@@ -65,10 +65,15 @@ impl Palette {
 pub struct LayoutMetrics;
 
 impl LayoutMetrics {
-    pub const DEFAULT_WINDOW_WIDTH: f32 = 1170.0;
-    pub const DEFAULT_WINDOW_HEIGHT: f32 = 655.0;
-    pub const MIN_WINDOW_WIDTH: f32 = 1170.0;
-    pub const MIN_WINDOW_HEIGHT: f32 = 655.0;
+    /// CapCut 9.9 main window size measured live with REA (Frida `GetWindowRect`) on a
+    /// 1920×1032 work area at 96 DPI: 1168×648, which is also its `WM_GETMINMAXINFO` min-track size.
+    pub const DEFAULT_WINDOW_WIDTH: f32 = 1168.0;
+    pub const DEFAULT_WINDOW_HEIGHT: f32 = 648.0;
+    pub const MIN_WINDOW_WIDTH: f32 = 1168.0;
+    pub const MIN_WINDOW_HEIGHT: f32 = 648.0;
+    /// Reference work area used for the CapCut measurement above.
+    const REFERENCE_WORK_WIDTH: f32 = 1920.0;
+    const REFERENCE_WORK_HEIGHT: f32 = 1032.0;
 
     pub const WINDOW_CORNER_RADIUS: u8 = 10;
     pub const HEADER_HEIGHT: f32 = 41.0;
@@ -94,10 +99,10 @@ impl LayoutMetrics {
     pub fn window_size_for_work_area(work_w: f32, work_h: f32) -> (f32, f32) {
         let max_w = (work_w - 32.0).max(Self::MIN_WINDOW_WIDTH);
         let max_h = (work_h - 32.0).max(Self::MIN_WINDOW_HEIGHT);
-        let width = (work_w * 0.609_375)
+        let width = (work_w * Self::DEFAULT_WINDOW_WIDTH / Self::REFERENCE_WORK_WIDTH)
             .round()
             .clamp(Self::MIN_WINDOW_WIDTH, max_w);
-        let height = (work_h * 0.635)
+        let height = (work_h * Self::DEFAULT_WINDOW_HEIGHT / Self::REFERENCE_WORK_HEIGHT)
             .round()
             .clamp(Self::MIN_WINDOW_HEIGHT, max_h);
         (width, height)
@@ -127,7 +132,7 @@ mod tests {
         assert!(LayoutMetrics::RESIZE_BORDER_WIDTH > 0.0);
         assert_eq!(
             LayoutMetrics::window_size_for_work_area(1920.0, 1032.0),
-            (1170.0, 655.0)
+            (1168.0, 648.0)
         );
     }
 }
