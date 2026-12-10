@@ -128,7 +128,12 @@ impl AlurStudioApp {
         ui.ctx().set_visuals(visuals);
 
         #[cfg(target_os = "windows")]
-        set_main_window_chrome(capcut_core::APP_NAME, EDITOR_WINDOW_BORDER_COLORREF, 0x001C_1C1C);
+        set_main_window_chrome(
+            capcut_core::APP_NAME,
+            DWMWCP_ROUND,
+            EDITOR_WINDOW_BORDER_COLORREF,
+            0x001C_1C1C,
+        );
 
         ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::new(
             EditorLayoutMetrics::MIN_WINDOW_WIDTH,
@@ -155,7 +160,12 @@ impl AlurStudioApp {
         ui.ctx().set_visuals(visuals);
 
         #[cfg(target_os = "windows")]
-        set_main_window_chrome(capcut_core::APP_NAME, MAIN_WINDOW_BORDER_COLORREF, 0x001D_1900);
+        set_main_window_chrome(
+            capcut_core::APP_NAME,
+            MAIN_WINDOW_CORNER_PREFERENCE,
+            MAIN_WINDOW_BORDER_COLORREF,
+            0x001D_1900,
+        );
 
         let (w, h, pos) = home_window_geometry();
         ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::new(w, h)));
@@ -657,7 +667,12 @@ pub(crate) fn configure_modal_windows_surface(_window_title: &str, last_hwnd: is
 static CUSTOM_BG_BRUSH: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 #[cfg(target_os = "windows")]
-fn set_main_window_chrome(app_title: &str, border_colorref: u32, bg_colorref: u32) {
+fn set_main_window_chrome(
+    app_title: &str,
+    corner_preference: u32,
+    border_colorref: u32,
+    bg_colorref: u32,
+) {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -709,6 +724,12 @@ fn set_main_window_chrome(app_title: &str, border_colorref: u32, bg_colorref: u3
                 let _ = DeleteObject(old);
             }
         }
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner_preference,
+            std::mem::size_of::<u32>() as u32,
+        );
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_BORDER_COLOR,

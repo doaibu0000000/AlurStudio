@@ -454,11 +454,17 @@ fn show_title_bar(
         }
     }
 
-    // Gap between window controls and Export button (`12px` matching Image 2).
-    cursor_x -= 12.0;
+    // Subtle 1×12 vertical `SplitLine` (`MainWindowStyleTitleBar.qml` L1411, L2029) between Export and Windows controls.
+    cursor_x -= 8.0;
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(cursor_x, (cy - 6.0).round()), Vec2::new(1.0, 12.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x38, 0x38, 0x3C),
+    );
+    cursor_x -= 10.0;
 
     // 2. Cyan `Export` button (`VEShellButton_primary`: `height: 22`, `radius: 4`, `#00C1CD`).
-    let export_w = 66.0;
+    let export_w = 67.0;
     let export_rect = Rect::from_min_size(
         Pos2::new(cursor_x - export_w, (cy - 11.0).round()),
         Vec2::new(export_w, 22.0),
@@ -497,7 +503,7 @@ fn show_title_bar(
     }
 
     // 3. `Share` button (`CCReviewShareButton`: `height: 22`, `radius: 4`, `Fill_Button_Level3`).
-    let share_w = 60.0;
+    let share_w = 62.0;
     let share_rect = Rect::from_min_size(
         Pos2::new(cursor_x - share_w, (cy - 11.0).round()),
         Vec2::new(share_w, 22.0),
@@ -543,7 +549,7 @@ fn show_title_bar(
         Color32::WHITE,
         rgb(EditorPalette::BUTTON_BG),
     );
-    let credits_w = (12.0 + 11.0 + 4.0 + credits_tw).round().max(48.0);
+    let credits_w = (12.0 + 12.0 + 4.0 + credits_tw).round().max(50.0);
     let credits_rect = Rect::from_min_size(
         Pos2::new(cursor_x - credits_w, (cy - 11.0).round()),
         Vec2::new(credits_w, 22.0),
@@ -556,7 +562,7 @@ fn show_title_bar(
     } else {
         rgb(EditorPalette::BUTTON_BG)
     };
-    ui.painter().rect_filled(credits_rect, CornerRadius::same(4), credits_bg);
+    ui.painter().rect_filled(credits_rect, CornerRadius::same(6), credits_bg);
     ui.painter().image(
         editor_icons.credits_star.id(),
         Rect::from_min_size(
@@ -619,8 +625,39 @@ fn show_title_bar(
         pro_bg,
     );
 
-    // 6. Layout switcher icon + dropdown chevron (`LayoutItem` in `MainWindowStyleTitleBar.qml`).
-    let layout_w = 36.0;
+    // 6. Keyboard shortcuts icon (`ShortCutButton` in `MainWindowStyleTitleBar.qml` L1356, L2035: `btn_help.svg` 22×22).
+    let sc_rect = Rect::from_min_size(
+        Pos2::new(cursor_x - 22.0, (cy - 11.0).round()),
+        Vec2::splat(22.0),
+    );
+    cursor_x = sc_rect.min.x - 8.0;
+    let sc_resp = ui.interact(sc_rect, egui::Id::NULL.with("ed_shortcut_btn"), Sense::click());
+    let sc_tint = if sc_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        ui.painter().rect_filled(
+            sc_rect,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+        );
+        Color32::from_rgb(0xE8, 0xE8, 0xEC)
+    } else {
+        Color32::WHITE
+    };
+    ui.painter().image(
+        editor_icons.shortcut_keyboard.id(),
+        Rect::from_center_size(sc_rect.center().round(), Vec2::splat(20.0)),
+        uv,
+        sc_tint,
+    );
+    if sc_resp.hovered() {
+        sc_resp.clone().on_hover_text("Shortcuts");
+    }
+    if sc_resp.clicked() {
+        ui_state.show_toast("Shortcuts: Ctrl+N New · Ctrl+W Home · Ctrl+B Split", now);
+    }
+
+    // 7. Layout switcher icon + dropdown chevron (`LayoutItem` in `MainWindowStyleTitleBar.qml`).
+    let layout_w = 38.0;
     let layout_rect = Rect::from_min_size(
         Pos2::new(cursor_x - layout_w, (cy - 11.0).round()),
         Vec2::new(layout_w, 22.0),
@@ -1124,14 +1161,14 @@ fn show_media_panel(
         body_rect.max,
     );
 
-    // Hairline vertical divider between left tree and right content (`#202022`).
+    // Hairline vertical divider between left tree and right content (`#0E0E10` measured from CapCut 9.9).
     ui.painter().rect_filled(
         Rect::from_min_size(
             Pos2::new(tree_rect.max.x, body_rect.min.y),
             Vec2::new(1.0, body_rect.height()),
         ),
         CornerRadius::ZERO,
-        rgb(EditorPalette::HAIRLINE_DARK),
+        Color32::from_rgb(0x0E, 0x0E, 0x10),
     );
 
     // Left Tree Accordion (`Import ^` -> Media / Timeline / Subprojects; `Yours v`; `Generate v [AI]`; `Spaces v`; `Library v`; `Dreamina v`).
@@ -1275,27 +1312,29 @@ fn show_media_panel(
     });
 
     // --- 1C. Right Content Area (`LocalMediaImport2.qml`: Import dropzone + "No media?" + 3 cards) ---
-    let pad = 10.0;
+    let pad_x = 13.0;
+    let pad_top = 13.0;
+    let pad_bot = 12.0;
     let inner = Rect::from_min_max(
-        Pos2::new(content_rect.min.x + pad + 1.0, content_rect.min.y + pad),
-        Pos2::new(content_rect.max.x - pad, content_rect.max.y - pad),
+        Pos2::new(content_rect.min.x + pad_x + 1.0, content_rect.min.y + pad_top),
+        Pos2::new(content_rect.max.x - pad_x, content_rect.max.y - pad_bot),
     );
     if !inner.is_positive() {
         return;
     }
 
     if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Media {
-        // Bottom 3 AI tool cards (`GenAiButton.qml`: height 80, spacing 7, bottomMargin 0 inside inner).
-        let card_h = 80.0_f32.min((inner.height() * 0.34).max(58.0)).round();
+        // Bottom 3 AI tool cards (`GenAiButton.qml`: height 80, spacing 7, bottomMargin 12).
+        let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
         let cards_top = (inner.max.y - card_h).round();
-        let divider_h = 26.0;
-        let divider_top = (cards_top - divider_h - 4.0).round();
+        let divider_h = 24.0;
+        let divider_top = (cards_top - divider_h - 8.0).round();
         let import_rect = Rect::from_min_max(
             inner.min,
-            Pos2::new(inner.max.x, (divider_top - 4.0).max(inner.min.y + 60.0)),
+            Pos2::new(inner.max.x, (divider_top - 6.0).max(inner.min.y + 60.0)),
         );
 
-        // Large Import dropzone (`SubtitlesImportItem.qml`: radius 8, `#3B3B3B`, dashed subtle border).
+        // Large Import dropzone (`LocalMediaImport2.qml`: radius 8, clean solid `#3B3B3B`).
         let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
         let imp_bg = if imp_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1304,15 +1343,6 @@ fn show_media_panel(
             rgb(EditorPalette::IMPORT_BOX_BG)
         };
         ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
-        paint_dashed_rounded_rect(
-            ui.painter(),
-            import_rect,
-            8.0,
-            1.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-            2.0,
-            3.0,
-        );
 
         // Center lockup: cyan 18×18 circle (`+`) + 8px gap + `Import` (13px SemiBold).
         let imp_label = "Import";
@@ -1438,7 +1468,7 @@ fn show_media_panel(
                 Stroke::new(1.0, rgb(EditorPalette::CARD_BORDER)),
                 StrokeKind::Inside,
             );
-            let icon_y = (crect.min.y + (card_h * 0.25).round()).round();
+            let icon_y = (crect.min.y + 20.0_f32.min((card_h * 0.25).round())).round();
             ui.painter().image(
                 tex.id(),
                 Rect::from_min_size(
@@ -1450,9 +1480,9 @@ fn show_media_panel(
             );
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(crect.center().x.round(), (icon_y + 28.0).round()),
+                Pos2::new(crect.center().x.round(), (icon_y + 30.0).round()),
                 label,
-                11.5,
+                12.0,
                 CtWeight::Regular,
                 rgb(EditorPalette::TEXT_SECONDARY),
                 cbg,
@@ -1554,9 +1584,9 @@ fn show_details_panel(
         ui_state.modify_dialog_open = true;
     }
 
-    // Scrollable project metadata key-value rows (`ProjectConfigView.qml`: hmargin 12, vmargin 16, vSpacing 16).
+    // Scrollable project metadata key-value rows (`ProjectConfigView.qml`: firstColumnWidth 132, hmargin 12, vmargin 16, vSpacing 16).
     let full_path = state.details.full_path();
-    let label_col_w = 116.0_f32.min((list_rect.width() * 0.36).max(86.0)).round();
+    let label_col_w = 132.0_f32.min((list_rect.width() * 0.38).max(96.0)).round();
     let val_x = (list_rect.min.x + 12.0 + label_col_w + 8.0).round();
     let val_max_w = (list_rect.max.x - 12.0 - val_x).max(60.0);
     let path_lines = wrap_text_lines(
@@ -1974,8 +2004,8 @@ fn show_timeline_panel(
         Pos2::new(rect.max.x, (rect.max.y - 12.0).max(tb_rect.max.y + 40.0)),
     );
 
-    // Dashed empty dropzone (`MainTimeLine.qml` L1250-1305: `height: 70`, `radius: 8`, dashed `Alpha10W`).
-    let drop_left = (canvas_rect.min.x + 60.0).min(canvas_rect.center().x - 40.0).round();
+    // Dashed empty dropzone (`MainTimeLine.qml` L1250-1305: `height: 68`, `radius: 8`, aligned to playhead `x=76`).
+    let drop_left = (canvas_rect.min.x + 76.0).min(canvas_rect.center().x - 40.0).round();
     let drop_right = (canvas_rect.max.x - 12.0).max(drop_left + 120.0).round();
     let drop_h = 68.0_f32.min((canvas_rect.height() - 28.0).max(40.0)).round();
     let drop_cy = (canvas_rect.min.y + canvas_rect.height() * 0.56).round();
@@ -1986,14 +2016,14 @@ fn show_timeline_panel(
     ui.painter().rect_filled(
         drop_rect,
         CornerRadius::same(8),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 5),
+        Color32::from_rgb(0x2A, 0x2A, 0x2B),
     );
     paint_dashed_rounded_rect(
         ui.painter(),
         drop_rect,
         8.0,
         1.0,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+        Color32::from_rgb(0x36, 0x36, 0x3A),
         2.0,
         4.0,
     );
@@ -2015,11 +2045,11 @@ fn show_timeline_panel(
         11.5,
         CtWeight::Regular,
         rgb(EditorPalette::TEXT_SECONDARY),
-        Color32::from_rgb(0x28, 0x28, 0x2A),
+        Color32::from_rgb(0x2A, 0x2A, 0x2B),
     );
 
     // Playhead cursor line & capsule handle (`MainTimeLine.qml` L1800-1892).
-    let playhead_min_x = (canvas_rect.min.x + 58.0).round();
+    let playhead_min_x = drop_left;
     let playhead_max_x = (canvas_rect.max.x - 20.0).max(playhead_min_x + 10.0).round();
     let playhead_x = (playhead_min_x + state.timeline.playhead_fraction * (playhead_max_x - playhead_min_x)).round();
     let head_rect = Rect::from_min_size(

@@ -340,9 +340,9 @@ impl EditorWorkspaceState {
             credits_balance: 500,
             player_title: "Player-Timeline 01".to_owned(),
             is_playing: false,
-            left_column_ratio: 0.684,
+            left_column_ratio: 0.678,
             media_details_ratio: 0.478,
-            top_timeline_ratio: 0.538,
+            top_timeline_ratio: 0.536,
         }
     }
 
@@ -449,19 +449,20 @@ impl EditorLayoutMetrics {
     pub const TIMELINE_TOOLBAR_HEIGHT: f32 = 32.0;
     /// Player bottom control strip height (`Player.qml`: `36px`).
     pub const PLAYER_CONTROL_HEIGHT: f32 = 36.0;
-    /// Left tree sidebar width inside Media panel (`NewTabPanel.qml`: `120px`, compact `104px`).
-    pub const MEDIA_TREE_WIDTH: f32 = 112.0;
+    /// Left tree sidebar width inside Media panel (`NewTabPanel.qml`: `120px` + gutter = `124px` at `1268px`).
+    pub const MEDIA_TREE_WIDTH: f32 = 124.0;
     /// Floating EditPilot capsule height (`CommonAgentCollapsedBubble.qml`: `pillHeight: 48`).
     pub const EDITPILOT_PILL_HEIGHT: f32 = 48.0;
 
-    /// Computes initial editor window `(width, height)` matching `MainWindow.qml::onWindowScreenChanged`
-    /// (`80%` of work area, clamped to at least `1268×650`).
+    /// Computes initial editor window `(width, height)` matching CapCut's smallest initial editor size
+    /// (`MainWindow.qml`: `minimumVirtualWidth: 1268`, `minimumVirtualHeight: 650`), clamping down only
+    /// if the display work area is smaller than `1268×650`.
     #[must_use]
     pub fn window_size_for_work_area(work_w: f32, work_h: f32) -> (f32, f32) {
-        let max_w = (work_w - 24.0).max(Self::MIN_WINDOW_WIDTH);
-        let max_h = (work_h - 24.0).max(Self::MIN_WINDOW_HEIGHT);
-        let w = (work_w * 0.8).round().clamp(Self::MIN_WINDOW_WIDTH, max_w);
-        let h = (work_h * 0.8).round().clamp(Self::MIN_WINDOW_HEIGHT, max_h);
+        let max_w = (work_w - 24.0).max(960.0);
+        let max_h = (work_h - 24.0).max(540.0);
+        let w = Self::MIN_WINDOW_WIDTH.min(max_w).round();
+        let h = Self::MIN_WINDOW_HEIGHT.min(max_h).round();
         (w, h)
     }
 }
@@ -529,15 +530,20 @@ mod tests {
 
     #[test]
     fn editor_window_size_matches_main_window_qml_rule() {
-        // 1920x1032 work area -> 80% = 1536x826
+        // 1920x1032 work area -> exact CapCut minimum initial editor footprint 1268x650
         assert_eq!(
             EditorLayoutMetrics::window_size_for_work_area(1920.0, 1032.0),
-            (1536.0, 826.0)
+            (1268.0, 650.0)
         );
-        // Compact 1366x728 work area -> clamps to CapCut min 1268x650
+        // Compact 1366x728 work area -> still fits 1268x650 cleanly
         assert_eq!(
             EditorLayoutMetrics::window_size_for_work_area(1366.0, 728.0),
             (1268.0, 650.0)
+        );
+        // Smaller display -> clamps gracefully inside work area
+        assert_eq!(
+            EditorLayoutMetrics::window_size_for_work_area(1200.0, 640.0),
+            (1176.0, 616.0)
         );
     }
 }
