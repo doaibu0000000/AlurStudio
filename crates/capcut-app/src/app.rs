@@ -399,6 +399,7 @@ impl eframe::App for AlurStudioApp {
                     &mut self.header_state,
                     self.brand_mark.as_ref(),
                     &self.sidebar_icons,
+                    &mut self.cleartype_text,
                     is_maximized,
                     inner_corner,
                 );
