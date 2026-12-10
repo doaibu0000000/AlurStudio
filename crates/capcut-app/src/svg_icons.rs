@@ -165,18 +165,16 @@ impl SidebarIconTextures {
             ),
             start_project_hero: {
                 let sz = ((out_size as f32) * (36.0 / 16.0)).round().max(36.0) as usize;
-                ctx.load_texture(
+                upload(
                     "sb_icon_start_project_hero",
                     rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
-                    TextureOptions::LINEAR,
                 )
             },
             start_project_sticky: {
                 let sz = ((out_size as f32) * (26.0 / 16.0)).round().max(26.0) as usize;
-                ctx.load_texture(
+                upload(
                     "sb_icon_start_project_sticky",
                     rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
-                    TextureOptions::LINEAR,
                 )
             },
             projects_search: {
@@ -834,7 +832,7 @@ fn rasterize_icon_rect_impl(
     linear_color: bool,
 ) -> ColorImage {
     let supersample = if linear_color {
-        4
+        if out_w.max(out_h) <= 48 { 8 } else { 4 }
     } else {
         (128 / out_w.max(out_h)).max(4)
     };
