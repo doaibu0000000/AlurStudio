@@ -31,6 +31,13 @@ pub struct SidebarIconTextures {
     pub arrow_down: TextureHandle,
     pub start_project_hero: TextureHandle,
     pub start_project_sticky: TextureHandle,
+    pub projects_search: TextureHandle,
+    pub projects_grid: TextureHandle,
+    pub projects_chevron: TextureHandle,
+    pub projects_trash: TextureHandle,
+    pub projects_sync_on: TextureHandle,
+    pub projects_sync_off: TextureHandle,
+    pub projects_empty: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -151,6 +158,48 @@ impl SidebarIconTextures {
                     "sb_icon_start_project_sticky",
                     rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
                     TextureOptions::LINEAR,
+                )
+            },
+            projects_search: {
+                let sz = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
+                upload(
+                    "prj_icon_search",
+                    rasterize_linear_rect(24.0, 24.0, sz, sz, PROJECTS_SEARCH_OPS),
+                )
+            },
+            projects_grid: {
+                let sz = ((out_size as f32) * (20.0 / 16.0)).round().max(20.0) as usize;
+                upload(
+                    "prj_icon_grid",
+                    rasterize_linear_rect(18.0, 16.0, sz, sz, PROJECTS_GRID_OPS),
+                )
+            },
+            projects_chevron: {
+                let w = ((out_size as f32) * (8.0 / 16.0)).round().max(8.0) as usize;
+                let h = out_size;
+                upload(
+                    "prj_icon_chevron",
+                    rasterize_linear_rect(9.0, 16.0, w, h, PROJECTS_CHEVRON_OPS),
+                )
+            },
+            projects_trash: upload(
+                "prj_icon_trash",
+                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_TRASH_OPS),
+            ),
+            projects_sync_on: upload(
+                "prj_icon_sync_on",
+                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_SYNC_ON_OPS),
+            ),
+            projects_sync_off: upload(
+                "prj_icon_sync_off",
+                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_SYNC_OFF_OPS),
+            ),
+            projects_empty: {
+                let w = ((out_size as f32) * (100.0 / 16.0)).round().max(100.0) as usize;
+                let h = ((out_size as f32) * (66.0 / 16.0)).round().max(66.0) as usize;
+                upload(
+                    "prj_icon_empty",
+                    rasterize_linear_rect(100.0, 66.0, w, h, PROJECTS_EMPTY_OPS),
                 )
             },
         }
@@ -349,6 +398,103 @@ const INVITE_FRIENDS_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
     path: "M14.1859 3.58266L14.9341 3.63358C14.9518 3.37384 14.8335 3.12351 14.6216 2.97224C14.4098 2.82098 14.1346 2.79042 13.8947 2.89151L14.1859 3.58266ZM13.3685 15.5957L12.9108 16.1898C13.13 16.3586 13.4243 16.3931 13.6765 16.2795C13.9288 16.1658 14.098 15.9226 14.1167 15.6466L13.3685 15.5957ZM1.68469 8.85002L1.39347 8.15887C1.13285 8.26868 0.956157 8.51577 0.936503 8.7979C0.916849 9.08003 1.05757 9.34923 1.30046 9.49412L1.68469 8.85002ZM6.33249 11.5334L5.7989 11.0064C5.67489 11.1319 5.59912 11.2972 5.58492 11.4731L6.33249 11.5334ZM5.28483 15.1904C5.2515 15.6033 5.55917 15.965 5.97204 15.9983C6.38491 16.0317 6.74663 15.724 6.77996 15.3111L5.28483 15.1904ZM13.4376 3.53175L12.6202 15.5447L14.1167 15.6466L14.9341 3.63358L13.4376 3.53175ZM1.97591 9.54117L14.4771 4.27382L13.8947 2.89151L1.39347 8.15887L1.97591 9.54117ZM13.8261 15.0015L9.61171 11.7553L8.69638 12.9437L12.9108 16.1898L13.8261 15.0015ZM4.60841 9.72083L2.06892 8.20592L1.30046 9.49412L3.83995 11.009L4.60841 9.72083ZM13.6523 3.05561L5.7989 11.0064L6.86608 12.0605L14.7195 4.10971L13.6523 3.05561ZM5.58492 11.4731L5.28483 15.1904L6.77996 15.3111L7.08006 11.5938L5.58492 11.4731Z",
     color: WHITE,
 }];
+
+// Exact CapCut `:/HomeScene/resources/search_icon.svg` (24×24; bg painted in toolbar btn)
+const PROJECTS_SEARCH_OPS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M16 11.5C16 13.9853 13.9853 16 11.5 16C9.01472 16 7 13.9853 7 11.5C7 9.01472 9.01472 7 11.5 7C13.9853 7 16 9.01472 16 11.5Z",
+        width: 1.35,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M15 15L16.9799 16.9799",
+        width: 1.35,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/viewModeGrid.svg` (18×16; top-left cell filled, other 3 outlined)
+const PROJECTS_GRID_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3 3.5H7C7.276 3.5 7.5 3.724 7.5 4V6C7.5 6.276 7.276 6.5 7 6.5H3C2.724 6.5 2.5 6.276 2.5 6V4C2.5 3.724 2.724 3.5 3 3.5Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M3 3.5H7C7.276 3.5 7.5 3.724 7.5 4V6C7.5 6.276 7.276 6.5 7 6.5H3C2.724 6.5 2.5 6.276 2.5 6V4C2.5 3.724 2.724 3.5 3 3.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M3 9.5H7C7.276 9.5 7.5 9.724 7.5 10V12C7.5 12.276 7.276 12.5 7 12.5H3C2.724 12.5 2.5 12.276 2.5 12V10C2.5 9.724 2.724 9.5 3 9.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M11 3.5H15C15.276 3.5 15.5 3.724 15.5 4V6C15.5 6.276 15.276 6.5 15 6.5H11C10.724 6.5 10.5 6.276 10.5 6V4C10.5 3.724 10.724 3.5 11 3.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M11 9.5H15C15.276 9.5 15.5 9.724 15.5 10V12C15.5 12.276 15.276 12.5 15 12.5H11C10.724 12.5 10.5 12.276 10.5 12V10C10.5 9.724 10.724 9.5 11 9.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/optArrowDown.svg` (9×16)
+const PROJECTS_CHEVRON_OPS: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M1.38397 6.82782L4.2124 9.65625L7.04083 6.82782",
+    width: 1.8,
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+// Exact CapCut `:/HomeScene/resources/recycle_bin_icon.svg` (16×16)
+const PROJECTS_TRASH_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M6.66663 1.45825H5.91663V2.95825H6.66663H9.33329H10.0833V1.45825H9.33329H6.66663ZM13.169 5.65834H14H14.75V4.15834H14H2H1.25V5.65834H2H2.85377L2.86022 5.70833L3.77496 12.7976C3.90365 13.7949 4.75289 14.5416 5.75852 14.5416H10.3758C11.3932 14.5416 12.2485 13.7778 12.3631 12.7669L13.1633 5.70833L13.169 5.65834ZM5.26263 12.6056L4.37265 5.70833H11.6537L10.8726 12.5979C10.844 12.8507 10.6302 13.0416 10.3758 13.0416H5.75852C5.50711 13.0416 5.2948 12.8549 5.26263 12.6056ZM7.25 10.9453V10.1953V8.2084V7.4584H8.75V8.2084V10.1953V10.9453H7.25Z",
+    color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+}];
+
+// Exact CapCut `:/HomeScene/resources/auto_upload_on.svg` (16×16 cloud with checkmark)
+const PROJECTS_SYNC_ON_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M10.1005 8.05893C10.2958 8.25419 10.2958 8.57077 10.1005 8.76603L7.82906 11.0375C7.60126 11.2653 7.23191 11.2653 7.00411 11.0375L5.60766 9.64103C5.4124 9.44577 5.4124 9.12919 5.60766 8.93393L5.72551 8.81607C5.92077 8.62081 6.23736 8.62081 6.43262 8.81607L7.41659 9.80004L9.27555 7.94107C9.47082 7.74581 9.7874 7.74581 9.98266 7.94107L10.1005 8.05893Z",
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M7.99992 2.75C5.74476 2.75 3.91659 4.57817 3.91659 6.83333C3.91659 7.04836 3.93321 7.25951 3.96523 7.46557C2.60976 7.7167 1.58325 8.90514 1.58325 10.3333C1.58325 11.9442 2.88909 13.25 4.49992 13.25H11.4999C13.1107 13.25 14.4166 11.9442 14.4166 10.3333C14.4166 8.90514 13.3901 7.7167 12.0346 7.46557C12.0666 7.25951 12.0833 7.04836 12.0833 6.83333C12.0833 4.57817 10.2551 2.75 7.99992 2.75ZM4.17777 8.61271L5.29213 8.40625L5.11806 7.28638C5.09521 7.1394 5.08325 6.98815 5.08325 6.83333C5.08325 5.2225 6.38909 3.91667 7.99992 3.91667C9.61075 3.91667 10.9166 5.2225 10.9166 6.83333C10.9166 6.98815 10.9046 7.1394 10.8818 7.28638L10.7077 8.40625L11.8221 8.61271C12.6347 8.76326 13.2499 9.47768 13.2499 10.3333C13.2499 11.2998 12.4664 12.0833 11.4999 12.0833H4.49992C3.53342 12.0833 2.74992 11.2998 2.74992 10.3333C2.74992 9.47768 3.36519 8.76326 4.17777 8.61271Z",
+        color: WHITE,
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/auto_upload_off.svg` (16×16 cloud with slash)
+const PROJECTS_SYNC_OFF_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M1.58325 10.0417C1.58325 8.57897 2.56207 7.34489 3.90043 6.95872L4.84581 7.90409L4.23521 8.07642C3.37709 8.3186 2.74992 9.1084 2.74992 10.0417C2.74992 11.1692 3.664 12.0833 4.79159 12.0833H9.02505L10.1917 13.25H4.79159C3.01967 13.25 1.58325 11.8136 1.58325 10.0417ZM13.2499 10.0417C13.2499 10.4195 13.1473 10.7734 12.9684 11.0769L13.8104 11.9189C14.1918 11.3911 14.4166 10.7426 14.4166 10.0417C14.4166 8.57246 13.429 7.33391 12.0815 6.95361C12.0827 6.91366 12.0833 6.87356 12.0833 6.83333C12.0833 4.57817 10.2551 2.75 7.99992 2.75C7.05708 2.75 6.18888 3.06955 5.4977 3.60625L6.33187 4.44042C6.80457 4.1103 7.37963 3.91667 7.99992 3.91667C9.61075 3.91667 10.9166 5.2225 10.9166 6.83333C10.9166 6.86231 10.9162 6.89116 10.9153 6.91987L10.889 7.8293L11.7646 8.07642C12.6228 8.3186 13.2499 9.1084 13.2499 10.0417ZM12.6376 13.1031C12.8328 12.9079 12.8328 12.5913 12.6376 12.396L4.68262 4.44107C4.48736 4.24581 4.17077 4.24581 3.97551 4.44107L3.85766 4.55893C3.6624 4.75419 3.6624 5.07077 3.85766 5.26603L11.8126 13.221C12.0079 13.4162 12.3245 13.4162 12.5197 13.221L12.6376 13.1031Z",
+    color: WHITE,
+}];
+
+// Exact CapCut `:/HomeScene/resources/empty.svg` (100×66 timeline clip + offset playhead)
+const PROJECTS_EMPTY_CLIP_PATH: &str = "M9 24.75H91.5C94.2614 24.75 96.5 26.9886 96.5 29.75V50.75C96.5 53.5114 94.2614 55.75 91.5 55.75H9C6.23858 55.75 4 53.5114 4 50.75V29.75C4 26.9886 6.23858 24.75 9 24.75Z";
+const PROJECTS_EMPTY_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: PROJECTS_EMPTY_CLIP_PATH,
+        color: Color32::from_rgba_premultiplied(8, 8, 8, 8), // `#FFF` @ fill-opacity="0.033"
+    },
+    DrawOp::Stroke {
+        path: PROJECTS_EMPTY_CLIP_PATH,
+        width: 2.0,
+        color: Color32::from_rgb(0x6C, 0x6C, 0x6C),
+    },
+    DrawOp::Stroke {
+        path: "M44.348 3.000C44.624 3.000 44.874 3.112 45.055 3.293C45.236 3.473 45.348 3.723 45.348 4.000L45.348 12.000C45.348 13.105 44.900 14.105 44.176 14.828C43.453 15.552 42.453 16.000 41.348 16.000C40.243 16.000 39.243 15.552 38.520 14.828C37.796 14.105 37.348 13.105 37.348 12.000L37.348 4.000C37.348 3.724 37.460 3.474 37.641 3.293C37.821 3.112 38.071 3.000 38.348 3.000Z",
+        width: 2.0,
+        color: Color32::from_rgb(0x6C, 0x6C, 0x6C),
+    },
+    DrawOp::Stroke {
+        path: "M41.348 16.298L41.348 64.21",
+        width: 2.0,
+        color: Color32::from_rgb(0x6C, 0x6C, 0x6C),
+    },
+];
 
 fn rasterize_icon(viewbox: f32, out_size: usize, ops: &[DrawOp]) -> ColorImage {
     rasterize_icon_rect_impl(viewbox, viewbox, out_size, out_size, ops, false)
@@ -977,5 +1123,12 @@ mod tests {
         assert_eq!(pixel_alpha(&sp, 13, 13), 0);
         // Solid corner body (6, 6) must be opaque
         assert_eq!(pixel_alpha(&sp, 6, 6), 255);
+        // Projects toolbar & empty.svg icons rasterize cleanly
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, PROJECTS_SEARCH_OPS)) > 4_000);
+        assert!(alpha_sum(&rasterize_linear_rect(18.0, 16.0, 20, 20, PROJECTS_GRID_OPS)) > 12_000);
+        assert!(alpha_sum(&rasterize_linear_rect(9.0, 16.0, 8, 16, PROJECTS_CHEVRON_OPS)) > 1_500);
+        assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_TRASH_OPS)) > 8_000);
+        assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_SYNC_ON_OPS)) > 8_000);
+        assert!(alpha_sum(&rasterize_linear_rect(100.0, 66.0, 100, 66, PROJECTS_EMPTY_OPS)) > 80_000);
     }
 }
