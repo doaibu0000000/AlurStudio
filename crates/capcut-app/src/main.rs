@@ -3,6 +3,8 @@
 mod app;
 mod cleartype_text;
 mod cloud_space;
+mod editor;
+mod editor_icons;
 mod header;
 mod home;
 mod icons;

@@ -723,6 +723,7 @@ const CREATOR_SPONSOR_URL: &str = "https://github.com/sponsors/doaibu0000000";
 
 /// Renders the home workspace: left sidebar card, navigation items, footer widgets,
 /// pinned `+ Create project` banner, and scrollable Home content.
+/// Returns `true` when the user clicks either the hero or sticky `+ Create project` banner.
 #[allow(clippy::too_many_arguments)]
 pub fn show_workspace(
     ui: &mut egui::Ui,
@@ -736,7 +737,7 @@ pub fn show_workspace(
     sidebar_icons: &mut SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     avatar: Option<&egui::TextureHandle>,
-) {
+) -> bool {
     let area = ui.available_rect_before_wrap();
     sidebar_icons.ensure_scale(ui.ctx());
     let card_rect =
@@ -772,8 +773,9 @@ pub fn show_workspace(
             &mut home_state.cloud_space_textures,
             cleartype_text,
         );
+        false
     } else {
-        show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text);
+        show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text)
     }
 }
 
@@ -2062,21 +2064,21 @@ fn paint_create_project_banner(
     icon_size: f32,
     font_size: f32,
     alpha: f32,
-) {
+) -> bool {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.005 {
-        return;
+        return false;
     }
     let hit_rect = banner_rect.intersect(clip_rect);
-    let (hovered, pressed) = if allow_interact && hit_rect.is_positive() {
+    let (hovered, pressed, clicked) = if allow_interact && hit_rect.is_positive() {
         let resp = ui.interact(
             hit_rect,
             egui::Id::NULL.with(id_salt),
             Sense::click(),
         );
-        (resp.hovered(), resp.is_pointer_button_down_on())
+        (resp.hovered(), resp.is_pointer_button_down_on(), resp.clicked())
     } else {
-        (false, false)
+        (false, false, false)
     };
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2144,6 +2146,7 @@ fn paint_create_project_banner(
         bg_tag,
         |rel_x, rel_y| sample_cyan_banner_interior_color(rel_x / bw, rel_y / bh, is_bright),
     );
+    clicked
 }
 
 /// Renders CapCut's scrollable right-hand main Home workspace (`HomePageOpenProjectNewUI` + `VEGridView`):
@@ -2158,7 +2161,7 @@ fn show_main_home_content(
     state: &mut HomeWorkspaceState,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
-) {
+) -> bool {
     let left = (area.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round();
     let content_right = (area.max.x - 60.0).max(left + 320.0).round();
     let content_w = (content_right - left).max(320.0);
@@ -2225,12 +2228,14 @@ fn show_main_home_content(
     let allow_main_interact = outcome.allow_item_interact;
     let allow_scrolled_interact = allow_main_interact && !pointer_over_sticky;
 
+    let mut create_clicked = false;
+
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_clip), |ui| {
         ui.set_clip_rect(content_clip);
         let origin_y = (viewport_top - scroll_y).round();
 
         let banner_rect = Rect::from_min_size(Pos2::new(left, origin_y), Vec2::new(content_w, banner_h));
-        paint_create_project_banner(
+        if paint_create_project_banner(
             ui,
             banner_rect,
             content_clip,
@@ -2243,7 +2248,9 @@ fn show_main_home_content(
             36.0,
             24.0,
             1.0,
-        );
+        ) {
+            create_clicked = true;
+        }
 
         let projects_rect = Rect::from_min_size(
             Pos2::new(left, (origin_y + projects_top).round()),
@@ -2283,7 +2290,7 @@ fn show_main_home_content(
             Color32::from_rgba_unmultiplied(3, 20, 22, 0),
         );
 
-        paint_create_project_banner(
+        if paint_create_project_banner(
             ui,
             sticky_rect,
             area,
@@ -2296,13 +2303,16 @@ fn show_main_home_content(
             26.0,
             18.0,
             sticky_opacity,
-        );
+        ) {
+            create_clicked = true;
+        }
     }
 
     state.main_scroll.suppress_click = false;
 
     // Right-edge CapCut `ScrollBar_QMLTYPE_1` (6px pill, r=3, `#a0a0a0`, visible on wheel & drag).
     state.main_scroll.paint_scrollbar(ui, sb_track_rect, total_h);
+    create_clicked
 }
 
 fn show_projects_section(

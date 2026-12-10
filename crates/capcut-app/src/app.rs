@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
 use capcut_core::account::AccountSummary;
+use capcut_core::editor::{
+    AppScreen, EditorLayoutMetrics, EditorPalette, EditorWorkspaceState,
+};
 use capcut_core::header::HeaderState;
 use capcut_core::nav::SidebarNavItem;
 use capcut_core::theme::{LayoutMetrics, Palette, Rgb};
@@ -9,7 +12,7 @@ use eframe::egui::{
     Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand,
 };
 
-use crate::{cleartype_text, header, home, svg_icons};
+use crate::{cleartype_text, editor, editor_icons, header, home, svg_icons};
 
 /// Custom font family name for the top-left AlurStudio brand wordmark.
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
@@ -27,6 +30,7 @@ pub const fn rgb(color: Rgb) -> Color32 {
 
 /// Top-level Rust + egui application state for AlurStudio.
 pub struct AlurStudioApp {
+    screen: AppScreen,
     header_state: HeaderState,
     account_summary: AccountSummary,
     active_nav: SidebarNavItem,
@@ -34,8 +38,11 @@ pub struct AlurStudioApp {
     spaces_expanded: bool,
     promo_slide: usize,
     home_state: home::HomeWorkspaceState,
+    editor_state: EditorWorkspaceState,
+    editor_ui: editor::EditorUiState,
     suite_textures: home::SuiteTextures,
     sidebar_icons: svg_icons::SidebarIconTextures,
+    editor_icons: editor_icons::EditorIconTextures,
     cleartype_text: cleartype_text::ClearTypeTextCache,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
@@ -79,11 +86,15 @@ impl AlurStudioApp {
         };
 
         let sidebar_icons = svg_icons::SidebarIconTextures::load(&cc.egui_ctx);
+        let editor_icons = editor_icons::EditorIconTextures::load(&cc.egui_ctx);
+        let editor_state =
+            EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
 
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
 
         Self {
+            screen: AppScreen::Home,
             header_state: HeaderState::default(),
             account_summary: AccountSummary::default(),
             active_nav: SidebarNavItem::default(),
@@ -91,13 +102,171 @@ impl AlurStudioApp {
             spaces_expanded: true,
             promo_slide: 0,
             home_state: home::HomeWorkspaceState::default(),
+            editor_state,
+            editor_ui: editor::EditorUiState::default(),
             suite_textures,
             sidebar_icons,
+            editor_icons,
             cleartype_text: cleartype_text::ClearTypeTextCache::default(),
             brand_mark,
             profile_avatar,
         }
     }
+
+    fn open_new_editor_project(&mut self, ui: &egui::Ui, is_maximized: bool) {
+        self.editor_state =
+            EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
+        self.editor_ui = editor::EditorUiState::default();
+        self.header_state.clear_utility();
+        self.screen = AppScreen::Editor;
+
+        let mut visuals = egui::Visuals::dark();
+        visuals.window_fill = rgb(EditorPalette::PANEL_BG);
+        visuals.panel_fill = rgb(EditorPalette::WINDOW_BG);
+        visuals.extreme_bg_color = rgb(EditorPalette::WINDOW_BG);
+        visuals.override_text_color = Some(rgb(EditorPalette::TEXT_PRIMARY));
+        ui.ctx().set_visuals(visuals);
+
+        #[cfg(target_os = "windows")]
+        set_main_window_chrome(capcut_core::APP_NAME, EDITOR_WINDOW_BORDER_COLORREF, 0x001C_1C1C);
+
+        ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::new(
+            EditorLayoutMetrics::MIN_WINDOW_WIDTH,
+            EditorLayoutMetrics::MIN_WINDOW_HEIGHT,
+        )));
+        if !is_maximized {
+            let (w, h, pos) = editor_window_geometry();
+            ui.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(w, h)));
+            if let Some(p) = pos {
+                ui.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(p[0], p[1])));
+            }
+        }
+    }
+
+    fn return_to_home(&mut self, ui: &egui::Ui, is_maximized: bool) {
+        self.screen = AppScreen::Home;
+        self.editor_ui = editor::EditorUiState::default();
+
+        let mut visuals = egui::Visuals::dark();
+        visuals.window_fill = rgb(Palette::BG_WINDOW);
+        visuals.panel_fill = rgb(Palette::BG_WINDOW);
+        visuals.extreme_bg_color = rgb(Palette::BG_WINDOW);
+        visuals.override_text_color = Some(rgb(Palette::TEXT_PRIMARY));
+        ui.ctx().set_visuals(visuals);
+
+        #[cfg(target_os = "windows")]
+        set_main_window_chrome(capcut_core::APP_NAME, MAIN_WINDOW_BORDER_COLORREF, 0x001D_1900);
+
+        let (w, h, pos) = home_window_geometry();
+        ui.send_viewport_cmd(ViewportCommand::MinInnerSize(egui::Vec2::new(w, h)));
+        if !is_maximized {
+            ui.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::new(w, h)));
+            if let Some(p) = pos {
+                ui.send_viewport_cmd(ViewportCommand::OuterPosition(Pos2::new(p[0], p[1])));
+            }
+        }
+    }
+}
+
+/// Returns today's local `MMDD` draft name (matching CapCut's automatic `"1211"` naming).
+fn default_draft_name() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTime);
+        }
+        let mut st = SystemTime::default();
+        // SAFETY: `st` is a valid stack-allocated Win32 SYSTEMTIME struct.
+        unsafe { GetLocalTime(&mut st) };
+        if (1..=12).contains(&st.month) && (1..=31).contains(&st.day) {
+            return format!("{:02}{:02}", st.month, st.day);
+        }
+    }
+    "0101".to_owned()
+}
+
+/// Returns the user's forward-slash AlurStudio local drafts directory path.
+fn default_projects_root() -> String {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let norm = local_app_data.replace('\\', "/");
+        return format!("{norm}/AlurStudio/User Data/Projects/com.alurstudio.draft");
+    }
+    "C:/Users/User/AppData/Local/AlurStudio/User Data/Projects/com.alurstudio.draft".to_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_work_area_logical() -> Option<(f32, f32, f32, f32)> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinRect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut WinRect,
+            f_win_ini: u32,
+        ) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    const SPI_GETWORKAREA: u32 = 0x0030;
+    let mut rect = WinRect::default();
+    // SAFETY: `rect` points to a valid stack-allocated Win32 RECT.
+    if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect, 0) } == 0 {
+        return None;
+    }
+    // SAFETY: Pure Win32 DPI query with no pointer arguments.
+    let scale = unsafe { GetDpiForSystem() }.max(96) as f32 / 96.0;
+    Some((
+        rect.left as f32 / scale,
+        rect.top as f32 / scale,
+        (rect.right - rect.left) as f32 / scale,
+        (rect.bottom - rect.top) as f32 / scale,
+    ))
+}
+
+fn editor_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
+    #[cfg(target_os = "windows")]
+    if let Some((wx, wy, ww, wh)) = windows_work_area_logical() {
+        let (w, h) = EditorLayoutMetrics::window_size_for_work_area(ww, wh);
+        return (w, h, Some([(wx + (ww - w) * 0.5).round(), (wy + (wh - h) * 0.5).round()]));
+    }
+    (
+        EditorLayoutMetrics::MIN_WINDOW_WIDTH,
+        EditorLayoutMetrics::MIN_WINDOW_HEIGHT,
+        None,
+    )
+}
+
+fn home_window_geometry() -> (f32, f32, Option<[f32; 2]>) {
+    #[cfg(target_os = "windows")]
+    if let Some((wx, wy, ww, wh)) = windows_work_area_logical() {
+        let (w, h) = LayoutMetrics::window_size_for_work_area(ww, wh);
+        return (w, h, Some([(wx + (ww - w) * 0.5).round(), (wy + (wh - h) * 0.5).round()]));
+    }
+    (
+        LayoutMetrics::DEFAULT_WINDOW_WIDTH,
+        LayoutMetrics::DEFAULT_WINDOW_HEIGHT,
+        None,
+    )
 }
 
 fn load_png_texture(
@@ -273,6 +442,9 @@ const DWMWCP_ROUND: u32 = 2;
 const MAIN_WINDOW_CORNER_PREFERENCE: u32 = DWMWCP_DONOTROUND;
 #[cfg(target_os = "windows")]
 const MAIN_WINDOW_BORDER_COLORREF: u32 = 0x0024_2018;
+/// CapCut Desktop Editor window (`MainWindow`): neutral dark 1px edge (`#262628`, `0x0028_2626`).
+#[cfg(target_os = "windows")]
+const EDITOR_WINDOW_BORDER_COLORREF: u32 = 0x0028_2626;
 /// CapCut Desktop floating modal (`HomePageSharedRecordX`): 8px rounded corners (`DWMWCP_ROUND`)
 /// with a single crisp 1px `#2F2F2F` border (`0x002F_2F2F`) and no inner egui stroke.
 #[cfg(target_os = "windows")]
@@ -481,61 +653,180 @@ pub(crate) fn configure_modal_windows_surface(_window_title: &str, last_hwnd: is
     last_hwnd
 }
 
+#[cfg(target_os = "windows")]
+static CUSTOM_BG_BRUSH: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+fn set_main_window_chrome(app_title: &str, border_colorref: u32, bg_colorref: u32) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateSolidBrush(color: u32) -> isize;
+        fn DeleteObject(obj: isize) -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetActiveWindow() -> isize;
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+        fn SetClassLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+    }
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            pv_attribute: *const u32,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    let wide: Vec<u16> = OsStr::new(app_title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is NUL-terminated UTF-16 alive for the Win32 call.
+    let hwnd = unsafe {
+        let active = GetActiveWindow();
+        if active != 0 {
+            active
+        } else {
+            FindWindowW(std::ptr::null(), wide.as_ptr())
+        }
+    };
+    if hwnd == 0 {
+        return;
+    }
+    const GCLP_HBRBACKGROUND: i32 = -10;
+    // SAFETY: `hwnd` is a valid top-level window owned by this process.
+    unsafe {
+        let brush = CreateSolidBrush(bg_colorref);
+        if brush != 0 {
+            let _ = SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush);
+            let old = CUSTOM_BG_BRUSH.swap(brush, std::sync::atomic::Ordering::AcqRel);
+            if old != 0 {
+                let _ = DeleteObject(old);
+            }
+        }
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &border_colorref,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 impl eframe::App for AlurStudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::from(rgb(Palette::BG_WINDOW)).to_array()
+        let c = match self.screen {
+            AppScreen::Home => rgb(Palette::BG_WINDOW),
+            AppScreen::Editor => rgb(EditorPalette::WINDOW_BG),
+        };
+        egui::Rgba::from(c).to_array()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let is_maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         let outer_rect = ui.max_rect();
 
-        // Windows 11 DWM handles the exact 90° square outer border (`#182024`); keep inner frame borderless.
-        let container_frame = Frame::new()
-            .fill(Color32::from_rgb(9, 9, 9))
-            .corner_radius(CornerRadius::ZERO)
-            .stroke(Stroke::NONE)
-            .inner_margin(Margin::ZERO);
+        match self.screen {
+            AppScreen::Home => {
+                // Windows 11 DWM handles the exact 90° square outer border (`#182024`); keep inner frame borderless.
+                let container_frame = Frame::new()
+                    .fill(Color32::from_rgb(9, 9, 9))
+                    .corner_radius(CornerRadius::ZERO)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::ZERO);
 
-        egui::CentralPanel::default()
-            .frame(container_frame)
-            .show(ui, |ui| {
-                let inner_corner = CornerRadius::ZERO;
-
-                paint_top_teal_gradient(ui.painter(), ui.max_rect());
-
-                self.sidebar_icons.ensure_scale(ui.ctx());
-
-                // Custom AlurStudio top bar (brand mark on the left, utility & window controls on the right).
-                header::show(
-                    ui,
-                    &mut self.header_state,
-                    self.brand_mark.as_ref(),
-                    &self.sidebar_icons,
-                    &mut self.cleartype_text,
-                    is_maximized,
-                    inner_corner,
-                );
-
-                // Home workspace content: left sidebar profile card + "+ Create project" hero banner.
+                let mut create_project_clicked = false;
                 egui::CentralPanel::default()
-                    .frame(Frame::NONE)
+                    .frame(container_frame)
                     .show(ui, |ui| {
-                        home::show_workspace(
+                        let inner_corner = CornerRadius::ZERO;
+
+                        paint_top_teal_gradient(ui.painter(), ui.max_rect());
+
+                        self.sidebar_icons.ensure_scale(ui.ctx());
+
+                        // Custom AlurStudio top bar (brand mark on the left, utility & window controls on the right).
+                        header::show(
                             ui,
-                            &mut self.account_summary,
-                            &mut self.active_nav,
-                            &mut self.more_tools_expanded,
-                            &mut self.spaces_expanded,
-                            &mut self.promo_slide,
-                            &mut self.home_state,
-                            &self.suite_textures,
-                            &mut self.sidebar_icons,
+                            &mut self.header_state,
+                            self.brand_mark.as_ref(),
+                            &self.sidebar_icons,
                             &mut self.cleartype_text,
-                            self.profile_avatar.as_ref(),
+                            is_maximized,
+                            inner_corner,
+                        );
+
+                        // Home workspace content: left sidebar profile card + "+ Create project" hero banner.
+                        egui::CentralPanel::default()
+                            .frame(Frame::NONE)
+                            .show(ui, |ui| {
+                                create_project_clicked = home::show_workspace(
+                                    ui,
+                                    &mut self.account_summary,
+                                    &mut self.active_nav,
+                                    &mut self.more_tools_expanded,
+                                    &mut self.spaces_expanded,
+                                    &mut self.promo_slide,
+                                    &mut self.home_state,
+                                    &self.suite_textures,
+                                    &mut self.sidebar_icons,
+                                    &mut self.cleartype_text,
+                                    self.profile_avatar.as_ref(),
+                                );
+                            });
+                    });
+
+                if create_project_clicked {
+                    self.open_new_editor_project(ui, is_maximized);
+                }
+            }
+            AppScreen::Editor => {
+                let container_frame = Frame::new()
+                    .fill(rgb(EditorPalette::WINDOW_BG))
+                    .corner_radius(CornerRadius::ZERO)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(Margin::ZERO);
+
+                let mut cmd = None;
+                egui::CentralPanel::default()
+                    .frame(container_frame)
+                    .show(ui, |ui| {
+                        self.sidebar_icons.ensure_scale(ui.ctx());
+                        cmd = editor::show_editor_workspace(
+                            ui,
+                            &mut self.editor_state,
+                            &mut self.editor_ui,
+                            self.brand_mark.as_ref(),
+                            &self.sidebar_icons,
+                            &mut self.editor_icons,
+                            &mut self.cleartype_text,
+                            is_maximized,
                         );
                     });
-            });
+
+                // Keyboard shortcuts matching `MainWindow.qml` (`Ctrl+W` -> Back to home, `Ctrl+N` -> New project).
+                if !self.editor_ui.editing_title && !self.editor_ui.modify_dialog_open {
+                    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::W)) {
+                        cmd = Some(editor::EditorCommand::BackToHome);
+                    } else if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::N)) {
+                        cmd = Some(editor::EditorCommand::NewProject);
+                    }
+                }
+
+                match cmd {
+                    Some(editor::EditorCommand::BackToHome) => self.return_to_home(ui, is_maximized),
+                    Some(editor::EditorCommand::NewProject) => {
+                        self.open_new_editor_project(ui, is_maximized)
+                    }
+                    None => {}
+                }
+            }
+        }
 
         if !is_maximized {
             handle_window_resize_edges(ui, outer_rect);
