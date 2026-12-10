@@ -33,7 +33,10 @@ pub struct SidebarIconTextures {
     pub start_project_sticky: TextureHandle,
     pub projects_search: TextureHandle,
     pub projects_grid: TextureHandle,
+    pub projects_list: TextureHandle,
     pub projects_chevron: TextureHandle,
+    pub projects_chevron_up: TextureHandle,
+    pub projects_menu_check: TextureHandle,
     pub projects_trash: TextureHandle,
     pub projects_sync_on: TextureHandle,
     pub projects_sync_off: TextureHandle,
@@ -174,12 +177,34 @@ impl SidebarIconTextures {
                     rasterize_linear_rect(18.0, 16.0, sz, sz, PROJECTS_GRID_OPS),
                 )
             },
+            projects_list: {
+                let sz = ((out_size as f32) * (20.0 / 16.0)).round().max(20.0) as usize;
+                upload(
+                    "prj_icon_list",
+                    rasterize_linear_rect(20.0, 20.0, sz, sz, PROJECTS_LIST_OPS),
+                )
+            },
             projects_chevron: {
                 let w = ((out_size as f32) * (8.0 / 16.0)).round().max(8.0) as usize;
                 let h = out_size;
                 upload(
                     "prj_icon_chevron",
                     rasterize_linear_rect(9.0, 16.0, w, h, PROJECTS_CHEVRON_OPS),
+                )
+            },
+            projects_chevron_up: {
+                let w = ((out_size as f32) * (8.0 / 16.0)).round().max(8.0) as usize;
+                let h = out_size;
+                upload(
+                    "prj_icon_chevron_up",
+                    rasterize_linear_rect(8.0, 16.0, w, h, PROJECTS_CHEVRON_UP_OPS),
+                )
+            },
+            projects_menu_check: {
+                let sz = ((out_size as f32) * (28.0 / 16.0)).round().max(28.0) as usize;
+                upload(
+                    "prj_icon_menu_check",
+                    rasterize_linear_rect(28.0, 28.0, sz, sz, PROJECTS_MENU_CHECK_OPS),
                 )
             },
             projects_trash: upload(
@@ -441,11 +466,38 @@ const PROJECTS_GRID_OPS: &[DrawOp] = &[
     },
 ];
 
+// Exact CapCut `:/HomeScene/resources/modeList.svg` (20×20; top bar filled, bottom bar outlined)
+const PROJECTS_LIST_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3 6C3 5.44772 3.44772 5 4 5H16C16.5523 5 17 5.44772 17 6V8C17 8.55228 16.5523 9 16 9H4C3.44772 9 3 8.55228 3 8V6Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M3.5 12C3.5 11.7239 3.72386 11.5 4 11.5H16C16.2761 11.5 16.5 11.7239 16.5 12V14C16.5 14.2761 16.2761 14.5 16 14.5H4C3.72386 14.5 3.5 14.2761 3.5 14V12Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
 // Exact CapCut `:/HomeScene/resources/optArrowDown.svg` (9×16)
 const PROJECTS_CHEVRON_OPS: &[DrawOp] = &[DrawOp::Stroke {
     path: "M1.38397 6.82782L4.2124 9.65625L7.04083 6.82782",
     width: 1.8,
     color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+// Exact CapCut `:/HomeScene/resources/optArrowUp.svg` (8×16)
+const PROJECTS_CHEVRON_UP_OPS: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M6.82843 9.17218L4 6.34375L1.17157 9.17218",
+    width: 1.8,
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+// Exact CapCut `:/FusionUI/res/controls/checkedMenuItem.svg` (28×28 cyan checkmark `#00C1CD`)
+const PROJECTS_MENU_CHECK_OPS: &[DrawOp] = &[DrawOp::Stroke {
+    path: "M17.7122 11.6517L12.9392 16.4246L10.2876 13.773",
+    width: 1.5,
+    color: Color32::from_rgb(0x00, 0xC1, 0xCD),
 }];
 
 // Exact CapCut `:/HomeScene/resources/recycle_bin_icon.svg` (16×16)
@@ -1126,7 +1178,10 @@ mod tests {
         // Projects toolbar & empty.svg icons rasterize cleanly
         assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, PROJECTS_SEARCH_OPS)) > 4_000);
         assert!(alpha_sum(&rasterize_linear_rect(18.0, 16.0, 20, 20, PROJECTS_GRID_OPS)) > 12_000);
+        assert!(alpha_sum(&rasterize_linear_rect(20.0, 20.0, 20, 20, PROJECTS_LIST_OPS)) > 15_000);
         assert!(alpha_sum(&rasterize_linear_rect(9.0, 16.0, 8, 16, PROJECTS_CHEVRON_OPS)) > 1_500);
+        assert!(alpha_sum(&rasterize_linear_rect(8.0, 16.0, 8, 16, PROJECTS_CHEVRON_UP_OPS)) > 1_500);
+        assert!(alpha_sum(&rasterize_linear_rect(28.0, 28.0, 28, 28, PROJECTS_MENU_CHECK_OPS)) > 2_000);
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_TRASH_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_SYNC_ON_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(100.0, 66.0, 100, 66, PROJECTS_EMPTY_OPS)) > 80_000);
