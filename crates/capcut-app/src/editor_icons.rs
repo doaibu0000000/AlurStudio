@@ -21,6 +21,7 @@ pub struct EditorIconTextures {
     pub menu_arrow_down: TextureHandle,
     pub layout_btn: TextureHandle,
     pub layout_arrow_down: TextureHandle,
+    pub shortcut_keyboard: TextureHandle,
     pub pro_diamond: TextureHandle,
     pub credits_star: TextureHandle,
     pub share: TextureHandle,
@@ -114,6 +115,7 @@ impl EditorIconTextures {
             menu_arrow_down: upload("ed_menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
             layout_btn: upload("ed_layout_btn", 22.0, 22.0, 22, 22, OPS_LAYOUT_BTN),
             layout_arrow_down: upload("ed_layout_arrow_down", 16.0, 16.0, 16, 16, OPS_LAYOUT_ARROW_DOWN),
+            shortcut_keyboard: upload("ed_shortcut_keyboard", 20.0, 20.0, 20, 20, OPS_SHORTCUT_KEYBOARD),
             pro_diamond: upload("ed_pro_diamond", 12.0, 12.0, 12, 12, OPS_PRO_DIAMOND),
             credits_star: upload("ed_credits_star", 8.0, 8.0, 12, 12, OPS_CREDITS_STAR),
             share: upload("ed_share", 20.0, 20.0, 16, 16, OPS_SHARE),
@@ -189,6 +191,11 @@ const OPS_LAYOUT_BTN: &[DrawOp] = &[
 // CapCut 9.9 REA SVG: `layout_entry_arrow_down.svg` (viewBox `0 0 16 16`)
 const OPS_LAYOUT_ARROW_DOWN: &[DrawOp] = &[
     DrawOp::Stroke { path: "M5.171 7L8 9.828L10.828 7", width: 1.250, color: Color32::from_rgb(0x7A, 0x7A, 0x7A) },
+];
+
+// CapCut 9.9 REA SVG: `btn_help.svg` (viewBox `0 0 20 20` — `ShortCutButton` keyboard icon in `MainWindowStyleTitleBar.qml`)
+const OPS_SHORTCUT_KEYBOARD: &[DrawOp] = &[
+    DrawOp::FillEvenOdd { path: "M3.25 14.75L3.25 5.25L16.75 5.25L16.75 14.75L3.25 14.75ZM2 5C2 4.448 2.448 4 3 4L17 4C17.552 4 18 4.448 18 5L18 15C18 15.552 17.552 16 17 16L3 16C2.448 16 2 15.552 2 15L2 5ZM15 8.019L15 9.319L10.5 9.319L10.5 8.019L15 8.019ZM7.5 8.019L9 8.019L9 9.319L7.5 9.319L7.5 8.019ZM5 8.019L6.25 8.019L6.25 9.319L5 9.319L5 8.019ZM5 11.669L15 11.669L15 12.969L5 12.969L5 11.669Z", color: Color32::from_rgb(0x94, 0x94, 0x94) },
 ];
 
 // CapCut 9.9 REA SVG: `svip_small.svg` (viewBox `0 0 12 12`)
@@ -526,6 +533,7 @@ mod tests {
             ("menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
             ("layout_btn", 22.0, 22.0, 22, 22, OPS_LAYOUT_BTN),
             ("layout_arrow_down", 16.0, 16.0, 16, 16, OPS_LAYOUT_ARROW_DOWN),
+            ("shortcut_keyboard", 20.0, 20.0, 20, 20, OPS_SHORTCUT_KEYBOARD),
             ("pro_diamond", 12.0, 12.0, 12, 12, OPS_PRO_DIAMOND),
             ("credits_star", 8.0, 8.0, 12, 12, OPS_CREDITS_STAR),
             ("share", 20.0, 20.0, 16, 16, OPS_SHARE),
