@@ -391,11 +391,14 @@ impl eframe::App for AlurStudioApp {
 
                 paint_top_teal_gradient(ui.painter(), ui.max_rect());
 
+                self.sidebar_icons.ensure_scale(ui.ctx());
+
                 // Custom AlurStudio top bar (brand mark on the left, utility & window controls on the right).
                 header::show(
                     ui,
                     &mut self.header_state,
                     self.brand_mark.as_ref(),
+                    &self.sidebar_icons,
                     is_maximized,
                     inner_corner,
                 );

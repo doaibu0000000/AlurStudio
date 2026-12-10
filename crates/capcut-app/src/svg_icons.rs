@@ -41,6 +41,14 @@ pub struct SidebarIconTextures {
     pub projects_sync_on: TextureHandle,
     pub projects_sync_off: TextureHandle,
     pub projects_empty: TextureHandle,
+    pub header_share: TextureHandle,
+    pub header_update: TextureHandle,
+    pub header_feedback: TextureHandle,
+    pub header_settings: TextureHandle,
+    pub header_win_minimize: TextureHandle,
+    pub header_win_maximize: TextureHandle,
+    pub header_win_restore: TextureHandle,
+    pub header_win_close: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -225,6 +233,50 @@ impl SidebarIconTextures {
                 upload(
                     "prj_icon_empty",
                     rasterize_linear_rect(100.0, 66.0, w, h, PROJECTS_EMPTY_OPS),
+                )
+            },
+            header_share: upload(
+                "hdr_icon_share",
+                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_SHARE_OPS),
+            ),
+            header_update: upload(
+                "hdr_icon_update",
+                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_UPDATE_OPS),
+            ),
+            header_feedback: upload(
+                "hdr_icon_feedback",
+                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_FEEDBACK_OPS),
+            ),
+            header_settings: upload(
+                "hdr_icon_settings",
+                rasterize_linear_rect(24.0, 24.0, out_size, out_size, HEADER_SETTINGS_OPS),
+            ),
+            header_win_minimize: {
+                let sz = out_size * 2;
+                upload(
+                    "hdr_win_min",
+                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_MINIMIZE_OPS),
+                )
+            },
+            header_win_maximize: {
+                let sz = out_size * 2;
+                upload(
+                    "hdr_win_max",
+                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_MAXIMIZE_OPS),
+                )
+            },
+            header_win_restore: {
+                let sz = out_size * 2;
+                upload(
+                    "hdr_win_restore",
+                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_RESTORE_OPS),
+                )
+            },
+            header_win_close: {
+                let sz = out_size * 2;
+                upload(
+                    "hdr_win_close",
+                    rasterize_linear_rect(32.0, 32.0, sz, sz, HEADER_WIN_CLOSE_OPS),
                 )
             },
         }
@@ -547,6 +599,82 @@ const PROJECTS_EMPTY_OPS: &[DrawOp] = &[
         color: Color32::from_rgb(0x6C, 0x6C, 0x6C),
     },
 ];
+
+// Exact CapCut `:/HomeScene/resources/new_ui/btn_share_new.svg` (24×24 -> 16×16)
+const HEADER_SHARE_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M17.7497 4.41634C16.7372 4.41634 15.9163 5.23715 15.9163 6.24967C15.9163 7.2622 16.7372 8.08301 17.7497 8.08301C18.7622 8.08301 19.583 7.2622 19.583 6.24967C19.583 5.23715 18.7622 4.41634 17.7497 4.41634ZM14.083 6.24967C14.083 4.22463 15.7246 2.58301 17.7497 2.58301C19.7747 2.58301 21.4163 4.22463 21.4163 6.24967C21.4163 8.27472 19.7747 9.91634 17.7497 9.91634C16.6354 9.91634 15.6372 9.41931 14.9647 8.63486L9.82944 11.2025C9.88634 11.4592 9.91634 11.7259 9.91634 11.9997C9.91634 12.2733 9.88638 12.5399 9.82955 12.7964L14.9651 15.3641C15.6375 14.5799 16.6356 14.083 17.7497 14.083C19.7747 14.083 21.4163 15.7246 21.4163 17.7497C21.4163 19.7747 19.7747 21.4163 17.7497 21.4163C15.7246 21.4163 14.083 19.7747 14.083 17.7497C14.083 17.5563 14.098 17.3664 14.1268 17.1811L8.87777 14.5565C8.21164 15.2411 7.28031 15.6663 6.24967 15.6663C4.22463 15.6663 2.58301 14.0247 2.58301 11.9997C2.58301 9.97463 4.22463 8.33301 6.24967 8.33301C7.28013 8.33301 8.21131 8.75808 8.87742 9.44245L14.1268 6.81779C14.098 6.63264 14.083 6.4429 14.083 6.24967ZM4.41634 11.9997C4.41634 10.9872 5.23715 10.1663 6.24967 10.1663C7.2622 10.1663 8.08301 10.9872 8.08301 11.9997C8.08301 13.0122 7.2622 13.833 6.24967 13.833C5.23715 13.833 4.41634 13.0122 4.41634 11.9997ZM15.9163 17.7497C15.9163 16.7372 16.7372 15.9163 17.7497 15.9163C18.7622 15.9163 19.583 16.7372 19.583 17.7497C19.583 18.7622 18.7622 19.583 17.7497 19.583C16.7372 19.583 15.9163 18.7622 15.9163 17.7497Z",
+    color: WHITE,
+}];
+
+// Exact CapCut `:/HomeScene/resources/new_ui/btn_update_new.svg` (24×24 -> 16×16)
+const HEADER_UPDATE_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M13 10.6641L14.793 12.4571L16.2072 11.0429L12.7072 7.54289C12.3167 7.15237 11.6835 7.15237 11.293 7.54289L7.79297 11.0429L9.20718 12.4571L11 10.6643V16.75H13V10.6641Z",
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M2 12.0625C2 6.53965 6.47715 2.0625 12 2.0625C17.5228 2.0625 22 6.53965 22 12.0625C22 17.5853 17.5228 22.0625 12 22.0625C6.47715 22.0625 2 17.5853 2 12.0625ZM12 4.0625C7.58172 4.0625 4 7.64422 4 12.0625C4 16.4808 7.58172 20.0625 12 20.0625C16.4183 20.0625 20 16.4808 20 12.0625C20 7.64422 16.4183 4.0625 12 4.0625Z",
+        color: WHITE,
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/new_ui/btn_feedback_new.svg` (24×24 -> 16×16)
+const HEADER_FEEDBACK_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M11 11V7H13V11H11Z",
+        color: WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M12 15C12.6904 15 13.25 14.4404 13.25 13.75C13.25 13.0596 12.6904 12.5 12 12.5C11.3096 12.5 10.75 13.0596 10.75 13.75C10.75 14.4404 11.3096 15 12 15Z",
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M2 5C2 3.89543 2.89543 3 4 3H20C21.1046 3 22 3.89543 22 5V17C22 18.1046 21.1046 19 20 19H14.9684L12.7682 21.6402C12.5782 21.8682 12.2968 22 12 22C11.7032 22 11.4218 21.8682 11.2318 21.6402L9.03163 19H4C2.89543 19 2 18.1046 2 17V5ZM20 5L4 5V17H9.03163C9.62518 17 10.1881 17.2636 10.5681 17.7196L12 19.438L13.4319 17.7196C13.8119 17.2636 14.3748 17 14.9684 17H20V5Z",
+        color: WHITE,
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/new_ui/btn_setting_new.svg` (24×24 -> 16×16)
+const HEADER_SETTINGS_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M12 8.50011C10.067 8.50011 8.5 10.0671 8.5 12.0001C8.5 13.9331 10.067 15.5001 12 15.5001C13.933 15.5001 15.5 13.9331 15.5 12.0001C15.5 10.0671 13.933 8.50011 12 8.50011ZM10.5 12.0001C10.5 11.1717 11.1716 10.5001 12 10.5001C12.8284 10.5001 13.5 11.1717 13.5 12.0001C13.5 12.8285 12.8284 13.5001 12 13.5001C11.1716 13.5001 10.5 12.8285 10.5 12.0001Z",
+        color: WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M12.9159 2.09705C12.3412 1.80098 11.6588 1.80098 11.0841 2.09705L3.83409 5.8319C3.16836 6.17485 2.75 6.86098 2.75 7.60985V16.3904C2.75 17.1392 3.16836 17.8254 3.83409 18.1683L11.0841 21.9032C11.6588 22.1992 12.3412 22.1992 12.9159 21.9032L20.1659 18.1683C20.8316 17.8254 21.25 17.1392 21.25 16.3904V7.60985C21.25 6.86098 20.8316 6.17485 20.1659 5.8319L12.9159 2.09705ZM4.75 7.60985L12 3.875L19.25 7.60985V16.3904L12 20.1252L4.75 16.3904V7.60985Z",
+        color: WHITE,
+    },
+];
+
+// Exact CapCut `:/FusionUI/res/window/winMinimizeBtn.svg` (32×32, `#D4D4D4`)
+const HEADER_WIN_MINIMIZE_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: "M21 15.4995V16.5005H11V15.4995H21Z",
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+// Exact CapCut `:/FusionUI/res/window/winMaximizeBtn.svg` (32×32, `#D4D4D4`)
+const HEADER_WIN_MAXIMIZE_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M21 11V21H11V11H21ZM19.999 12.001H12.001V19.999H19.999V12.001Z",
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
+
+// Exact CapCut `:/FusionUI/res/window/winMaximizeBtn2.svg` (32×32 restore, `#D4D4D4`)
+const HEADER_WIN_RESTORE_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M19.001 12.999V18V19.001V21H11V12.999H13H14.001H19.001ZM18 14H12.001V19.999H18V14Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::FillNonZero {
+        path: "M19.001 18V19.001H21.001V11H13V12.999H14.001V12.001H20V18H19.001Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// Exact CapCut `:/FusionUI/res/window/winCloseBtn.svg` (32×32, `#D4D4D4`)
+const HEADER_WIN_CLOSE_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
+    path: "M16.708 16L21 20.292L20.292 21L16 16.708L11.708 21L11 20.292L15.292 16L11 11.708L11.708 11L16 15.292L20.292 11L21 11.708L16.708 16Z",
+    color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+}];
 
 fn rasterize_icon(viewbox: f32, out_size: usize, ops: &[DrawOp]) -> ColorImage {
     rasterize_icon_rect_impl(viewbox, viewbox, out_size, out_size, ops, false)
@@ -1185,5 +1313,14 @@ mod tests {
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_TRASH_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_SYNC_ON_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(100.0, 66.0, 100, 66, PROJECTS_EMPTY_OPS)) > 80_000);
+        // Top-right header utility & window control SVGs rasterize cleanly
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 16, 16, HEADER_SHARE_OPS)) > 6_000);
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 16, 16, HEADER_UPDATE_OPS)) > 10_000);
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 16, 16, HEADER_FEEDBACK_OPS)) > 10_000);
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 16, 16, HEADER_SETTINGS_OPS)) > 10_000);
+        assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_MINIMIZE_OPS)) > 2_000);
+        assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_MAXIMIZE_OPS)) > 8_000);
+        assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_RESTORE_OPS)) > 8_000);
+        assert!(alpha_sum(&rasterize_linear_rect(32.0, 32.0, 32, 32, HEADER_WIN_CLOSE_OPS)) > 4_000);
     }
 }

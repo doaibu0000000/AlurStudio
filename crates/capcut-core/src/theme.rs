@@ -82,11 +82,11 @@ impl LayoutMetrics {
     pub const BRAND_ICON_HEIGHT: f32 = 17.0;
     pub const BRAND_ICON_GAP: f32 = 6.0;
     pub const BRAND_FONT_SIZE: f32 = 13.0;
-    pub const UTILITY_BUTTON_SIZE: f32 = 28.0;
-    pub const UTILITY_ICON_SPACING: f32 = 8.0;
-    pub const WINDOW_CONTROL_WIDTH: f32 = 36.0;
-    pub const RIGHT_CLUSTER_PADDING: f32 = 11.0;
-    pub const DIVIDER_HALF_GAP: f32 = 2.5;
+    pub const UTILITY_BUTTON_SIZE: f32 = 32.0;
+    pub const UTILITY_ICON_SPACING: f32 = 4.0;
+    pub const WINDOW_CONTROL_WIDTH: f32 = 32.0;
+    pub const RIGHT_CLUSTER_PADDING: f32 = 17.0;
+    pub const DIVIDER_HALF_GAP: f32 = 4.0;
     pub const DIVIDER_HEIGHT: f32 = 12.0;
     pub const RESIZE_BORDER_WIDTH: f32 = 5.0;
     pub const SIDEBAR_CARD_LEFT_PADDING: f32 = 16.0;

@@ -8,6 +8,7 @@ use eframe::egui::{
 
 use crate::app::{BRAND_FONT_FAMILY, rgb};
 use crate::icons;
+use crate::svg_icons::SidebarIconTextures;
 
 /// Renders the custom frameless AlurStudio top bar containing the brand mark,
 /// top-right utility actions, divider, and native-style window controls.
@@ -15,6 +16,7 @@ pub fn show(
     ui: &mut egui::Ui,
     state: &mut HeaderState,
     brand_mark: Option<&egui::TextureHandle>,
+    sidebar_icons: &SidebarIconTextures,
     is_maximized: bool,
     window_corners: CornerRadius,
 ) {
@@ -117,7 +119,7 @@ pub fn show(
             );
 
             // 3. Top-right cluster: [Share] [Help/Update] [Feedback] [Settings] | [-] [□] [x]
-            render_right_cluster(ui, full_rect, state, is_maximized);
+            render_right_cluster(ui, full_rect, state, sidebar_icons, is_maximized);
         });
 
     let _ = panel_response;
@@ -127,37 +129,43 @@ fn right_cluster_width() -> f32 {
     let utilities = HeaderUtilityAction::ALL.len() as f32;
     let utility_width = utilities * LayoutMetrics::UTILITY_BUTTON_SIZE
         + (utilities - 1.0) * LayoutMetrics::UTILITY_ICON_SPACING;
-    let divider_section = LayoutMetrics::DIVIDER_HALF_GAP * 2.0 + 5.0;
-    let window_controls = 3.0 * LayoutMetrics::WINDOW_CONTROL_WIDTH;
-    utility_width + divider_section + window_controls + LayoutMetrics::RIGHT_CLUSTER_PADDING + 4.0
+    let divider_section = LayoutMetrics::DIVIDER_HALF_GAP * 2.0 + 1.0;
+    let window_controls =
+        3.0 * LayoutMetrics::WINDOW_CONTROL_WIDTH + 2.0 * LayoutMetrics::UTILITY_ICON_SPACING;
+    utility_width + divider_section + window_controls + LayoutMetrics::RIGHT_CLUSTER_PADDING
 }
 
 fn render_right_cluster(
     ui: &mut egui::Ui,
     header_rect: Rect,
     state: &mut HeaderState,
+    sidebar_icons: &SidebarIconTextures,
     is_maximized: bool,
 ) {
+    // Exact CapCut REA geometry (`HomePageX` + `WinTitleBarButtons`, `1168×648`):
+    // - 32×32 buttons (`radius: 6`), `4px` spacing (`36px` pitch), `17px` right margin (`Close` at `x=1119..1151`)
+    // - `1×12` crisp `#34474A` vertical divider at `x=1042` (`4px` left/right gap -> `20.5px` center-to-divider)
+    // - `16×16` exact utility SVGs centered at `+8,+8`; `32×32` exact FusionUI window SVGs
     let mut cursor_x = (header_rect.max.x - LayoutMetrics::RIGHT_CLUSTER_PADDING).round();
     let center_y = header_rect.center().y.round();
-    let header_h = header_rect.height();
+    let btn_size = LayoutMetrics::UTILITY_BUTTON_SIZE;
+    let btn_top = (center_y - btn_size * 0.5).round();
+    let spacing = LayoutMetrics::UTILITY_ICON_SPACING;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
-    // Window controls from right to left: Close, Maximize/Restore, Minimize (36pt pitch).
+    // Window controls from right to left: Close, Maximize/Restore, Minimize (`32×32`, `spacing = 4`).
     let controls = [
         WindowControlAction::Close,
         WindowControlAction::ToggleMaximize,
         WindowControlAction::Minimize,
     ];
 
-    for control in controls {
+    for (idx, control) in controls.into_iter().enumerate() {
         let btn_rect = Rect::from_min_size(
-            Pos2::new(
-                cursor_x - LayoutMetrics::WINDOW_CONTROL_WIDTH,
-                header_rect.min.y,
-            ),
-            Vec2::new(LayoutMetrics::WINDOW_CONTROL_WIDTH, header_h),
+            Pos2::new(cursor_x - LayoutMetrics::WINDOW_CONTROL_WIDTH, btn_top),
+            Vec2::new(LayoutMetrics::WINDOW_CONTROL_WIDTH, btn_size),
         );
-        cursor_x = btn_rect.min.x;
+        cursor_x = btn_rect.min.x - if idx < 2 { spacing } else { 0.0 };
 
         let resp = ui.interact(
             btn_rect,
@@ -166,25 +174,30 @@ fn render_right_cluster(
         );
 
         let is_close = matches!(control, WindowControlAction::Close);
-        if resp.hovered() {
+        if resp.is_pointer_button_down_on() {
             let bg = if is_close {
-                egui::Color32::from_rgb(185, 29, 36)
+                egui::Color32::from_rgb(0x45, 0x0B, 0x0B) // exact CapCut Close `pressColor`
             } else {
-                rgb(Palette::HOVER_BG)
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36)
             };
-            let hover_rect = Rect::from_center_size(btn_rect.center(), Vec2::splat(30.0));
-            ui.painter()
-                .rect_filled(hover_rect, CornerRadius::same(6), bg);
+            ui.painter().rect_filled(btn_rect, CornerRadius::same(6), bg);
+        } else if resp.hovered() {
+            let bg = if is_close {
+                egui::Color32::from_rgb(0xAE, 0x1C, 0x1C) // exact CapCut Close `hoverColor`
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 23) // exact CapCut `#17ffffff`
+            };
+            ui.painter().rect_filled(btn_rect, CornerRadius::same(6), bg);
         }
 
-        let icon_color = if resp.hovered() {
-            rgb(Palette::TEXT_PRIMARY)
-        } else if matches!(control, WindowControlAction::Minimize) {
-            rgb(Palette::WINDOW_CONTROL_MINIMIZE)
-        } else {
-            rgb(Palette::WINDOW_CONTROL_PRIMARY)
+        let win_tex = match control {
+            WindowControlAction::Minimize => &sidebar_icons.header_win_minimize,
+            WindowControlAction::ToggleMaximize if is_maximized => &sidebar_icons.header_win_restore,
+            WindowControlAction::ToggleMaximize => &sidebar_icons.header_win_maximize,
+            WindowControlAction::Close => &sidebar_icons.header_win_close,
         };
-        icons::draw_window_control(ui.painter(), btn_rect, control, is_maximized, icon_color);
+        ui.painter()
+            .image(win_tex.id(), btn_rect, uv, egui::Color32::WHITE);
 
         if resp.clicked() {
             match control {
@@ -201,26 +214,23 @@ fn render_right_cluster(
         }
     }
 
-    // Vertical divider dead-center in the 41pt gap between Settings and Minimize centers.
-    cursor_x -= LayoutMetrics::DIVIDER_HALF_GAP;
-    let half_div = LayoutMetrics::DIVIDER_HEIGHT * 0.5;
-    ui.painter().line_segment(
-        [
-            Pos2::new(cursor_x, center_y - half_div),
-            Pos2::new(cursor_x, center_y + half_div),
-        ],
-        Stroke::new(1.0, rgb(Palette::DIVIDER)),
+    // Crisp 1×12 vertical hairline divider (`4px` right gap to Minimize, `4px` left gap to Settings).
+    let div_x = (cursor_x - LayoutMetrics::DIVIDER_HALF_GAP - 1.0).round();
+    let div_y = (center_y - LayoutMetrics::DIVIDER_HEIGHT * 0.5).round();
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(div_x, div_y), Vec2::new(1.0, LayoutMetrics::DIVIDER_HEIGHT)),
+        CornerRadius::ZERO,
+        egui::Color32::from_rgb(52, 71, 74), // exact CapCut sampled `#34474A`
     );
-    cursor_x -= LayoutMetrics::DIVIDER_HALF_GAP + 4.0;
+    cursor_x = div_x - LayoutMetrics::DIVIDER_HALF_GAP;
 
     // 4 utility buttons rendered right-to-left so visual left-to-right matches HeaderUtilityAction::ALL.
     for action in HeaderUtilityAction::ALL.iter().copied().rev() {
-        let btn_size = LayoutMetrics::UTILITY_BUTTON_SIZE;
         let btn_rect = Rect::from_min_size(
-            Pos2::new(cursor_x - btn_size, center_y - btn_size * 0.5),
+            Pos2::new(cursor_x - btn_size, btn_top),
             Vec2::splat(btn_size),
         );
-        cursor_x = btn_rect.min.x - LayoutMetrics::UTILITY_ICON_SPACING;
+        cursor_x = btn_rect.min.x - spacing;
 
         let resp = ui.interact(
             btn_rect,
@@ -230,19 +240,32 @@ fn render_right_cluster(
 
         let is_active = state.is_active(action);
         if is_active {
-            ui.painter()
-                .rect_filled(btn_rect, CornerRadius::same(6), rgb(Palette::ACTIVE_BG));
+            ui.painter().rect_filled(
+                btn_rect,
+                CornerRadius::same(6),
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 36),
+            );
         } else if resp.hovered() {
-            ui.painter()
-                .rect_filled(btn_rect, CornerRadius::same(6), rgb(Palette::HOVER_BG));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(
+                btn_rect,
+                CornerRadius::same(6),
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 23), // exact CapCut `#17ffffff`
+            );
         }
 
-        let icon_color = if is_active || resp.hovered() {
-            rgb(Palette::TEXT_PRIMARY)
-        } else {
-            rgb(Palette::ICON_PRIMARY)
+        let icon_tex = match action {
+            HeaderUtilityAction::Share => &sidebar_icons.header_share,
+            HeaderUtilityAction::UpdateHelp => &sidebar_icons.header_update,
+            HeaderUtilityAction::Feedback => &sidebar_icons.header_feedback,
+            HeaderUtilityAction::Settings => &sidebar_icons.header_settings,
         };
-        icons::draw_utility_icon(ui.painter(), btn_rect, action, icon_color);
+        let icon_rect = Rect::from_min_size(
+            Pos2::new((btn_rect.min.x + 8.0).round(), (btn_rect.min.y + 8.0).round()),
+            Vec2::splat(16.0),
+        );
+        ui.painter()
+            .image(icon_tex.id(), icon_rect, uv, egui::Color32::WHITE);
 
         if resp.clicked() {
             state.toggle_utility(action);
