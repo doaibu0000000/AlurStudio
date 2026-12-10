@@ -563,7 +563,9 @@ pub struct HomeWorkspaceState {
     pub suite_offset: usize,
     pub project_search_open: bool,
     pub project_search_query: String,
-    pub project_view_grid: bool,
+    pub project_list_mode: bool,
+    pub project_view_menu_open: bool,
+    pub project_sort_asc: bool,
     pub trash_active: bool,
     pub project_sync_active: bool,
     pub last_status_hint: Option<String>,
@@ -1847,15 +1849,15 @@ fn show_main_home_content(
         Pos2::new(content_right, viewport_bottom),
     );
 
-    // Exact CapCut `VEGridView` vertical layout (`contentH = 854` -> thumb = 413.2px on 596px viewport).
+    // Exact CapCut `VEGridView` vertical layout (`contentH = 854` in Grid mode, `+50` in List mode).
     let banner_h = 144.0;
     let row1_top = 164.0;
     let row1_h = 136.0;
     let suite_top = 364.0;
     let suite_h = 210.0;
     let projects_top = 638.0;
-    let projects_h = 216.0;
-    let total_h = projects_top + projects_h; // 854.0 px exact CapCut `contentHeight`
+    let projects_h = if state.project_list_mode { 266.0 } else { 216.0 };
+    let total_h = projects_top + projects_h; // 854.0 px Grid / 904.0 px List exact CapCut `contentHeight`
 
     let sidebar_dragging = state.sidebar_scroll.is_pointer_dragging();
     let allow_primary_drag = !ui.ctx().egui_wants_keyboard_input();
@@ -1927,7 +1929,7 @@ fn show_main_home_content(
             Pos2::new(left, (origin_y + projects_top).round()),
             Vec2::new(content_w, projects_h),
         );
-        show_projects_section(ui, projects_rect, state, sidebar_icons, cleartype_text);
+        show_projects_section(ui, projects_rect, content_clip, state, sidebar_icons, cleartype_text);
     });
 
     // CapCut `startProjectHover`: compact 88px sticky `+ Create project` + 144px `#02171B -> #00031416` fade scrim.
@@ -2475,6 +2477,7 @@ fn show_creative_suite_section(
 fn show_projects_section(
     ui: &mut egui::Ui,
     section_rect: Rect,
+    clip_rect: Rect,
     state: &mut HomeWorkspaceState,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -2495,7 +2498,7 @@ fn show_projects_section(
     );
 
     // Exact CapCut REA right-aligned toolbar (`h=24, r=4, bg=#29292d, gap=8`, total w=254):
-    // [Search 24×24] [Grid+Chevron 40×24] [Trash 65×24] [Project sync 101×24]
+    // [Search 24×24] [Grid/List+Chevron 40×24] [Trash 65×24] [Project sync 101×24]
     let btn_h = 24.0;
     let btn_top = section_rect.min.y.round();
     let gap = 8.0;
@@ -2517,7 +2520,10 @@ fn show_projects_section(
     };
     ui.painter().image(
         sync_tex.id(),
-        Rect::from_min_size(Pos2::new((sync_rect.min.x + 8.0).round(), (sync_rect.min.y + 4.0).round()), Vec2::splat(16.0)),
+        Rect::from_min_size(
+            Pos2::new((sync_rect.min.x + 8.0).round(), (sync_rect.min.y + 4.0).round()),
+            Vec2::splat(16.0),
+        ),
         uv,
         Color32::WHITE,
     );
@@ -2543,7 +2549,10 @@ fn show_projects_section(
     }
     ui.painter().image(
         sidebar_icons.projects_trash.id(),
-        Rect::from_min_size(Pos2::new((trash_rect.min.x + 8.0).round(), (trash_rect.min.y + 4.0).round()), Vec2::splat(16.0)),
+        Rect::from_min_size(
+            Pos2::new((trash_rect.min.x + 8.0).round(), (trash_rect.min.y + 4.0).round()),
+            Vec2::splat(16.0),
+        ),
         uv,
         Color32::WHITE,
     );
@@ -2564,17 +2573,33 @@ fn show_projects_section(
     );
     let (view_resp, _) = paint_projects_toolbar_btn(ui, view_rect, "projects_btn_view", false);
     if view_resp.clicked() {
-        state.project_view_grid = !state.project_view_grid;
+        state.project_view_menu_open = !state.project_view_menu_open;
     }
+    let mode_tex = if state.project_list_mode {
+        &sidebar_icons.projects_list
+    } else {
+        &sidebar_icons.projects_grid
+    };
     ui.painter().image(
-        sidebar_icons.projects_grid.id(),
-        Rect::from_min_size(Pos2::new((view_rect.min.x + 2.0).round(), (view_rect.min.y + 2.0).round()), Vec2::splat(20.0)),
+        mode_tex.id(),
+        Rect::from_min_size(
+            Pos2::new((view_rect.min.x + 2.0).round(), (view_rect.min.y + 2.0).round()),
+            Vec2::splat(20.0),
+        ),
         uv,
         Color32::WHITE,
     );
+    let chevron_tex = if state.project_view_menu_open {
+        &sidebar_icons.projects_chevron_up
+    } else {
+        &sidebar_icons.projects_chevron
+    };
     ui.painter().image(
-        sidebar_icons.projects_chevron.id(),
-        Rect::from_min_size(Pos2::new((view_rect.min.x + 30.0).round(), (view_rect.min.y + 4.0).round()), Vec2::new(8.0, 16.0)),
+        chevron_tex.id(),
+        Rect::from_min_size(
+            Pos2::new((view_rect.min.x + 30.0).round(), (view_rect.min.y + 4.0).round()),
+            Vec2::new(8.0, 16.0),
+        ),
         uv,
         Color32::WHITE,
     );
@@ -2584,8 +2609,12 @@ fn show_projects_section(
         Pos2::new((view_rect.min.x - gap - search_w).round(), btn_top),
         Vec2::new(search_w, btn_h),
     );
-    let (search_resp, _) =
-        paint_projects_toolbar_btn(ui, search_rect, "projects_btn_search", state.project_search_open);
+    let (search_resp, _) = paint_projects_toolbar_btn(
+        ui,
+        search_rect,
+        "projects_btn_search",
+        state.project_search_open,
+    );
     ui.painter().image(
         sidebar_icons.projects_search.id(),
         Rect::from_min_size(search_rect.min, Vec2::splat(24.0)),
@@ -2614,10 +2643,123 @@ fn show_projects_section(
         state.project_search_open = true;
     }
 
+    // Exact CapCut REA List-mode table header bar (`menuBar` in `HomePageOpenProjectNewUI.qml`):
+    // `topMargin: 16` below `24px` header (`y = projects_top + 40`), `h = 26`, top & bottom 1px `#14fafafa`.
+    if state.project_list_mode {
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(section_rect.min.x, (section_rect.min.y + 40.0).round()),
+            Vec2::new(section_rect.width(), 26.0),
+        );
+        let line_color = Color32::from_rgba_unmultiplied(250, 250, 250, 20); // `#14fafafa`
+        paint_crisp_rect(
+            ui.painter(),
+            Rect::from_min_size(bar_rect.min, Vec2::new(bar_rect.width(), 1.0)),
+            line_color,
+        );
+        paint_crisp_rect(
+            ui.painter(),
+            Rect::from_min_size(
+                Pos2::new(bar_rect.min.x, bar_rect.max.y - 1.0),
+                Vec2::new(bar_rect.width(), 1.0),
+            ),
+            line_color,
+        );
+
+        let col_fg = Color32::from_rgb(122, 122, 122); // exact CapCut REA `#7a7a7a`
+        let col_cy = bar_rect.center().y.round();
+
+        // `All` (x=0, w=40, left) and `Name` (x=60, w=180, left)
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(bar_rect.min.x, col_cy),
+            "All",
+            11.0,
+            CtWeight::Regular,
+            col_fg,
+            page_bg,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((bar_rect.min.x + 60.0).round(), col_cy),
+            "Name",
+            11.0,
+            CtWeight::Regular,
+            col_fg,
+            page_bg,
+        );
+
+        // Right-anchored columns matching CapCut QML:
+        // `Last edited↓` (`w=116`, right=bar.max.x), `Duration` (`w=50`, gap=55), `Size` (`w=52`, gap=80).
+        let modify_left = bar_rect.max.x - 116.0;
+        let modify_label = if state.project_sort_asc {
+            "Last edited↑"
+        } else {
+            "Last edited↓"
+        };
+        let modify_w = cleartype_text.measure_width(
+            ui,
+            modify_label,
+            11.0,
+            CtWeight::Regular,
+            col_fg,
+            page_bg,
+        );
+        let modify_rect = Rect::from_min_max(
+            Pos2::new(modify_left, bar_rect.min.y),
+            bar_rect.max,
+        );
+        let modify_resp = ui.interact(
+            modify_rect,
+            egui::Id::NULL.with("projects_list_sort_btn"),
+            Sense::click(),
+        );
+        let modify_fg = if modify_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(180, 180, 180)
+        } else {
+            col_fg
+        };
+        if modify_resp.clicked() {
+            state.project_sort_asc = !state.project_sort_asc;
+        }
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((bar_rect.max.x - modify_w).round(), col_cy),
+            modify_label,
+            11.0,
+            CtWeight::Regular,
+            modify_fg,
+            page_bg,
+        );
+
+        let duration_cx = (modify_left - 55.0 - 25.0).round();
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(duration_cx, col_cy),
+            "Duration",
+            11.0,
+            CtWeight::Regular,
+            col_fg,
+            page_bg,
+        );
+
+        let size_cx = (modify_left - 55.0 - 50.0 - 80.0 - 26.0).round();
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(size_cx, col_cy),
+            "Size",
+            11.0,
+            CtWeight::Regular,
+            col_fg,
+            page_bg,
+        );
+    }
+
     // Exact CapCut REA empty state centered in `VEGridView` (`w = content_w + 40`, cx = 240 + 454 = 694):
-    // `empty.svg` (`100×66` @ `projects_top + 68`) + DirectWrite caption (`11px` Regular `#cccccc` @ `empty_top + 82`).
+    // Grid mode: `projects_top + 68`; List mode: `projects_top + 68 + 50` (`menuBar.height + 24`).
     let grid_cx = (section_rect.min.x + (section_rect.width() + 40.0) * 0.5).round();
-    let empty_top = (section_rect.min.y + 68.0).round();
+    let list_shift = if state.project_list_mode { 50.0 } else { 0.0 };
+    let empty_top = (section_rect.min.y + 68.0 + list_shift).round();
     let empty_rect = Rect::from_min_size(
         Pos2::new((grid_cx - 50.0).round(), empty_top),
         Vec2::new(100.0, 66.0),
@@ -2641,6 +2783,112 @@ fn show_projects_section(
         Color32::from_rgb(204, 204, 204), // exact CapCut REA `#cccccc`
         page_bg,
     );
+
+    // Exact CapCut REA `VEModeMenu` / `LVMenu` dropdown (`w=98, h=62, r=8, bg=#303030`, 2×28px rows):
+    // Rendered on `Order::Foreground` so it floats unclipped over the `menuBar` and empty state.
+    if state.project_view_menu_open {
+        if !view_rect.intersects(clip_rect) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.project_view_menu_open = false;
+        } else {
+            let popup_pos = Pos2::new((view_rect.min.x - 19.0).round(), (view_rect.max.y + 1.0).round());
+            let popup_size = Vec2::new(98.0, 62.0);
+            let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+            let mut close_menu = false;
+
+            egui::Area::new(egui::Id::NULL.with("projects_view_mode_menu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(popup_pos)
+                .interactable(true)
+                .show(ui.ctx(), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
+                    let painter = ui.painter();
+
+                    // Soft CapCut `LVMenu` drop shadow (`Alpha50B`)
+                    painter.rect_filled(
+                        rect.translate(Vec2::new(0.0, 4.0)).expand(3.0),
+                        CornerRadius::same(10),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 56),
+                    );
+                    painter.rect_filled(
+                        rect.translate(Vec2::new(0.0, 2.0)).expand(1.5),
+                        CornerRadius::same(9),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+                    );
+
+                    // Exact CapCut `LVMenu` container: `#303030`, `radius: 8`, `1px #242424` outer edge.
+                    let menu_bg = Color32::from_rgb(48, 48, 48);
+                    painter.rect(
+                        rect,
+                        CornerRadius::same(8),
+                        menu_bg,
+                        Stroke::new(1.0, Color32::from_rgb(36, 36, 36)),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    let options = [("Grid", false), ("List", true)];
+                    for (idx, (label, is_list)) in options.into_iter().enumerate() {
+                        let row_rect = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, (rect.min.y + 3.0 + (idx as f32) * 28.0).round()),
+                            Vec2::new(rect.width() - 8.0, 28.0),
+                        );
+                        let resp = ui.interact(
+                            row_rect,
+                            egui::Id::NULL.with(("projects_mode_opt", label)),
+                            Sense::click(),
+                        );
+                        let row_bg = if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            let hover_pill = row_rect.shrink2(Vec2::new(0.0, 1.0));
+                            painter.rect_filled(
+                                hover_pill,
+                                CornerRadius::same(4),
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 20), // `Alpha8W_White_008`
+                            );
+                            Color32::from_rgb(64, 64, 64)
+                        } else {
+                            menu_bg
+                        };
+
+                        if state.project_list_mode == is_list {
+                            let check_rect = Rect::from_min_size(
+                                Pos2::new(row_rect.min.x, (row_rect.center().y - 14.0).round()),
+                                Vec2::splat(28.0),
+                            );
+                            painter.image(
+                                sidebar_icons.projects_menu_check.id(),
+                                check_rect,
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new((rect.min.x + 34.0).round(), row_rect.center().y.round()),
+                            label,
+                            11.0,
+                            CtWeight::Medium,
+                            Color32::from_rgb(250, 250, 250),
+                            row_bg,
+                        );
+                        if resp.clicked() {
+                            state.project_list_mode = is_list;
+                            close_menu = true;
+                        }
+                    }
+                });
+
+            // Close when clicking outside both the popup and the view toggle button.
+            let clicked_outside = ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !popup_rect.contains(p) && !view_rect.contains(p))
+            });
+            if close_menu || clicked_outside {
+                state.project_view_menu_open = false;
+            }
+        }
+    }
 }
 
 fn paint_projects_toolbar_btn(
@@ -3098,5 +3346,86 @@ mod tests {
         // Scrolling back up past 172 hides immediately so it never stacks over the 144px banner
         let (vis_up, op_up, rep_up) = s.step(160.0, 2.5);
         assert!(!vis_up && op_up == 0.0 && !rep_up);
+    }
+
+    #[test]
+    fn projects_view_mode_dropdown_switches_between_grid_and_list_modes() {
+        let ctx = egui::Context::default();
+        let mut account = AccountSummary::default();
+        let mut active_nav = SidebarNavItem::Home;
+        let mut more_tools_expanded = true;
+        let mut spaces_expanded = true;
+        let mut promo_slide = 0usize;
+        let mut home_state = HomeWorkspaceState::default();
+        // Scroll main Home to bottom so Projects toolbar is visible at y=424..448
+        home_state.main_scroll.scroll_y = 258.0;
+        let suite_textures = SuiteTextures {
+            video_generation: None,
+            video_studio: None,
+            design_studio: None,
+        };
+        let mut sidebar_icons = SidebarIconTextures::load(&ctx);
+        let mut cleartype_text = ClearTypeTextCache::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
+        let workspace_rect = Rect::from_min_max(Pos2::new(0.0, 42.0), Pos2::new(1168.0, 648.0));
+
+        let mut click_at = |pt: Pos2, base_t: f64| {
+            for (dt, ev) in [
+                (0.0, egui::Event::PointerMoved(pt)),
+                (
+                    0.016,
+                    egui::Event::PointerButton {
+                        pos: pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ),
+                (
+                    0.032,
+                    egui::Event::PointerButton {
+                        pos: pt,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ),
+            ] {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(base_t + dt),
+                    focused: true,
+                    events: vec![ev],
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(workspace_rect), |ui| {
+                        show_workspace(
+                            ui,
+                            &mut account,
+                            &mut active_nav,
+                            &mut more_tools_expanded,
+                            &mut spaces_expanded,
+                            &mut promo_slide,
+                            &mut home_state,
+                            &suite_textures,
+                            &mut sidebar_icons,
+                            &mut cleartype_text,
+                            None,
+                        );
+                    });
+                });
+                out.textures_delta.clear();
+            }
+            (home_state.project_view_menu_open, home_state.project_list_mode)
+        };
+
+        // Click [Grid ▾] at (906, 436) -> opens dropdown menu
+        let (menu_open, list_mode) = click_at(Pos2::new(906.0, 436.0), 0.1);
+        assert!(menu_open && !list_mode);
+
+        // Click "List" row at (910, 494) -> switches to List mode & closes menu
+        let (menu_open2, list_mode2) = click_at(Pos2::new(910.0, 494.0), 0.3);
+        assert!(!menu_open2 && list_mode2);
     }
 }
