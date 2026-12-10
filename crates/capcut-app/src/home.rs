@@ -717,6 +717,7 @@ fn show_sidebar_nav(
             "More tools",
             more_tools_expanded,
             &sidebar_icons.more_tools_normal,
+            &sidebar_icons.arrow_down,
             cleartype_text,
             226,
             12.0,
@@ -815,6 +816,7 @@ fn show_sidebar_nav(
             "Spaces",
             spaces_expanded,
             &sidebar_icons.spaces,
+            &sidebar_icons.arrow_down,
             cleartype_text,
             255,
             11.0,
@@ -936,6 +938,7 @@ fn paint_expandable_row(
     label: &str,
     expanded: &mut bool,
     icon_tex: &egui::TextureHandle,
+    arrow_down_tex: &egui::TextureHandle,
     cleartype_text: &mut ClearTypeTextCache,
     normal_alpha: u8,
     font_size: f32,
@@ -990,25 +993,26 @@ fn paint_expandable_row(
         *expanded = !*expanded;
     }
 
-    let caret_center = Pos2::new((row_rect.max.x - 16.0).round(), row_rect.center().y.round());
-    let caret_pts = if *expanded {
-        vec![
-            Pos2::new(caret_center.x, caret_center.y - 2.5),
-            Pos2::new(caret_center.x + 4.0, caret_center.y + 2.0),
-            Pos2::new(caret_center.x - 4.0, caret_center.y + 2.0),
-        ]
+    // Exact CapCut `:/HomeScene/resources/new_ui/arrow_down.svg` (12×12 rounded triangle,
+    // `fill-opacity="0.2"` -> alpha 51; vertically mirrored when expanded).
+    let caret_rect = Rect::from_min_size(
+        Pos2::new(
+            (row_rect.max.x - 22.0).round(),
+            (row_rect.center().y - 6.0).round(),
+        ),
+        Vec2::splat(12.0),
+    );
+    let caret_uv = if *expanded {
+        Rect::from_min_max(Pos2::new(0.0, 1.0), Pos2::new(1.0, 0.0))
     } else {
-        vec![
-            Pos2::new(caret_center.x - 4.0, caret_center.y - 2.0),
-            Pos2::new(caret_center.x + 4.0, caret_center.y - 2.0),
-            Pos2::new(caret_center.x, caret_center.y + 2.5),
-        ]
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0))
     };
-    ui.painter().add(egui::Shape::convex_polygon(
-        caret_pts,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 51), // exact CapCut arrow_down fill-opacity=0.2
-        egui::Stroke::NONE,
-    ));
+    ui.painter().image(
+        arrow_down_tex.id(),
+        caret_rect,
+        caret_uv,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 51),
+    );
 }
 
 /// Renders the pinned bottom sidebar footer ("Invite friends" button + promo plugin banner).
