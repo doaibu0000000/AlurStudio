@@ -552,12 +552,93 @@ impl StickyCreateBannerState {
     }
 }
 
+/// CapCut `CommonCarouselBanner.qml` auto-roll timer (`interval: 5000ms`) & `SwipeView` transition.
+const PROMO_BANNER_AUTO_ROLL_SECS: f64 = 5.0;
+const PROMO_BANNER_SLIDE_ANIM_SECS: f64 = 0.28;
+
+/// State machine matching CapCut's `CommonCarouselBanner.qml`:
+/// - Auto-advances every `5.0s` when the pointer is not hovering over the banner.
+/// - Pauses immediately while hovered (showing `btn_banner_left.svg` & `btn_banner_right.svg`).
+/// - Restarts the `5.0s` countdown cleanly when the pointer exits or after a manual arrow/dot click.
+#[derive(Debug, Default)]
+pub struct PromoCarouselState {
+    pub prev_slide: usize,
+    pub slide_dir: f32,
+    anim_start_time: Option<f64>,
+    last_roll_time: Option<f64>,
+    was_hovered: bool,
+}
+
+impl PromoCarouselState {
+    /// Triggers a smooth horizontal slide transition to `target` in direction `dir` (`+1.0` next / `-1.0` prev).
+    pub fn jump_to(&mut self, current: &mut usize, target: usize, dir: f32, now: f64) {
+        if *current != target {
+            self.prev_slide = *current;
+            *current = target;
+            self.slide_dir = dir;
+            self.anim_start_time = Some(now);
+        }
+        self.last_roll_time = Some(now);
+    }
+
+    /// Advances auto-roll timer & slide animation. Returns `(eased_progress_0_to_1, next_wakeup_secs)`.
+    pub fn step(
+        &mut self,
+        current: &mut usize,
+        slide_count: usize,
+        now: f64,
+        hovered: bool,
+    ) -> (f32, Option<f64>) {
+        if slide_count <= 1 {
+            return (1.0, None);
+        }
+        if hovered {
+            self.was_hovered = true;
+        } else {
+            if self.was_hovered || self.last_roll_time.is_none() {
+                self.was_hovered = false;
+                self.last_roll_time = Some(now);
+            } else if let Some(last) = self.last_roll_time {
+                if (now - last) >= PROMO_BANNER_AUTO_ROLL_SECS {
+                    let next = (*current + 1) % slide_count;
+                    self.jump_to(current, next, 1.0, now);
+                }
+            }
+        }
+
+        let eased = if let Some(start) = self.anim_start_time {
+            let t = ((now - start) / PROMO_BANNER_SLIDE_ANIM_SECS).clamp(0.0, 1.0) as f32;
+            if t >= 1.0 {
+                self.anim_start_time = None;
+                1.0
+            } else {
+                // Smooth cubic ease-out matching Qt Quick `SwipeView` transition
+                1.0 - (1.0 - t).powi(3)
+            }
+        } else {
+            1.0
+        };
+
+        let next_wakeup = if self.anim_start_time.is_some() {
+            Some(0.0)
+        } else if !hovered {
+            let elapsed = self.last_roll_time.map_or(0.0, |t| (now - t).max(0.0));
+            Some((PROMO_BANNER_AUTO_ROLL_SECS - elapsed).max(0.05))
+        } else {
+            None
+        };
+
+        (eased, next_wakeup)
+    }
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll, Omni Agent, carousel, Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
     pub sidebar_scroll: CapCutScrollState,
     pub main_scroll: CapCutScrollState,
     pub sticky_create_banner: StickyCreateBannerState,
+    pub promo_carousel: PromoCarouselState,
     pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
     pub omni_prompt: String,
     pub suite_offset: usize,
@@ -571,11 +652,14 @@ pub struct HomeWorkspaceState {
     pub last_status_hint: Option<String>,
 }
 
-/// Embedded thumbnail textures for the "AI-powered creative suite" carousel cards.
+/// Embedded thumbnail textures for the "AI-powered creative suite" carousel cards
+/// and bottom-left sidebar promotional banner carousel.
+#[derive(Default)]
 pub struct SuiteTextures {
     pub video_generation: Option<egui::TextureHandle>,
     pub video_studio: Option<egui::TextureHandle>,
     pub design_studio: Option<egui::TextureHandle>,
+    pub promo_banners: [Option<egui::TextureHandle>; 2],
 }
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -601,8 +685,16 @@ pub fn show_workspace(
     sidebar_icons.ensure_scale(ui.ctx());
     let card_rect =
         show_sidebar_profile_card(ui, area, account, sidebar_icons, cleartype_text, avatar);
-    let footer_top =
-        show_sidebar_footer(ui, area, card_rect, promo_slide, sidebar_icons, cleartype_text);
+    let footer_top = show_sidebar_footer(
+        ui,
+        area,
+        card_rect,
+        promo_slide,
+        &mut home_state.promo_carousel,
+        suite_textures,
+        sidebar_icons,
+        cleartype_text,
+    );
     let main_dragging = home_state.main_scroll.is_pointer_dragging();
     show_sidebar_nav(
         ui,
@@ -1074,13 +1166,17 @@ fn paint_expandable_row(
     );
 }
 
-/// Renders the pinned bottom sidebar footer ("Invite friends" button + promo plugin banner).
+/// Renders the pinned bottom sidebar footer ("Gabung Komunitas" button + CapCut REA auto-rolling
+/// `CommonCarouselBanner` with pause-on-hover, `<`/`>` frosted hover buttons, and `#00C1CD` dots).
 /// Returns the top Y coordinate of the footer block so the scrollable nav stays above it.
+#[allow(clippy::too_many_arguments)]
 fn show_sidebar_footer(
     ui: &mut egui::Ui,
     area: Rect,
     card_rect: Rect,
     promo_slide: &mut usize,
+    promo_carousel: &mut PromoCarouselState,
+    suite_textures: &SuiteTextures,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> f32 {
@@ -1090,7 +1186,7 @@ fn show_sidebar_footer(
     let bottom_pad = 20.0;
     let footer_top = (area.max.y - bottom_pad - banner_h - footer_gap - invite_h).round();
 
-    // 1. "Invite friends" bordered card matching CapCut REA `icon_fission_tab.svg` (18×18 @ +14,+11),
+    // 1. "Gabung Komunitas" bordered card matching CapCut REA `icon_fission_tab.svg` (18×18 @ +14,+11),
     // DirectWrite `#fafafa` 12px Medium text at +40, and 1px `#171717` border (radius 4).
     let invite_rect = Rect::from_min_size(
         Pos2::new(card_rect.min.x, footer_top),
@@ -1143,119 +1239,280 @@ fn show_sidebar_footer(
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
 
-    // 2. Cyan-blue promotional plugin banner card.
+    // 2. Exact CapCut REA `CommonCarouselBanner.qml` (`180×80`, `r=8`, `5000ms` auto-roll,
+    //    pause-on-hover + `btn_banner_left.svg`/`btn_banner_right.svg` hover arrows + `#00C1CD` dots).
     let banner_rect = Rect::from_min_size(
         Pos2::new(card_rect.min.x, (invite_rect.max.y + footer_gap).round()),
         Vec2::new(card_rect.width(), banner_h),
     );
+    let slide_count = 2usize;
+    *promo_slide %= slide_count;
+
+    let now = ui.input(|i| i.time);
+    let pointer_in_banner = ui
+        .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
+        .is_some_and(|p| banner_rect.contains(p));
+
+    let (anim_eased, next_wakeup) =
+        promo_carousel.step(promo_slide, slide_count, now, pointer_in_banner);
+    if let Some(delay) = next_wakeup {
+        if delay <= 0.0 {
+            ui.ctx().request_repaint();
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(delay));
+        }
+    }
+
+    // Paint sliding/static bespoke copyright-free banner cards clipped to `banner_rect` (`r = 8`).
+    let clipped = ui.painter().with_clip_rect(banner_rect);
+    let cur_slide = *promo_slide;
+    if anim_eased < 0.999 && promo_carousel.prev_slide != cur_slide {
+        let dir = promo_carousel.slide_dir;
+        let w = banner_rect.width();
+        let out_rect = banner_rect.translate(Vec2::new(-dir * anim_eased * w, 0.0));
+        let in_rect = banner_rect.translate(Vec2::new(dir * (1.0 - anim_eased) * w, 0.0));
+        paint_promo_banner_slide(&clipped, out_rect, promo_carousel.prev_slide, suite_textures);
+        paint_promo_banner_slide(&clipped, in_rect, cur_slide, suite_textures);
+    } else {
+        paint_promo_banner_slide(&clipped, banner_rect, cur_slide, suite_textures);
+    }
+    // Crisp `r = 8` corner cutouts in sidebar background `#090909` so sliding seams stay rounded.
+    paint_rounded_corner_cutouts(
+        ui.painter(),
+        banner_rect,
+        8.0,
+        sample_sidebar_bg_color(area, banner_rect.center().y),
+    );
+
+    // Interactive hover arrows (`14×24`, `leftMargin/rightMargin: 4`, `opacity: 0.9` while hovered).
+    let left_btn_rect = Rect::from_min_size(
+        Pos2::new(
+            (banner_rect.min.x + 4.0).round(),
+            (banner_rect.center().y - 12.0).round(),
+        ),
+        Vec2::new(14.0, 24.0),
+    );
+    let right_btn_rect = Rect::from_min_size(
+        Pos2::new(
+            (banner_rect.max.x - 4.0 - 14.0).round(),
+            (banner_rect.center().y - 12.0).round(),
+        ),
+        Vec2::new(14.0, 24.0),
+    );
+
+    let mut sub_clicked = false;
+    if pointer_in_banner {
+        let left_resp = ui.interact(
+            left_btn_rect,
+            egui::Id::NULL.with("sidebar_promo_prev"),
+            Sense::click(),
+        );
+        let right_resp = ui.interact(
+            right_btn_rect,
+            egui::Id::NULL.with("sidebar_promo_next"),
+            Sense::click(),
+        );
+        let left_tint = if left_resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 230) // exact CapCut `opacity: 0.9`
+        };
+        let right_tint = if right_resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 230)
+        };
+        ui.painter()
+            .image(sidebar_icons.banner_left.id(), left_btn_rect, uv, left_tint);
+        ui.painter()
+            .image(sidebar_icons.banner_right.id(), right_btn_rect, uv, right_tint);
+
+        if left_resp.clicked() {
+            let target = if *promo_slide == 0 {
+                slide_count - 1
+            } else {
+                *promo_slide - 1
+            };
+            promo_carousel.jump_to(promo_slide, target, -1.0, now);
+            ui.ctx().request_repaint();
+            sub_clicked = true;
+        } else if right_resp.clicked() {
+            let target = (*promo_slide + 1) % slide_count;
+            promo_carousel.jump_to(promo_slide, target, 1.0, now);
+            ui.ctx().request_repaint();
+            sub_clicked = true;
+        }
+    }
+
+    // Exact CapCut `PageIndicator` (`4×4` circles, `spacing: 4`, `bottomMargin: 5`, active `#00C1CD`).
+    let dot_y = (banner_rect.max.y - 7.0).round();
+    for i in 0..slide_count {
+        let dx = if i == 0 { -4.0 } else { 4.0 };
+        let dot_center = Pos2::new((banner_rect.center().x + dx).round(), dot_y);
+        let dot_hit = Rect::from_center_size(dot_center, Vec2::splat(8.0));
+        let dot_resp = ui.interact(
+            dot_hit,
+            egui::Id::NULL.with(("sidebar_promo_dot", i)),
+            Sense::click(),
+        );
+        let dot_color = if *promo_slide == i {
+            Color32::from_rgb(0x00, 0xC1, 0xCD) // exact CapCut `activeIndicatorColor: "#00C1CD"`
+        } else {
+            Color32::from_rgba_unmultiplied(250, 250, 250, 72)
+        };
+        ui.painter().circle_filled(dot_center, 2.0, dot_color);
+        if dot_resp.clicked() {
+            let dir = if i > *promo_slide { 1.0 } else { -1.0 };
+            promo_carousel.jump_to(promo_slide, i, dir, now);
+            ui.ctx().request_repaint();
+            sub_clicked = true;
+        }
+    }
+
+    // Clicking the main banner body (outside arrows/dots) opens the next slide cleanly.
     let banner_resp = ui.interact(
         banner_rect,
         egui::Id::NULL.with("sidebar_promo_banner"),
         Sense::click(),
     );
-    if banner_resp.hovered() {
+    if pointer_in_banner || banner_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    if banner_resp.clicked() {
-        *promo_slide = (*promo_slide + 1) % 2;
-    }
-
-    paint_rounded_gradient_card(
-        ui.painter(),
-        banner_rect,
-        8.0,
-        Color32::from_rgb(0, 152, 218),
-        Color32::from_rgb(0, 180, 224),
-        Color32::from_rgb(0, 132, 198),
-        Color32::from_rgb(0, 162, 210),
-    );
-
-    // Subtle decorative UI preview on the upper-right of the banner.
-    let pill_rect = Rect::from_min_size(
-        Pos2::new(banner_rect.max.x - 66.0, banner_rect.min.y + 7.0),
-        Vec2::new(58.0, 12.0),
-    );
-    ui.painter().rect(
-        pill_rect,
-        CornerRadius::same(6),
-        Color32::from_rgba_unmultiplied(185, 238, 252, 52),
-        Stroke::new(0.8, Color32::from_rgba_unmultiplied(220, 248, 255, 110)),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().text(
-        pill_rect.center(),
-        Align2::CENTER_CENTER,
-        if *promo_slide == 0 {
-            "Cinematic travel"
-        } else {
-            "Auto edit flow"
-        },
-        FontId::new(6.2, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        Color32::from_rgba_unmultiplied(236, 252, 255, 235),
-    );
-    ui.painter().text(
-        Pos2::new(banner_rect.max.x - 8.0, banner_rect.min.y + 24.0),
-        Align2::RIGHT_CENTER,
-        "Thinking...",
-        FontId::new(6.0, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        Color32::from_rgba_unmultiplied(210, 246, 255, 185),
-    );
-
-    // 3 tiny preview thumbnail cards on the right side of the banner.
-    let thumb_colors = [
-        Color32::from_rgb(206, 156, 146),
-        Color32::from_rgb(174, 188, 196),
-        Color32::from_rgb(198, 174, 160),
-    ];
-    let strip_rect = Rect::from_min_size(
-        Pos2::new(banner_rect.max.x - 78.0, banner_rect.min.y + 31.0),
-        Vec2::new(72.0, 17.0),
-    );
-    ui.painter().rect_filled(
-        strip_rect,
-        CornerRadius::same(3),
-        Color32::from_rgba_unmultiplied(235, 250, 255, 175),
-    );
-    for (i, col) in thumb_colors.iter().enumerate() {
-        let tx = strip_rect.min.x + 2.0 + (i as f32) * 23.0;
-        let thumb = Rect::from_min_size(Pos2::new(tx, strip_rect.min.y + 2.0), Vec2::new(21.0, 13.0));
-        ui.painter().rect_filled(thumb, CornerRadius::same(2), *col);
-    }
-
-    let (title, subtitle) = if *promo_slide == 0 {
-        ("AlurStudio plugin", "For ChatGPT")
-    } else {
-        ("AI Video Studio", "Smart templates")
-    };
-    ui.painter().text(
-        Pos2::new(banner_rect.min.x + 9.0, banner_rect.max.y - 26.0),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::new(12.2, FontFamily::Name(HERO_FONT_FAMILY.into())),
-        Color32::from_rgb(100, 248, 255),
-    );
-    ui.painter().text(
-        Pos2::new(banner_rect.min.x + 9.0, banner_rect.max.y - 13.0),
-        Align2::LEFT_CENTER,
-        subtitle,
-        FontId::new(8.8, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        Color32::from_rgb(188, 245, 255),
-    );
-
-    // Carousel indicator dots at bottom center.
-    let dot_y = banner_rect.max.y - 5.5;
-    for i in 0..2 {
-        let dx = if i == 0 { -3.5 } else { 3.5 };
-        let dot_color = if *promo_slide == i {
-            Color32::from_rgba_unmultiplied(230, 252, 255, 225)
-        } else {
-            Color32::from_rgba_unmultiplied(200, 245, 255, 90)
-        };
-        ui.painter()
-            .circle_filled(Pos2::new(banner_rect.center().x + dx, dot_y), 1.8, dot_color);
+    if banner_resp.clicked() && !sub_clicked {
+        let target = (*promo_slide + 1) % slide_count;
+        promo_carousel.jump_to(promo_slide, target, 1.0, now);
+        ui.ctx().request_repaint();
     }
 
     footer_top
+}
+
+fn paint_promo_banner_slide(
+    painter: &egui::Painter,
+    rect: Rect,
+    slide_idx: usize,
+    suite_textures: &SuiteTextures,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    if let Some(tex) = suite_textures.promo_banners.get(slide_idx).and_then(|t| t.as_ref()) {
+        painter.image(tex.id(), rect, uv, Color32::WHITE);
+    } else if slide_idx == 0 {
+        paint_rounded_gradient_card(
+            painter,
+            rect,
+            0.0,
+            Color32::from_rgb(11, 130, 242),
+            Color32::from_rgb(99, 230, 255),
+            Color32::from_rgb(8, 114, 224),
+            Color32::from_rgb(76, 214, 248),
+        );
+    } else {
+        paint_rounded_gradient_card(
+            painter,
+            rect,
+            0.0,
+            Color32::from_rgb(0, 138, 212),
+            Color32::from_rgb(0, 184, 226),
+            Color32::from_rgb(0, 122, 194),
+            Color32::from_rgb(0, 168, 214),
+        );
+    }
+
+    // Crisp CapCut `CommonCarouselBanner.qml` bottom-left typography (`leftMargin: 9, bottomMargin: 10`)
+    let (title, subtitle, title_col, sub_col) = if slide_idx == 0 {
+        (
+            "Alur Audio",
+            "Studio AI. More voices",
+            Color32::from_rgb(220, 248, 255),
+            Color32::from_rgb(226, 244, 255),
+        )
+    } else {
+        (
+            "AlurStudio",
+            "Smart edit flow",
+            Color32::from_rgb(44, 248, 255),
+            Color32::from_rgb(138, 244, 255),
+        )
+    };
+    let text_x = (rect.min.x + 9.0).round();
+    let title_y = (rect.max.y - 31.0).round();
+    let sub_y = (rect.max.y - 17.5).round();
+    let shadow = Color32::from_rgba_unmultiplied(0, 38, 76, 85);
+
+    painter.text(
+        Pos2::new(text_x, title_y + 1.0),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(14.5, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        shadow,
+    );
+    painter.text(
+        Pos2::new(text_x, title_y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::new(14.5, FontFamily::Name(HERO_FONT_FAMILY.into())),
+        title_col,
+    );
+    painter.text(
+        Pos2::new(text_x, sub_y),
+        Align2::LEFT_CENTER,
+        subtitle,
+        FontId::new(9.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
+        sub_col,
+    );
+}
+
+/// Paints 4 crisp anti-aliased corner cutout wedges outside `radius` so clipped images and
+/// sliding carousel frames retain smooth rounded corners matching CapCut's `EMRoundedImage`.
+fn paint_rounded_corner_cutouts(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    outer_bg: Color32,
+) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let steps = 8usize;
+    let corners = [
+        (
+            Pos2::new(rect.min.x, rect.min.y),
+            Pos2::new(rect.min.x + r, rect.min.y + r),
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
+        (
+            Pos2::new(rect.max.x, rect.min.y),
+            Pos2::new(rect.max.x - r, rect.min.y + r),
+            std::f32::consts::PI * 1.5,
+            std::f32::consts::TAU,
+        ),
+        (
+            Pos2::new(rect.max.x, rect.max.y),
+            Pos2::new(rect.max.x - r, rect.max.y - r),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.min.x, rect.max.y),
+            Pos2::new(rect.min.x + r, rect.max.y - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+    ];
+    let mut mesh = egui::Mesh::default();
+    for (outer, center, a0, a1) in corners {
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(outer, outer_bg);
+        for s in 0..=steps {
+            let a = a0 + (a1 - a0) * (s as f32 / steps as f32);
+            let p = Pos2::new(center.x + r * a.cos(), center.y + r * a.sin());
+            mesh.colored_vertex(p, outer_bg);
+        }
+        for s in 0..steps as u32 {
+            mesh.add_triangle(base, base + 1 + s, base + 2 + s);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn paint_rounded_gradient_card(
@@ -3259,11 +3516,7 @@ mod tests {
         let mut home_state = HomeWorkspaceState::default();
         // Scroll sidebar to bottom so "My Space" is inside the visible nav viewport.
         home_state.sidebar_scroll.scroll_y = 320.0;
-        let suite_textures = SuiteTextures {
-            video_generation: None,
-            video_studio: None,
-            design_studio: None,
-        };
+        let suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
 
@@ -3359,11 +3612,7 @@ mod tests {
         let mut home_state = HomeWorkspaceState::default();
         // Scroll main Home to bottom so Projects toolbar is visible at y=424..448
         home_state.main_scroll.scroll_y = 258.0;
-        let suite_textures = SuiteTextures {
-            video_generation: None,
-            video_studio: None,
-            design_studio: None,
-        };
+        let suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
@@ -3427,5 +3676,44 @@ mod tests {
         // Click "List" row at (910, 494) -> switches to List mode & closes menu
         let (menu_open2, list_mode2) = click_at(Pos2::new(910.0, 494.0), 0.3);
         assert!(!menu_open2 && list_mode2);
+    }
+
+    #[test]
+    fn promo_carousel_auto_advances_pauses_on_hover_and_restarts_on_exit() {
+        let mut carousel = PromoCarouselState::default();
+        let mut slide = 0usize;
+
+        // Starts timer at t=0.0, stays on slide 0 before 5.0s
+        let (p0, wake0) = carousel.step(&mut slide, 2, 0.0, false);
+        assert_eq!(slide, 0);
+        assert_eq!(p0, 1.0);
+        assert!(wake0.is_some_and(|w| (w - 5.0).abs() < 0.01));
+
+        let (_, _) = carousel.step(&mut slide, 2, 4.9, false);
+        assert_eq!(slide, 0);
+
+        // Auto-advances to slide 1 at t=5.0s with active slide transition
+        let (p1, wake1) = carousel.step(&mut slide, 2, 5.0, false);
+        assert_eq!(slide, 1);
+        assert!(p1 < 0.1);
+        assert_eq!(wake1, Some(0.0));
+
+        // Transition finishes after 0.28s
+        let (p_done, _) = carousel.step(&mut slide, 2, 5.3, false);
+        assert_eq!(p_done, 1.0);
+
+        // Hovering pauses auto-roll indefinitely (even past +10s)
+        let (_, wake_hov) = carousel.step(&mut slide, 2, 16.0, true);
+        assert_eq!(slide, 1);
+        assert_eq!(wake_hov, None);
+
+        // Exiting hover restarts 5.0s timer from exit time (16.0s -> next roll at 21.0s)
+        let (_, wake_exit) = carousel.step(&mut slide, 2, 16.0, false);
+        assert_eq!(slide, 1);
+        assert!(wake_exit.is_some_and(|w| (w - 5.0).abs() < 0.01));
+        let (_, _) = carousel.step(&mut slide, 2, 20.9, false);
+        assert_eq!(slide, 1);
+        let (_, _) = carousel.step(&mut slide, 2, 21.0, false);
+        assert_eq!(slide, 0);
     }
 }

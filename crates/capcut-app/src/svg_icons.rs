@@ -52,6 +52,8 @@ pub struct SidebarIconTextures {
     pub share_files: TextureHandle,
     pub share_sort: TextureHandle,
     pub share_empty_cloud: TextureHandle,
+    pub banner_left: TextureHandle,
+    pub banner_right: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -299,6 +301,22 @@ impl SidebarIconTextures {
                 upload(
                     "share_icon_empty_cloud",
                     rasterize_linear_rect(96.0, 96.0, sz, sz, SHARE_EMPTY_CLOUD_OPS),
+                )
+            },
+            banner_left: {
+                let w = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
+                let h = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
+                upload(
+                    "banner_arrow_left",
+                    rasterize_linear_rect(14.0, 24.0, w, h, BANNER_LEFT_OPS),
+                )
+            },
+            banner_right: {
+                let w = ((out_size as f32) * (14.0 / 16.0)).round().max(14.0) as usize;
+                let h = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
+                upload(
+                    "banner_arrow_right",
+                    rasterize_linear_rect(14.0, 24.0, w, h, BANNER_RIGHT_OPS),
                 )
             },
         }
@@ -759,6 +777,33 @@ const SHARE_EMPTY_CLOUD_OPS: &[DrawOp] = &[
     DrawOp::FillEvenOdd {
         path: "M56.1,43L56.1,43L56,44.7l1.6,0.4c0.3,0.1,0.6,0.2,0.9,0.3l0.7-1.9c-0.4-0.1-0.7-0.2-1.1-0.3c0,0,0-0.1,0-0.1L56.1,43z M57.7,39.8l-1.9,0.6c-0.2-0.5-0.4-1-0.6-1.5l1.8-0.9C57.2,38.6,57.5,39.2,57.7,39.8z M55.8,36.3l-1.5,1.3c-0.3-0.4-0.7-0.8-1.2-1.2l1.3-1.5C54.8,35.3,55.3,35.8,55.8,36.3z M52.6,33.7l-0.9,1.8c-0.5-0.3-1-0.5-1.5-0.6l0.6-1.9C51.4,33.1,52,33.4,52.6,33.7z M48.8,32.5l-0.2,2c-0.3,0-0.5,0-0.8,0c-0.3,0-0.6,0-0.8,0l-0.2-2c0.3,0,0.7,0,1,0C48.1,32.5,48.4,32.5,48.8,32.5z M44.8,32.9l0.6,1.9c-0.5,0.2-1,0.4-1.5,0.6l-0.9-1.8C43.5,33.4,44.1,33.1,44.8,32.9z M41.2,34.8l1.3,1.5c-0.4,0.3-0.8,0.7-1.2,1.2l-1.5-1.3C40.2,35.8,40.7,35.3,41.2,34.8z M38.6,38l1.8,0.9c-0.3,0.5-0.5,1-0.6,1.5l-1.9-0.6C38.1,39.2,38.3,38.6,38.6,38z M36.3,43.5l0.7,1.9c0.3-0.1,0.6-0.2,0.9-0.3l1.6-0.4l0-1.6l0-0.1l-2,0c0,0,0,0.1,0,0.1C37.1,43.3,36.7,43.4,36.3,43.5z M37.4,42.9l2,0l0-0.1c0-0.3,0-0.6,0-0.8l-2-0.2C37.4,42.2,37.4,42.5,37.4,42.9C37.4,42.9,37.4,42.9,37.4,42.9z M58,41.8l-2,0.2c0,0.3,0,0.5,0,0.8l0,0.1l2,0c0,0,0-0.1,0-0.1C58.1,42.5,58.1,42.2,58,41.8z M61.2,44.5l-1.1,1.7c0.5,0.3,1,0.7,1.4,1.2l1.4-1.4C62.4,45.4,61.8,44.9,61.2,44.5z M64.3,47.8l-1.7,1c0.3,0.5,0.6,1.1,0.8,1.7l1.9-0.6C65,49.1,64.7,48.4,64.3,47.8z M65.8,52l-2,0.2c0,0.3,0,0.6,0,0.9c0,0.3,0,0.6,0,0.8l2,0.2c0-0.3,0-0.7,0-1C65.8,52.8,65.8,52.4,65.8,52z M65.4,56.2l-1.9-0.6c-0.2,0.5-0.4,1-0.6,1.5l1.8,0.9C64.9,57.4,65.2,56.8,65.4,56.2z M63.5,59.7L62,58.5c-0.3,0.4-0.7,0.8-1.2,1.2l1.3,1.5C62.6,60.7,63.1,60.2,63.5,59.7z M60.4,62.3l-0.9-1.8c-0.5,0.3-1,0.5-1.5,0.6l0.6,1.9C59.2,62.9,59.8,62.6,60.4,62.3z M56.5,63.5l-0.2-2c-0.3,0-0.5,0-0.8,0h-1v2h1C55.9,63.5,56.2,63.5,56.5,63.5z M52.6,63.5v-2h-1.9v2H52.6z M48.7,63.5v-2h-1.9v2H48.7z M44.9,63.5v-2h-1.9v2H44.9z M41,63.5v-2h-1c-0.3,0-0.6,0-0.8,0l-0.2,2c0.3,0,0.7,0,1,0H41z M37,63.1l0.6-1.9c-0.5-0.2-1-0.4-1.5-0.6l-0.9,1.8C35.7,62.6,36.4,62.9,37,63.1z M33.5,61.2l1.3-1.5c-0.4-0.3-0.8-0.7-1.2-1.2L32,59.7C32.4,60.2,32.9,60.7,33.5,61.2z M30.9,58l1.8-0.9c-0.3-0.5-0.5-1-0.6-1.5l-1.9,0.6C30.3,56.8,30.6,57.4,30.9,58z M29.7,54.2l2-0.2c0-0.3,0-0.5,0-0.8c0-0.3,0-0.6,0-0.9l-2-0.2c0,0.4-0.1,0.8-0.1,1.1C29.7,53.5,29.7,53.8,29.7,54.2z M30.2,49.8l1.9,0.6c0.2-0.6,0.5-1.1,0.8-1.7l-1.7-1C30.8,48.4,30.5,49.1,30.2,49.8z M32.6,46l1.4,1.4c0.4-0.4,0.9-0.8,1.4-1.2l-1.1-1.7C33.7,44.9,33.1,45.4,32.6,46z",
         color: Color32::from_rgb(0x8F, 0x96, 0xA2),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/btn_banner_left.svg` (`14×24`, `rx=4`, white `0.9` + black `0.8` chevron `1.8px`)
+const BANNER_PILL_PATH: &str = "M4 0H10C12.2091 0 14 1.79086 14 4V20C14 22.2091 12.2091 24 10 24H4C1.79086 24 0 22.2091 0 20V4C0 1.79086 1.79086 0 4 0Z";
+const BANNER_LEFT_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: BANNER_PILL_PATH,
+        color: Color32::from_rgba_premultiplied(230, 230, 230, 230),
+    },
+    DrawOp::Stroke {
+        path: "M7.52517 9.52513L5.05029 12L7.52517 14.4749",
+        width: 1.8,
+        color: Color32::from_rgba_premultiplied(0, 0, 0, 204),
+    },
+];
+
+// Exact CapCut `:/HomeScene/resources/btn_banner_right.svg` (`14×24`, `rx=4`, white `0.9` + black `0.8` chevron `1.8px`)
+const BANNER_RIGHT_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: BANNER_PILL_PATH,
+        color: Color32::from_rgba_premultiplied(230, 230, 230, 230),
+    },
+    DrawOp::Stroke {
+        path: "M6.47483 9.52513L8.94971 12L6.47483 14.4749",
+        width: 1.8,
+        color: Color32::from_rgba_premultiplied(0, 0, 0, 204),
     },
 ];
 
@@ -1465,5 +1510,8 @@ mod tests {
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, SHARE_FILES_OPS)) > 12_000);
         assert!(alpha_sum(&rasterize_linear_rect(14.0, 12.0, 14, 12, SHARE_SORT_OPS)) > 4_000);
         assert!(alpha_sum(&rasterize_linear_rect(96.0, 96.0, 96, 96, SHARE_EMPTY_CLOUD_OPS)) > 1_000_000);
+        // Sidebar promo carousel hover arrow pills (`btn_banner_left.svg`, `btn_banner_right.svg`)
+        assert!(alpha_sum(&rasterize_linear_rect(14.0, 24.0, 14, 24, BANNER_LEFT_OPS)) > 60_000);
+        assert!(alpha_sum(&rasterize_linear_rect(14.0, 24.0, 14, 24, BANNER_RIGHT_OPS)) > 60_000);
     }
 }
