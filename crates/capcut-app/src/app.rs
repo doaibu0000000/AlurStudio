@@ -9,7 +9,7 @@ use eframe::egui::{
     Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand,
 };
 
-use crate::{header, home};
+use crate::{cleartype_text, header, home, svg_icons};
 
 /// Custom font family name for the top-left AlurStudio brand wordmark.
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
@@ -37,6 +37,8 @@ pub struct AlurStudioApp {
     promo_slide: usize,
     home_state: home::HomeWorkspaceState,
     suite_textures: home::SuiteTextures,
+    sidebar_icons: svg_icons::SidebarIconTextures,
+    cleartype_text: cleartype_text::ClearTypeTextCache,
     brand_mark: Option<egui::TextureHandle>,
     profile_avatar: Option<egui::TextureHandle>,
 }
@@ -81,6 +83,8 @@ impl AlurStudioApp {
             ),
         };
 
+        let sidebar_icons = svg_icons::SidebarIconTextures::load(&cc.egui_ctx);
+
         #[cfg(target_os = "windows")]
         configure_windows_surface(capcut_core::APP_NAME);
 
@@ -88,11 +92,13 @@ impl AlurStudioApp {
             header_state: HeaderState::default(),
             account_summary: AccountSummary::default(),
             active_nav: SidebarNavItem::default(),
-            more_tools_expanded: false,
-            spaces_expanded: false,
+            more_tools_expanded: true,
+            spaces_expanded: true,
             promo_slide: 0,
             home_state: home::HomeWorkspaceState::default(),
             suite_textures,
+            sidebar_icons,
+            cleartype_text: cleartype_text::ClearTypeTextCache::default(),
             brand_mark,
             profile_avatar,
         }
@@ -206,9 +212,48 @@ fn configure_fonts(ctx: &egui::Context) {
 }
 
 #[cfg(target_os = "windows")]
+static ORIG_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn crisp_nccalcsize_wndproc(
+    hwnd: isize,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsZoomed(hwnd: isize) -> i32;
+        fn CallWindowProcW(
+            prev_wnd_func: isize,
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+        ) -> isize;
+    }
+
+    const WM_NCCALCSIZE: u32 = 0x0083;
+    // Undo winit's `MARKER_UNDECORATED_SHADOW` hack (`top += 1; bottom += 1`), which leaves the
+    // OpenGL backbuffer 648px tall inside a 647px DWM presentation rect and vertically blurs every
+    // icon, text glyph, and 1px divider across the entire window.
+    if msg == WM_NCCALCSIZE && wparam != 0 && unsafe { IsZoomed(hwnd) } == 0 {
+        return 0;
+    }
+
+    let orig = ORIG_WNDPROC.load(std::sync::atomic::Ordering::Acquire);
+    if orig != 0 {
+        unsafe { CallWindowProcW(orig, hwnd, msg, wparam, lparam) }
+    } else {
+        0
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn configure_windows_surface(app_title: &str) {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
+    use std::sync::atomic::Ordering;
 
     #[link(name = "gdi32")]
     unsafe extern "system" {
@@ -221,6 +266,16 @@ fn configure_windows_surface(app_title: &str) {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
         fn GetClassLongPtrW(hwnd: isize, index: i32) -> isize;
         fn SetClassLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
     }
 
     #[link(name = "dwmapi")]
@@ -252,8 +307,14 @@ fn configure_windows_surface(app_title: &str) {
 
     const GCL_STYLE: i32 = -26;
     const GCLP_HBRBACKGROUND: i32 = -10;
+    const GWLP_WNDPROC: i32 = -4;
     const CS_VREDRAW: isize = 0x0001;
     const CS_HREDRAW: isize = 0x0002;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWCP_ROUND: u32 = 2;
@@ -264,6 +325,16 @@ fn configure_windows_surface(app_title: &str) {
 
     // SAFETY: `hwnd` is a valid top-level window handle; GDI/DWM handles are valid for process lifetime.
     unsafe {
+        if ORIG_WNDPROC.load(Ordering::Acquire) == 0 {
+            let prev = SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                crisp_nccalcsize_wndproc as *const () as isize,
+            );
+            if prev != 0 {
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+            }
+        }
         let style = GetClassLongPtrW(hwnd, GCL_STYLE);
         let new_style = style & !(CS_HREDRAW | CS_VREDRAW);
         if new_style != style {
@@ -284,6 +355,15 @@ fn configure_windows_surface(app_title: &str) {
             DWMWA_BORDER_COLOR,
             &BORDER_COLORREF,
             std::mem::size_of::<u32>() as u32,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
 }
@@ -333,6 +413,8 @@ impl eframe::App for AlurStudioApp {
                             &mut self.promo_slide,
                             &mut self.home_state,
                             &self.suite_textures,
+                            &mut self.sidebar_icons,
+                            &mut self.cleartype_text,
                             self.profile_avatar.as_ref(),
                         );
                     });

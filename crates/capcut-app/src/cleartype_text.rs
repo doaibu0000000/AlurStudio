@@ -1,0 +1,863 @@
+//! Native Windows DirectWrite (`IDWriteFactory2`, `DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC` +
+//! `DWRITE_GRID_FIT_MODE_DISABLED`) crisp 2D-antialiased subpixel text cache for sidebar labels
+//! and profile card text.
+//! Matches CapCut Desktop 9.9's smooth, eye-friendly `QtTextRendering` (`QSGHiQSubPixelDistanceField`
+//! + `DWrite.dll` on `B8G8R8A8_UNORM` D3D11 swapchain): unhinted vertical + horizontal 2D coverage
+//! with pure 3x1 RGB subpixel blending in linear sRGB framebuffer space (`gamma = 1.0`, avoiding
+//! dark-mode `gamma = 1.8` stroke bloom and legacy GDI's harsh bi-level contrast).
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, Pos2, Rect, TextureHandle, Vec2};
+
+/// Font weight matching CapCut's REA-measured `QFont::weight` (`400` Regular, `500` Medium, `600` SemiBold).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CtWeight {
+    Regular,
+    Medium,
+    #[allow(dead_code)]
+    SemiBold,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    text: String,
+    pixel_size_tenths: u16,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+}
+
+struct CachedLabel {
+    texture: TextureHandle,
+    logical_size: Vec2,
+    /// Horizontal advance of the glyph run in logical pixels (for layout & centering).
+    logical_advance: f32,
+    /// Offset from glyph origin `(0, baseline)` to texture left-top in logical pixels.
+    offset_from_baseline: Vec2,
+    /// Cap height in logical pixels (used to visually center text cleanly regardless of descenders).
+    cap_height_logical: f32,
+}
+
+/// Caches pre-rendered DirectWrite subpixel label textures keyed by `(text, size, weight, fg, bg)`.
+#[derive(Default)]
+pub struct ClearTypeTextCache {
+    scale_key: u32,
+    entries: HashMap<CacheKey, CachedLabel>,
+}
+
+impl ClearTypeTextCache {
+    /// Paints a smooth Medium-weight (`500`) left-centered label at `pos`.
+    pub fn paint_left_center(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        text: &str,
+        pixel_size: f32,
+        fg: Color32,
+        bg: Color32,
+    ) {
+        self.paint_left_center_w(ui, pos, text, pixel_size, CtWeight::Medium, fg, bg);
+    }
+
+    /// Paints a smooth left-centered label with explicit `weight` (`Regular` 400 or `Medium` 500).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_left_center_w(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render(ui.ctx(), text, pixel_size, weight, fg, bg) {
+                let baseline_y = (pos.y + entry.cap_height_logical * 0.5).round();
+                let left = (pos.x + entry.offset_from_baseline.x).round();
+                let top = (baseline_y + entry.offset_from_baseline.y).round();
+                let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                ui.painter()
+                    .image(entry.texture.id(), rect, uv, Color32::WHITE);
+                return;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = bg;
+        let family = match weight {
+            CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
+            CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
+            CtWeight::SemiBold => crate::app::HERO_FONT_FAMILY,
+        };
+        ui.painter().text(
+            pos,
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
+            fg,
+        );
+    }
+
+    /// Paints a smooth centered label at `center` (Medium weight `500`).
+    pub fn paint_center(
+        &mut self,
+        ui: &egui::Ui,
+        center: Pos2,
+        text: &str,
+        pixel_size: f32,
+        fg: Color32,
+        bg: Color32,
+    ) {
+        self.paint_center_w(ui, center, text, pixel_size, CtWeight::Medium, fg, bg);
+    }
+
+    /// Paints a smooth centered label at `center` with explicit `weight`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_center_w(
+        &mut self,
+        ui: &egui::Ui,
+        center: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render(ui.ctx(), text, pixel_size, weight, fg, bg) {
+                let origin_x = (center.x - entry.logical_advance * 0.5).round();
+                let baseline_y = (center.y + entry.cap_height_logical * 0.5).round();
+                let left = (origin_x + entry.offset_from_baseline.x).round();
+                let top = (baseline_y + entry.offset_from_baseline.y).round();
+                let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                ui.painter()
+                    .image(entry.texture.id(), rect, uv, Color32::WHITE);
+                return;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = bg;
+        let family = match weight {
+            CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
+            CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
+            CtWeight::SemiBold => crate::app::HERO_FONT_FAMILY,
+        };
+        ui.painter().text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
+            fg,
+        );
+    }
+
+    /// Returns the logical advance width of a single-line label.
+    pub fn measure_width(
+        &mut self,
+        ui: &egui::Ui,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) -> f32 {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render(ui.ctx(), text, pixel_size, weight, fg, bg) {
+                return entry.logical_advance;
+            }
+        }
+        let _ = (fg, bg);
+        let family = match weight {
+            CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
+            CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
+            CtWeight::SemiBold => crate::app::HERO_FONT_FAMILY,
+        };
+        let galley = ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
+            fg,
+        );
+        galley.size().x
+    }
+
+    /// Word-wraps `text` into smooth DirectWrite lines starting at `top_left` within `max_width`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_wrapped_top_left(
+        &mut self,
+        ui: &egui::Ui,
+        top_left: Pos2,
+        max_width: f32,
+        line_height: f32,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in text.split_whitespace() {
+            let candidate = if cur.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{cur} {word}")
+            };
+            let w = self.measure_width(ui, &candidate, pixel_size, weight, fg, bg);
+            if !cur.is_empty() && w > max_width {
+                lines.push(std::mem::take(&mut cur));
+                cur.push_str(word);
+            } else {
+                cur = candidate;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+
+        for (idx, line) in lines.iter().enumerate() {
+            let y_center = (top_left.y + line_height * 0.5 + (idx as f32) * line_height).round();
+            self.paint_left_center_w(
+                ui,
+                Pos2::new(top_left.x.round(), y_center),
+                line,
+                pixel_size,
+                weight,
+                fg,
+                bg,
+            );
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn get_or_render(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) -> Option<&CachedLabel> {
+        let ppp = ctx.pixels_per_point().max(0.5);
+        let scale_key = (ppp * 100.0).round() as u32;
+        if self.scale_key != scale_key {
+            self.entries.clear();
+            self.scale_key = scale_key;
+        }
+        // Quantize bg to even RGB steps so smooth gradient scrolling keeps cache tiny (<100 KB).
+        let qbg = Color32::from_rgb(bg.r() & !1, bg.g() & !1, bg.b() & !1);
+        let key = CacheKey {
+            text: text.to_owned(),
+            pixel_size_tenths: (pixel_size * 10.0).round() as u16,
+            weight,
+            fg,
+            bg: qbg,
+        };
+        if !self.entries.contains_key(&key) {
+            let rendered =
+                win_dwrite::rasterize_dwrite_label(text, pixel_size, weight, ppp, fg, qbg)?;
+            let wtag = match weight {
+                CtWeight::Regular => "r",
+                CtWeight::Medium => "m",
+                CtWeight::SemiBold => "sb",
+            };
+            let tex_id = format!(
+                "dw_lbl_{}_{}_{}_{:02x}{:02x}{:02x}_{:02x}{:02x}{:02x}",
+                text,
+                wtag,
+                key.pixel_size_tenths,
+                fg.r(),
+                fg.g(),
+                fg.b(),
+                qbg.r(),
+                qbg.g(),
+                qbg.b()
+            );
+            let texture = ctx.load_texture(tex_id, rendered.image, egui::TextureOptions::NEAREST);
+            self.entries.insert(
+                key.clone(),
+                CachedLabel {
+                    texture,
+                    logical_size: Vec2::new(
+                        rendered.phys_w as f32 / ppp,
+                        rendered.phys_h as f32 / ppp,
+                    ),
+                    logical_advance: rendered.advance_logical,
+                    offset_from_baseline: Vec2::new(
+                        rendered.bounds_left_px as f32 / ppp,
+                        rendered.bounds_top_px as f32 / ppp,
+                    ),
+                    cap_height_logical: rendered.cap_height_logical,
+                },
+            );
+        }
+        self.entries.get(&key)
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_dwrite {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::OnceLock;
+
+    use eframe::egui::{Color32, ColorImage};
+
+    use super::CtWeight;
+
+    static INTER_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+    static INTER_MEDIUM_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+    static INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+    static FONTS_REGISTERED: OnceLock<(bool, bool, bool)> = OnceLock::new();
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    // IID_IDWriteFactory: {b859ee5a-d838-4b5b-a2e8-1adc7d93db48}
+    const IID_IDWRITE_FACTORY: Guid = Guid {
+        data1: 0xb859_ee5a,
+        data2: 0xd838,
+        data3: 0x4b5b,
+        data4: [0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48],
+    };
+
+    // IID_IDWriteFactory2: {0439fc60-ca44-4994-8dee-3a9af7b732ec} (Windows 8.1+ / Win10 / Win11)
+    const IID_IDWRITE_FACTORY2: Guid = Guid {
+        data1: 0x0439_fc60,
+        data2: 0xca44,
+        data3: 0x4994,
+        data4: [0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec],
+    };
+
+    #[repr(C)]
+    struct DWriteMatrix {
+        m11: f32,
+        m12: f32,
+        m21: f32,
+        m22: f32,
+        dx: f32,
+        dy: f32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct RectWin {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct DWriteFontMetrics {
+        design_units_per_em: u16,
+        ascent: u16,
+        descent: u16,
+        line_gap: i16,
+        cap_height: u16,
+        x_height: u16,
+        underline_position: i16,
+        underline_thickness: u16,
+        strikethrough_position: i16,
+        strikethrough_thickness: u16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DWriteGlyphMetrics {
+        left_side_bearing: i32,
+        advance_width: u32,
+        right_side_bearing: i32,
+        top_side_bearing: i32,
+        advance_height: u32,
+        bottom_side_bearing: i32,
+        vertical_origin_y: i32,
+    }
+
+    #[repr(C)]
+    struct DWriteGlyphRun {
+        font_face: *mut c_void,
+        font_em_size: f32,
+        glyph_count: u32,
+        glyph_indices: *const u16,
+        glyph_advances: *const f32,
+        glyph_offsets: *const c_void,
+        is_sideways: i32,
+        bidi_level: u32,
+    }
+
+    #[link(name = "dwrite")]
+    unsafe extern "system" {
+        fn DWriteCreateFactory(
+            factory_type: u32,
+            iid: *const Guid,
+            factory: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn AddFontMemResourceEx(
+            p_file_view: *const u8,
+            cj_size: u32,
+            pv_resrved: *const c_void,
+            p_num_fonts: *mut u32,
+        ) -> isize;
+        fn CreateCompatibleDC(hdc: isize) -> isize;
+        fn DeleteDC(hdc: isize) -> i32;
+        fn SelectObject(hdc: isize, h: isize) -> isize;
+        fn DeleteObject(ho: isize) -> i32;
+        fn CreateFontW(
+            c_height: i32,
+            c_width: i32,
+            c_escapement: i32,
+            c_orientation: i32,
+            c_weight: i32,
+            b_italic: u32,
+            b_underline: u32,
+            b_strike_out: u32,
+            i_char_set: u32,
+            i_out_precision: u32,
+            i_clip_precision: u32,
+            i_quality: u32,
+            i_pitch_and_family: u32,
+            psz_face_name: *const u16,
+        ) -> isize;
+    }
+
+    #[inline]
+    unsafe fn com_vtable_fn(obj: *mut c_void, slot: usize) -> *const c_void {
+        unsafe {
+            let vtbl = *(obj as *const *const *const c_void);
+            *vtbl.add(slot)
+        }
+    }
+
+    #[inline]
+    unsafe fn com_release(obj: *mut c_void) {
+        if !obj.is_null() {
+            unsafe {
+                let f: extern "system" fn(*mut c_void) -> u32 =
+                    std::mem::transmute(com_vtable_fn(obj, 2));
+                f(obj);
+            }
+        }
+    }
+
+    fn ensure_inter_fonts_registered() -> (bool, bool, bool) {
+        *FONTS_REGISTERED.get_or_init(|| {
+            let register = |bytes: &'static [u8]| -> bool {
+                let mut count: u32 = 0;
+                // SAFETY: `bytes` is `'static`; font registration lives for process duration.
+                let handle = unsafe {
+                    AddFontMemResourceEx(
+                        bytes.as_ptr(),
+                        bytes.len() as u32,
+                        std::ptr::null(),
+                        &mut count,
+                    )
+                };
+                handle != 0 && count > 0
+            };
+            (
+                register(INTER_REGULAR_TTF),
+                register(INTER_MEDIUM_TTF),
+                register(INTER_SEMIBOLD_TTF),
+            )
+        })
+    }
+
+    fn encode_wide_nul(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Blends `fg` over `bg` in linear framebuffer byte space (`gamma = 1.0`), matching
+    /// CapCut's Qt6 `QSGHiQSubPixelDistanceFieldTextMaterial` dual-source blend on
+    /// `DXGI_FORMAT_B8G8R8A8_UNORM` without dark-mode white-stroke bloom.
+    #[inline]
+    fn qt_srgb_subpixel_blend(bg: u8, fg: u8, alpha: f32) -> u8 {
+        let a = alpha.clamp(0.0, 1.0);
+        (bg as f32 + (fg as f32 - bg as f32) * a).round() as u8
+    }
+
+    pub struct RasterizedLabel {
+        pub image: ColorImage,
+        pub phys_w: usize,
+        pub phys_h: usize,
+        pub advance_logical: f32,
+        pub bounds_left_px: i32,
+        pub bounds_top_px: i32,
+        pub cap_height_logical: f32,
+    }
+
+    pub fn rasterize_dwrite_label(
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        ppp: f32,
+        fg: Color32,
+        bg: Color32,
+    ) -> Option<RasterizedLabel> {
+        let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
+        if codepoints.is_empty() {
+            return None;
+        }
+        let (_, has_med, has_semi) = ensure_inter_fonts_registered();
+        // DirectWrite ink measurements show CapCut's `CapCutSansText` is optically ~100 weight
+        // units heavier than `Inter` at 10–12px (`CapCutSansText-Regular` 400 ≈ `Inter-Medium`
+        // 500; `CapCutSansText-Medium` 500 ≈ `Inter-SemiBold` 600).
+        let (face_str, gdi_weight) = match weight {
+            CtWeight::Regular => (if has_med { "Inter Medium" } else { "Segoe UI" }, 500_i32),
+            CtWeight::Medium | CtWeight::SemiBold => (
+                if has_semi {
+                    "Inter SemiBold"
+                } else {
+                    "Segoe UI Semibold"
+                },
+                600_i32,
+            ),
+        };
+        let face = encode_wide_nul(face_str);
+        // Scale Inter (capHeight 0.728 em) to match CapCut's REA-measured capHeight (0.705 em).
+        const CAP_HEIGHT_MATCH_SCALE: f32 = 0.705 / 0.728;
+        let em_size = (pixel_size * CAP_HEIGHT_MATCH_SCALE).max(6.0);
+
+        const DWRITE_FACTORY_TYPE_SHARED: u32 = 0;
+        const DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC: u32 = 5;
+        const DWRITE_MEASURING_MODE_NATURAL: u32 = 0;
+        const DWRITE_GRID_FIT_MODE_DISABLED: u32 = 1;
+        const DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE: u32 = 0;
+        const DWRITE_TEXTURE_CLEARTYPE_3X1: u32 = 1;
+        const DEFAULT_CHARSET: u32 = 1;
+
+        // SAFETY: DirectWrite COM vtable indices verified directly against MinGW `dwrite.h`
+        // and `dwrite_2.h`. Every COM pointer and GDI handle is released on every exit path.
+        unsafe {
+            let mut factory: *mut c_void = std::ptr::null_mut();
+            let mut has_factory2 = true;
+            if DWriteCreateFactory(
+                DWRITE_FACTORY_TYPE_SHARED,
+                &IID_IDWRITE_FACTORY2,
+                &mut factory,
+            ) < 0
+                || factory.is_null()
+            {
+                has_factory2 = false;
+                if DWriteCreateFactory(
+                    DWRITE_FACTORY_TYPE_SHARED,
+                    &IID_IDWRITE_FACTORY,
+                    &mut factory,
+                ) < 0
+                    || factory.is_null()
+                {
+                    return None;
+                }
+            }
+
+            // IDWriteFactory::GetGdiInterop (slot 17)
+            let get_gdi_interop: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                std::mem::transmute(com_vtable_fn(factory, 17));
+            let mut gdi_interop: *mut c_void = std::ptr::null_mut();
+            if get_gdi_interop(factory, &mut gdi_interop) < 0 || gdi_interop.is_null() {
+                com_release(factory);
+                return None;
+            }
+
+            let dc = CreateCompatibleDC(0);
+            let hfont = CreateFontW(
+                -(em_size.round() as i32),
+                0,
+                0,
+                0,
+                gdi_weight,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                0,
+                0,
+                0,
+                0,
+                face.as_ptr(),
+            );
+            if dc == 0 || hfont == 0 {
+                if hfont != 0 {
+                    DeleteObject(hfont);
+                }
+                if dc != 0 {
+                    DeleteDC(dc);
+                }
+                com_release(gdi_interop);
+                com_release(factory);
+                return None;
+            }
+            let old_font = SelectObject(dc, hfont);
+
+            // IDWriteGdiInterop::CreateFontFaceFromHdc (slot 6)
+            let create_ff: extern "system" fn(*mut c_void, isize, *mut *mut c_void) -> i32 =
+                std::mem::transmute(com_vtable_fn(gdi_interop, 6));
+            let mut font_face: *mut c_void = std::ptr::null_mut();
+            let hr_ff = create_ff(gdi_interop, dc, &mut font_face);
+
+            SelectObject(dc, old_font);
+            DeleteObject(hfont);
+            DeleteDC(dc);
+            com_release(gdi_interop);
+
+            if hr_ff < 0 || font_face.is_null() {
+                com_release(factory);
+                return None;
+            }
+
+            // IDWriteFontFace::GetMetrics (slot 8)
+            let get_metrics: extern "system" fn(*mut c_void, *mut DWriteFontMetrics) =
+                std::mem::transmute(com_vtable_fn(font_face, 8));
+            let mut fm = DWriteFontMetrics::default();
+            get_metrics(font_face, &mut fm);
+            let upem = (fm.design_units_per_em as f32).max(1.0);
+            let scale_em = em_size / upem;
+            let cap_height_logical = fm.cap_height as f32 * scale_em;
+
+            // IDWriteFontFace::GetGlyphIndices (slot 11)
+            let get_indices: extern "system" fn(*mut c_void, *const u32, u32, *mut u16) -> i32 =
+                std::mem::transmute(com_vtable_fn(font_face, 11));
+            let mut glyph_indices = vec![0u16; codepoints.len()];
+            if get_indices(
+                font_face,
+                codepoints.as_ptr(),
+                codepoints.len() as u32,
+                glyph_indices.as_mut_ptr(),
+            ) < 0
+            {
+                com_release(font_face);
+                com_release(factory);
+                return None;
+            }
+
+            // IDWriteFontFace::GetDesignGlyphMetrics (slot 10)
+            let get_gmetrics: extern "system" fn(
+                *mut c_void,
+                *const u16,
+                u32,
+                *mut DWriteGlyphMetrics,
+                i32,
+            ) -> i32 = std::mem::transmute(com_vtable_fn(font_face, 10));
+            let mut gmetrics = vec![DWriteGlyphMetrics::default(); glyph_indices.len()];
+            if get_gmetrics(
+                font_face,
+                glyph_indices.as_ptr(),
+                glyph_indices.len() as u32,
+                gmetrics.as_mut_ptr(),
+                0,
+            ) < 0
+            {
+                com_release(font_face);
+                com_release(factory);
+                return None;
+            }
+
+            let advances: Vec<f32> = gmetrics
+                .iter()
+                .map(|m| m.advance_width as f32 * scale_em)
+                .collect();
+            let advance_logical: f32 = advances.iter().sum();
+
+            let run = DWriteGlyphRun {
+                font_face,
+                font_em_size: em_size,
+                glyph_count: glyph_indices.len() as u32,
+                glyph_indices: glyph_indices.as_ptr(),
+                glyph_advances: advances.as_ptr(),
+                glyph_offsets: std::ptr::null(),
+                is_sideways: 0,
+                bidi_level: 0,
+            };
+
+            let mut analysis: *mut c_void = std::ptr::null_mut();
+            let hr_an = if has_factory2 {
+                // IDWriteFactory2::CreateGlyphRunAnalysis (slot 30) with DWRITE_GRID_FIT_MODE_DISABLED
+                // disables TrueType Y-hinting so Inter renders with the same smooth, unhinted 2D
+                // vertical & horizontal subpixel antialiasing as CapCut's Qt6 SDF renderer.
+                let transform = DWriteMatrix {
+                    m11: ppp,
+                    m12: 0.0,
+                    m21: 0.0,
+                    m22: ppp,
+                    dx: 0.0,
+                    dy: 0.0,
+                };
+                let create_analysis2: extern "system" fn(
+                    *mut c_void,
+                    *const DWriteGlyphRun,
+                    *const DWriteMatrix,
+                    u32,
+                    u32,
+                    u32,
+                    u32,
+                    f32,
+                    f32,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(com_vtable_fn(factory, 30));
+                create_analysis2(
+                    factory,
+                    &run,
+                    &transform,
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    DWRITE_GRID_FIT_MODE_DISABLED,
+                    DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+                    0.0,
+                    0.0,
+                    &mut analysis,
+                )
+            } else {
+                // IDWriteFactory::CreateGlyphRunAnalysis (slot 23) fallback
+                let create_analysis: extern "system" fn(
+                    *mut c_void,
+                    *const DWriteGlyphRun,
+                    f32,
+                    *const c_void,
+                    u32,
+                    u32,
+                    f32,
+                    f32,
+                    *mut *mut c_void,
+                ) -> i32 = std::mem::transmute(com_vtable_fn(factory, 23));
+                create_analysis(
+                    factory,
+                    &run,
+                    ppp,
+                    std::ptr::null(),
+                    DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    0.0,
+                    0.0,
+                    &mut analysis,
+                )
+            };
+
+            com_release(font_face);
+            com_release(factory);
+
+            if hr_an < 0 || analysis.is_null() {
+                return None;
+            }
+
+            // IDWriteGlyphRunAnalysis::GetAlphaTextureBounds (slot 3)
+            let get_bounds: extern "system" fn(*mut c_void, u32, *mut RectWin) -> i32 =
+                std::mem::transmute(com_vtable_fn(analysis, 3));
+            let mut bounds = RectWin::default();
+            let hr_b = get_bounds(analysis, DWRITE_TEXTURE_CLEARTYPE_3X1, &mut bounds);
+            let w = (bounds.right - bounds.left).max(0) as usize;
+            let h = (bounds.bottom - bounds.top).max(0) as usize;
+            if hr_b < 0 || w == 0 || h == 0 {
+                com_release(analysis);
+                return None;
+            }
+
+            // IDWriteGlyphRunAnalysis::CreateAlphaTexture (slot 4)
+            let create_tex: extern "system" fn(
+                *mut c_void,
+                u32,
+                *const RectWin,
+                *mut u8,
+                u32,
+            ) -> i32 = std::mem::transmute(com_vtable_fn(analysis, 4));
+            let mut alpha_rgb = vec![0u8; w * h * 3];
+            let hr_t = create_tex(
+                analysis,
+                DWRITE_TEXTURE_CLEARTYPE_3X1,
+                &bounds,
+                alpha_rgb.as_mut_ptr(),
+                alpha_rgb.len() as u32,
+            );
+            com_release(analysis);
+
+            if hr_t < 0 {
+                return None;
+            }
+
+            // Matches CapCut's Qt6 `QSGHiQSubPixelDistanceFieldTextMaterial` RGB fringe balance
+            // (`avgFringe` ~62–67 on Medium labels, preserving exact mean luminance).
+            const SUBPIXEL_FRINGE_LEVEL: f32 = 0.85;
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for triple in alpha_rgb.chunks_exact(3) {
+                let ar_u = triple[0];
+                let ag_u = triple[1];
+                let ab_u = triple[2];
+                if ar_u == 0 && ag_u == 0 && ab_u == 0 {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    let ar = ar_u as f32 / 255.0;
+                    let ag = ag_u as f32 / 255.0;
+                    let ab = ab_u as f32 / 255.0;
+                    let lum = (ar + ag + ab) / 3.0;
+                    let cr = lum + (ar - lum) * SUBPIXEL_FRINGE_LEVEL;
+                    let cg = lum + (ag - lum) * SUBPIXEL_FRINGE_LEVEL;
+                    let cb = lum + (ab - lum) * SUBPIXEL_FRINGE_LEVEL;
+                    let r = qt_srgb_subpixel_blend(bg.r(), fg.r(), cr);
+                    let g = qt_srgb_subpixel_blend(bg.g(), fg.g(), cg);
+                    let b = qt_srgb_subpixel_blend(bg.b(), fg.b(), cb);
+                    rgba.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
+
+            Some(RasterizedLabel {
+                image: ColorImage::from_rgba_unmultiplied([w, h], &rgba),
+                phys_w: w,
+                phys_h: h,
+                advance_logical,
+                bounds_left_px: bounds.left,
+                bounds_top_px: bounds.top,
+                cap_height_logical,
+            })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn directwrite_natural_symmetric_renders_smooth_balanced_subpixel_labels() {
+            let bg = Color32::from_rgb(22, 39, 41);
+            for (weight, text, sz, fg) in [
+                (CtWeight::Medium, "Templates", 12.0, Color32::from_rgb(204, 204, 204)),
+                (CtWeight::Medium, "Pendukung", 12.0, Color32::WHITE),
+                (
+                    CtWeight::Regular,
+                    "Gratis selamanya. Dukunganmu",
+                    10.0,
+                    Color32::from_rgb(148, 148, 148),
+                ),
+            ] {
+                let res = rasterize_dwrite_label(text, sz, weight, 1.0, fg, bg)
+                    .expect("DirectWrite NATURAL_SYMMETRIC should rasterize");
+                assert!(res.phys_w >= 45);
+                assert!(res.phys_h >= 7 && res.phys_h <= 16);
+                assert!(res.advance_logical > 45.0);
+
+                let pixels = res.image.pixels();
+                let opaque_cnt = pixels.iter().filter(|p| p.a() == 255).count();
+                let subpixel_cnt = pixels
+                    .iter()
+                    .filter(|p| p.a() == 255 && p.r().abs_diff(p.b()) >= 6)
+                    .count();
+                assert!(opaque_cnt > 80);
+                assert!(subpixel_cnt > 15, "expected DirectWrite subpixel antialiasing");
+            }
+        }
+    }
+}
