@@ -29,6 +29,8 @@ pub struct SidebarIconTextures {
     pub switch_edition: TextureHandle,
     pub invite_friends: TextureHandle,
     pub arrow_down: TextureHandle,
+    pub start_project_hero: TextureHandle,
+    pub start_project_sticky: TextureHandle,
 }
 
 fn desired_raster_size(pixels_per_point: f32) -> usize {
@@ -141,6 +143,22 @@ impl SidebarIconTextures {
                     ARROW_DOWN_OPS,
                 ),
             ),
+            start_project_hero: {
+                let sz = ((out_size as f32) * (36.0 / 16.0)).round().max(36.0) as usize;
+                ctx.load_texture(
+                    "sb_icon_start_project_hero",
+                    rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
+                    TextureOptions::LINEAR,
+                )
+            },
+            start_project_sticky: {
+                let sz = ((out_size as f32) * (26.0 / 16.0)).round().max(26.0) as usize;
+                ctx.load_texture(
+                    "sb_icon_start_project_sticky",
+                    rasterize_linear_rect(26.0, 26.0, sz, sz, START_PROJECT_OPS),
+                    TextureOptions::LINEAR,
+                )
+            },
         }
     }
 }
@@ -302,6 +320,12 @@ const SWITCH_EDITION_OPS: &[DrawOp] = &[
 // Exact CapCut `:/HomeScene/resources/new_ui/arrow_down.svg` (12×12 rounded dropdown caret)
 const ARROW_DOWN_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     path: "M6.73738 8.19583L9.96414 4.67572C10.5521 4.03432 10.0971 3 9.22699 3H2.77346C1.90335 3 1.44835 4.03432 2.0363 4.67573L5.26307 8.19583C5.6594 8.6282 6.34104 8.6282 6.73738 8.19583Z",
+    color: WHITE,
+}];
+
+// Exact CapCut `:/HomeScene/resources/new_ui/btn_startproject.svg` (26×26 rounded square with punched-out `+`)
+const START_PROJECT_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
+    path: "M3 5.5C3 4.11929 4.11929 3 5.5 3H20.5C21.8807 3 23 4.11929 23 5.5V20.5C23 21.8807 21.8807 23 20.5 23H5.5C4.11929 23 3 21.8807 3 20.5V5.5ZM12 14H8.5V12H12V8.5H14V12H17.5V14H14V17.5H12V14Z",
     color: WHITE,
 }];
 
@@ -910,5 +934,11 @@ mod tests {
         assert!(alpha_sum(&inv) > 6_000, "invite friends icon rasterized unexpectedly empty");
         let arr = rasterize_icon(12.0, 12, ARROW_DOWN_OPS);
         assert!(alpha_sum(&arr) > 4_000, "arrow_down icon rasterized unexpectedly empty");
+        let sp = rasterize_linear_rect(26.0, 26.0, 26, 26, START_PROJECT_OPS);
+        assert!(alpha_sum(&sp) > 60_000, "start_project icon rasterized unexpectedly empty");
+        // Center of `+` cutout (13, 13) must be transparent so the cyan banner shines through
+        assert_eq!(pixel_alpha(&sp, 13, 13), 0);
+        // Solid corner body (6, 6) must be opaque
+        assert_eq!(pixel_alpha(&sp, 6, 6), 255);
     }
 }

@@ -506,11 +506,58 @@ impl CapCutScrollState {
     }
 }
 
+/// CapCut `HomePageOpenProjectNewUI.qml` sticky `+ Create project` overlay metrics.
+const STICKY_CREATE_BANNER_HEIGHT: f32 = 88.0;
+const STICKY_CREATE_SHOW_HEIGHT: f32 = 260.0;
+const STICKY_CREATE_FADE_IN_SECS: f64 = 0.300;
+
+/// Visibility and 300ms fade-in state for CapCut's sticky compact `+ Create project` banner (`startProjectHover`).
+#[derive(Debug, Default)]
+pub struct StickyCreateBannerState {
+    pub visible: bool,
+    pub opacity: f32,
+    fade_start_time: Option<f64>,
+}
+
+impl StickyCreateBannerState {
+    /// Advances CapCut's `updateStartPrjPanelState()` & `fadeInAnimation` (`duration: 300ms`).
+    /// Returns `(visible, opacity, needs_repaint)`.
+    pub fn step(&mut self, scroll_y: f32, now: f64) -> (bool, f32, bool) {
+        let should_show = (scroll_y + STICKY_CREATE_BANNER_HEIGHT) > STICKY_CREATE_SHOW_HEIGHT;
+        let mut needs_repaint = false;
+        if should_show && !self.visible {
+            self.visible = true;
+            self.opacity = 0.0;
+            self.fade_start_time = Some(now);
+            needs_repaint = true;
+        } else if !should_show && self.visible {
+            self.visible = false;
+            self.opacity = 0.0;
+            self.fade_start_time = None;
+        }
+        if self.visible {
+            if let Some(start) = self.fade_start_time {
+                let t = ((now - start) / STICKY_CREATE_FADE_IN_SECS).clamp(0.0, 1.0) as f32;
+                self.opacity = t;
+                if t >= 1.0 {
+                    self.fade_start_time = None;
+                } else {
+                    needs_repaint = true;
+                }
+            } else {
+                self.opacity = 1.0;
+            }
+        }
+        (self.visible, self.opacity, needs_repaint)
+    }
+}
+
 /// Interactive state for the Home workspace content (sidebar + main Home scroll, Omni Agent, carousel, Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
     pub sidebar_scroll: CapCutScrollState,
     pub main_scroll: CapCutScrollState,
+    pub sticky_create_banner: StickyCreateBannerState,
     pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
     pub omni_prompt: String,
     pub suite_offset: usize,
@@ -576,7 +623,7 @@ pub fn show_workspace(
             cleartype_text,
         );
     } else {
-        show_main_home_content(ui, area, home_state, suite_textures);
+        show_main_home_content(ui, area, home_state, suite_textures, sidebar_icons);
     }
 }
 
@@ -1678,18 +1725,29 @@ fn paint_sidebar_action_button(
     (resp, fill)
 }
 
-/// Paints CapCut's hero `+ Create project` banner inside the scrollable main Home view.
+/// Paints CapCut's `+ Create project` banner (either the `144px` scrolling hero banner or
+/// the `88px` sticky compact overlay `startProjectHover`).
+#[allow(clippy::too_many_arguments)]
 fn paint_create_project_banner(
     ui: &mut egui::Ui,
     banner_rect: Rect,
     clip_rect: Rect,
     allow_interact: bool,
+    id_salt: &str,
+    icon_tex: &egui::TextureHandle,
+    icon_size: f32,
+    font_size: f32,
+    alpha: f32,
 ) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.005 {
+        return;
+    }
     let hit_rect = banner_rect.intersect(clip_rect);
     let hovered = if allow_interact && hit_rect.is_positive() {
         let resp = ui.interact(
             hit_rect,
-            egui::Id::NULL.with("create_project_hero_banner"),
+            egui::Id::NULL.with(id_salt),
             Sense::click(),
         );
         resp.hovered()
@@ -1701,67 +1759,79 @@ fn paint_create_project_banner(
     }
 
     let hover_t = if hovered { 1.0 } else { 0.0 };
-    paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, hover_t);
+    paint_rounded_cyan_banner(ui.painter(), banner_rect, 8.0, hover_t, alpha);
 
-    // Center lockup: dark tile with cyan `+` + Inter SemiBold "Create project"
-    let label_color = Color32::from_rgb(1, 13, 13);
+    // Exact CapCut `borderWidth: 1; borderColor: LVColor.White0A (#14fafafa)`
+    let border_alpha = (20.0 * alpha).round().clamp(0.0, 255.0) as u8;
+    ui.painter().rect_stroke(
+        banner_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(250, 250, 250, border_alpha)),
+        egui::StrokeKind::Inside,
+    );
+
+    // Center lockup matching CapCut QML: `btn_startproject.svg` (`36×36` hero / `26×26` sticky,
+    // `#0D0D0D` @ 0.9 opacity with punched-out `+`) + `12px` gap + `"Create project"` (`24px` / `18px` `#0D0D0D`).
+    let text_alpha = (255.0 * alpha).round().clamp(0.0, 255.0) as u8;
+    let label_color = Color32::from_rgba_unmultiplied(13, 13, 13, text_alpha);
     let mut job = LayoutJob::single_section(
         "Create project".to_owned(),
         TextFormat {
-            font_id: FontId::new(23.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
+            font_id: FontId::new(font_size, FontFamily::Name(HERO_FONT_FAMILY.into())),
             color: label_color,
-            extra_letter_spacing: 0.45,
+            extra_letter_spacing: 0.25,
             ..Default::default()
         },
     );
     job.wrap.max_width = f32::INFINITY;
     let label_galley = ui.painter().layout_job(job);
 
-    let icon_box_size = 28.0;
-    let gap = 15.5;
-    let total_w = icon_box_size + gap + label_galley.size().x;
+    let gap = 12.0;
+    let total_w = icon_size + gap + label_galley.size().x;
     let start_x = (banner_rect.center().x - total_w * 0.5).round();
     let center_y = banner_rect.center().y.round();
 
-    let box_rect = Rect::from_min_size(
-        Pos2::new(start_x, (center_y - icon_box_size * 0.5).round()),
-        Vec2::splat(icon_box_size),
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(start_x, (center_y - icon_size * 0.5).round()),
+        Vec2::splat(icon_size),
     );
-    ui.painter()
-        .rect_filled(box_rect, CornerRadius::same(5), Color32::from_rgb(10, 29, 34));
-
-    let c = box_rect.center();
-    let plus_stroke = Stroke::new(2.4, Color32::from_rgb(108, 214, 232));
-    ui.painter()
-        .line_segment([Pos2::new(c.x - 6.0, c.y), Pos2::new(c.x + 6.0, c.y)], plus_stroke);
-    ui.painter()
-        .line_segment([Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 6.0)], plus_stroke);
+    let icon_alpha = (230.0 * alpha).round().clamp(0.0, 255.0) as u8;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui.painter().image(
+        icon_tex.id(),
+        icon_rect,
+        uv,
+        Color32::from_rgba_unmultiplied(13, 13, 13, icon_alpha),
+    );
 
     let text_pos = Pos2::new(
-        (box_rect.max.x + gap).round(),
-        (center_y - label_galley.size().y * 0.5 - 1.5).round(),
+        (icon_rect.max.x + gap).round(),
+        (center_y - label_galley.size().y * 0.5 - 1.0).round(),
     );
     ui.painter().galley(text_pos, label_galley, label_color);
 }
 
-/// Renders CapCut's scrollable right-hand main Home workspace (`VEGridView_QMLTYPE_265`):
-/// 0) `+ Create project` hero banner (scrolls together with page content, matching CapCut)
+/// Renders CapCut's scrollable right-hand main Home workspace (`HomePageOpenProjectNewUI` + `VEGridView`):
+/// 0) `144px` `+ Create project` hero banner (scrolls off the top with page content)
 /// 1) Omni Agent + 4 AI quick-action cards
 /// 2) "AI-powered creative suite" carousel
 /// 3) "Projects" toolbar + empty-state canvas
-/// Plus CapCut's right-edge `ScrollBar_QMLTYPE_1` (visible on BOTH wheel scroll and drag).
+/// 4) Sticky `88px` compact `+ Create project` overlay (`startProjectHover`) + `144px` `#02171B -> #00031416`
+///    scrim fading in over `300ms` once `scroll_y + 88 > 260` (`scroll_y > 172px`), matching CapCut QML
+/// 5) Right-edge `ScrollBar_QMLTYPE_1` (visible on BOTH wheel scroll and drag).
 fn show_main_home_content(
     ui: &mut egui::Ui,
     area: Rect,
     state: &mut HomeWorkspaceState,
     suite_textures: &SuiteTextures,
+    sidebar_icons: &SidebarIconTextures,
 ) {
     let left = (area.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round();
     let content_right = (area.max.x - 60.0).max(left + 320.0).round();
     let content_w = (content_right - left).max(320.0);
 
     // Match CapCut `VEGridView`: y=44..640 (h=596), scrollbar track x=1124..1134 (16px right of content).
-    let viewport_top = (area.min.y + 3.0).round();
+    let viewport_top = (area.min.y + 2.0).round();
     let viewport_bottom = (area.max.y - 8.0).max(viewport_top + 120.0).round();
     let sb_track_left = (content_right + 16.0).min(area.max.x - SCROLL_SB_TRACK_WIDTH).round();
     let sb_track_rect = Rect::from_min_max(
@@ -1795,6 +1865,8 @@ fn show_main_home_content(
         main_viewport,
         allow_primary_drag,
     );
+    let frame_now = frame_input.now;
+    let frame_pointer = frame_input.pointer_pos;
     let outcome = state.main_scroll.step_frame(
         MAIN_HOME_SCROLL_CONFIG,
         main_viewport,
@@ -1803,20 +1875,41 @@ fn show_main_home_content(
         sidebar_dragging,
         frame_input,
     );
-    if outcome.needs_repaint {
+    let scroll_y = state.main_scroll.scroll_y;
+    let (sticky_visible, sticky_opacity, sticky_needs_repaint) =
+        state.sticky_create_banner.step(scroll_y, frame_now);
+    if outcome.needs_repaint || sticky_needs_repaint {
         ui.ctx().request_repaint();
     }
     let _ = outcome.sb_hovered;
 
-    let scroll_y = state.main_scroll.scroll_y;
+    // Exact CapCut `startProjectHover`: leftMargin 24 (x=240), rightMargin 33 inside 944px parent (x=1127, w=887, h=88).
+    let sticky_right = (area.max.x - 41.0).max(content_right).round();
+    let sticky_rect = Rect::from_min_max(
+        Pos2::new(left, viewport_top),
+        Pos2::new(sticky_right, viewport_top + STICKY_CREATE_BANNER_HEIGHT),
+    );
+    let pointer_over_sticky =
+        sticky_visible && frame_pointer.is_some_and(|p| sticky_rect.contains(p));
     let allow_main_interact = outcome.allow_item_interact;
+    let allow_scrolled_interact = allow_main_interact && !pointer_over_sticky;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_clip), |ui| {
         ui.set_clip_rect(content_clip);
         let origin_y = (viewport_top - scroll_y).round();
 
         let banner_rect = Rect::from_min_size(Pos2::new(left, origin_y), Vec2::new(content_w, banner_h));
-        paint_create_project_banner(ui, banner_rect, content_clip, allow_main_interact);
+        paint_create_project_banner(
+            ui,
+            banner_rect,
+            content_clip,
+            allow_scrolled_interact,
+            "create_project_hero_banner",
+            &sidebar_icons.start_project_hero,
+            36.0,
+            24.0,
+            1.0,
+        );
 
         let row1_rect = Rect::from_min_size(
             Pos2::new(left, (origin_y + row1_top).round()),
@@ -1836,6 +1929,50 @@ fn show_main_home_content(
         );
         show_projects_section(ui, projects_rect, state);
     });
+
+    // CapCut `startProjectHover`: compact 88px sticky `+ Create project` + 144px `#02171B -> #00031416` fade scrim.
+    if sticky_visible && sticky_opacity > 0.005 {
+        let scrim_left = (sticky_rect.min.x - 12.0).max(area.min.x);
+        let scrim_right = (sticky_rect.max.x + 12.0).min(area.max.x);
+        let scrim_alpha = (255.0 * sticky_opacity).round().clamp(0.0, 255.0) as u8;
+        let bg_top = rgb(Palette::BG_WINDOW);
+
+        // Seamless dark-teal corner backing behind `sticky_rect` (prevents scrolled rows peeking at r=8 corners).
+        let corner_back_rect = Rect::from_min_max(
+            Pos2::new(scrim_left, sticky_rect.min.y),
+            Pos2::new(scrim_right, sticky_rect.max.y),
+        );
+        paint_vertical_fade(
+            ui.painter(),
+            corner_back_rect,
+            Color32::from_rgba_unmultiplied(bg_top.r(), bg_top.g(), bg_top.b(), scrim_alpha),
+            Color32::from_rgba_unmultiplied(2, 23, 27, scrim_alpha),
+        );
+
+        // Exact CapCut QML scrim: `x: -12, rightMargin: -12, top: parent.bottom, height: 144, #FF02171B -> #00031416`.
+        let scrim_rect = Rect::from_min_max(
+            Pos2::new(scrim_left, sticky_rect.max.y),
+            Pos2::new(scrim_right, (sticky_rect.max.y + 144.0).min(area.max.y)),
+        );
+        paint_vertical_fade(
+            ui.painter(),
+            scrim_rect,
+            Color32::from_rgba_unmultiplied(2, 23, 27, scrim_alpha),
+            Color32::from_rgba_unmultiplied(3, 20, 22, 0),
+        );
+
+        paint_create_project_banner(
+            ui,
+            sticky_rect,
+            area,
+            allow_main_interact,
+            "create_project_sticky_banner",
+            &sidebar_icons.start_project_sticky,
+            26.0,
+            18.0,
+            sticky_opacity,
+        );
+    }
 
     state.main_scroll.suppress_click = false;
 
@@ -2487,53 +2624,46 @@ fn paint_projects_toolbar_btn(
     resp
 }
 
-fn paint_rounded_cyan_banner(painter: &egui::Painter, rect: Rect, radius: f32, hover_t: f32) {
+fn paint_rounded_cyan_banner(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    hover_t: f32,
+    alpha: f32,
+) {
     let cols: usize = 36;
     let rows: usize = 12;
     let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let hover_r = 8.0 * hover_t;
-    let hover_g = 21.0 * hover_t;
-    let hover_b = 24.0 * hover_t;
+    // Exact CapCut `noHoverColor: #1a000000` (0.90x luminance) -> `hoverColor: transparent` (1.00x).
+    let shade = 0.90 + 0.10 * hover_t.clamp(0.0, 1.0);
+    let alpha_u8 = (255.0 * alpha.clamp(0.0, 1.0)).round() as u8;
 
-    // CapCut banner gradient: bright aqua left -> vivid electric cyan mid -> diagonal light beam -> teal right
+    // 9×5 bilinear color profile matching CapCut's `start_project_background.jpg` diagonal cyan sheen.
+    const GRID: [[[f32; 3]; 9]; 5] = [
+        [[116.0, 240.0, 252.0], [93.0, 233.0, 250.0], [72.0, 227.0, 249.0], [72.0, 224.0, 248.0], [130.0, 232.0, 254.0], [146.0, 237.0, 255.0], [114.0, 227.0, 245.0], [51.0, 206.0, 234.0], [26.0, 196.0, 232.0]],
+        [[113.0, 239.0, 253.0], [91.0, 232.0, 250.0], [69.0, 225.0, 248.0], [48.0, 219.0, 247.0], [70.0, 221.0, 250.0], [133.0, 233.0, 249.0], [99.0, 222.0, 240.0], [43.0, 203.0, 229.0], [26.0, 196.0, 232.0]],
+        [[110.0, 238.0, 251.0], [86.0, 231.0, 250.0], [65.0, 223.0, 248.0], [43.0, 218.0, 247.0], [25.0, 212.0, 245.0], [83.0, 222.0, 245.0], [82.0, 220.0, 233.0], [42.0, 204.0, 227.0], [27.0, 195.0, 231.0]],
+        [[105.0, 237.0, 250.0], [84.0, 231.0, 251.0], [62.0, 224.0, 249.0], [39.0, 217.0, 247.0], [17.0, 209.0, 245.0], [20.0, 208.0, 245.0], [67.0, 218.0, 229.0], [41.0, 208.0, 224.0], [28.0, 198.0, 231.0]],
+        [[103.0, 236.0, 251.0], [80.0, 229.0, 249.0], [58.0, 222.0, 249.0], [36.0, 215.0, 247.0], [15.0, 209.0, 245.0], [1.0, 204.0, 244.0], [38.0, 213.0, 232.0], [42.0, 210.0, 219.0], [29.0, 200.0, 228.0]],
+    ];
+
     let sample_color = |p: Pos2| -> Color32 {
-        let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
-
-        let (base_r, base_g, base_b) = if u <= 0.08 {
-            let t = (u / 0.08).clamp(0.0, 1.0);
-            (
-                142.0 * (1.0 - t) + 88.0 * t,
-                216.0 * (1.0 - t) + 210.0 * t,
-                226.0 * (1.0 - t) + 225.0 * t,
-            )
-        } else if u <= 0.58 {
-            let t = ((u - 0.08) / 0.50).clamp(0.0, 1.0);
-            (
-                88.0 * (1.0 - t) + 4.0 * t,
-                210.0 * (1.0 - t) + 185.0 * t,
-                225.0 * (1.0 - t) + 221.0 * t,
-            )
-        } else {
-            let t = ((u - 0.58) / 0.42).clamp(0.0, 1.0);
-            (
-                4.0 * (1.0 - t) + 42.0 * t,
-                185.0 * (1.0 - t) + 180.0 * t,
-                221.0 * (1.0 - t) + 201.0 * t,
-            )
+        let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0) * 8.0;
+        let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0) * 4.0;
+        let x0 = (u.floor() as usize).min(7);
+        let y0 = (v.floor() as usize).min(3);
+        let tx = u - x0 as f32;
+        let ty = v - y0 as f32;
+        let c00 = GRID[y0][x0];
+        let c10 = GRID[y0][x0 + 1];
+        let c01 = GRID[y0 + 1][x0];
+        let c11 = GRID[y0 + 1][x0 + 1];
+        let bilerp = |ch: usize| -> u8 {
+            let top = c00[ch] + (c10[ch] - c00[ch]) * tx;
+            let bot = c01[ch] + (c11[ch] - c01[ch]) * tx;
+            ((top + (bot - top) * ty) * shade).round().clamp(0.0, 255.0) as u8
         };
-
-        let beam_center = 0.56 + 0.19 * v;
-        let beam_half_width = 0.31 - 0.15 * v;
-        let dist = ((u - beam_center) / beam_half_width).abs().clamp(0.0, 1.0);
-        let s_dist = dist * dist * (3.0 - 2.0 * dist);
-        let glow = (1.0 - s_dist) * (1.0 - 0.78 * v);
-
-        Color32::from_rgb(
-            (base_r + glow * 142.0 + hover_r).clamp(0.0, 255.0) as u8,
-            (base_g + glow * 32.0 + hover_g).clamp(0.0, 255.0) as u8,
-            (base_b + glow * 14.0 + hover_b).clamp(0.0, 255.0) as u8,
-        )
+        Color32::from_rgba_unmultiplied(bilerp(0), bilerp(1), bilerp(2), alpha_u8)
     };
 
     // Subdivide the inner rectangle [min + r .. max - r] plus clean outer edge bands & corner fans
@@ -2906,5 +3036,26 @@ mod tests {
         drop(run_frame);
         assert_eq!(active_nav, SidebarNavItem::PersonalSpace);
         assert!(format!("{:?}", home_state.cloud_space_textures).contains("loaded: true"));
+    }
+
+    #[test]
+    fn sticky_create_banner_matches_capcut_threshold_and_300ms_fade_in() {
+        let mut s = StickyCreateBannerState::default();
+        // Images 1..3: scroll_y = 0, 72, 125, 144, 172 -> hidden (`scroll_y + 88 <= 260`)
+        for sy in [0.0, 72.0, 125.0, 144.0, 172.0] {
+            let (vis, op, rep) = s.step(sy, 1.0);
+            assert!(!vis && op == 0.0 && !rep, "should stay hidden at scroll_y={sy}");
+        }
+        // Image 4: crosses threshold (`scroll_y > 172`) -> becomes visible and fades 0 -> 1 over 300ms
+        let (vis0, op0, rep0) = s.step(173.0, 2.0);
+        assert!(vis0 && op0 == 0.0 && rep0);
+        let (vis_mid, op_mid, rep_mid) = s.step(216.0, 2.15);
+        assert!(vis_mid && (op_mid - 0.5).abs() < 1e-3 && rep_mid);
+        let (vis_done, op_done, rep_done) = s.step(258.0, 2.30);
+        assert!(vis_done && (op_done - 1.0).abs() < 1e-4 && !rep_done);
+
+        // Scrolling back up past 172 hides immediately so it never stacks over the 144px banner
+        let (vis_up, op_up, rep_up) = s.step(160.0, 2.5);
+        assert!(!vis_up && op_up == 0.0 && !rep_up);
     }
 }
