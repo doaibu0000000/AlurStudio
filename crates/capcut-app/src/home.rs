@@ -1603,8 +1603,8 @@ fn show_sidebar_profile_card(
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
 
-    // Lower section: CapCut REA `expired_svip_icon.svg` (16×14 @ body_y+8), tier label (12px
-    // CapCut Medium `#ffffff`, baseline @ body_y+20), 2-line description (10px CapCut Regular
+    // Lower section: CapCut REA `subscribed_svip_icon.svg` (16×14 @ body_y+8), tier label (12px
+    // CapCut Medium `#A58AFF`, baseline @ body_y+20), 2-line description (10px CapCut Regular
     // `#949494`, line-height 12px, baselines @ body_y+35 / +47), and 24px action buttons (r=6).
     let pad_x = 10.0;
     let content_left = (body_rect.min.x + pad_x).round();
@@ -1621,7 +1621,7 @@ fn show_sidebar_profile_card(
         &account.plan_label,
         12.0,
         CtWeight::Medium,
-        Color32::WHITE,
+        Color32::from_rgb(165, 138, 255), // exact CapCut REA `#A58AFF`
         body_bg,
     );
 
