@@ -111,7 +111,7 @@ impl ClearTypeTextCache {
 
     /// Paints a smooth left-centered label filled with CapCut Ultra's exact REA holographic gradient
     /// (`linear-gradient(99.15deg, #EFAEFF -2.85%, #43E0FF 43.26%, #43E0FF 76.45%, #A7FFA1 111.34%)`).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub fn paint_left_center_ultra(
         &mut self,
         ui: &egui::Ui,
