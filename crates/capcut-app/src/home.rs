@@ -8,9 +8,7 @@ use eframe::egui::{
     Stroke, Vec2,
 };
 
-use crate::app::{
-    rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY, ITALIC_HERO_FONT_FAMILY, MEDIUM_FONT_FAMILY,
-};
+use crate::app::{rgb, BODY_FONT_FAMILY, HERO_FONT_FAMILY};
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::icons;
 use crate::svg_icons::SidebarIconTextures;
@@ -632,7 +630,7 @@ impl PromoCarouselState {
     }
 }
 
-/// Interactive state for the Home workspace content (sidebar + main Home scroll, Omni Agent, carousel, Projects).
+/// Interactive state for the Home workspace content (sidebar + main Home scroll and Projects).
 #[derive(Debug, Default)]
 pub struct HomeWorkspaceState {
     pub sidebar_scroll: CapCutScrollState,
@@ -640,8 +638,6 @@ pub struct HomeWorkspaceState {
     pub sticky_create_banner: StickyCreateBannerState,
     pub promo_carousel: PromoCarouselState,
     pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
-    pub omni_prompt: String,
-    pub suite_offset: usize,
     pub project_search_open: bool,
     pub project_search_query: String,
     pub project_list_mode: bool,
@@ -649,16 +645,11 @@ pub struct HomeWorkspaceState {
     pub project_sort_asc: bool,
     pub trash_active: bool,
     pub project_sync_active: bool,
-    pub last_status_hint: Option<String>,
 }
 
-/// Embedded thumbnail textures for the "AI-powered creative suite" carousel cards
-/// and bottom-left sidebar promotional banner carousel.
+/// Embedded thumbnail textures for the bottom-left sidebar promotional banner carousel.
 #[derive(Default)]
 pub struct SuiteTextures {
-    pub video_generation: Option<egui::TextureHandle>,
-    pub video_studio: Option<egui::TextureHandle>,
-    pub design_studio: Option<egui::TextureHandle>,
     pub promo_banners: [Option<egui::TextureHandle>; 2],
 }
 
@@ -717,7 +708,7 @@ pub fn show_workspace(
             cleartype_text,
         );
     } else {
-        show_main_home_content(ui, area, home_state, suite_textures, sidebar_icons, cleartype_text);
+        show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text);
     }
 }
 
@@ -2072,17 +2063,14 @@ fn paint_create_project_banner(
 
 /// Renders CapCut's scrollable right-hand main Home workspace (`HomePageOpenProjectNewUI` + `VEGridView`):
 /// 0) `144px` `+ Create project` hero banner (scrolls off the top with page content)
-/// 1) Omni Agent + 4 AI quick-action cards
-/// 2) "AI-powered creative suite" carousel
-/// 3) "Projects" toolbar + empty-state canvas
-/// 4) Sticky `88px` compact `+ Create project` overlay (`startProjectHover`) + `144px` `#02171B -> #00031416`
+/// 1) `Projects` toolbar + empty-state canvas directly beneath the hero banner
+/// 2) Sticky `88px` compact `+ Create project` overlay (`startProjectHover`) + `144px` `#02171B -> #00031416`
 ///    scrim fading in over `300ms` once `scroll_y + 88 > 260` (`scroll_y > 172px`), matching CapCut QML
-/// 5) Right-edge `ScrollBar_QMLTYPE_1` (visible on BOTH wheel scroll and drag).
+/// 3) Right-edge `ScrollBar_QMLTYPE_1` (visible on BOTH wheel scroll and drag).
 fn show_main_home_content(
     ui: &mut egui::Ui,
     area: Rect,
     state: &mut HomeWorkspaceState,
-    suite_textures: &SuiteTextures,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
@@ -2093,6 +2081,7 @@ fn show_main_home_content(
     // Match CapCut `VEGridView`: y=44..640 (h=596), scrollbar track x=1124..1134 (16px right of content).
     let viewport_top = (area.min.y + 2.0).round();
     let viewport_bottom = (area.max.y - 8.0).max(viewport_top + 120.0).round();
+    let viewport_h = (viewport_bottom - viewport_top).max(120.0);
     let sb_track_left = (content_right + 16.0).min(area.max.x - SCROLL_SB_TRACK_WIDTH).round();
     let sb_track_rect = Rect::from_min_max(
         Pos2::new(sb_track_left, viewport_top),
@@ -2107,15 +2096,12 @@ fn show_main_home_content(
         Pos2::new(content_right, viewport_bottom),
     );
 
-    // Exact CapCut `VEGridView` vertical layout (`contentH = 854` in Grid mode, `+50` in List mode).
+    // Clean Home vertical layout: `+ Create project` hero banner (`144px`) followed directly by `Projects`.
     let banner_h = 144.0;
-    let row1_top = 164.0;
-    let row1_h = 136.0;
-    let suite_top = 364.0;
-    let suite_h = 210.0;
-    let projects_top = 638.0;
-    let projects_h = if state.project_list_mode { 266.0 } else { 216.0 };
-    let total_h = projects_top + projects_h; // 854.0 px Grid / 904.0 px List exact CapCut `contentHeight`
+    let projects_top = 180.0;
+    let min_projects_h = if state.project_list_mode { 266.0 } else { 216.0 };
+    let projects_h = (viewport_h - projects_top).max(min_projects_h);
+    let total_h = projects_top + projects_h;
 
     let sidebar_dragging = state.sidebar_scroll.is_pointer_dragging();
     let allow_primary_drag = !ui.ctx().egui_wants_keyboard_input();
@@ -2170,18 +2156,6 @@ fn show_main_home_content(
             24.0,
             1.0,
         );
-
-        let row1_rect = Rect::from_min_size(
-            Pos2::new(left, (origin_y + row1_top).round()),
-            Vec2::new(content_w, row1_h),
-        );
-        show_omni_and_quick_cards_row(ui, row1_rect, state);
-
-        let suite_rect = Rect::from_min_size(
-            Pos2::new(left, (origin_y + suite_top).round()),
-            Vec2::new(content_w, suite_h),
-        );
-        show_creative_suite_section(ui, suite_rect, state, suite_textures);
 
         let projects_rect = Rect::from_min_size(
             Pos2::new(left, (origin_y + projects_top).round()),
@@ -2238,498 +2212,6 @@ fn show_main_home_content(
 
     // Right-edge CapCut `ScrollBar_QMLTYPE_1` (6px pill, r=3, `#a0a0a0`, visible on wheel & drag).
     state.main_scroll.paint_scrollbar(ui, sb_track_rect, total_h);
-}
-
-fn show_omni_and_quick_cards_row(
-    ui: &mut egui::Ui,
-    row_rect: Rect,
-    state: &mut HomeWorkspaceState,
-) {
-    let omni_w = (row_rect.width() * 0.436).round().max(260.0);
-    let omni_gap = 18.0;
-    let omni_rect = Rect::from_min_size(row_rect.min, Vec2::new(omni_w, row_rect.height()));
-
-    // 1. Omni Agent teal gradient card
-    paint_rounded_gradient_card(
-        ui.painter(),
-        omni_rect,
-        10.0,
-        Color32::from_rgb(3, 80, 96),
-        Color32::from_rgb(4, 52, 62),
-        Color32::from_rgb(1, 89, 103),
-        Color32::from_rgb(6, 58, 71),
-    );
-    ui.painter().rect_stroke(
-        omni_rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 220, 232, 24)),
-        egui::StrokeKind::Inside,
-    );
-
-    // Header: cyan orbital mark + "Omni Agent" + outlined amber "New" pill
-    let icon_rect = Rect::from_min_size(
-        Pos2::new((omni_rect.min.x + 15.0).round(), (omni_rect.min.y + 13.0).round()),
-        Vec2::splat(16.0),
-    );
-    icons::draw_omni_agent_icon(ui.painter(), icon_rect);
-    ui.painter().text(
-        Pos2::new((icon_rect.max.x + 8.0).round(), icon_rect.center().y.round()),
-        Align2::LEFT_CENTER,
-        "Omni Agent",
-        FontId::new(12.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-        Color32::from_rgb(230, 246, 248),
-    );
-    let new_pill = Rect::from_min_size(
-        Pos2::new((omni_rect.max.x - 45.0).round(), (omni_rect.min.y + 13.0).round()),
-        Vec2::new(31.0, 16.0),
-    );
-    ui.painter().rect(
-        new_pill,
-        CornerRadius::same(8),
-        Color32::from_rgba_unmultiplied(218, 152, 46, 18),
-        Stroke::new(1.0, Color32::from_rgb(208, 146, 46)),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().text(
-        new_pill.center(),
-        Align2::CENTER_CENTER,
-        "New",
-        FontId::new(9.2, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-        Color32::from_rgb(232, 168, 56),
-    );
-
-    // Italic display tagline: "Create and edit in one flow"
-    ui.painter().text(
-        Pos2::new((omni_rect.min.x + 16.0).round(), (omni_rect.min.y + 52.0).round()),
-        Align2::LEFT_CENTER,
-        "Create and edit in one flow",
-        FontId::new(16.5, FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into())),
-        Color32::from_rgb(242, 250, 252),
-    );
-
-    // Interactive prompt input bar + circular upward-arrow submit button
-    let input_rect = Rect::from_min_max(
-        Pos2::new((omni_rect.min.x + 14.0).round(), (omni_rect.max.y - 54.0).round()),
-        Pos2::new((omni_rect.max.x - 14.0).round(), (omni_rect.max.y - 12.0).round()),
-    );
-    ui.painter().rect_filled(
-        input_rect,
-        CornerRadius::same(7),
-        Color32::from_rgba_unmultiplied(195, 236, 244, 30),
-    );
-
-    let submit_center = Pos2::new((input_rect.max.x - 20.0).round(), input_rect.center().y.round());
-    let submit_radius = 12.0;
-    let submit_rect = Rect::from_center_size(submit_center, Vec2::splat(submit_radius * 2.0));
-    let submit_resp = ui.interact(
-        submit_rect,
-        egui::Id::NULL.with("omni_agent_submit"),
-        Sense::click(),
-    );
-    if submit_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-
-    let text_edit_rect = Rect::from_min_max(
-        Pos2::new(input_rect.min.x + 11.0, input_rect.min.y + 9.0),
-        Pos2::new(submit_rect.min.x - 8.0, input_rect.max.y - 8.0),
-    );
-    let mut submitted = submit_resp.clicked();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_edit_rect), |ui| {
-        let edit_resp = ui.add(
-            egui::TextEdit::singleline(&mut state.omni_prompt)
-                .frame(egui::Frame::NONE)
-                .desired_width(text_edit_rect.width())
-                .font(FontId::new(11.8, FontFamily::Name(BODY_FONT_FAMILY.into())))
-                .text_color(Color32::from_rgb(236, 248, 250))
-                .hint_text(
-                    egui::RichText::new("Describe your idea or task")
-                        .color(Color32::from_rgb(122, 168, 176))
-                        .font(FontId::new(11.8, FontFamily::Name(BODY_FONT_FAMILY.into()))),
-                ),
-        );
-        if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            submitted = true;
-        }
-    });
-    if submitted && !state.omni_prompt.trim().is_empty() {
-        state.last_status_hint = Some(format!("Omni Agent: {}", state.omni_prompt.trim()));
-        state.omni_prompt.clear();
-    }
-
-    let has_prompt = !state.omni_prompt.trim().is_empty();
-    let submit_bg = if has_prompt {
-        Color32::from_rgb(44, 214, 232)
-    } else if submit_resp.hovered() {
-        Color32::from_rgba_unmultiplied(195, 236, 244, 82)
-    } else {
-        Color32::from_rgba_unmultiplied(180, 224, 232, 60)
-    };
-    let arrow_col = if has_prompt {
-        Color32::from_rgb(6, 24, 28)
-    } else {
-        Color32::from_rgb(38, 86, 96)
-    };
-    ui.painter().circle_filled(submit_center, submit_radius, submit_bg);
-    let arrow_stroke = Stroke::new(1.6, arrow_col);
-    ui.painter().line_segment(
-        [
-            Pos2::new(submit_center.x, submit_center.y + 4.5),
-            Pos2::new(submit_center.x, submit_center.y - 4.5),
-        ],
-        arrow_stroke,
-    );
-    ui.painter().add(egui::Shape::line(
-        vec![
-            Pos2::new(submit_center.x - 3.6, submit_center.y - 1.0),
-            Pos2::new(submit_center.x, submit_center.y - 4.8),
-            Pos2::new(submit_center.x + 3.6, submit_center.y - 1.0),
-        ],
-        arrow_stroke,
-    ));
-
-    // 2. Four AI quick-action cards to the right of Omni Agent
-    let cards_left = (omni_rect.max.x + omni_gap).round();
-    let cards_total_w = (row_rect.max.x - cards_left).max(200.0);
-    let card_gap = 14.0;
-    let card_w = ((cards_total_w - card_gap * 3.0) / 4.0).floor();
-
-    struct QuickCardSpec {
-        id: &'static str,
-        title: &'static str,
-        desc: &'static str,
-        hover_desc: &'static str,
-        badge: Option<&'static str>,
-    }
-    let quick_cards = [
-        QuickCardSpec {
-            id: "quick_ai_video",
-            title: "AI video",
-            desc: "Set ideas into\nmotion",
-            hover_desc: "Go cinematic in 1080p",
-            badge: Some("Ha..."),
-        },
-        QuickCardSpec {
-            id: "quick_ai_image",
-            title: "AI image",
-            desc: "Turn ideas into\nimagery",
-            hover_desc: "Create in any style",
-            badge: None,
-        },
-        QuickCardSpec {
-            id: "quick_extend_video",
-            title: "Extend vi...",
-            desc: "Seamlessly\nextend any ...",
-            hover_desc: "Drag end, add next",
-            badge: None,
-        },
-        QuickCardSpec {
-            id: "quick_ai_edit",
-            title: "AI edit",
-            desc: "Edit clips by\ndescribing it",
-            hover_desc: "Add, remove, change",
-            badge: None,
-        },
-    ];
-
-    for (idx, card) in quick_cards.iter().enumerate() {
-        let x = cards_left + (idx as f32) * (card_w + card_gap);
-        let w = if idx == 3 {
-            (row_rect.max.x - x).max(card_w)
-        } else {
-            card_w
-        };
-        let rect = Rect::from_min_size(Pos2::new(x, row_rect.min.y), Vec2::new(w, row_rect.height()));
-        let resp = ui.interact(rect, egui::Id::NULL.with(card.id), Sense::click());
-        let hovered = resp.hovered();
-        if hovered {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            state.last_status_hint = Some(card.title.to_owned());
-        }
-
-        let card_bg = if hovered {
-            Color32::from_rgb(24, 34, 37)
-        } else {
-            Color32::from_rgb(16, 23, 25)
-        };
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(10),
-            card_bg,
-            Stroke::new(1.0, Color32::from_rgb(24, 33, 36)),
-            egui::StrokeKind::Inside,
-        );
-
-        // Top-left icon tile
-        let tile = Rect::from_min_size(
-            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 14.0).round()),
-            Vec2::splat(30.0),
-        );
-        ui.painter().rect_filled(
-            tile,
-            CornerRadius::same(7),
-            if hovered {
-                Color32::from_rgb(32, 46, 50)
-            } else {
-                Color32::from_rgb(24, 34, 37)
-            },
-        );
-        let glyph_rect = Rect::from_center_size(tile.center(), Vec2::splat(16.0));
-        let glyph_col = Color32::from_rgb(228, 234, 236);
-        match idx {
-            0 => icons::draw_ai_video_icon(ui.painter(), glyph_rect, glyph_col),
-            1 => icons::draw_design_studio_icon(ui.painter(), glyph_rect, glyph_col),
-            2 => icons::draw_extend_video_icon(ui.painter(), glyph_rect, glyph_col),
-            _ => icons::draw_ai_edit_icon(ui.painter(), glyph_rect, glyph_col),
-        }
-
-        // Optional top-right amber pill badge (e.g. "Ha..." on AI video)
-        if let Some(badge) = card.badge {
-            let pill = Rect::from_min_size(
-                Pos2::new((rect.max.x - 38.0).round(), (rect.min.y + 8.0).round()),
-                Vec2::new(32.0, 15.0),
-            );
-            ui.painter().rect(
-                pill,
-                CornerRadius::same(7),
-                Color32::from_rgba_unmultiplied(218, 152, 46, 20),
-                Stroke::new(1.0, Color32::from_rgb(198, 138, 42)),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().text(
-                pill.center(),
-                Align2::CENTER_CENTER,
-                badge,
-                FontId::new(8.8, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-                Color32::from_rgb(232, 168, 56),
-            );
-        }
-
-        // Title + 2-line description
-        ui.painter().text(
-            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 72.0).round()),
-            Align2::LEFT_CENTER,
-            card.title,
-            FontId::new(12.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-            Color32::from_rgb(234, 238, 240),
-        );
-        let desc_text = if hovered { card.hover_desc } else { card.desc };
-        let desc_galley = ui.painter().layout(
-            desc_text.to_owned(),
-            FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-            Color32::from_rgb(122, 130, 134),
-            (rect.width() - 22.0).max(40.0),
-        );
-        ui.painter().galley(
-            Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 87.0).round()),
-            desc_galley,
-            Color32::from_rgb(122, 130, 134),
-        );
-    }
-}
-
-fn show_creative_suite_section(
-    ui: &mut egui::Ui,
-    section_rect: Rect,
-    state: &mut HomeWorkspaceState,
-    suite_textures: &SuiteTextures,
-) {
-    ui.painter().text(
-        Pos2::new(section_rect.min.x, (section_rect.min.y + 8.0).round()),
-        Align2::LEFT_CENTER,
-        "AI-powered creative suite",
-        FontId::new(14.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
-        Color32::from_rgb(236, 240, 242),
-    );
-
-    let cards_top = (section_rect.min.y + 36.0).round();
-    let card_h = (section_rect.max.y - cards_top).max(140.0);
-    let card_gap = 18.0;
-    let card_w = ((section_rect.width() - card_gap * 2.0) / 3.0).floor();
-    let thumb_h = 114.0;
-
-    struct SuiteCardSpec<'a> {
-        id: &'static str,
-        title: &'static str,
-        subtitle: &'static str,
-        texture: Option<&'a egui::TextureHandle>,
-        fallback_colors: (Color32, Color32),
-    }
-
-    let all_cards = [
-        SuiteCardSpec {
-            id: "suite_video_generation",
-            title: "Video generation",
-            subtitle: "Seedance 2.5 & HappyWan available",
-            texture: suite_textures.video_generation.as_ref(),
-            fallback_colors: (Color32::from_rgb(38, 72, 68), Color32::from_rgb(16, 36, 40)),
-        },
-        SuiteCardSpec {
-            id: "suite_video_studio",
-            title: "Video Studio",
-            subtitle: "Create sounds, voiceovers, dubbing, and more.",
-            texture: suite_textures.video_studio.as_ref(),
-            fallback_colors: (Color32::from_rgb(10, 126, 224), Color32::from_rgb(48, 178, 242)),
-        },
-        SuiteCardSpec {
-            id: "suite_design_studio",
-            title: "Design Studio",
-            subtitle: "Bring your imagination to life in the easiest way.",
-            texture: suite_textures.design_studio.as_ref(),
-            fallback_colors: (Color32::from_rgb(82, 206, 244), Color32::from_rgb(46, 152, 210)),
-        },
-        SuiteCardSpec {
-            id: "suite_enhance_quality",
-            title: "Enhance quality",
-            subtitle: "Personalized clarity, powered by smart AI.",
-            texture: suite_textures.video_generation.as_ref(),
-            fallback_colors: (Color32::from_rgb(24, 90, 118), Color32::from_rgb(14, 48, 66)),
-        },
-    ];
-
-    let max_offset = all_cards.len().saturating_sub(3);
-    state.suite_offset = state.suite_offset.min(max_offset);
-
-    for slot in 0..3 {
-        let card = &all_cards[state.suite_offset + slot];
-        let x = section_rect.min.x + (slot as f32) * (card_w + card_gap);
-        let w = if slot == 2 {
-            (section_rect.max.x - x).max(card_w)
-        } else {
-            card_w
-        };
-        let card_rect = Rect::from_min_size(Pos2::new(x, cards_top), Vec2::new(w, card_h));
-        let resp = ui.interact(card_rect, egui::Id::NULL.with((card.id, slot)), Sense::click());
-        let hovered = resp.hovered();
-        if hovered {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            state.last_status_hint = Some(card.title.to_owned());
-        }
-
-        // Card container
-        let footer_bg = if hovered {
-            Color32::from_rgb(26, 28, 30)
-        } else {
-            Color32::from_rgb(19, 19, 20)
-        };
-        ui.painter().rect_filled(card_rect, CornerRadius::same(8), footer_bg);
-
-        // Top thumbnail artwork
-        let thumb_rect = Rect::from_min_size(card_rect.min, Vec2::new(card_rect.width(), thumb_h));
-        if let Some(tex) = card.texture {
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            ui.painter().image(tex.id(), thumb_rect, uv, Color32::WHITE);
-        } else {
-            paint_rounded_gradient_card(
-                ui.painter(),
-                thumb_rect,
-                8.0,
-                card.fallback_colors.0,
-                card.fallback_colors.1,
-                card.fallback_colors.0,
-                card.fallback_colors.1,
-            );
-        }
-
-        // Footer title + subtitle
-        ui.painter().text(
-            Pos2::new((card_rect.min.x + 12.0).round(), (thumb_rect.max.y + 18.0).round()),
-            Align2::LEFT_CENTER,
-            card.title,
-            FontId::new(12.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-            Color32::from_rgb(232, 236, 238),
-        );
-        let sub_galley = ui.painter().layout(
-            card.subtitle.to_owned(),
-            FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-            Color32::from_rgb(122, 126, 128),
-            (card_rect.width() - 24.0).max(80.0),
-        );
-        ui.painter().galley(
-            Pos2::new((card_rect.min.x + 12.0).round(), (thumb_rect.max.y + 30.0).round()),
-            sub_galley,
-            Color32::from_rgb(122, 126, 128),
-        );
-    }
-
-    // Right-edge soft fade + circular '>' next button (matching CapCut's carousel overlay)
-    if state.suite_offset < max_offset {
-        let fade_rect = Rect::from_min_max(
-            Pos2::new(section_rect.max.x - 42.0, cards_top),
-            Pos2::new(section_rect.max.x, cards_top + card_h),
-        );
-        let mut fade = egui::Mesh::default();
-        let clear = Color32::from_rgba_unmultiplied(9, 9, 9, 0);
-        let dark = Color32::from_rgba_unmultiplied(9, 9, 9, 200);
-        fade.colored_vertex(fade_rect.left_top(), clear);
-        fade.colored_vertex(fade_rect.right_top(), dark);
-        fade.colored_vertex(fade_rect.right_bottom(), dark);
-        fade.colored_vertex(fade_rect.left_bottom(), clear);
-        fade.add_triangle(0, 1, 2);
-        fade.add_triangle(0, 2, 3);
-        ui.painter().add(egui::Shape::mesh(fade));
-
-        let next_center = Pos2::new((section_rect.max.x - 16.0).round(), (cards_top + thumb_h * 0.72).round());
-        let next_rect = Rect::from_center_size(next_center, Vec2::splat(28.0));
-        let next_resp = ui.interact(next_rect, egui::Id::NULL.with("suite_carousel_next"), Sense::click());
-        if next_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if next_resp.clicked() {
-            state.suite_offset = (state.suite_offset + 1).min(max_offset);
-        }
-        ui.painter().circle_filled(
-            next_center,
-            14.0,
-            if next_resp.hovered() {
-                Color32::from_rgba_unmultiplied(68, 74, 80, 235)
-            } else {
-                Color32::from_rgba_unmultiplied(46, 52, 56, 215)
-            },
-        );
-        ui.painter().add(egui::Shape::line(
-            vec![
-                Pos2::new(next_center.x - 2.5, next_center.y - 4.5),
-                Pos2::new(next_center.x + 2.5, next_center.y),
-                Pos2::new(next_center.x - 2.5, next_center.y + 4.5),
-            ],
-            Stroke::new(1.6, Color32::from_rgb(220, 224, 228)),
-        ));
-    }
-
-    // Left '<' button when scrolled forward
-    if state.suite_offset > 0 {
-        let prev_center = Pos2::new((section_rect.min.x + 16.0).round(), (cards_top + thumb_h * 0.72).round());
-        let prev_rect = Rect::from_center_size(prev_center, Vec2::splat(28.0));
-        let prev_resp = ui.interact(prev_rect, egui::Id::NULL.with("suite_carousel_prev"), Sense::click());
-        if prev_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if prev_resp.clicked() {
-            state.suite_offset = state.suite_offset.saturating_sub(1);
-        }
-        ui.painter().circle_filled(
-            prev_center,
-            14.0,
-            if prev_resp.hovered() {
-                Color32::from_rgba_unmultiplied(68, 74, 80, 235)
-            } else {
-                Color32::from_rgba_unmultiplied(46, 52, 56, 215)
-            },
-        );
-        ui.painter().add(egui::Shape::line(
-            vec![
-                Pos2::new(prev_center.x + 2.5, prev_center.y - 4.5),
-                Pos2::new(prev_center.x - 2.5, prev_center.y),
-                Pos2::new(prev_center.x + 2.5, prev_center.y + 4.5),
-            ],
-            Stroke::new(1.6, Color32::from_rgb(220, 224, 228)),
-        ));
-    }
 }
 
 fn show_projects_section(
@@ -3013,11 +2495,13 @@ fn show_projects_section(
         );
     }
 
-    // Exact CapCut REA empty state centered in `VEGridView` (`w = content_w + 40`, cx = 240 + 454 = 694):
-    // Grid mode: `projects_top + 68`; List mode: `projects_top + 68 + 50` (`menuBar.height + 24`).
+    // CapCut REA empty state optically centered inside the Projects canvas below the toolbar
+    // (or below the `50px` List-mode column header bar).
     let grid_cx = (section_rect.min.x + (section_rect.width() + 40.0) * 0.5).round();
     let list_shift = if state.project_list_mode { 50.0 } else { 0.0 };
-    let empty_top = (section_rect.min.y + 68.0 + list_shift).round();
+    let empty_area_top = section_rect.min.y + 24.0 + list_shift;
+    let empty_area_h = (section_rect.max.y - empty_area_top).max(160.0);
+    let empty_top = (empty_area_top + (empty_area_h - 100.0) * 0.42).round();
     let empty_rect = Rect::from_min_size(
         Pos2::new((grid_cx - 50.0).round(), empty_top),
         Vec2::new(100.0, 66.0),
@@ -3611,8 +3095,7 @@ mod tests {
         let mut spaces_expanded = true;
         let mut promo_slide = 0usize;
         let mut home_state = HomeWorkspaceState::default();
-        // Scroll main Home to bottom so Projects toolbar is visible at y=424..448
-        home_state.main_scroll.scroll_y = 258.0;
+        // Projects toolbar sits directly below the `+ Create project` banner at y = 44 + 180 = 224..248.
         let suite_textures = SuiteTextures::default();
         let mut sidebar_icons = SidebarIconTextures::load(&ctx);
         let mut cleartype_text = ClearTypeTextCache::default();
@@ -3670,12 +3153,12 @@ mod tests {
             (home_state.project_view_menu_open, home_state.project_list_mode)
         };
 
-        // Click [Grid ▾] at (906, 436) -> opens dropdown menu
-        let (menu_open, list_mode) = click_at(Pos2::new(906.0, 436.0), 0.1);
+        // Click [Grid ▾] at (906, 236) -> opens dropdown menu
+        let (menu_open, list_mode) = click_at(Pos2::new(906.0, 236.0), 0.1);
         assert!(menu_open && !list_mode);
 
-        // Click "List" row at (910, 494) -> switches to List mode & closes menu
-        let (menu_open2, list_mode2) = click_at(Pos2::new(910.0, 494.0), 0.3);
+        // Click "List" row at (910, 294) -> switches to List mode & closes menu
+        let (menu_open2, list_mode2) = click_at(Pos2::new(910.0, 294.0), 0.3);
         assert!(!menu_open2 && list_mode2);
     }
 

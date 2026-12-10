@@ -15,8 +15,6 @@ use crate::{cleartype_text, header, home, svg_icons};
 pub const BRAND_FONT_FAMILY: &str = "AlurStudioBrand";
 /// Custom geometric sans font family name for hero headings like "Create project".
 pub const HERO_FONT_FAMILY: &str = "AlurStudioHero";
-/// Italic semibold display font family for "Create and edit in one flow".
-pub const ITALIC_HERO_FONT_FAMILY: &str = "AlurStudioItalicHero";
 /// Custom geometric sans medium font family name for UI labels and buttons.
 pub const MEDIUM_FONT_FAMILY: &str = "AlurStudioMedium";
 /// Custom geometric sans regular font family name for clean body/status copy.
@@ -66,21 +64,6 @@ impl AlurStudioApp {
             include_bytes!("../assets/profile-avatar.png"),
         );
         let suite_textures = home::SuiteTextures {
-            video_generation: load_png_texture(
-                &cc.egui_ctx,
-                "alurstudio_suite_video_gen",
-                include_bytes!("../assets/suite-video-gen.png"),
-            ),
-            video_studio: load_png_texture(
-                &cc.egui_ctx,
-                "alurstudio_suite_video_studio",
-                include_bytes!("../assets/suite-video-studio.png"),
-            ),
-            design_studio: load_png_texture(
-                &cc.egui_ctx,
-                "alurstudio_suite_design_studio",
-                include_bytes!("../assets/suite-design-studio.png"),
-            ),
             promo_banners: [
                 load_png_texture(
                     &cc.egui_ctx,
@@ -184,26 +167,6 @@ fn configure_fonts(ctx: &egui::Context) {
                 vec!["segoe_ui_semibold".to_owned()],
             );
         }
-        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisbi.ttf") {
-            fonts.font_data.insert(
-                "segoe_ui_semibold_italic".to_owned(),
-                Arc::new(FontData::from_owned(bytes)),
-            );
-            fonts.families.insert(
-                FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into()),
-                vec!["segoe_ui_semibold_italic".to_owned()],
-            );
-        }
-    }
-
-    if !fonts
-        .families
-        .contains_key(&FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into()))
-    {
-        fonts.families.insert(
-            FontFamily::Name(ITALIC_HERO_FONT_FAMILY.into()),
-            vec!["inter_semibold".to_owned()],
-        );
     }
 
     if !fonts
