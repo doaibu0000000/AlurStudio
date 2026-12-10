@@ -15,45 +15,45 @@ fn cubic_bezier(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), 
     (x, y)
 }
 
-/// Maps coordinates from the canonical `0..100` Alur Center-Loop design grid into `rect`.
+/// Maps coordinates from the canonical `0..100` Alur Center-Loop (`13.4` flagship weight) grid into `rect`.
 fn alur_mark_point(rect: Rect, gx: f32, gy: f32) -> Pos2 {
-    // Tight optical bounds of the canonical 0..100 mark: x in [12, 92], y in [15, 83].
-    let nx = ((gx - 12.0) / 80.0).clamp(0.0, 1.0);
-    let ny = ((gy - 15.0) / 68.0).clamp(0.0, 1.0);
+    // Tight optical bounds of the canonical 13.4-weight mark: x in [9, 96], y in [14, 86].
+    let nx = ((gx - 9.0) / 87.0).clamp(0.0, 1.0);
+    let ny = ((gy - 14.0) / 72.0).clamp(0.0, 1.0);
     point_in(rect, nx, ny)
 }
 
 /// Draws a fallback geometric AlurStudio (`Alur Center-Loop`) brand mark if the raster asset fails to decode.
 pub fn draw_fallback_brand_mark(painter: &Painter, rect: Rect, color: Color32) {
-    let stroke_w = (rect.width().min(rect.height()) * 0.145).max(1.5);
+    let stroke_w = (rect.width().min(rect.height()) * 0.165).max(1.8);
     let stroke = Stroke::new(stroke_w, color);
 
     // 1. Left leg + centered top arch descending to just above the crossbar weave gap.
-    let mut upper_arch = vec![alur_mark_point(rect, 17.8, 80.8)];
+    let mut upper_arch = vec![alur_mark_point(rect, 16.7, 81.57)];
     for i in 0..=8 {
         let t = i as f32 / 8.0;
-        let (x, y) = cubic_bezier((38.8, 29.5), (43.2, 18.0), (56.8, 18.0), (61.2, 29.5), t);
+        let (x, y) = cubic_bezier((38.25, 29.5), (42.80, 18.0), (57.20, 18.0), (61.75, 29.5), t);
         upper_arch.push(alur_mark_point(rect, x, y));
     }
-    upper_arch.push(alur_mark_point(rect, 63.6, 42.5));
+    upper_arch.push(alur_mark_point(rect, 63.8, 41.2));
     painter.add(Shape::line(upper_arch, stroke));
 
     // 2. Lower right leg emerging below the weave gap -> teardrop loop -> over-passing crossbar.
     let mut loop_and_bar = vec![
-        alur_mark_point(rect, 67.2, 61.5),
-        alur_mark_point(rect, 68.2, 67.0),
+        alur_mark_point(rect, 67.3, 62.6),
+        alur_mark_point(rect, 68.09, 67.0),
     ];
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        let (x, y) = cubic_bezier((68.2, 67.0), (71.2, 82.5), (86.2, 82.0), (86.2, 66.5), t);
+        let (x, y) = cubic_bezier((68.09, 67.0), (71.09, 84.37), (88.73, 83.87), (88.73, 67.27), t);
         loop_and_bar.push(alur_mark_point(rect, x, y));
     }
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        let (x, y) = cubic_bezier((86.2, 66.5), (86.2, 53.5), (74.5, 52.0), (60.0, 52.0), t);
+        let (x, y) = cubic_bezier((88.73, 67.27), (88.73, 53.5), (77.03, 52.0), (60.0, 52.0), t);
         loop_and_bar.push(alur_mark_point(rect, x, y));
     }
-    loop_and_bar.push(alur_mark_point(rect, 40.5, 52.0));
+    loop_and_bar.push(alur_mark_point(rect, 40.6, 52.0));
     painter.add(Shape::line(loop_and_bar, stroke));
 }
 
@@ -101,7 +101,7 @@ mod tests {
     #[test]
     fn alur_center_loop_apex_is_dead_center() {
         let (apex_x, apex_y) =
-            cubic_bezier((38.8, 29.5), (43.2, 18.0), (56.8, 18.0), (61.2, 29.5), 0.5);
+            cubic_bezier((38.25, 29.5), (42.80, 18.0), (57.20, 18.0), (61.75, 29.5), 0.5);
         assert!((apex_x - 50.0).abs() < 1e-4, "apex x must be 50.0, got {apex_x}");
         assert!(apex_y > 18.0 && apex_y < 23.0, "unexpected apex y: {apex_y}");
     }
