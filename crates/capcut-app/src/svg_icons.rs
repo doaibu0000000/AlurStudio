@@ -25,7 +25,6 @@ pub struct SidebarIconTextures {
     pub library_normal: TextureHandle,
     pub library_selected: TextureHandle,
     pub spaces: TextureHandle,
-    pub create_or_join: TextureHandle,
     pub pro_diamond: TextureHandle,
     pub switch_edition: TextureHandle,
     pub invite_friends: TextureHandle,
@@ -108,10 +107,6 @@ impl SidebarIconTextures {
                 rasterize_icon(16.0, out_size, LIBRARY_SELECTED_OPS),
             ),
             spaces: upload("sb_icon_spaces", rasterize_icon(24.0, out_size, SPACES_OPS)),
-            create_or_join: upload(
-                "sb_icon_create_or_join",
-                rasterize_icon(24.0, out_size, CREATE_OR_JOIN_OPS),
-            ),
             pro_diamond: upload(
                 "sb_icon_pro_diamond",
                 rasterize_icon_rect(
@@ -151,7 +146,7 @@ impl SidebarIconTextures {
 }
 
 #[derive(Clone, Copy)]
-enum DrawOp {
+pub(crate) enum DrawOp {
     FillEvenOdd { path: &'static str, color: Color32 },
     FillNonZero { path: &'static str, color: Color32 },
     FillLinearGradient {
@@ -273,11 +268,6 @@ const SPACES_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     color: WHITE,
 }];
 
-const CREATE_OR_JOIN_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
-    path: "M13 11V4H11V11H4V13H11V20H13V13H20V11H13Z",
-    color: WHITE,
-}];
-
 // Exact CapCut `:/VipBiz/core/component/resources/cc/userinfo/expired_svip_icon.svg` (16×14)
 const PRO_DIAMOND_OPS: &[DrawOp] = &[
     DrawOp::FillLinearGradient {
@@ -322,7 +312,7 @@ const INVITE_FRIENDS_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
 }];
 
 fn rasterize_icon(viewbox: f32, out_size: usize, ops: &[DrawOp]) -> ColorImage {
-    rasterize_icon_rect(viewbox, viewbox, out_size, out_size, ops)
+    rasterize_icon_rect_impl(viewbox, viewbox, out_size, out_size, ops, false)
 }
 
 fn rasterize_icon_rect(
@@ -332,7 +322,33 @@ fn rasterize_icon_rect(
     out_h: usize,
     ops: &[DrawOp],
 ) -> ColorImage {
-    let supersample = (128 / out_w.max(out_h)).max(4);
+    rasterize_icon_rect_impl(vb_w, vb_h, out_w, out_h, ops, false)
+}
+
+/// Rasterizes vector `ops` with pure linear antialiasing and accurate RGBA colors (no white-on-black lift).
+pub(crate) fn rasterize_linear_rect(
+    vb_w: f32,
+    vb_h: f32,
+    out_w: usize,
+    out_h: usize,
+    ops: &[DrawOp],
+) -> ColorImage {
+    rasterize_icon_rect_impl(vb_w, vb_h, out_w, out_h, ops, true)
+}
+
+fn rasterize_icon_rect_impl(
+    vb_w: f32,
+    vb_h: f32,
+    out_w: usize,
+    out_h: usize,
+    ops: &[DrawOp],
+    linear_color: bool,
+) -> ColorImage {
+    let supersample = if linear_color {
+        4
+    } else {
+        (128 / out_w.max(out_h)).max(4)
+    };
     let grid_w = out_w * supersample;
     let grid_h = out_h * supersample;
 
@@ -549,9 +565,10 @@ fn rasterize_icon_rect(
     };
     let mut rgba = Vec::with_capacity(out_w * out_h * 4);
     let inv_samples = 1.0 / ((supersample * supersample) as f32);
-    let has_gradient = ops
-        .iter()
-        .any(|op| matches!(op, DrawOp::FillLinearGradient { .. }));
+    let keep_linear = linear_color
+        || ops
+            .iter()
+            .any(|op| matches!(op, DrawOp::FillLinearGradient { .. }));
     for oy in 0..out_h {
         for ox in 0..out_w {
             let mut pr = 0.0_f32;
@@ -573,8 +590,8 @@ fn rasterize_icon_rect(
             if avg_a <= 1e-4 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
             } else {
-                let (ur, ug, ub, ua) = if has_gradient {
-                    // Preserve exact SVG linear-gradient midtones (`#E4E4E4 -> #8B8B8B`).
+                let (ur, ug, ub, ua) = if keep_linear {
+                    // Preserve exact RGB/alpha for gradients and multi-color vector illustrations.
                     (
                         ((pr / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
                         ((pg / pa).clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -627,10 +644,26 @@ fn blend_pixel(
     idx: usize,
     color: Color32,
 ) {
-    r_buf[idx] = color.r() as f32 / 255.0;
-    g_buf[idx] = color.g() as f32 / 255.0;
-    b_buf[idx] = color.b() as f32 / 255.0;
-    a_buf[idx] = 1.0;
+    let sa = color.a() as f32 / 255.0;
+    if sa >= 0.999 {
+        r_buf[idx] = color.r() as f32 / 255.0;
+        g_buf[idx] = color.g() as f32 / 255.0;
+        b_buf[idx] = color.b() as f32 / 255.0;
+        a_buf[idx] = 1.0;
+    } else if sa > 0.0 {
+        let [sr, sg, sb, _] = color.to_srgba_unmultiplied();
+        let da = a_buf[idx];
+        let out_a = sa + da * (1.0 - sa);
+        if out_a > 1e-6 {
+            let srf = sr as f32 / 255.0;
+            let sgf = sg as f32 / 255.0;
+            let sbf = sb as f32 / 255.0;
+            r_buf[idx] = (srf * sa + r_buf[idx] * da * (1.0 - sa)) / out_a;
+            g_buf[idx] = (sgf * sa + g_buf[idx] * da * (1.0 - sa)) / out_a;
+            b_buf[idx] = (sbf * sa + b_buf[idx] * da * (1.0 - sa)) / out_a;
+            a_buf[idx] = out_a;
+        }
+    }
 }
 
 /// Parses an SVG path containing `M/L/H/V/C/Z` commands and flattens cubics to polylines.
@@ -863,7 +896,6 @@ mod tests {
                 (16.0, CREATE_WITH_AI_OPS),
                 (16.0, MARKETING_TOOLS_OPS),
                 (24.0, SPACES_OPS),
-                (24.0, CREATE_OR_JOIN_OPS),
             ] {
                 let img = rasterize_icon(vb, out_size, ops);
                 let min_alpha = if out_size == 16 { 1_500 } else { 5_000 };

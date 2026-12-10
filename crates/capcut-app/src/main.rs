@@ -2,6 +2,7 @@
 
 mod app;
 mod cleartype_text;
+mod cloud_space;
 mod header;
 mod home;
 mod icons;
