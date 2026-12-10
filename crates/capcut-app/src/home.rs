@@ -623,7 +623,7 @@ pub fn show_workspace(
             cleartype_text,
         );
     } else {
-        show_main_home_content(ui, area, home_state, suite_textures, sidebar_icons);
+        show_main_home_content(ui, area, home_state, suite_textures, sidebar_icons, cleartype_text);
     }
 }
 
@@ -1824,6 +1824,7 @@ fn show_main_home_content(
     state: &mut HomeWorkspaceState,
     suite_textures: &SuiteTextures,
     sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
 ) {
     let left = (area.min.x + LayoutMetrics::HERO_CONTENT_LEFT).round();
     let content_right = (area.max.x - 60.0).max(left + 320.0).round();
@@ -1926,7 +1927,7 @@ fn show_main_home_content(
             Pos2::new(left, (origin_y + projects_top).round()),
             Vec2::new(content_w, projects_h),
         );
-        show_projects_section(ui, projects_rect, state);
+        show_projects_section(ui, projects_rect, state, sidebar_icons, cleartype_text);
     });
 
     // CapCut `startProjectHover`: compact 88px sticky `+ Create project` + 144px `#02171B -> #00031416` fade scrim.
@@ -2471,91 +2472,125 @@ fn show_creative_suite_section(
     }
 }
 
-fn show_projects_section(ui: &mut egui::Ui, section_rect: Rect, state: &mut HomeWorkspaceState) {
-    let header_center_y = (section_rect.min.y + 14.0).round();
-    ui.painter().text(
+fn show_projects_section(
+    ui: &mut egui::Ui,
+    section_rect: Rect,
+    state: &mut HomeWorkspaceState,
+    sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let page_bg = Color32::from_rgb(9, 9, 9);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+    // Exact CapCut REA: `"Projects"` at `x=240, y=projects_top+3, h=18`, `14px` Bold `#e0e0e0`.
+    let header_center_y = (section_rect.min.y + 12.0).round();
+    cleartype_text.paint_left_center_w(
+        ui,
         Pos2::new(section_rect.min.x, header_center_y),
-        Align2::LEFT_CENTER,
         if state.trash_active { "Trash" } else { "Projects" },
-        FontId::new(15.0, FontFamily::Name(HERO_FONT_FAMILY.into())),
-        Color32::from_rgb(240, 242, 244),
+        14.0,
+        CtWeight::SemiBold,
+        Color32::from_rgb(224, 224, 224), // exact CapCut REA `#e0e0e0`
+        page_bg,
     );
 
-    // Right-aligned Projects toolbar: [Search] [Grid ▾] [Trash] [Project sync]
-    let btn_h = 26.0;
-    let btn_top = (header_center_y - btn_h * 0.5).round();
+    // Exact CapCut REA right-aligned toolbar (`h=24, r=4, bg=#29292d, gap=8`, total w=254):
+    // [Search 24×24] [Grid+Chevron 40×24] [Trash 65×24] [Project sync 101×24]
+    let btn_h = 24.0;
+    let btn_top = section_rect.min.y.round();
     let gap = 8.0;
 
-    let sync_w = 100.0;
-    let sync_rect = Rect::from_min_size(Pos2::new(section_rect.max.x - sync_w, btn_top), Vec2::new(sync_w, btn_h));
-    let sync_resp = paint_projects_toolbar_btn(ui, sync_rect, "projects_btn_sync", state.project_sync_active);
+    let sync_w = 101.0;
+    let sync_rect = Rect::from_min_size(
+        Pos2::new((section_rect.max.x - sync_w).round(), btn_top),
+        Vec2::new(sync_w, btn_h),
+    );
+    let (sync_resp, sync_bg) = paint_projects_toolbar_btn(ui, sync_rect, "projects_btn_sync", false);
     if sync_resp.clicked() {
         state.project_sync_active = !state.project_sync_active;
     }
-    icons::draw_project_sync_icon(
-        ui.painter(),
-        Rect::from_center_size(Pos2::new(sync_rect.min.x + 15.0, sync_rect.center().y), Vec2::new(14.0, 12.0)),
-        if state.project_sync_active {
-            Color32::from_rgb(66, 224, 242)
-        } else {
-            Color32::from_rgb(218, 220, 224)
-        },
+    // CapCut defaults to sync-on (`auto_upload_on.svg` cloud+checkmark); clicking toggles to slash icon.
+    let sync_tex = if state.project_sync_active {
+        &sidebar_icons.projects_sync_off
+    } else {
+        &sidebar_icons.projects_sync_on
+    };
+    ui.painter().image(
+        sync_tex.id(),
+        Rect::from_min_size(Pos2::new((sync_rect.min.x + 8.0).round(), (sync_rect.min.y + 4.0).round()), Vec2::splat(16.0)),
+        uv,
+        Color32::WHITE,
     );
-    ui.painter().text(
-        Pos2::new(sync_rect.min.x + 27.0, sync_rect.center().y),
-        Align2::LEFT_CENTER,
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((sync_rect.min.x + 28.0).round(), sync_rect.center().y.round()),
         "Project sync",
-        FontId::new(11.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-        Color32::from_rgb(220, 222, 226),
+        11.0,
+        CtWeight::Medium,
+        Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
+        sync_bg,
     );
 
-    let trash_w = 64.0;
-    let trash_rect = Rect::from_min_size(Pos2::new(sync_rect.min.x - gap - trash_w, btn_top), Vec2::new(trash_w, btn_h));
-    let trash_resp = paint_projects_toolbar_btn(ui, trash_rect, "projects_btn_trash", state.trash_active);
+    let trash_w = 65.0;
+    let trash_rect = Rect::from_min_size(
+        Pos2::new((sync_rect.min.x - gap - trash_w).round(), btn_top),
+        Vec2::new(trash_w, btn_h),
+    );
+    let (trash_resp, trash_bg) =
+        paint_projects_toolbar_btn(ui, trash_rect, "projects_btn_trash", state.trash_active);
     if trash_resp.clicked() {
         state.trash_active = !state.trash_active;
     }
-    icons::draw_trash_icon(
-        ui.painter(),
-        Rect::from_center_size(Pos2::new(trash_rect.min.x + 14.0, trash_rect.center().y), Vec2::splat(13.0)),
-        Color32::from_rgb(218, 220, 224),
+    ui.painter().image(
+        sidebar_icons.projects_trash.id(),
+        Rect::from_min_size(Pos2::new((trash_rect.min.x + 8.0).round(), (trash_rect.min.y + 4.0).round()), Vec2::splat(16.0)),
+        uv,
+        Color32::WHITE,
     );
-    ui.painter().text(
-        Pos2::new(trash_rect.min.x + 25.0, trash_rect.center().y),
-        Align2::LEFT_CENTER,
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((trash_rect.min.x + 28.0).round(), trash_rect.center().y.round()),
         "Trash",
-        FontId::new(11.0, FontFamily::Name(MEDIUM_FONT_FAMILY.into())),
-        Color32::from_rgb(220, 222, 226),
+        11.0,
+        CtWeight::Medium,
+        Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
+        trash_bg,
     );
 
     let view_w = 40.0;
-    let view_rect = Rect::from_min_size(Pos2::new(trash_rect.min.x - gap - view_w, btn_top), Vec2::new(view_w, btn_h));
-    let view_resp = paint_projects_toolbar_btn(ui, view_rect, "projects_btn_view", false);
+    let view_rect = Rect::from_min_size(
+        Pos2::new((trash_rect.min.x - gap - view_w).round(), btn_top),
+        Vec2::new(view_w, btn_h),
+    );
+    let (view_resp, _) = paint_projects_toolbar_btn(ui, view_rect, "projects_btn_view", false);
     if view_resp.clicked() {
         state.project_view_grid = !state.project_view_grid;
     }
-    icons::draw_grid_view_icon(
-        ui.painter(),
-        Rect::from_center_size(Pos2::new(view_rect.min.x + 13.0, view_rect.center().y), Vec2::splat(12.5)),
-        Color32::from_rgb(218, 220, 224),
+    ui.painter().image(
+        sidebar_icons.projects_grid.id(),
+        Rect::from_min_size(Pos2::new((view_rect.min.x + 2.0).round(), (view_rect.min.y + 2.0).round()), Vec2::splat(20.0)),
+        uv,
+        Color32::WHITE,
     );
-    let caret_c = Pos2::new(view_rect.max.x - 10.0, view_rect.center().y);
-    ui.painter().add(egui::Shape::line(
-        vec![
-            Pos2::new(caret_c.x - 3.0, caret_c.y - 1.5),
-            Pos2::new(caret_c.x, caret_c.y + 1.8),
-            Pos2::new(caret_c.x + 3.0, caret_c.y - 1.5),
-        ],
-        Stroke::new(1.3, Color32::from_rgb(176, 180, 184)),
-    ));
+    ui.painter().image(
+        sidebar_icons.projects_chevron.id(),
+        Rect::from_min_size(Pos2::new((view_rect.min.x + 30.0).round(), (view_rect.min.y + 4.0).round()), Vec2::new(8.0, 16.0)),
+        uv,
+        Color32::WHITE,
+    );
 
-    let search_w = if state.project_search_open { 148.0 } else { 26.0 };
-    let search_rect = Rect::from_min_size(Pos2::new(view_rect.min.x - gap - search_w, btn_top), Vec2::new(search_w, btn_h));
-    let search_resp = paint_projects_toolbar_btn(ui, search_rect, "projects_btn_search", state.project_search_open);
-    icons::draw_search_icon(
-        ui.painter(),
-        Rect::from_center_size(Pos2::new(search_rect.min.x + 13.0, search_rect.center().y), Vec2::splat(13.0)),
-        Color32::from_rgb(218, 220, 224),
+    let search_w = if state.project_search_open { 148.0 } else { 24.0 };
+    let search_rect = Rect::from_min_size(
+        Pos2::new((view_rect.min.x - gap - search_w).round(), btn_top),
+        Vec2::new(search_w, btn_h),
+    );
+    let (search_resp, _) =
+        paint_projects_toolbar_btn(ui, search_rect, "projects_btn_search", state.project_search_open);
+    ui.painter().image(
+        sidebar_icons.projects_search.id(),
+        Rect::from_min_size(search_rect.min, Vec2::splat(24.0)),
+        uv,
+        Color32::WHITE,
     );
     if state.project_search_open {
         let edit_rect = Rect::from_min_max(
@@ -2569,7 +2604,7 @@ fn show_projects_section(ui: &mut egui::Ui, section_rect: Rect, state: &mut Home
                     .desired_width(edit_rect.width())
                     .font(FontId::new(11.0, FontFamily::Name(BODY_FONT_FAMILY.into())))
                     .text_color(Color32::from_rgb(232, 234, 236))
-                    .hint_text("Search projects"),
+                    .hint_text("Search project name"),
             );
             if edit.lost_focus() && state.project_search_query.is_empty() {
                 state.project_search_open = false;
@@ -2579,26 +2614,32 @@ fn show_projects_section(ui: &mut egui::Ui, section_rect: Rect, state: &mut Home
         state.project_search_open = true;
     }
 
-    // Centered empty-state graphic + message
-    let empty_icon_center = Pos2::new(section_rect.center().x.round(), (section_rect.min.y + 104.0).round());
-    icons::draw_empty_projects_icon(
-        ui.painter(),
-        Rect::from_center_size(empty_icon_center, Vec2::new(56.0, 50.0)),
-        Color32::from_rgb(104, 106, 110),
+    // Exact CapCut REA empty state centered in `VEGridView` (`w = content_w + 40`, cx = 240 + 454 = 694):
+    // `empty.svg` (`100×66` @ `projects_top + 68`) + DirectWrite caption (`11px` Regular `#cccccc` @ `empty_top + 82`).
+    let grid_cx = (section_rect.min.x + (section_rect.width() + 40.0) * 0.5).round();
+    let empty_top = (section_rect.min.y + 68.0).round();
+    let empty_rect = Rect::from_min_size(
+        Pos2::new((grid_cx - 50.0).round(), empty_top),
+        Vec2::new(100.0, 66.0),
     );
+    ui.painter()
+        .image(sidebar_icons.projects_empty.id(), empty_rect, uv, Color32::WHITE);
+
     let empty_msg = if state.trash_active {
         "Deleted projects stay in Trash for 30 days before permanent removal."
     } else if !state.project_search_query.trim().is_empty() {
-        "No projects match your search query."
+        "No related projects found"
     } else {
         "Project edited will be saved automatically. Start creating your own videos!"
     };
-    ui.painter().text(
-        Pos2::new(section_rect.center().x.round(), (empty_icon_center.y + 48.0).round()),
-        Align2::CENTER_CENTER,
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(grid_cx, (empty_top + 88.5).round()),
         empty_msg,
-        FontId::new(11.5, FontFamily::Name(BODY_FONT_FAMILY.into())),
-        Color32::from_rgb(138, 140, 142),
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(204, 204, 204), // exact CapCut REA `#cccccc`
+        page_bg,
     );
 }
 
@@ -2607,20 +2648,21 @@ fn paint_projects_toolbar_btn(
     rect: Rect,
     id_salt: &str,
     active: bool,
-) -> Response {
+) -> (Response, Color32) {
     let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    // Exact CapCut REA: `#29292d` resting, `#1ffafafa` hover overlay -> `rgb(68, 68, 72)`.
     let bg = if active {
         Color32::from_rgb(28, 52, 58)
     } else if resp.hovered() {
-        Color32::from_rgb(52, 52, 58)
+        Color32::from_rgb(68, 68, 72)
     } else {
-        Color32::from_rgb(39, 39, 43)
+        Color32::from_rgb(41, 41, 45) // exact CapCut REA `#29292d`
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    resp
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    (resp, bg)
 }
 
 fn paint_rounded_cyan_banner(
