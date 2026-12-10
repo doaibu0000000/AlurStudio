@@ -511,6 +511,7 @@ impl CapCutScrollState {
 pub struct HomeWorkspaceState {
     pub sidebar_scroll: CapCutScrollState,
     pub main_scroll: CapCutScrollState,
+    pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
     pub omni_prompt: String,
     pub suite_offset: usize,
     pub project_search_open: bool,
@@ -567,7 +568,16 @@ pub fn show_workspace(
         cleartype_text,
         main_dragging,
     );
-    show_main_home_content(ui, area, home_state, suite_textures);
+    if *active_nav == SidebarNavItem::PersonalSpace {
+        crate::cloud_space::show_cloud_space_page(
+            ui,
+            area,
+            &mut home_state.cloud_space_textures,
+            cleartype_text,
+        );
+    } else {
+        show_main_home_content(ui, area, home_state, suite_textures);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -825,7 +835,7 @@ fn show_sidebar_nav(
 
         if *spaces_expanded {
             // CapCut `HomePageCCTabViewX`: no vertical guide line, full-width 40px rows,
-            // amber 14×14 rounded square (`#ffaf02`, r=2) at x+16 and `+` 16×16 at x+14, text at x+42.
+            // blue 14×14 rounded square (`#5b8fff`, r=2) with white "M" at x+16, text at x+42.
             for item in SidebarNavItem::SPACES {
                 let sub_rect = Rect::from_min_size(
                     Pos2::new(content_left, top),
@@ -1285,10 +1295,15 @@ fn paint_sidebar_nav_item(
 
     let is_active = *active_nav == item;
     if is_active || hovered {
-        // Exact CapCut `selectedColor` & `hoverColor`: `#0fffffff`, `radius: 6`
+        // Exact CapCut `selectedColor` & `hoverColor`: `#0fffffff` (`radius: 4` for My Space, `6` for nav).
+        let pill_radius = if item == SidebarNavItem::PersonalSpace {
+            4
+        } else {
+            6
+        };
         ui.painter().rect_filled(
             item_rect,
-            CornerRadius::same(6),
+            CornerRadius::same(pill_radius),
             Color32::from_rgba_unmultiplied(255, 255, 255, 15),
         );
     }
@@ -1302,32 +1317,22 @@ fn paint_sidebar_nav_item(
 
     let text_left = match item {
         SidebarNavItem::PersonalSpace => {
-            // Exact CapCut `HomePageCCTabViewX`: `rect(14x14 @16,13): col=#ffaf02 r=2` + white "D"
+            // Exact CapCut REA `My Space`: `rect(14x14 @16,13): col=#5b8fff r=2` + white "M"
             let badge_rect = Rect::from_min_size(
                 Pos2::new((item_rect.min.x + 16.0).round(), (item_rect.center().y - 7.0).round()),
                 Vec2::splat(14.0),
             );
-            let badge_bg = Color32::from_rgb(255, 175, 2);
+            let badge_bg = Color32::from_rgb(91, 143, 255); // exact CapCut REA `#5b8fff`
             ui.painter()
                 .rect_filled(badge_rect, CornerRadius::same(2), badge_bg);
             cleartype_text.paint_center(
                 ui,
                 badge_rect.center(),
-                "D",
+                "M",
                 10.0,
                 Color32::WHITE,
                 badge_bg,
             );
-            (item_rect.min.x + 42.0).round()
-        }
-        SidebarNavItem::CreateOrJoinSpace => {
-            let icon_rect = Rect::from_min_size(
-                Pos2::new((item_rect.min.x + 14.0).round(), (item_rect.center().y - 8.0).round()),
-                Vec2::splat(16.0),
-            );
-            // Exact CapCut `create_join_team.svg`: pure white (`#ffffff`, no opacity fade)
-            ui.painter()
-                .image(sidebar_icons.create_or_join.id(), icon_rect, uv, Color32::WHITE);
             (item_rect.min.x + 42.0).round()
         }
         _ => {
@@ -1400,7 +1405,7 @@ fn paint_sidebar_nav_item(
                     },
                     if is_active { 255 } else { 226 },
                 ),
-                SidebarNavItem::PersonalSpace | SidebarNavItem::CreateOrJoinSpace => unreachable!(),
+                SidebarNavItem::PersonalSpace => unreachable!(),
             };
             let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
             ui.painter().image(tex.id(), icon_rect, uv, tint);
@@ -2822,5 +2827,84 @@ mod tests {
 
         assert!(!s.update_scrollbar_opacity(false, 1.66));
         assert_eq!(s.sb_opacity, 0.0);
+    }
+
+    #[test]
+    fn clicking_my_space_switches_to_cloud_space_view_and_loads_textures() {
+        let ctx = egui::Context::default();
+        let mut account = AccountSummary::default();
+        let mut active_nav = SidebarNavItem::Home;
+        let mut more_tools_expanded = true;
+        let mut spaces_expanded = true;
+        let mut promo_slide = 0usize;
+        let mut home_state = HomeWorkspaceState::default();
+        // Scroll sidebar to bottom so "My Space" is inside the visible nav viewport.
+        home_state.sidebar_scroll.scroll_y = 320.0;
+        let suite_textures = SuiteTextures {
+            video_generation: None,
+            video_studio: None,
+            design_studio: None,
+        };
+        let mut sidebar_icons = SidebarIconTextures::load(&ctx);
+        let mut cleartype_text = ClearTypeTextCache::default();
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1168.0, 648.0));
+        let workspace_rect = Rect::from_min_max(Pos2::new(0.0, 42.0), Pos2::new(1168.0, 648.0));
+
+        let mut run_frame = |events: Vec<egui::Event>, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(workspace_rect), |ui| {
+                    show_workspace(
+                        ui,
+                        &mut account,
+                        &mut active_nav,
+                        &mut more_tools_expanded,
+                        &mut spaces_expanded,
+                        &mut promo_slide,
+                        &mut home_state,
+                        &suite_textures,
+                        &mut sidebar_icons,
+                        &mut cleartype_text,
+                        None,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // Prime layout, then move + press + release over "My Space" (x=90, y=442).
+        let pt = Pos2::new(90.0, 442.0);
+        run_frame(vec![], 0.0);
+        run_frame(vec![egui::Event::PointerMoved(pt)], 0.016);
+        run_frame(
+            vec![egui::Event::PointerButton {
+                pos: pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.032,
+        );
+        run_frame(
+            vec![egui::Event::PointerButton {
+                pos: pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            0.048,
+        );
+        // Next frame renders `show_cloud_space_page` cleanly and caches the animation textures.
+        run_frame(vec![], 0.064);
+        drop(run_frame);
+        assert_eq!(active_nav, SidebarNavItem::PersonalSpace);
+        assert!(format!("{:?}", home_state.cloud_space_textures).contains("loaded: true"));
     }
 }
