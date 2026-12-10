@@ -1076,26 +1076,6 @@ fn show_sidebar_footer(
         Color32::from_rgb(250, 250, 250), // exact CapCut REA `#fafafa`
         invite_bg,
     );
-
-    let badge_rect = Rect::from_min_size(
-        Pos2::new(
-            (invite_rect.min.x + 100.0).round(),
-            (invite_rect.min.y + 3.0).round(),
-        ),
-        Vec2::new(29.0, 13.5),
-    );
-    ui.painter().rect_filled(
-        badge_rect,
-        CornerRadius::same(7),
-        Color32::from_rgb(255, 169, 2),
-    );
-    ui.painter().text(
-        badge_rect.center(),
-        Align2::CENTER_CENTER,
-        "New",
-        FontId::new(8.8, FontFamily::Name(HERO_FONT_FAMILY.into())),
-        Color32::from_rgb(16, 16, 16),
-    );
     if invite_resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
     }
