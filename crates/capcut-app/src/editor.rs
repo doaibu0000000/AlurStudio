@@ -2390,7 +2390,7 @@ fn show_timeline_panel(
         ("tl_del_r", &editor_icons.tl_delete_right, false, "Delete right (W)", ""),
         ("tl_delete", &editor_icons.tl_delete, true, "Delete (Del)", "Select a clip to delete"),
         ("tl_marker", &editor_icons.tl_marker, true, "Add marker (M)", "Marker added at playhead"),
-        ("tl_video_expand", &editor_icons.tl_video_expand, true, "Expand video", "Add a video clip to expand"),
+        ("tl_video_expand", &editor_icons.tl_video_expand, true, "AI extend\nDrag to extend your clip from either\nend.", "AI extend ready"),
         ("tl_ai_smart_edit", &editor_icons.tl_ai_smart_edit, true, "AI edit\nEdit images and videos just by\ndescribing what you want", "AI edit ready"),
     ];
     let disabled_bg = Color32::from_rgb(0x27, 0x27, 0x28);
@@ -2414,7 +2414,7 @@ fn show_timeline_panel(
             }
             left_clip_painter.image(tex.id(), brect, uv, Color32::WHITE);
             if resp.hovered() && !tip.is_empty() {
-                let ax = if tip.starts_with("AI edit\n") { brect.min.x } else { brect.center().x };
+                let ax = if tip.contains('\n') { brect.min.x } else { brect.center().x };
                 tl_hovered_tip = Some((Pos2::new(ax, brect.max.y - 8.0), tip));
             }
             if resp.clicked() && !toast.is_empty() {
@@ -2426,7 +2426,7 @@ fn show_timeline_panel(
             left_clip_painter.image(tex.id(), brect, uv, disabled_tint);
             let resp = ui.interact(hit, egui::Id::NULL.with(id), Sense::hover());
             if resp.hovered() && !tip.is_empty() {
-                let ax = if tip.starts_with("AI edit\n") { brect.min.x } else { brect.center().x };
+                let ax = if tip.contains('\n') { brect.min.x } else { brect.center().x };
                 tl_hovered_tip = Some((Pos2::new(ax, brect.max.y - 8.0), tip));
             }
         }
@@ -2837,8 +2837,8 @@ fn show_timeline_panel(
         }
         let elapsed = now - ui_state.tl_tip_since;
         if elapsed >= 0.50 {
-            if let Some(body) = tip_text.strip_prefix("AI edit\n") {
-                paint_rich_feature_tooltip(ui, tip_pos, ui.ctx().content_rect(), "AI edit", body, cleartype_text);
+            if let Some((title, body)) = tip_text.split_once('\n') {
+                paint_rich_feature_tooltip(ui, tip_pos, ui.ctx().content_rect(), title, body, cleartype_text);
             } else {
                 paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
             }
