@@ -172,6 +172,13 @@ impl MediaTreeGroup {
             Self::Library => &[
                 MediaTreeChild::Trending,
                 MediaTreeChild::ChristmasNewYear,
+                MediaTreeChild::GreenScreen,
+                MediaTreeChild::Background,
+                MediaTreeChild::IntroEnd,
+                MediaTreeChild::LibraryTransitions,
+                MediaTreeChild::Scenery,
+                MediaTreeChild::Atmosphere,
+                MediaTreeChild::Life,
             ],
             Self::Dreamina => &[MediaTreeChild::DreaminaAssets],
         }
@@ -194,6 +201,13 @@ pub enum MediaTreeChild {
     MySpace,
     Trending,
     ChristmasNewYear,
+    GreenScreen,
+    Background,
+    IntroEnd,
+    LibraryTransitions,
+    Scenery,
+    Atmosphere,
+    Life,
     DreaminaAssets,
 }
 
@@ -213,6 +227,13 @@ impl MediaTreeChild {
             Self::MySpace => "My Space",
             Self::Trending => "Trending",
             Self::ChristmasNewYear => "Christmas&NewYear",
+            Self::GreenScreen => "Green Screen",
+            Self::Background => "Background",
+            Self::IntroEnd => "Intro&End",
+            Self::LibraryTransitions => "Transitions",
+            Self::Scenery => "Scenery",
+            Self::Atmosphere => "Atmosphere",
+            Self::Life => "Life",
             Self::DreaminaAssets => "Dreamina",
         }
     }
