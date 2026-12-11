@@ -2837,7 +2837,7 @@ fn show_timeline_panel(
         }
         let elapsed = now - ui_state.tl_tip_since;
         if elapsed >= 0.50 {
-            paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
+            paint_instant_lv_tooltip(ui, tip_pos, rect, tip_text, cleartype_text);
         } else {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64((0.50 - elapsed).max(0.01)));
@@ -2880,17 +2880,17 @@ fn paint_instant_lv_tooltip(
         .iter()
         .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, tip_fg, tip_bg))
         .fold(0.0_f32, f32::max);
-    let tip_w = (max_w + 12.0).ceil().max(52.0);
+    let tip_w = (max_w + 10.0).ceil().max(48.0);
     let line_h = 15.0;
     let tip_h = if lines.len() <= 1 {
-        19.0
+        18.0
     } else {
         (lines.len() as f32) * line_h + 6.0
     };
     let tip_x = (anchor.x - tip_w * 0.5)
-        .clamp(bounds.min.x - 1.0, (bounds.max.x - tip_w - 4.0).max(bounds.min.x))
+        .clamp(bounds.min.x - 1.0, (bounds.max.x - tip_w - 2.0).max(bounds.min.x))
         .round();
-    let tip_y = (anchor.y + 13.0)
+    let tip_y = (anchor.y + 11.0)
         .clamp(bounds.min.y + 4.0, (bounds.max.y - tip_h - 4.0).max(bounds.min.y + 4.0))
         .round();
     let tip_pos = Pos2::new(tip_x, tip_y);
@@ -2903,10 +2903,10 @@ fn paint_instant_lv_tooltip(
             let (rect, _) = ui.allocate_exact_size(Vec2::new(tip_w, tip_h), Sense::hover());
             let corner = CornerRadius::same(4);
             let shadow = egui::Shadow {
-                offset: [0, 3],
-                blur: 10,
+                offset: [0, 2],
+                blur: 8,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 85),
             };
             ui.painter().add(shadow.as_shape(rect, corner));
             ui.painter().rect(
@@ -2914,7 +2914,7 @@ fn paint_instant_lv_tooltip(
                 corner,
                 tip_bg,
                 Stroke::new(0.5, Color32::from_rgba_unmultiplied(0x2A, 0x2A, 0x2E, 180)),
-                StrokeKind::Outside,
+                StrokeKind::Inside,
             );
             if lines.len() <= 1 {
                 cleartype_text.paint_center_w(
