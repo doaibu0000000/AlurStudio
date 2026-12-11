@@ -2557,9 +2557,9 @@ fn show_timeline_panel(
 
     // 5. Linkage split button (`VEAnimSwitchMenuButton.qml`: `24×24` + `1px #262626` gap + `13×24` `#141414` chevron cap).
     let link_tip = if state.timeline.linkage {
-        "Turn off linkage"
+        "Turn off linkage(~)"
     } else {
-        "Turn on linkage"
+        "Turn on linkage(~)"
     };
     let (link_toggle, link_arrow, link_hov) = paint_timeline_split_switch(
         ui,
