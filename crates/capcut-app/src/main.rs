@@ -9,6 +9,7 @@ mod header;
 mod home;
 mod icons;
 mod media_import;
+mod media_playback;
 mod svg_icons;
 
 use capcut_core::theme::LayoutMetrics;
