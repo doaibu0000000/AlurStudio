@@ -2904,20 +2904,13 @@ fn paint_rich_feature_tooltip(
         .interactable(false)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
-            let corner = CornerRadius::same(3);
-            let shadow = egui::Shadow {
-                offset: [0, 2],
-                blur: 6,
-                spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 75),
-            };
-            ui.painter().add(shadow.as_shape(rect, corner));
+            let corner = CornerRadius::same(2);
             ui.painter().rect(
                 rect,
                 corner,
                 card_bg,
-                Stroke::new(0.5, Color32::from_rgb(0x16, 0x16, 0x18)),
-                StrokeKind::Outside,
+                Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x16)),
+                StrokeKind::Inside,
             );
             cleartype_text.paint_left_center_w(
                 ui,
