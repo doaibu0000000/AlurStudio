@@ -2468,14 +2468,14 @@ fn show_media_panel(
         cleartype_text.paint_left_center_w(ui, Pos2::new(start_x, y1), line1, 11.0, CtWeight::Regular, muted_fg, panel_bg);
         cleartype_text.paint_left_center_w(ui, Pos2::new(start_x, y2), line2, 11.0, CtWeight::Regular, muted_fg, panel_bg);
     } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::DreaminaAssets {
-        let box_h = (inner.height() * 0.54).clamp(112.0, 148.0).round();
+        let box_h = (inner.height() * 0.58).clamp(118.0, 156.0).round();
         let dreamina_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), box_h.min(inner.height())));
         let resp = ui.interact(dreamina_rect, egui::Id::NULL.with("ed_dreamina_sync_box"), Sense::click());
         let box_bg = if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            Color32::from_rgb(0x2F, 0x2F, 0x32)
+            Color32::from_rgb(0x40, 0x40, 0x42)
         } else {
-            Color32::from_rgb(0x28, 0x28, 0x2A)
+            Color32::from_rgb(0x38, 0x38, 0x38)
         };
         ui.painter().rect_filled(dreamina_rect, CornerRadius::same(8), box_bg);
         paint_dashed_rounded_rect(
@@ -2483,7 +2483,7 @@ fn show_media_panel(
             dreamina_rect.shrink(0.5),
             7.5,
             1.0,
-            Color32::from_rgb(0x3A, 0x3A, 0x3D),
+            Color32::from_rgb(0x4E, 0x4E, 0x52),
             1.0,
             3.0,
         );
@@ -2492,8 +2492,8 @@ fn show_media_panel(
         let tw = cleartype_text.measure_width(
             ui,
             label,
-            12.0,
-            CtWeight::Medium,
+            12.5,
+            CtWeight::Regular,
             rgb(EditorPalette::TEXT_PRIMARY),
             box_bg,
         );
@@ -2511,14 +2511,14 @@ fn show_media_panel(
             ui,
             Pos2::new((circle_center.x + 9.0 + 7.0).round(), row_cy),
             label,
-            12.0,
-            CtWeight::Medium,
+            12.5,
+            CtWeight::Regular,
             rgb(EditorPalette::TEXT_PRIMARY),
             box_bg,
         );
         cleartype_text.paint_center_w(
             ui,
-            Pos2::new(dreamina_rect.center().x.round(), (row_cy + 20.0).round()),
+            Pos2::new(dreamina_rect.center().x.round(), (row_cy + 21.0).round()),
             "You can sync assets from your same account.",
             10.5,
             CtWeight::Regular,
