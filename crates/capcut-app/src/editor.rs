@@ -32,6 +32,8 @@ pub struct EditorUiState {
     pub menu_open: bool,
     pub layout_menu_open: bool,
     pub select_tool_menu_open: bool,
+    pub select_tool_highlight_idx: usize,
+    pub timeline_left_scrolled: bool,
     pub linkage_menu_open: bool,
     pub preview_axis_menu_open: bool,
     pub preview_audio_only: bool,
@@ -1915,7 +1917,6 @@ fn show_timeline_panel(
     // --- 3A. Top 32px Timeline Toolbar (`MainTimeLineToolBar.qml`) ---
     let tb_h = EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT;
     let tb_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tb_h));
-    let tb_cy = tb_rect.center().y.round();
     ui.painter().rect_filled(
         tb_rect,
         CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
@@ -1930,123 +1931,171 @@ fn show_timeline_panel(
         Color32::from_rgb(0x1E, 0x1E, 0x1F),
     );
 
-    // Pre-compute exact right-toolbar geometry (`MainTimeLineToolBar.qml` `toolRightButtons`:
-    // `spacing: 12`, `rightMargin: 4`, `24×24` buttons, `38×24` `VEAnimSwitchMenuButton` split pills,
-    // top-anchored `1×16` `#3B3B3B` dividers, optional `96px` `VESlider` when width >= 944px).
+    // Pre-compute exact right-toolbar and left-toolbar geometry (`MainTimeLineToolBar.qml`:
+    // `toolHeaderButtons` `leftMargin: 4, spacing: 8`, `leftTabBar` `leftMargin: 8` + `spacing: 12`,
+    // `leftSwitchBtn` `32×32`, and `toolRightButtons` `spacing: 12, rightMargin: 4`).
     let right_tb = compute_timeline_right_toolbar_layout(tb_rect);
-    let left_limit_x = right_tb.voiceover.min.x - 16.0;
+    let left_tb = compute_timeline_left_toolbar_layout(
+        tb_rect,
+        right_tb.voiceover.min.x,
+        ui_state.timeline_left_scrolled,
+    );
 
-    // Helper to draw a 24×24 timeline toolbar icon button.
-    let draw_tl_btn = |ui: &mut egui::Ui,
-                       id: &str,
-                       x: f32,
-                       w: f32,
-                       tex: &egui::TextureHandle,
-                       icon_sz: f32,
-                       tint: Color32,
-                       tip: &str| -> egui::Response {
-        let brect = Rect::from_min_size(Pos2::new(x, (tb_cy - 12.0).round()), Vec2::new(w, 24.0));
-        let resp = ui.interact(brect, egui::Id::NULL.with(id), Sense::click());
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            ui.painter().rect_filled(
-                brect,
-                CornerRadius::same(4),
-                Color32::from_rgb(0x3B, 0x3B, 0x3B),
-            );
-        }
-        ui.painter().image(
-            tex.id(),
-            Rect::from_center_size(brect.center().round(), Vec2::splat(icon_sz)),
-            uv,
-            tint,
-        );
-        if resp.hovered() && !tip.is_empty() {
-            resp.clone().on_hover_text(tip);
-        }
-        resp
-    };
-
-    let draw_tl_sep = |painter: &egui::Painter, x: f32| {
-        painter.rect_filled(
-            Rect::from_min_size(Pos2::new(x, (tb_cy - 8.0).round()), Vec2::new(1.0, 16.0)),
-            CornerRadius::ZERO,
-            Color32::from_rgb(0x3B, 0x3B, 0x3B),
-        );
-    };
-
-    // Left toolbar buttons (matching Image 2 left-to-right!).
-    let mut lx = (tb_rect.min.x + 6.0).round();
-    if draw_tl_btn(ui, "tl_add", lx, 24.0, &editor_icons.tl_add, 19.0, Color32::WHITE, "Add timeline").clicked() {
-        ui_state.show_toast("Main timeline active", now);
+    // Keyboard shortcuts for the Timeline select-mode `IconComboBox` (`A`, `B`, `[`, `]`)
+    // when no text input has keyboard focus.
+    if !ui_state.editing_title && !ui_state.modify_dialog_open && !ui.ctx().egui_wants_keyboard_input() {
+        ui.input(|i| {
+            if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
+                if i.key_pressed(egui::Key::A) {
+                    state.timeline.select_tool = TimelineSelectTool::Select;
+                } else if i.key_pressed(egui::Key::B) {
+                    state.timeline.select_tool = TimelineSelectTool::Split;
+                } else if i.key_pressed(egui::Key::OpenBracket) {
+                    state.timeline.select_tool = TimelineSelectTool::SelectLeftward;
+                } else if i.key_pressed(egui::Key::CloseBracket) {
+                    state.timeline.select_tool = TimelineSelectTool::SelectRightward;
+                }
+            }
+        });
     }
-    lx += 28.0;
-    draw_tl_sep(ui.painter(), lx);
-    lx += 6.0;
 
-    // Select mode dropdown (`40×24`: pointer + chevron).
-    let sel_rect = Rect::from_min_size(Pos2::new(lx, (tb_cy - 12.0).round()), Vec2::new(36.0, 24.0));
-    let sel_resp = ui.interact(sel_rect, egui::Id::NULL.with("tl_select_mode"), Sense::click());
-    if sel_resp.hovered() || ui_state.select_tool_menu_open {
+    // --- Left Header Buttons (`MainTimeLineToolBar.qml` `toolHeaderButtons`: `leftMargin: 4, spacing: 8`) ---
+    // 1. Add timeline (`+`, `addTimeline.svg`, native 24×24).
+    let add_resp = ui.interact(left_tb.add_btn, egui::Id::NULL.with("tl_add"), Sense::click());
+    if add_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         ui.painter().rect_filled(
-            sel_rect,
+            left_tb.add_btn,
             CornerRadius::same(4),
             Color32::from_rgb(0x3B, 0x3B, 0x3B),
         );
     }
-    ui.painter().image(
-        editor_icons.tl_select.id(),
-        Rect::from_min_size(Pos2::new(sel_rect.min.x + 3.0, (tb_cy - 9.5).round()), Vec2::splat(19.0)),
-        uv,
-        Color32::WHITE,
+    ui.painter().image(editor_icons.tl_add.id(), left_tb.add_btn, uv, Color32::WHITE);
+    if add_resp.hovered() {
+        add_resp.clone().on_hover_text("Add timeline");
+    }
+    if add_resp.clicked() {
+        ui_state.show_toast("Main timeline active", now);
+    }
+
+    // 2. Vertical separator (`1×16`, vertically centered, `#3B3B3B`).
+    ui.painter().rect_filled(
+        left_tb.sep_1,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x3B, 0x3B, 0x3B),
     );
-    ui.painter().image(
-        editor_icons.tl_chevron.id(),
-        Rect::from_min_size(Pos2::new(sel_rect.max.x - 11.0, (tb_cy - 2.5).round()), Vec2::new(8.0, 5.0)),
-        uv,
-        Color32::WHITE,
+
+    // 3. `IconComboBox` (`statusSwitchBtn`, `44×24`, active tool `24×24` + `new_color_table_downPull/upPull.svg` `14×8`).
+    let sel_rect = left_tb.select_combo;
+    let sel_resp = ui.interact(sel_rect, egui::Id::NULL.with("tl_select_mode"), Sense::click());
+    if sel_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let active_tool_tex = select_tool_icon(editor_icons, state.timeline.select_tool);
+    let combo_icon_rect = Rect::from_min_size(sel_rect.min, Vec2::splat(24.0));
+    ui.painter().image(active_tool_tex.id(), combo_icon_rect, uv, Color32::WHITE);
+    let (combo_arrow_tex, arrow_y_off) = if ui_state.select_tool_menu_open {
+        (&editor_icons.tl_combo_arrow_up, 9.0)
+    } else {
+        (&editor_icons.tl_combo_arrow_down, 10.0)
+    };
+    let combo_arrow_rect = Rect::from_min_size(
+        Pos2::new((sel_rect.max.x - 2.0 - 14.0).round(), (sel_rect.min.y + arrow_y_off).round()),
+        Vec2::new(14.0, 8.0),
     );
+    ui.painter().image(combo_arrow_tex.id(), combo_arrow_rect, uv, Color32::WHITE);
+    if sel_resp.hovered() && !ui_state.select_tool_menu_open {
+        sel_resp.clone().on_hover_text("Select / Split mode (A / B / [ / ])");
+    }
     if sel_resp.clicked() {
         ui_state.select_tool_menu_open = !ui_state.select_tool_menu_open;
+        if ui_state.select_tool_menu_open {
+            ui_state.select_tool_highlight_idx = TimelineSelectTool::ALL
+                .iter()
+                .position(|&t| t == state.timeline.select_tool)
+                .unwrap_or(0);
+        }
         ui_state.linkage_menu_open = false;
         ui_state.preview_axis_menu_open = false;
     }
-    lx += 42.0;
 
-    let muted_icon = Color32::from_rgba_unmultiplied(255, 255, 255, 78);
-    let soft_icon = Color32::from_rgba_unmultiplied(255, 255, 255, 200);
-    let left_tools: [(&str, &egui::TextureHandle, Color32, &str); 7] = [
-        ("tl_undo", &editor_icons.tl_undo, soft_icon, "Undo (Ctrl+Z)"),
-        ("tl_redo", &editor_icons.tl_redo, muted_icon, "Redo (Ctrl+Shift+Z)"),
-        ("tl_del_l", &editor_icons.tl_delete_left, muted_icon, "Delete left (Q)"),
-        ("tl_del_r", &editor_icons.tl_delete_right, muted_icon, "Delete right (W)"),
-        ("tl_split", &editor_icons.tl_split, muted_icon, "Split (Ctrl+B)"),
-        ("tl_delete", &editor_icons.tl_delete, soft_icon, "Delete (Del)"),
-        ("tl_marker", &editor_icons.tl_marker, soft_icon, "Add marker (M)"),
+    // 4. Second vertical separator (`seqLine`, `1×16`, vertically centered, `#3B3B3B`).
+    ui.painter().rect_filled(
+        left_tb.sep_2,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x3B, 0x3B, 0x3B),
+    );
+
+    // --- Scrollable `leftTabBar` (`MainTimeLineToolBar.qml` L298-377: `spacing: 12`, 9 native 24×24 tools) ---
+    let left_tools: [(&str, &egui::TextureHandle, bool, &str, &str); 9] = [
+        ("tl_undo", &editor_icons.tl_undo, true, "Undo (Ctrl+Z)", "Nothing to undo"),
+        ("tl_redo", &editor_icons.tl_redo, false, "Redo (Ctrl+Shift+Z)", ""),
+        ("tl_split", &editor_icons.tl_split, false, "Split (Ctrl+B)", ""),
+        ("tl_del_l", &editor_icons.tl_delete_left, false, "Delete left (Q)", ""),
+        ("tl_del_r", &editor_icons.tl_delete_right, false, "Delete right (W)", ""),
+        ("tl_delete", &editor_icons.tl_delete, true, "Delete (Del)", "Select a clip to delete"),
+        ("tl_marker", &editor_icons.tl_marker, true, "Add marker (M)", "Marker added at playhead"),
+        ("tl_video_expand", &editor_icons.tl_video_expand, true, "Expand video", "Add a video clip to expand"),
+        ("tl_ai_smart_edit", &editor_icons.tl_ai_smart_edit, true, "AI Smart Edit", "AI Smart Edit ready"),
     ];
-    for (id, tex, tint, tip) in left_tools {
-        if lx + 46.0 < left_limit_x {
-            draw_tl_btn(ui, id, lx, 24.0, tex, 19.0, tint, tip);
-            lx += 28.0;
+    let disabled_bg = Color32::from_rgb(0x27, 0x27, 0x28);
+    let disabled_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 72);
+    let left_clip_painter = ui.painter().with_clip_rect(left_tb.viewport);
+    for (idx, (id, tex, enabled, tip, toast)) in left_tools.into_iter().enumerate() {
+        let brect = left_tb.item_rects[idx];
+        let hit = brect.intersect(left_tb.viewport);
+        if !hit.is_positive() {
+            continue;
+        }
+        if enabled {
+            let resp = ui.interact(hit, egui::Id::NULL.with(id), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                left_clip_painter.rect_filled(
+                    brect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(0x3B, 0x3B, 0x3B),
+                );
+            }
+            left_clip_painter.image(tex.id(), brect, uv, Color32::WHITE);
+            if resp.hovered() && !tip.is_empty() {
+                resp.clone().on_hover_text(tip);
+            }
+            if resp.clicked() && !toast.is_empty() {
+                ui_state.show_toast(toast, now);
+            }
+        } else {
+            // Disabled toolbar command (`MainTimeLineToolBarBtn.qml`: subtle `#272728` tile + muted glyph).
+            left_clip_painter.rect_filled(brect, CornerRadius::same(4), disabled_bg);
+            left_clip_painter.image(tex.id(), brect, uv, disabled_tint);
+            let resp = ui.interact(hit, egui::Id::NULL.with(id), Sense::hover());
+            if resp.hovered() && !tip.is_empty() {
+                resp.on_hover_text(tip);
+            }
         }
     }
-    // Compact `<` overflow pill button (`SwitchToLeft_New.svg`, matching Image 2!).
-    if lx + 18.0 < left_limit_x {
-        let more_rect = Rect::from_min_size(Pos2::new(lx + 2.0, (tb_cy - 10.0).round()), Vec2::new(14.0, 20.0));
-        let more_resp = ui.interact(more_rect, egui::Id::NULL.with("tl_more_left"), Sense::click());
-        let tint = if more_resp.hovered() {
+
+    // --- Scroll toggle pill (`leftSwitchBtn`, `MainTimeLineToolBar.qml` L745-785: `32×32`, `24×24` `<` / `>`) ---
+    if let Some(sw_rect) = left_tb.switch_btn {
+        let sw_resp = ui.interact(sw_rect, egui::Id::NULL.with("tl_left_switch"), Sense::click());
+        let sw_tint = if sw_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xDC, 0xDC, 0xE0)
+            Color32::from_rgb(0xEB, 0xEB, 0xEB)
         };
-        ui.painter().image(
-            editor_icons.tab_scroll_left.id(),
-            Rect::from_center_size(more_rect.center().round(), Vec2::splat(20.0)),
-            uv,
-            tint,
-        );
+        let sw_tex = if ui_state.timeline_left_scrolled {
+            &editor_icons.tl_scroll_right
+        } else {
+            &editor_icons.tl_scroll_left
+        };
+        let sw_icon_rect = Rect::from_center_size(sw_rect.center().round(), Vec2::splat(24.0));
+        ui.painter().image(sw_tex.id(), sw_icon_rect, uv, sw_tint);
+        if sw_resp.clicked() {
+            ui_state.timeline_left_scrolled = !ui_state.timeline_left_scrolled;
+        }
+    } else if ui_state.timeline_left_scrolled {
+        ui_state.timeline_left_scrolled = false;
     }
 
     // --- Right Toolbar (`MainTimeLineToolBar.qml` `toolRightButtons`, `spacing: 12`, `rightMargin: 4`) ---
@@ -2263,7 +2312,7 @@ fn show_timeline_panel(
 
     // Toolbar dropdown popups.
     if ui_state.select_tool_menu_open {
-        show_select_tool_popup(ui, sel_rect, state, ui_state, cleartype_text);
+        show_select_tool_popup(ui, sel_rect, tb_rect.max.y, state, ui_state, editor_icons, cleartype_text);
     }
     if ui_state.linkage_menu_open {
         let anchor = right_tb.linkage_main.union(right_tb.linkage_arrow);
@@ -2365,16 +2414,133 @@ fn show_timeline_panel(
     ui.painter().rect_filled(sb_rect, CornerRadius::same(2), Color32::from_rgb(0x42, 0x42, 0x46));
 }
 
+/// Resolves the exact CapCut 9.9 REA `24×24` icon texture for each `TimelineSelectTool`.
+fn select_tool_icon(
+    editor_icons: &EditorIconTextures,
+    tool: TimelineSelectTool,
+) -> &egui::TextureHandle {
+    match tool {
+        TimelineSelectTool::Select => &editor_icons.tl_select,
+        TimelineSelectTool::Split => &editor_icons.tl_mode_split,
+        TimelineSelectTool::SelectLeftward => &editor_icons.tl_mode_select_left,
+        TimelineSelectTool::SelectRightward => &editor_icons.tl_mode_select_right,
+    }
+}
+
+/// Exact CapCut 9.9 Timeline left-toolbar geometry (`MainTimeLineToolBar.qml`:
+/// `toolHeaderButtons` + scrollable `leftTabBar` + `leftSwitchBtn`).
+#[derive(Debug, Clone, Copy)]
+struct TimelineLeftToolbarLayout {
+    add_btn: Rect,
+    sep_1: Rect,
+    select_combo: Rect,
+    sep_2: Rect,
+    viewport: Rect,
+    item_rects: [Rect; 9],
+    switch_btn: Option<Rect>,
+}
+
+/// Computes exact physical-pixel rects for `MainTimeLineToolBar.qml`'s left toolbar:
+/// - `toolHeaderButtons`: `leftMargin: 4`, `spacing: 8`, `add (24)`, `sep (1×16)`, `IconComboBox (44×24)`, `sep (1×16)`
+/// - `leftTabBar`: `leftMargin: 8`, `leftToolbarContent` `leftMargin: 8`, 9 native `24×24` items at `spacing: 12`
+///   (`contentWidth = 312px`)
+/// - `leftSwitchBtn`: `32×32` `<`/`>` pill anchored to `currentDraftDescription.left` (`center.x - 30`) when overflowing.
+fn compute_timeline_left_toolbar_layout(
+    tb_rect: Rect,
+    right_toolbar_min_x: f32,
+    scrolled: bool,
+) -> TimelineLeftToolbarLayout {
+    const HEADER_LEFT_MARGIN: f32 = 4.0;
+    const HEADER_SPACING: f32 = 8.0;
+    const BTN: f32 = 24.0;
+    const COMBO_W: f32 = 44.0;
+    const ITEM_SPACING: f32 = 12.0;
+    const CONTENT_WIDTH: f32 = 9.0 * BTN + 8.0 * ITEM_SPACING; // 312px (`leftToolbarContent.width`)
+    const SWITCH_W: f32 = 32.0;
+
+    let btn_y = (tb_rect.min.y + 4.0).round();
+    let sep_y = (tb_rect.min.y + 8.0).round();
+    let mut x = (tb_rect.min.x + HEADER_LEFT_MARGIN).round();
+
+    let add_btn = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    x += BTN + HEADER_SPACING;
+
+    let sep_1 = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
+    x += 1.0 + HEADER_SPACING;
+
+    let select_combo = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(COMBO_W, BTN));
+    x += COMBO_W + HEADER_SPACING;
+
+    let sep_2 = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
+    let left_tab_min_x = (sep_2.max.x + 8.0).round();
+
+    // `leftSwitchBtn` anchors to `currentDraftDescription.left` (`center.x - 30`), never crossing `right_tb`.
+    let center_limit = (tb_rect.center().x - 30.0)
+        .min(right_toolbar_min_x - 12.0)
+        .max(left_tab_min_x + 48.0)
+        .round();
+    let available_no_switch = center_limit - left_tab_min_x;
+    let needs_switch = (CONTENT_WIDTH + 8.0) > available_no_switch;
+
+    let (viewport_max_x, switch_btn) = if needs_switch {
+        let sw_min_x = (center_limit - SWITCH_W).max(left_tab_min_x + 24.0).round();
+        let sw = Rect::from_min_size(
+            Pos2::new(sw_min_x, tb_rect.min.y.round()),
+            Vec2::new(SWITCH_W, tb_rect.height()),
+        );
+        (sw.min.x, Some(sw))
+    } else {
+        (center_limit, None)
+    };
+    let viewport = Rect::from_min_max(
+        Pos2::new(left_tab_min_x, tb_rect.min.y),
+        Pos2::new(viewport_max_x, tb_rect.max.y),
+    );
+
+    let scroll_x = if needs_switch && scrolled {
+        (CONTENT_WIDTH + 8.0 - viewport.width()).max(0.0).round()
+    } else {
+        0.0
+    };
+
+    let mut item_rects = [Rect::NOTHING; 9];
+    let first_item_x = (left_tab_min_x + 8.0 - scroll_x).round();
+    for (idx, slot) in item_rects.iter_mut().enumerate() {
+        let ix = first_item_x + (idx as f32) * (BTN + ITEM_SPACING);
+        *slot = Rect::from_min_size(Pos2::new(ix, btn_y), Vec2::splat(BTN));
+    }
+
+    TimelineLeftToolbarLayout {
+        add_btn,
+        sep_1,
+        select_combo,
+        sep_2,
+        viewport,
+        item_rects,
+        switch_btn,
+    }
+}
+
+/// CapCut 9.9 `IconComboBox.qml` dropdown popup (`148×118`, `#262626`, `r=4`, soft shadow,
+/// `4 × 28px` rows with `#4F4F4F` active/hover pill, `24×24` tool icons, and white shortcuts `A B [ ]`).
 fn show_select_tool_popup(
     ui: &egui::Ui,
     anchor: Rect,
+    toolbar_bottom_y: f32,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let popup_size = Vec2::new(166.0, 122.0);
-    let popup_pos = Pos2::new(anchor.min.x, anchor.max.y + 4.0);
+    const POPUP_W: f32 = 148.0;
+    const MARGIN: f32 = 3.0;
+    const ROW_H: f32 = 28.0;
+    const POPUP_H: f32 = MARGIN * 2.0 + ROW_H * 4.0; // 118px
+
+    let popup_size = Vec2::new(POPUP_W, POPUP_H);
+    let popup_pos = Pos2::new(anchor.min.x.round(), (toolbar_bottom_y + 1.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut close = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_tl_select_popup"))
@@ -2383,53 +2549,79 @@ fn show_select_tool_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
-            let menu_bg = Color32::from_rgb(0x2E, 0x2E, 0x32);
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(8),
-                menu_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)),
-                StrokeKind::Inside,
-            );
+
+            // Soft Qt `DropShadow` (`verticalOffset: 12, radius: 12, rgba(0,0,0,0.5)`).
+            for (expand, y_shift, alpha) in [
+                (10.0, 8.0, 10u8),
+                (8.0, 6.0, 14u8),
+                (6.0, 5.0, 20u8),
+                (4.0, 3.0, 28u8),
+                (2.0, 2.0, 38u8),
+                (1.0, 1.0, 48u8),
+            ] {
+                let srect = rect.expand(expand).translate(Vec2::new(0.0, y_shift));
+                ui.painter().rect_filled(
+                    srect,
+                    CornerRadius::same(4 + (expand * 0.5) as u8),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
+                );
+            }
+
+            let menu_bg = Color32::from_rgb(0x26, 0x26, 0x26);
+            let highlight_bg = Color32::from_rgb(0x4F, 0x4F, 0x4F);
+            let text_fg = Color32::from_rgb(0xEB, 0xEB, 0xEB);
+            ui.painter().rect_filled(rect, CornerRadius::same(4), menu_bg);
+
             for (idx, tool) in TimelineSelectTool::ALL.into_iter().enumerate() {
                 let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0 + (idx as f32) * 28.0),
-                    Vec2::new(rect.width() - 8.0, 28.0),
+                    Pos2::new(rect.min.x + MARGIN, rect.min.y + MARGIN + (idx as f32) * ROW_H),
+                    Vec2::new(POPUP_W - MARGIN * 2.0, ROW_H),
                 );
                 let resp = ui.interact(row, egui::Id::NULL.with(("ed_sel_opt", idx)), Sense::click());
-                let active = state.timeline.select_tool == tool;
-                let rbg = if resp.hovered() {
+                if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x3E, 0x3E, 0x44);
-                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                    h
+                    ui_state.select_tool_highlight_idx = idx;
+                }
+                let is_highlighted = ui_state.select_tool_highlight_idx == idx;
+                let rbg = if is_highlighted {
+                    ui.painter().rect_filled(row, CornerRadius::same(4), highlight_bg);
+                    highlight_bg
                 } else {
                     menu_bg
                 };
+
+                // `IconComboBox.qml` L189-200: `24×24` icon anchored at `(row.left, row.top)`.
+                let icon_tex = select_tool_icon(editor_icons, tool);
+                let icon_rect = Rect::from_min_size(
+                    Pos2::new(row.min.x.round(), row.min.y.round()),
+                    Vec2::splat(24.0),
+                );
+                ui.painter().image(icon_tex.id(), icon_rect, uv, Color32::WHITE);
+
+                // `nameText` (`left: image.right + 4`, `LVFont.ButtonRegular11`, white).
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 10.0, row.center().y.round()),
+                    Pos2::new((row.min.x + 28.0).round(), row.center().y.round()),
                     tool.label(),
                     11.5,
                     CtWeight::Regular,
-                    if active {
-                        rgb(EditorPalette::BRAND_CYAN)
-                    } else {
-                        rgb(EditorPalette::TEXT_PRIMARY)
-                    },
+                    text_fg,
                     rbg,
                 );
+
+                // `actionText` (`rightMargin: 8`, `LVFont.ButtonRegular11`, white `A B [ ]`).
                 let sc = tool.shortcut();
-                let sw = cleartype_text.measure_width(ui, sc, 10.5, CtWeight::Regular, rgb(EditorPalette::TEXT_MUTED), rbg);
+                let sw = cleartype_text.measure_width(ui, sc, 11.5, CtWeight::Regular, text_fg, rbg);
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new((row.max.x - 10.0 - sw).round(), row.center().y.round()),
+                    Pos2::new((row.max.x - 8.0 - sw).round(), row.center().y.round()),
                     sc,
-                    10.5,
+                    11.5,
                     CtWeight::Regular,
-                    rgb(EditorPalette::TEXT_MUTED),
+                    text_fg,
                     rbg,
                 );
+
                 if resp.clicked() {
                     state.timeline.select_tool = tool;
                     close = true;
@@ -3526,5 +3718,43 @@ mod tests {
         assert_eq!(slider.width(), 96.0);
         assert_eq!(slider.min.x - wide.zoom_out.max.x, 12.0);
         assert_eq!(wide.zoom_in.min.x - slider.max.x, 12.0);
+    }
+
+    #[test]
+    fn timeline_left_toolbar_layout_and_scroll_match_capcut_qml() {
+        // Default 1268×650 Vertical layout Timeline toolbar (`848×32`):
+        // header spacing 4/8/44/8, scrollable 9 items at 12px spacing, `<` / `>` switch pill visible.
+        let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+        let right_tb = compute_timeline_right_toolbar_layout(tb);
+        let left_0 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, false);
+
+        assert_eq!(left_0.add_btn.min.x, tb.min.x + 4.0);
+        assert_eq!(left_0.sep_1.min.x - left_0.add_btn.max.x, 8.0);
+        assert_eq!(left_0.select_combo.min.x - left_0.sep_1.max.x, 8.0);
+        assert_eq!(left_0.select_combo.width(), 44.0);
+        assert_eq!(left_0.sep_2.min.x - left_0.select_combo.max.x, 8.0);
+        assert_eq!(left_0.viewport.min.x - left_0.sep_2.max.x, 8.0);
+        assert_eq!(left_0.item_rects[0].min.x - left_0.viewport.min.x, 8.0);
+        for i in 0..8 {
+            assert_eq!(left_0.item_rects[i + 1].min.x - left_0.item_rects[i].max.x, 12.0);
+        }
+        let sw = left_0.switch_btn.expect("overflow switch pill visible at 848px width");
+        assert_eq!(sw.width(), 32.0);
+        // First 7 items (Undo..Add marker) sit inside viewport; items 8-9 (Video expand, AI Smart Edit) overflow.
+        assert!(left_0.item_rects[6].max.x <= left_0.viewport.max.x);
+        assert!(left_0.item_rects[8].max.x > left_0.viewport.max.x);
+
+        // After clicking `<`, toolbar scrolls left so Video expand & AI Smart Edit sit cleanly inside viewport.
+        let left_1 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, true);
+        assert!(left_1.item_rects[0].max.x <= left_1.viewport.min.x);
+        assert!(left_1.item_rects[8].min.x >= left_1.viewport.min.x);
+        assert_eq!(left_1.item_rects[8].max.x, left_1.viewport.max.x);
+
+        // Wide Timeline (`Default` layout `1252px`): all 9 tools fit with no `<` switch pill needed.
+        let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
+        let wide_right = compute_timeline_right_toolbar_layout(wide_tb);
+        let wide_left = compute_timeline_left_toolbar_layout(wide_tb, wide_right.voiceover.min.x, false);
+        assert!(wide_left.switch_btn.is_none());
+        assert!(wide_left.item_rects[8].max.x <= wide_left.viewport.max.x);
     }
 }

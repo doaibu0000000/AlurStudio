@@ -209,8 +209,8 @@ impl TimelineSelectTool {
     pub const ALL: [Self; 4] = [
         Self::Select,
         Self::Split,
-        Self::SelectRightward,
         Self::SelectLeftward,
+        Self::SelectRightward,
     ];
 
     #[must_use]
@@ -218,8 +218,8 @@ impl TimelineSelectTool {
         match self {
             Self::Select => "Select",
             Self::Split => "Split",
-            Self::SelectRightward => "Select rightward",
             Self::SelectLeftward => "Select leftward",
+            Self::SelectRightward => "Select rightward",
         }
     }
 
@@ -228,8 +228,8 @@ impl TimelineSelectTool {
         match self {
             Self::Select => "A",
             Self::Split => "B",
-            Self::SelectRightward => "Ctrl+→",
-            Self::SelectLeftward => "Ctrl+←",
+            Self::SelectLeftward => "[",
+            Self::SelectRightward => "]",
         }
     }
 }
@@ -536,6 +536,10 @@ mod tests {
         assert!(state.timeline.auto_snapping);
         assert!(state.timeline.linkage);
         assert!(!state.timeline.preview_axis);
+        assert_eq!(
+            TimelineSelectTool::ALL.map(TimelineSelectTool::shortcut),
+            ["A", "B", "[", "]"]
+        );
     }
 
     #[test]
