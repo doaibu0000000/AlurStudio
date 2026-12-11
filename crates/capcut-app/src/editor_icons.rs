@@ -66,6 +66,10 @@ pub struct EditorIconTextures {
     pub brand_refresh: TextureHandle,
     pub brand_settings: TextureHandle,
     pub filter_funnel_bars: TextureHandle,
+    pub media_bar_search: TextureHandle,
+    pub media_bar_grid: TextureHandle,
+    pub media_bar_sort: TextureHandle,
+    pub ai_clipper: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
     pub record: TextureHandle,
@@ -189,6 +193,10 @@ impl EditorIconTextures {
             brand_refresh: upload("ed_brand_refresh", 16.0, 16.0, 16, 16, OPS_BRAND_REFRESH),
             brand_settings: upload("ed_brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
             filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
+            media_bar_search: upload("ed_media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
+            media_bar_grid: upload("ed_media_bar_grid", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_GRID),
+            media_bar_sort: upload("ed_media_bar_sort", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SORT),
+            ai_clipper: upload("ed_ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             record: upload("ed_record", 14.0, 14.0, 18, 18, OPS_RECORD),
@@ -688,6 +696,58 @@ const OPS_TL_MODE_SELECT_RIGHT: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M8.29 11.146C8.55 11.021 8.858 11.056 9.083 11.236L14.053 15.206C14.231 15.348 14.335 15.564 14.335 15.792C14.335 16.02 14.231 16.236 14.053 16.378L9.083 20.349C8.858 20.529 8.55 20.564 8.29 20.439C8.031 20.314 7.865 20.052 7.865 19.764L7.866 17.946L5.403 17.946C4.989 17.945 4.654 17.61 4.654 17.196L4.654 14.388C4.654 13.974 4.99 13.638 5.404 13.638L7.866 13.638L7.866 11.822C7.866 11.534 8.031 11.271 8.29 11.146ZM9.366 14.388L9.351 14.535C9.281 14.886 8.974 15.139 8.616 15.139L6.153 15.139L6.153 16.446L8.616 16.446C9.03 16.447 9.365 16.782 9.366 17.196L9.367 18.204L12.386 15.793L9.367 13.382L9.367 14.389ZM13.29 4.146C13.55 4.021 13.858 4.056 14.083 4.236L19.053 8.206C19.231 8.348 19.335 8.564 19.335 8.792C19.335 9.02 19.231 9.236 19.053 9.378L14.083 13.349C13.858 13.529 13.55 13.564 13.29 13.439C13.031 13.314 12.865 13.052 12.865 12.764L12.866 10.946L10.403 10.946C9.989 10.945 9.654 10.61 9.654 10.196L9.654 7.39C9.654 6.976 9.99 6.64 10.404 6.64L12.866 6.64L12.866 4.822C12.866 4.534 13.031 4.271 13.29 4.146ZM14.366 7.389L14.351 7.535C14.281 7.886 13.974 8.139 13.616 8.139L11.153 8.139L11.153 9.446L13.616 9.446C14.03 9.447 14.365 9.782 14.366 10.196L14.367 11.204L17.386 8.793L14.367 6.382L14.367 7.389Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
 ];
 
+// CapCut 9.9 Media imported top toolbar icons (`16×16`) + AI clipper icon (`16×16`).
+const OPS_MEDIA_BAR_SEARCH: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M11.3 7.3C11.3 9.509 9.509 11.3 7.3 11.3C5.091 11.3 3.3 9.509 3.3 7.3C3.3 5.091 5.091 3.3 7.3 3.3C9.509 3.3 11.3 5.091 11.3 7.3Z",
+        width: 1.3,
+        color: Color32::from_rgb(0xCC, 0xCC, 0xD2),
+    },
+    DrawOp::Stroke {
+        path: "M10.4 10.4L13.2 13.2",
+        width: 1.35,
+        color: Color32::from_rgb(0xCC, 0xCC, 0xD2),
+    },
+];
+
+const OPS_MEDIA_BAR_GRID: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M3 3.6L6.6 3.6L6.6 7.2L3 7.2Z M9.4 3.6L13 3.6L13 7.2L9.4 7.2Z M3 9.6L6.6 9.6L6.6 13.2L3 13.2Z M9.4 9.6L13 9.6L13 13.2L9.4 13.2Z",
+        width: 1.2,
+        color: Color32::from_rgb(0xCC, 0xCC, 0xD2),
+    },
+];
+
+const OPS_MEDIA_BAR_SORT: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2.5 4.5L9.5 4.5 M2.5 8.2L8.0 8.2 M2.5 11.9L6.5 11.9 M11.8 4.2L11.8 12.2 M9.8 10.0L11.8 12.2L13.8 10.0",
+        width: 1.25,
+        color: Color32::from_rgb(0xCC, 0xCC, 0xD2),
+    },
+];
+
+const OPS_AI_CLIPPER: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M5.8 5.2C5.8 6.305 4.905 7.2 3.8 7.2C2.695 7.2 1.8 6.305 1.8 5.2C1.8 4.095 2.695 3.2 3.8 3.2C4.905 3.2 5.8 4.095 5.8 5.2Z",
+        width: 1.2,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M5.8 11.2C5.8 12.305 4.905 13.2 3.8 13.2C2.695 13.2 1.8 12.305 1.8 11.2C1.8 10.095 2.695 9.2 3.8 9.2C4.905 9.2 5.8 10.095 5.8 11.2Z",
+        width: 1.2,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M5.4 6.1L12.6 11.8 M5.4 10.3L12.6 4.6",
+        width: 1.25,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::FillNonZero {
+        path: "M13.2 1.8L13.7 3.1L15.0 3.6L13.7 4.1L13.2 5.4L12.7 4.1L11.4 3.6L12.7 3.1Z",
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+];
+
 // CapCut 9.9 REA SVG: `/GeneralBizUI/resources/controls/combobox/new_color_table_downPull.svg` (`IconComboBox`, `14×8`)
 const OPS_TL_COMBO_ARROW_DOWN: &[DrawOp] = &[
     DrawOp::Stroke { path: "M4.066 1.919L6.839 4.107L9.612 1.919", width: 1.750, color: Color32::from_rgb(0xEB, 0xEB, 0xEB) },
@@ -981,6 +1041,10 @@ mod tests {
             ("editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             ("tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
             ("tl_placeholder_film", 24.0, 24.0, 24, 24, OPS_TL_PLACEHOLDER_FILM),
+            ("media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
+            ("media_bar_grid", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_GRID),
+            ("media_bar_sort", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SORT),
+            ("ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ("cursor_track_header_close", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_CLOSE),
             ("cursor_track_header_open", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_OPEN),
         ];

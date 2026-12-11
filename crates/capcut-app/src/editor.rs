@@ -2,10 +2,13 @@
 //! `NewTabPanel.qml`, `LocalMediaImport2.qml`, `ProjectConfigView.qml`, `MainTimeLine.qml`,
 //! `Player.qml`, and `CommonAgentCollapsedBubble.qml`).
 
+use std::collections::HashMap;
+use std::sync::mpsc;
+
 use capcut_core::APP_NAME;
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState, MediaMainTab,
-    MediaTreeChild, MediaTreeGroup, TimelineSelectTool,
+    EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState, ImportedMediaAsset,
+    MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup, TimelineSelectTool,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{
@@ -17,6 +20,7 @@ use crate::app::{BRAND_FONT_FAMILY, rgb};
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::icons;
+use crate::media_import::{self, LoadedMediaFile};
 use crate::svg_icons::SidebarIconTextures;
 
 /// Actions returned from the Editor workspace back to `AlurStudioApp`.
@@ -42,7 +46,7 @@ pub struct ModifyDialogDraft {
     pub open_combo: Option<&'static str>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EditorUiState {
     pub menu_open: bool,
     pub main_menu_submenu: Option<usize>,
@@ -63,7 +67,11 @@ pub struct EditorUiState {
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
     pub media_tree_scroll_y: f32,
+    pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
+    pub media_textures: HashMap<u64, egui::TextureHandle>,
+    pub media_import_rx: Option<mpsc::Receiver<Vec<LoadedMediaFile>>>,
+    pub last_preview_tick: Option<f64>,
     pub favorites_filter_open: bool,
     pub favorites_filter_commercial: bool,
     pub details_scroll_y: f32,
@@ -294,6 +302,7 @@ pub fn show_editor_workspace(
     is_maximized: bool,
 ) -> Option<EditorCommand> {
     editor_icons.ensure_scale(ui.ctx());
+    poll_media_imports_and_playback(ui, state, ui_state);
     let full = ui.max_rect();
     ui.painter().rect_filled(full, CornerRadius::ZERO, rgb(EditorPalette::WINDOW_BG));
 
@@ -346,6 +355,220 @@ pub fn show_editor_workspace(
     show_status_toast(ui, full, ui_state, cleartype_text);
 
     command
+}
+
+/// Polls background media imports (from `GetOpenFileNameW` or OS drag-and-drop), uploads decoded
+/// preview frames as GPU textures, and advances the preview playhead when playing.
+fn poll_media_imports_and_playback(
+    ui: &egui::Ui,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) {
+    let mut rx_done = false;
+    let mut loaded_batch: Option<Vec<LoadedMediaFile>> = None;
+    if let Some(ref rx) = ui_state.media_import_rx {
+        match rx.try_recv() {
+            Ok(items) => {
+                loaded_batch = Some(items);
+                rx_done = true;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                rx_done = true;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if rx_done {
+        ui_state.media_import_rx = None;
+    }
+
+    if let Some(items) = loaded_batch {
+        for item in items {
+            let id = state.add_imported_media(
+                item.path,
+                item.file_name,
+                item.kind,
+                item.duration_secs,
+                item.width,
+                item.height,
+                item.fps,
+                item.saved_hms,
+            );
+            if let Some(img) = item.preview_image {
+                let tex = ui.ctx().load_texture(
+                    format!("ed_media_thumb_{id}"),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                ui_state.media_textures.insert(id, tex);
+            }
+        }
+        state.active_media_tab = MediaMainTab::Media;
+        state.selected_tree_child = MediaTreeChild::Media;
+        ui_state.media_import_menu_open = false;
+    }
+
+    // Also support dragging media files straight onto the Editor window.
+    let dropped_paths: Vec<std::path::PathBuf> = ui.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .collect()
+    });
+    if !dropped_paths.is_empty() && ui_state.media_import_rx.is_none() {
+        ui_state.media_import_rx = Some(media_import::load_media_paths_async(
+            dropped_paths,
+            ui.ctx().clone(),
+        ));
+    }
+
+    // Advance preview timecode smoothly while playing a selected media item.
+    let now = ui.input(|i| i.time);
+    if state.is_playing {
+        if let Some(asset) = state.selected_media().cloned() {
+            let dt = ui_state
+                .last_preview_tick
+                .map_or(0.0, |prev| (now - prev).clamp(0.0, 0.25));
+            ui_state.last_preview_tick = Some(now);
+            state.preview_time_secs += dt;
+            if state.preview_time_secs >= asset.duration_secs {
+                state.preview_time_secs = 0.0;
+                state.is_playing = false;
+                ui_state.last_preview_tick = None;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        } else {
+            ui_state.last_preview_tick = None;
+        }
+    } else {
+        ui_state.last_preview_tick = None;
+    }
+}
+
+/// Renders the `"From device"` / `"From library"` popup anchored below either the empty dropzone
+/// or the compact `+ Import` toolbar pill.
+#[allow(clippy::too_many_arguments)]
+fn show_media_import_popup(
+    ui: &mut egui::Ui,
+    anchor_rect: Rect,
+    pop_pos: Pos2,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let pop_w = 154.0;
+    let pop_h = 72.0;
+    let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+    let mut close_menu = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    egui::Area::new(egui::Id::NULL.with("ed_media_import_popup"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pop_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            paint_lv_menu_surface(ui.painter(), rect, 6);
+            for (idx, label) in ["From device", "From library"].into_iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 6.0, rect.min.y + 8.0 + (idx as f32) * 28.0),
+                    Vec2::new(rect.width() - 12.0, 28.0),
+                );
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_imp_opt", idx)), Sense::click());
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                    h
+                } else {
+                    menu_bg
+                };
+                let fg = rgb(EditorPalette::TEXT_PRIMARY);
+                let ic_cy = row.center().y.round();
+                let ic_rect = Rect::from_min_size(
+                    Pos2::new((row.min.x + 10.0).round(), (ic_cy - 8.0).round()),
+                    Vec2::splat(16.0),
+                );
+                let ic_tex = if idx == 0 {
+                    editor_icons.import_from_device.id()
+                } else {
+                    editor_icons.import_from_library.id()
+                };
+                ui.painter().image(ic_tex, ic_rect, uv, Color32::WHITE);
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((row.min.x + 31.0).round(), ic_cy),
+                    label,
+                    11.5,
+                    CtWeight::Regular,
+                    fg,
+                    rbg,
+                );
+                if resp.clicked() {
+                    if idx == 0 {
+                        ui_state.media_import_rx =
+                            Some(media_import::open_media_file_dialog_async(ui.ctx().clone()));
+                    } else {
+                        if !state.is_group_expanded(MediaTreeGroup::Library) {
+                            state.toggle_group(MediaTreeGroup::Library);
+                        }
+                        state.selected_tree_child = MediaTreeChild::Trending;
+                    }
+                    close_menu = true;
+                }
+            }
+        });
+    let click_away = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !pop_rect.contains(p) && !anchor_rect.contains(p))
+    });
+    if close_menu || click_away {
+        ui_state.media_import_menu_open = false;
+    }
+}
+
+/// Middle-elides long media filenames (e.g. `"bahasa_pe...1080p.mp4"`) to fit within `max_w`.
+fn elide_middle_filename(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    name: &str,
+    font_size: f32,
+    max_w: f32,
+    fg: Color32,
+    bg: Color32,
+) -> String {
+    if cleartype_text.measure_width(ui, name, font_size, CtWeight::Regular, fg, bg) <= max_w {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= 8 {
+        return name.to_owned();
+    }
+    let mut keep_tail = 9.min(chars.len() / 2);
+    let mut keep_head = 9.min(chars.len().saturating_sub(keep_tail));
+    loop {
+        let candidate = format!(
+            "{}..{}",
+            chars[..keep_head].iter().collect::<String>(),
+            chars[chars.len() - keep_tail..].iter().collect::<String>()
+        );
+        if cleartype_text.measure_width(ui, &candidate, font_size, CtWeight::Regular, fg, bg)
+            <= max_w
+            || (keep_head <= 3 && keep_tail <= 4)
+        {
+            return candidate;
+        }
+        if keep_head > keep_tail {
+            keep_head -= 1;
+        } else {
+            keep_tail -= 1;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -447,6 +670,37 @@ fn show_title_bar(
         ui_state.menu_open = !ui_state.menu_open;
         ui_state.main_menu_submenu = None;
         ui_state.layout_menu_open = false;
+    }
+
+    // Auto-saved indicator (`Auto saved: HH:MM:SS`) next to `Menu v` after importing media.
+    if let Some(ref saved_hms) = state.auto_saved_time {
+        let chk_center = Pos2::new((menu_rect.max.x + 18.0).round(), cy);
+        ui.painter()
+            .circle_filled(chk_center, 6.0, rgb(EditorPalette::BRAND_CYAN));
+        ui.painter().line_segment(
+            [
+                Pos2::new(chk_center.x - 2.6, chk_center.y + 0.1),
+                Pos2::new(chk_center.x - 0.7, chk_center.y + 2.1),
+            ],
+            Stroke::new(1.3, Color32::from_rgb(0x18, 0x1A, 0x1D)),
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(chk_center.x - 0.7, chk_center.y + 2.1),
+                Pos2::new(chk_center.x + 2.9, chk_center.y - 2.0),
+            ],
+            Stroke::new(1.3, Color32::from_rgb(0x18, 0x1A, 0x1D)),
+        );
+        let saved_label = format!("Auto saved: {saved_hms}");
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((chk_center.x + 10.0).round(), cy),
+            &saved_label,
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x8A, 0x8C, 0x92),
+            bg,
+        );
     }
 
     // --- CENTER AREA: Editable project title (`1211`) ---
@@ -1166,6 +1420,11 @@ fn show_main_menu_popup(
                                 rbg,
                             );
                             if iresp.clicked() {
+                                if i_label == "Media" {
+                                    ui_state.media_import_rx = Some(
+                                        media_import::open_media_file_dialog_async(ui.ctx().clone()),
+                                    );
+                                }
                                 close = true;
                             }
                             iy += ROW_H;
@@ -1855,7 +2114,401 @@ fn show_media_panel(
         return;
     }
 
-    if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Media {
+    if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Media
+        && !state.imported_media.is_empty()
+    {
+        // CapCut `LocalMediaImport2.qml` populated view:
+        // Top action bar ([+ Import] [Record] ... [Search] [Grid] [Sort v] [Filter v]),
+        // `"All"` label, scrollable thumbnail grid, and bottom 41px `AI clipper` bar.
+        let top_y = (content_rect.min.y + 10.0).round();
+        let left_x = (content_rect.min.x + 12.0).round();
+        let btn_h = 24.0;
+
+        // Compact `[+ Import]` button (`74×24`, `#333337`).
+        let imp_btn_rect = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(72.0, btn_h));
+        let imp_btn_resp = ui.interact(imp_btn_rect, egui::Id::NULL.with("ed_imp_bar_btn"), Sense::click());
+        let imp_btn_bg = if imp_btn_resp.hovered() || ui_state.media_import_menu_open {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x41, 0x41, 0x46)
+        } else {
+            Color32::from_rgb(0x33, 0x33, 0x37)
+        };
+        ui.painter().rect_filled(imp_btn_rect, CornerRadius::same(4), imp_btn_bg);
+        let imp_ic_c = Pos2::new((imp_btn_rect.min.x + 15.0).round(), imp_btn_rect.center().y.round());
+        ui.painter()
+            .circle_filled(imp_ic_c, 6.5, rgb(EditorPalette::BRAND_CYAN));
+        ui.painter().image(
+            editor_icons.import_plus.id(),
+            Rect::from_center_size(imp_ic_c, Vec2::splat(11.0)),
+            uv,
+            Color32::WHITE,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((imp_ic_c.x + 10.0).round(), imp_ic_c.y),
+            "Import",
+            11.0,
+            CtWeight::Medium,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            imp_btn_bg,
+        );
+        if imp_btn_resp.clicked() {
+            ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
+        }
+
+        // Compact `[Record]` button (`68×24`, `#333337`).
+        let rec_btn_rect = Rect::from_min_size(
+            Pos2::new((imp_btn_rect.max.x + 8.0).round(), top_y),
+            Vec2::new(68.0, btn_h),
+        );
+        let rec_btn_resp = ui.interact(rec_btn_rect, egui::Id::NULL.with("ed_rec_bar_btn"), Sense::click());
+        let rec_btn_bg = if rec_btn_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x41, 0x41, 0x46)
+        } else {
+            Color32::from_rgb(0x33, 0x33, 0x37)
+        };
+        ui.painter().rect_filled(rec_btn_rect, CornerRadius::same(4), rec_btn_bg);
+        ui.painter().image(
+            editor_icons.record.id(),
+            Rect::from_center_size(
+                Pos2::new((rec_btn_rect.min.x + 14.0).round(), rec_btn_rect.center().y.round()),
+                Vec2::splat(13.0),
+            ),
+            uv,
+            Color32::from_rgb(0xE0, 0xE0, 0xE5),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((rec_btn_rect.min.x + 24.0).round(), rec_btn_rect.center().y.round()),
+            "Record",
+            11.0,
+            CtWeight::Medium,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            rec_btn_bg,
+        );
+        if rec_btn_resp.clicked() {
+            ui_state.show_toast("Screen & camera recorder ready", now);
+        }
+
+        // Right toolbar icons (`Search`, `Grid`, `Sort v`, `Filter v`).
+        let mut rx = (content_rect.max.x - 10.0).round();
+        let bar_cy = (top_y + btn_h * 0.5).round();
+        let icon_specs: [(&str, egui::TextureId, f32, bool); 4] = [
+            ("ed_mbar_filter", editor_icons.filter_funnel_bars.id(), 26.0, true),
+            ("ed_mbar_sort", editor_icons.media_bar_sort.id(), 26.0, true),
+            ("ed_mbar_grid", editor_icons.media_bar_grid.id(), 22.0, false),
+            ("ed_mbar_search", editor_icons.media_bar_search.id(), 22.0, false),
+        ];
+        for (id_seed, tex_id, bw, has_chevron) in icon_specs {
+            let b_rect = Rect::from_min_size(Pos2::new(rx - bw, top_y), Vec2::new(bw, btn_h));
+            rx = b_rect.min.x - 4.0;
+            if b_rect.min.x <= rec_btn_rect.max.x + 4.0 {
+                continue;
+            }
+            let r = ui.interact(b_rect, egui::Id::NULL.with(id_seed), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(b_rect, CornerRadius::same(4), Color32::from_rgb(0x34, 0x34, 0x39));
+            }
+            let ic_cx = if has_chevron { b_rect.min.x + 9.0 } else { b_rect.center().x };
+            ui.painter().image(
+                tex_id,
+                Rect::from_center_size(Pos2::new(ic_cx.round(), bar_cy), Vec2::splat(15.0)),
+                uv,
+                Color32::WHITE,
+            );
+            if has_chevron {
+                paint_small_chevron(
+                    ui.painter(),
+                    Pos2::new((b_rect.max.x - 5.0).round(), bar_cy),
+                    false,
+                    Color32::from_rgb(0x9A, 0x9A, 0xA0),
+                );
+            }
+        }
+
+        // `"All"` filter breadcrumb (`y = top_y + 36`).
+        let all_y = (top_y + 36.0).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, all_y),
+            "All",
+            11.0,
+            CtWeight::Medium,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            panel_bg,
+        );
+
+        // Bottom 41px `AI clipper` bar (`roughCutEnter`, `LocalMediaImport2.qml:964`).
+        let clipper_h = 41.0;
+        let clipper_rect = Rect::from_min_max(
+            Pos2::new(content_rect.min.x, (content_rect.max.y - clipper_h).max(all_y + 20.0)),
+            content_rect.max,
+        );
+
+        // Scrollable media asset grid (`104×58` thumbnails, cyan border on selection).
+        let grid_rect = Rect::from_min_max(
+            Pos2::new(content_rect.min.x, all_y + 12.0),
+            Pos2::new(content_rect.max.x, clipper_rect.min.y),
+        );
+        let card_w = 104.0;
+        let thumb_h = 58.0;
+        let card_h = thumb_h + 22.0;
+        let col_gap = 10.0;
+        let row_gap = 10.0;
+        let usable_w = (grid_rect.width() - 24.0).max(card_w);
+        let cols = (((usable_w + col_gap) / (card_w + col_gap)).floor() as usize).max(1);
+        let rows = state.imported_media.len().div_ceil(cols);
+        let total_grid_h = 4.0 + (rows as f32) * (card_h + row_gap);
+        let max_grid_scroll = (total_grid_h - grid_rect.height()).max(0.0);
+        if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| grid_rect.contains(p))) {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.1 {
+                ui_state.media_grid_scroll_y =
+                    (ui_state.media_grid_scroll_y - dy).clamp(0.0, max_grid_scroll);
+            }
+        } else {
+            ui_state.media_grid_scroll_y = ui_state.media_grid_scroll_y.clamp(0.0, max_grid_scroll);
+        }
+
+        let mut clicked_media_id: Option<u64> = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+            ui.set_clip_rect(grid_rect);
+            for (idx, asset) in state.imported_media.iter().enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
+                let cy = (grid_rect.min.y + 4.0 - ui_state.media_grid_scroll_y
+                    + (row as f32) * (card_h + row_gap))
+                    .round();
+                let thumb_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, thumb_h));
+                let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
+                let resp = ui.interact(
+                    card_rect.intersect(grid_rect),
+                    egui::Id::NULL.with(("ed_media_item", asset.id)),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    clicked_media_id = Some(asset.id);
+                }
+
+                // Thumbnail container (`#0A0A0C`, radius 6).
+                ui.painter()
+                    .rect_filled(thumb_rect, CornerRadius::same(6), Color32::from_rgb(0x0A, 0x0A, 0x0C));
+                if let Some(tex) = ui_state.media_textures.get(&asset.id) {
+                    let ts = tex.resolution_vec2();
+                    if ts.x > 0.0 && ts.y > 0.0 {
+                        let scale = (thumb_rect.width() / ts.x).min(thumb_rect.height() / ts.y);
+                        let draw_sz = Vec2::new((ts.x * scale).round(), (ts.y * scale).round());
+                        let draw_rect = Rect::from_center_size(thumb_rect.center(), draw_sz);
+                        ui.painter().image(tex.id(), draw_rect, uv, Color32::WHITE);
+                    }
+                } else {
+                    cleartype_text.paint_center_w(
+                        ui,
+                        thumb_rect.center(),
+                        if asset.kind == MediaAssetKind::Audio { "Audio" } else { "Media" },
+                        10.0,
+                        CtWeight::Medium,
+                        rgb(EditorPalette::TEXT_MUTED),
+                        Color32::from_rgb(0x0A, 0x0A, 0x0C),
+                    );
+                }
+
+                // Top-right duration badge (`00:14`, `#000000B0`, radius 3).
+                if asset.kind != MediaAssetKind::Photo {
+                    let dur_str = asset.format_card_duration();
+                    let dur_bg = Color32::from_rgba_unmultiplied(0, 0, 0, 180);
+                    let dur_w = cleartype_text.measure_width(
+                        ui,
+                        &dur_str,
+                        9.5,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        Color32::from_rgb(0x12, 0x12, 0x14),
+                    ) + 8.0;
+                    let dur_rect = Rect::from_min_size(
+                        Pos2::new((thumb_rect.max.x - dur_w - 4.0).round(), (thumb_rect.min.y + 4.0).round()),
+                        Vec2::new(dur_w, 15.0),
+                    );
+                    ui.painter().rect_filled(dur_rect, CornerRadius::same(3), dur_bg);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        dur_rect.center(),
+                        &dur_str,
+                        9.5,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        Color32::from_rgb(0x12, 0x12, 0x14),
+                    );
+                }
+
+                // Selected cyan border + left/right trim grabbers (matching CapCut Media card).
+                let is_selected = state.selected_media_id == Some(asset.id);
+                if is_selected {
+                    ui.painter().rect_stroke(
+                        thumb_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                        StrokeKind::Inside,
+                    );
+                    let grip_h = 16.0;
+                    let grip_y = (thumb_rect.center().y - grip_h * 0.5).round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(Pos2::new(thumb_rect.min.x, grip_y), Vec2::new(3.0, grip_h)),
+                        CornerRadius::same(1),
+                        Color32::WHITE,
+                    );
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(Pos2::new(thumb_rect.max.x - 3.0, grip_y), Vec2::new(3.0, grip_h)),
+                        CornerRadius::same(1),
+                        Color32::WHITE,
+                    );
+                } else if resp.hovered() {
+                    ui.painter().rect_stroke(
+                        thumb_rect,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, Color32::from_rgb(0x64, 0x64, 0x6A)),
+                        StrokeKind::Inside,
+                    );
+                }
+
+                // Middle-elided filename below thumbnail (`bahasa_pe..1080p.mp4`).
+                let fname_fg = Color32::from_rgb(0xB8, 0xB8, 0xBE);
+                let elided = elide_middle_filename(
+                    ui,
+                    cleartype_text,
+                    &asset.file_name,
+                    10.0,
+                    card_w,
+                    fname_fg,
+                    panel_bg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(cx, (thumb_rect.max.y + 10.0).round()),
+                    &elided,
+                    10.0,
+                    CtWeight::Regular,
+                    fname_fg,
+                    panel_bg,
+                );
+            }
+        });
+        if let Some(id) = clicked_media_id {
+            state.selected_media_id = Some(id);
+            state.preview_time_secs = 0.0;
+            state.is_playing = false;
+        }
+
+        // Paint the 41px `AI clipper` footer bar (`roughCutEnter`).
+        let clipper_bg = rgb(EditorPalette::PANEL_HEADER_BG);
+        ui.painter().rect_filled(
+            Rect::from_min_size(clipper_rect.min, Vec2::new(clipper_rect.width(), 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x1C, 0x1C, 0x1E),
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_max(Pos2::new(clipper_rect.min.x, clipper_rect.min.y + 1.0), clipper_rect.max),
+            CornerRadius { nw: 0, ne: 0, sw: 0, se: EditorLayoutMetrics::PANEL_RADIUS },
+            clipper_bg,
+        );
+        let clip_cy = (clipper_rect.center().y + 1.0).round();
+        ui.painter().image(
+            editor_icons.ai_clipper.id(),
+            Rect::from_center_size(Pos2::new((clipper_rect.min.x + 17.0).round(), clip_cy), Vec2::splat(14.0)),
+            uv,
+            Color32::WHITE,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((clipper_rect.min.x + 28.0).round(), clip_cy),
+            "AI clipper",
+            11.0,
+            CtWeight::Medium,
+            rgb(EditorPalette::BRAND_CYAN),
+            clipper_bg,
+        );
+
+        let start_btn_rect = Rect::from_min_size(
+            Pos2::new((clipper_rect.max.x - 10.0 - 82.0).round(), (clip_cy - 12.0).round()),
+            Vec2::new(82.0, 24.0),
+        );
+        let start_resp = ui.interact(start_btn_rect, egui::Id::NULL.with("ed_ai_clipper_start"), Sense::click());
+        let start_bg = if start_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        };
+        ui.painter().rect_filled(start_btn_rect, CornerRadius::same(4), start_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            start_btn_rect.center(),
+            "Start clipping",
+            10.5,
+            CtWeight::SemiBold,
+            Color32::from_rgb(0x12, 0x12, 0x14),
+            start_bg,
+        );
+        // Tiny pink/magenta `"Try free"` badge overlapping top-right of `"Start clipping"`.
+        let badge_rect = Rect::from_min_size(
+            Pos2::new((start_btn_rect.max.x - 35.0).round(), (start_btn_rect.min.y - 5.0).round()),
+            Vec2::new(36.0, 12.0),
+        );
+        let badge_bg = Color32::from_rgb(0xD8, 0x4A, 0x9B);
+        ui.painter().rect_filled(badge_rect, CornerRadius::same(6), badge_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            badge_rect.center(),
+            "Try free",
+            7.5,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            badge_bg,
+        );
+        if start_resp.clicked() {
+            ui_state.show_toast("AI clipper ready for selected media", now);
+        }
+
+        if state.selected_media_id.is_some() {
+            let sel_text = "1 items selected";
+            let sel_fg = rgb(EditorPalette::TEXT_MUTED);
+            let sel_w = cleartype_text.measure_width(ui, sel_text, 10.0, CtWeight::Regular, sel_fg, clipper_bg);
+            let sel_x = (start_btn_rect.min.x - 10.0 - sel_w).round();
+            if sel_x > clipper_rect.min.x + 86.0 {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(sel_x, clip_cy),
+                    sel_text,
+                    10.0,
+                    CtWeight::Regular,
+                    sel_fg,
+                    clipper_bg,
+                );
+            }
+        }
+
+        if ui_state.media_import_menu_open {
+            show_media_import_popup(
+                ui,
+                imp_btn_rect,
+                Pos2::new(imp_btn_rect.min.x, (imp_btn_rect.max.y + 4.0).round()),
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                uv,
+            );
+        }
+    } else if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Media
+    {
         // Bottom 3 AI tool cards (`GenAiButton.qml`: height 80, spacing 7, bottomMargin 12).
         let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
         let cards_top = (inner.max.y - card_h).round();
@@ -1964,78 +2617,19 @@ fn show_media_panel(
         }
         if ui_state.media_import_menu_open {
             let pop_w = 154.0;
-            let pop_h = 72.0;
-            let pop_pos = Pos2::new(
-                (import_rect.center().x - pop_w * 0.5).round(),
-                (row_cy + 15.0).round(),
+            show_media_import_popup(
+                ui,
+                import_rect,
+                Pos2::new(
+                    (import_rect.center().x - pop_w * 0.5).round(),
+                    (row_cy + 15.0).round(),
+                ),
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                uv,
             );
-            let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
-            let mut close_menu = ui.input(|i| i.key_pressed(egui::Key::Escape));
-            egui::Area::new(egui::Id::NULL.with("ed_media_import_popup"))
-                .order(egui::Order::Tooltip)
-                .fixed_pos(pop_pos)
-                .interactable(true)
-                .show(ui.ctx(), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
-                    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-                    paint_lv_menu_surface(ui.painter(), rect, 6);
-                    for (idx, label) in ["From device", "From library"].into_iter().enumerate() {
-                        let row = Rect::from_min_size(
-                            Pos2::new(rect.min.x + 6.0, rect.min.y + 8.0 + (idx as f32) * 28.0),
-                            Vec2::new(rect.width() - 12.0, 28.0),
-                        );
-                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_imp_opt", idx)), Sense::click());
-                        let rbg = if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                            h
-                        } else {
-                            menu_bg
-                        };
-                        let fg = rgb(EditorPalette::TEXT_PRIMARY);
-                        let ic_cy = row.center().y.round();
-                        let ic_rect = Rect::from_min_size(
-                            Pos2::new((row.min.x + 10.0).round(), (ic_cy - 8.0).round()),
-                            Vec2::splat(16.0),
-                        );
-                        let ic_tex = if idx == 0 {
-                            editor_icons.import_from_device.id()
-                        } else {
-                            editor_icons.import_from_library.id()
-                        };
-                        ui.painter().image(ic_tex, ic_rect, uv, Color32::WHITE);
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new((row.min.x + 31.0).round(), ic_cy),
-                            label,
-                            11.5,
-                            CtWeight::Regular,
-                            fg,
-                            rbg,
-                        );
-                        if resp.clicked() {
-                            if idx == 0 {
-                                ui_state.show_toast("Select media files from device", now);
-                            } else {
-                                if !state.is_group_expanded(MediaTreeGroup::Library) {
-                                    state.toggle_group(MediaTreeGroup::Library);
-                                }
-                                state.selected_tree_child = MediaTreeChild::Trending;
-                            }
-                            close_menu = true;
-                        }
-                    }
-                });
-            let click_away = ui.input(|i| {
-                i.pointer.primary_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !pop_rect.contains(p) && !import_rect.contains(p))
-            });
-            if close_menu || click_away {
-                ui_state.media_import_menu_open = false;
-            }
         }
 
         // Divider row: `——— No media? Create with these tools ———`.
@@ -4257,11 +4851,15 @@ fn show_player_panel(
     let panel_bg = rgb(EditorPalette::PANEL_BG);
     let now = ui.input(|i| i.time);
 
-    // Header: `"Player-Timeline 01"` (`Player.qml`: `SubtitleRegular12`, `leftMargin: 12`) + `menu_icon.svg` (`≡`).
+    // Header: `"Previewing — video"` when a Media bin asset is selected, else `"Player-Timeline 01"`.
+    let selected_asset = state.selected_media().cloned();
+    let header_title: &str = selected_asset
+        .as_ref()
+        .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label());
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new((header_rect.min.x + 12.0).round(), header_rect.center().y.round()),
-        &state.player_title,
+        header_title,
         12.0,
         CtWeight::Regular,
         rgb(EditorPalette::TEXT_PRIMARY),
@@ -4298,26 +4896,61 @@ fn show_player_panel(
         show_player_menu_popup(ui, menu_rect, ui_state, cleartype_text, now);
     }
 
-    // Bottom Player Transport Bar (`ControlItem.qml`: `height: 36`, muted `#38383B` when empty).
+    // Bottom Player Transport Bar (`ControlItem.qml`: `height: 36`).
     let ctrl_h = EditorLayoutMetrics::PLAYER_CONTROL_HEIGHT;
     let ctrl_rect = Rect::from_min_max(
         Pos2::new(body_rect.min.x, (body_rect.max.y - ctrl_h).max(body_rect.min.y)),
         body_rect.max,
     );
-    let cy = ctrl_rect.center().y.round();
-    let tc_color = rgb(EditorPalette::TIMECODE_DISABLED);
-    let tc_text = "00:00:00:00 / 00:00:00:00";
-    let tc_x = (ctrl_rect.min.x + 10.0).round();
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(tc_x, cy),
-        tc_text,
-        11.0,
-        CtWeight::Regular,
-        tc_color,
-        panel_bg,
+
+    // Live Preview Canvas (displays aspect-fitted video frame / photo when a media asset is selected).
+    let canvas_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x + 8.0, body_rect.min.y + 4.0),
+        Pos2::new(body_rect.max.x - 8.0, (ctrl_rect.min.y - 4.0).max(body_rect.min.y + 8.0)),
     );
-    let tc_w = cleartype_text.measure_width(ui, tc_text, 11.0, CtWeight::Regular, tc_color, panel_bg);
+    if let Some(ref asset) = selected_asset {
+        if let Some(tex) = ui_state.media_textures.get(&asset.id) {
+            let ts = tex.resolution_vec2();
+            if ts.x > 0.0 && ts.y > 0.0 && canvas_rect.is_positive() {
+                let scale = (canvas_rect.width() / ts.x).min(canvas_rect.height() / ts.y);
+                let draw_sz = Vec2::new((ts.x * scale).round(), (ts.y * scale).round());
+                let frame_rect = Rect::from_center_size(canvas_rect.center(), draw_sz);
+                ui.painter().rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
+                ui.painter().image(tex.id(), frame_rect, uv, Color32::WHITE);
+            }
+        }
+    }
+
+    let cy = ctrl_rect.center().y.round();
+    let tc_x = (ctrl_rect.min.x + 10.0).round();
+    let tc_w = if let Some(ref asset) = selected_asset {
+        let cur_tc = ImportedMediaAsset::format_timecode(state.preview_time_secs, asset.fps);
+        let sep = " / ";
+        let tot_tc = ImportedMediaAsset::format_timecode(asset.duration_secs, asset.fps);
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        let muted = Color32::from_rgb(0x6E, 0x6E, 0x74);
+        let tot_fg = rgb(EditorPalette::TEXT_SECONDARY);
+        let w1 = cleartype_text.measure_width(ui, &cur_tc, 11.0, CtWeight::Regular, cyan, panel_bg);
+        let w2 = cleartype_text.measure_width(ui, sep, 11.0, CtWeight::Regular, muted, panel_bg);
+        let w3 = cleartype_text.measure_width(ui, &tot_tc, 11.0, CtWeight::Regular, tot_fg, panel_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(tc_x, cy), &cur_tc, 11.0, CtWeight::Regular, cyan, panel_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(tc_x + w1, cy), sep, 11.0, CtWeight::Regular, muted, panel_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(tc_x + w1 + w2, cy), &tot_tc, 11.0, CtWeight::Regular, tot_fg, panel_bg);
+        w1 + w2 + w3
+    } else {
+        let tc_color = rgb(EditorPalette::TIMECODE_DISABLED);
+        let tc_text = "00:00:00:00 / 00:00:00:00";
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tc_x, cy),
+            tc_text,
+            11.0,
+            CtWeight::Regular,
+            tc_color,
+            panel_bg,
+        );
+        cleartype_text.measure_width(ui, tc_text, 11.0, CtWeight::Regular, tc_color, panel_bg)
+    };
 
     // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml`: 2 columns × 5 blocks, `opacity: 0.2`).
     let meter_x = (tc_x + tc_w + 10.0).round();
@@ -4335,7 +4968,7 @@ fn show_player_panel(
         }
     }
 
-    // Centered Play/Pause button (`ControlItem.qml`: `28×28`, muted tint when empty).
+    // Centered Play/Pause button (`ControlItem.qml`: `28×28`, active white when previewing media).
     let play_cx = ctrl_rect.center().x.max(meter_x + 28.0).round();
     let play_rect = Rect::from_center_size(Pos2::new(play_cx, cy), Vec2::splat(26.0));
     let play_resp = ui.interact(play_rect, egui::Id::NULL.with("ed_player_play"), Sense::click());
@@ -4347,17 +4980,19 @@ fn show_player_panel(
     } else {
         &editor_icons.player_play
     };
-    ui.painter().image(
-        play_tex.id(),
-        play_rect,
-        uv,
+    let play_tint = if selected_asset.is_some() {
         if play_resp.hovered() {
-            Color32::from_rgb(0xB0, 0xB0, 0xB8)
+            Color32::WHITE
         } else {
-            Color32::from_rgb(0x64, 0x64, 0x6A)
-        },
-    );
-    if play_resp.clicked() {
+            Color32::from_rgb(0xE0, 0xE0, 0xE6)
+        }
+    } else if play_resp.hovered() {
+        Color32::from_rgb(0xB0, 0xB0, 0xB8)
+    } else {
+        Color32::from_rgb(0x64, 0x64, 0x6A)
+    };
+    ui.painter().image(play_tex.id(), play_rect, uv, play_tint);
+    if play_resp.clicked() && selected_asset.is_some() {
         state.is_playing = !state.is_playing;
     }
 }
