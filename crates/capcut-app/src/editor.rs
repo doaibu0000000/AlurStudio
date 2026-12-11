@@ -2359,7 +2359,7 @@ fn show_timeline_panel(
     if sel_resp.hovered() && !ui_state.select_tool_menu_open {
         tl_hovered_tip = Some((
             Pos2::new(sel_rect.center().x, sel_rect.max.y - 8.0),
-            "Select / Split mode (A / B / [ / ])",
+            "Select or split",
         ));
     }
     if sel_resp.clicked() {
