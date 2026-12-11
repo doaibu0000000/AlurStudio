@@ -32,6 +32,8 @@ pub struct SidebarIconTextures {
     pub start_project_hero: TextureHandle,
     pub start_project_sticky: TextureHandle,
     pub projects_search: TextureHandle,
+    pub projects_search_grey: TextureHandle,
+    pub projects_search_close: TextureHandle,
     pub projects_grid: TextureHandle,
     pub projects_list: TextureHandle,
     pub projects_chevron: TextureHandle,
@@ -184,6 +186,17 @@ impl SidebarIconTextures {
                 upload(
                     "prj_icon_search",
                     rasterize_linear_rect(24.0, 24.0, sz, sz, PROJECTS_SEARCH_OPS),
+                )
+            },
+            projects_search_grey: upload(
+                "prj_icon_search_grey",
+                rasterize_linear_rect(16.0, 16.0, out_size, out_size, PROJECTS_SEARCH_GREY_OPS),
+            ),
+            projects_search_close: {
+                let sz = ((out_size as f32) * (12.0 / 16.0)).round().max(12.0) as usize;
+                upload(
+                    "prj_icon_search_close",
+                    rasterize_linear_rect(12.0, 12.0, sz, sz, PROJECTS_SEARCH_CLOSE_OPS),
                 )
             },
             projects_grid: {
@@ -533,6 +546,41 @@ const INVITE_FRIENDS_OPS: &[DrawOp] = &[DrawOp::FillNonZero {
     path: "M14.1859 3.58266L14.9341 3.63358C14.9518 3.37384 14.8335 3.12351 14.6216 2.97224C14.4098 2.82098 14.1346 2.79042 13.8947 2.89151L14.1859 3.58266ZM13.3685 15.5957L12.9108 16.1898C13.13 16.3586 13.4243 16.3931 13.6765 16.2795C13.9288 16.1658 14.098 15.9226 14.1167 15.6466L13.3685 15.5957ZM1.68469 8.85002L1.39347 8.15887C1.13285 8.26868 0.956157 8.51577 0.936503 8.7979C0.916849 9.08003 1.05757 9.34923 1.30046 9.49412L1.68469 8.85002ZM6.33249 11.5334L5.7989 11.0064C5.67489 11.1319 5.59912 11.2972 5.58492 11.4731L6.33249 11.5334ZM5.28483 15.1904C5.2515 15.6033 5.55917 15.965 5.97204 15.9983C6.38491 16.0317 6.74663 15.724 6.77996 15.3111L5.28483 15.1904ZM13.4376 3.53175L12.6202 15.5447L14.1167 15.6466L14.9341 3.63358L13.4376 3.53175ZM1.97591 9.54117L14.4771 4.27382L13.8947 2.89151L1.39347 8.15887L1.97591 9.54117ZM13.8261 15.0015L9.61171 11.7553L8.69638 12.9437L12.9108 16.1898L13.8261 15.0015ZM4.60841 9.72083L2.06892 8.20592L1.30046 9.49412L3.83995 11.009L4.60841 9.72083ZM13.6523 3.05561L5.7989 11.0064L6.86608 12.0605L14.7195 4.10971L13.6523 3.05561ZM5.58492 11.4731L5.28483 15.1904L6.77996 15.3111L7.08006 11.5938L5.58492 11.4731Z",
     color: WHITE,
 }];
+
+// Exact CapCut `:/HomeScene/resources/search_grey0.svg` (16×16 inside `VESingleSearchEdit`)
+const PROJECTS_SEARCH_GREY_OPS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M11.55566 7.55566C11.55566 9.76480 9.76480 11.55566 7.55566 11.55566C5.34652 11.55566 3.55566 9.76480 3.55566 7.55566C3.55566 5.34652 5.34652 3.55566 7.55566 3.55566C9.76480 3.55566 11.55566 5.34652 11.55566 7.55566Z",
+        width: 1.11111,
+        color: Color32::from_rgb(0x4C, 0x4C, 0x4C),
+    },
+    DrawOp::Stroke {
+        path: "M10.6667 10.667L12.4267 12.4269",
+        width: 1.11111,
+        color: Color32::from_rgb(0x4C, 0x4C, 0x4C),
+    },
+];
+
+// Exact CapCut `:/GeneralBizUI/resources/search_edit/search_close_btn.svg` (12×12)
+const PROJECTS_SEARCH_CLOSE_OPS: &[DrawOp] = &[
+    DrawOp::Ellipse {
+        cx: 6.0,
+        cy: 6.0,
+        rx: 6.0,
+        ry: 6.0,
+        color: Color32::from_rgb(0x29, 0x29, 0x2D),
+    },
+    DrawOp::Stroke {
+        path: "M3.78931 3.79004L8.21127 8.212",
+        width: 0.9,
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+    DrawOp::Stroke {
+        path: "M8.21127 3.79004L3.78931 8.212",
+        width: 0.9,
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+];
 
 // Exact CapCut `:/HomeScene/resources/search_icon.svg` (24×24; bg painted in toolbar btn)
 const PROJECTS_SEARCH_OPS: &[DrawOp] = &[
@@ -1547,6 +1595,8 @@ mod tests {
         assert_eq!(pixel_alpha(&sp, 6, 6), 255);
         // Projects toolbar & empty.svg icons rasterize cleanly
         assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, PROJECTS_SEARCH_OPS)) > 4_000);
+        assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_SEARCH_GREY_OPS)) > 4_000);
+        assert!(alpha_sum(&rasterize_linear_rect(12.0, 12.0, 12, 12, PROJECTS_SEARCH_CLOSE_OPS)) > 15_000);
         assert!(alpha_sum(&rasterize_linear_rect(18.0, 16.0, 20, 20, PROJECTS_GRID_OPS)) > 12_000);
         assert!(alpha_sum(&rasterize_linear_rect(20.0, 20.0, 20, 20, PROJECTS_LIST_OPS)) > 15_000);
         assert!(alpha_sum(&rasterize_linear_rect(9.0, 16.0, 8, 16, PROJECTS_CHEVRON_OPS)) > 1_500);
