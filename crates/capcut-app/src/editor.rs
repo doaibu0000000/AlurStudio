@@ -2206,6 +2206,81 @@ fn show_media_panel(
                 ui_state.show_toast("Timeline importer ready — drag XML, FCPXML, or AAF files", now);
             }
         }
+    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Favorites {
+        // Top-right filter dropdown button (`[funnel + bars] v`).
+        let flt_rect = Rect::from_min_size(
+            Pos2::new((inner.max.x - 32.0).round(), (inner.min.y + 4.0).round()),
+            Vec2::new(30.0, 22.0),
+        );
+        let flt_resp = ui.interact(flt_rect, egui::Id::NULL.with("ed_fav_filter"), Sense::click());
+        if flt_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(flt_rect, CornerRadius::same(4), Color32::from_rgb(0x2E, 0x2E, 0x32));
+        }
+        ui.painter().image(
+            editor_icons.filter_funnel_bars.id(),
+            Rect::from_min_size(Pos2::new(flt_rect.min.x + 3.0, flt_rect.center().y - 8.0), Vec2::splat(16.0)),
+            uv,
+            Color32::WHITE,
+        );
+        ui.painter().image(
+            editor_icons.menu_arrow_down.id(),
+            Rect::from_min_size(Pos2::new(flt_rect.max.x - 10.0, flt_rect.center().y - 2.5), Vec2::new(7.0, 5.0)),
+            uv,
+            Color32::from_rgb(0xB4, 0xB4, 0xBC),
+        );
+        if flt_resp.clicked() {
+            ui_state.show_toast("Filter favorites: All", now);
+        }
+
+        // Centered empty state: star tray icon + `"Your favorite items will appear here. Go to Library"`.
+        let cy = (inner.center().y + 12.0).round();
+        ui.painter().image(
+            editor_icons.favorites_empty_box.id(),
+            Rect::from_center_size(Pos2::new(inner.center().x.round(), (cy - 22.0).round()), Vec2::new(36.0, 30.0)),
+            uv,
+            Color32::WHITE,
+        );
+        let prefix = "Your favorite items will appear here. ";
+        let link = "Go to Library";
+        let muted_fg = rgb(EditorPalette::TEXT_MUTED);
+        let cyan_fg = rgb(EditorPalette::BRAND_CYAN);
+        let pw = cleartype_text.measure_width(ui, prefix, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+        let lw = cleartype_text.measure_width(ui, link, 11.0, CtWeight::Regular, cyan_fg, panel_bg);
+        let start_x = (inner.center().x - (pw + lw) * 0.5).round();
+        let text_y = (cy + 14.0).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(start_x, text_y),
+            prefix,
+            11.0,
+            CtWeight::Regular,
+            muted_fg,
+            panel_bg,
+        );
+        let link_rect = Rect::from_min_size(
+            Pos2::new((start_x + pw).round(), (text_y - 8.0).round()),
+            Vec2::new(lw, 16.0),
+        );
+        let link_resp = ui.interact(link_rect, egui::Id::NULL.with("ed_fav_go_lib"), Sense::click());
+        if link_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((start_x + pw).round(), text_y),
+            link,
+            11.0,
+            CtWeight::Regular,
+            cyan_fg,
+            panel_bg,
+        );
+        if link_resp.clicked() {
+            if !state.is_group_expanded(MediaTreeGroup::Library) {
+                state.toggle_group(MediaTreeGroup::Library);
+            }
+            state.selected_tree_child = MediaTreeChild::Trending;
+        }
     } else {
         // Clean empty state when switching to Audio / Text / Stickers / Effects / Subprojects.
         let heading = format!(

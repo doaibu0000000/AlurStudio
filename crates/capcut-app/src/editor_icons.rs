@@ -60,6 +60,8 @@ pub struct EditorIconTextures {
     pub import_plus: TextureHandle,
     pub import_from_device: TextureHandle,
     pub import_from_library: TextureHandle,
+    pub favorites_empty_box: TextureHandle,
+    pub filter_funnel_bars: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
     pub record: TextureHandle,
@@ -177,6 +179,8 @@ impl EditorIconTextures {
             import_plus: upload("ed_import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
             import_from_device: upload("ed_import_from_device", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_DEVICE),
             import_from_library: upload("ed_import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
+            favorites_empty_box: upload("ed_favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
+            filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             record: upload("ed_record", 14.0, 14.0, 18, 18, OPS_RECORD),
@@ -573,6 +577,26 @@ const OPS_IMPORT_FROM_LIBRARY: &[DrawOp] = &[
     },
 ];
 
+// CapCut 9.9 Favorites empty box + 5-point star (viewBox `0 0 36 30`) and filter funnel + bars (`0 0 16 16`)
+const OPS_FAVORITES_EMPTY_BOX: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M5.5 3.5L30.5 3.5C32.15 3.5 33.5 4.85 33.5 6.5L33.5 24.5C33.5 26.15 32.15 27.5 30.5 27.5L5.5 27.5C3.85 27.5 2.5 26.15 2.5 24.5L2.5 6.5C2.5 4.85 3.85 3.5 5.5 3.5ZM2.5 9.5L33.5 9.5",
+        width: 2.0,
+        color: Color32::from_rgb(0x55, 0x55, 0x5A),
+    },
+    DrawOp::FillNonZero {
+        path: "M18.0 13.0L19.55 16.35L23.2 16.85L20.5 19.4L21.2 23.0L18.0 21.25L14.8 23.0L15.5 19.4L12.8 16.85L16.45 16.35Z",
+        color: Color32::from_rgb(0x55, 0x55, 0x5A),
+    },
+];
+
+const OPS_FILTER_FUNNEL_BARS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M1.5 3.0L10.5 3.0L7.0 7.4L7.0 12.5L5.0 11.2L5.0 7.4ZM10.0 6.5L14.5 6.5L14.5 8.0L10.0 8.0ZM10.0 9.5L14.5 9.5L14.5 11.0L10.0 11.0ZM10.0 12.5L13.5 12.5L13.5 14.0L10.0 14.0Z",
+        color: Color32::from_rgb(0xC8, 0xC8, 0xCE),
+    },
+];
+
 // CapCut 9.9 REA SVG: `Al_Media.svg` (viewBox `0 0 16 16`)
 const OPS_AI_GENERATE: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M6.934 2.254C7.312 2.292 7.607 2.612 7.607 3C7.607 3.388 7.312 3.708 6.934 3.746L6.857 3.75L2 3.75C1.862 3.75 1.75 3.862 1.75 4L1.75 14C1.75 14.138 1.862 14.25 2 14.25L12 14.25C12.138 14.25 12.25 14.138 12.25 14L12.25 9.143C12.25 8.728 12.586 8.393 13 8.393C13.414 8.393 13.75 8.728 13.75 9.143L13.75 14C13.75 14.966 12.966 15.75 12 15.75L2 15.75C1.034 15.75 0.25 14.966 0.25 14L0.25 4C0.25 3.033 1.034 2.25 2 2.25L6.857 2.25L6.934 2.254ZM5.5 7.454C5.5 7.068 5.919 6.827 6.252 7.021L8.76 8.484C9.09 8.677 9.09 9.156 8.76 9.349L6.252 10.812C5.919 11.006 5.5 10.765 5.5 10.38L5.5 7.454ZM12.303 0.54C12.371 0.355 12.633 0.355 12.701 0.54L13.014 1.384C13.272 2.082 13.823 2.631 14.521 2.89L15.363 3.202C15.548 3.271 15.548 3.532 15.363 3.601L14.521 3.913C13.823 4.171 13.272 4.721 13.014 5.419L12.701 6.263C12.633 6.447 12.371 6.448 12.303 6.263L11.991 5.419C11.733 4.721 11.182 4.171 10.484 3.913L9.641 3.601C9.456 3.532 9.456 3.271 9.641 3.202L10.484 2.89C11.182 2.631 11.733 2.082 11.991 1.384L12.303 0.54Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
@@ -861,6 +885,8 @@ mod tests {
             ("import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
             ("import_from_device", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_DEVICE),
             ("import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
+            ("favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
+            ("filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ("ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ("ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             ("record", 14.0, 14.0, 18, 18, OPS_RECORD),
