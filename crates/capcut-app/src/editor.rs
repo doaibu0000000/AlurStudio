@@ -2208,7 +2208,7 @@ fn show_details_panel(
             cleartype_text,
             "Proxy:",
             state.details.proxy_label(),
-            Some("Generate lightweight proxy media for smoother playback."),
+            Some("Turn on proxy mode to improve editing fluidity without\naffecting the final exported video quality"),
             &mut y,
         );
 
@@ -2830,9 +2830,18 @@ fn paint_instant_lv_tooltip(
 ) {
     let tip_bg = Color32::from_rgb(0x14, 0x14, 0x14);
     let tip_fg = Color32::from_rgb(0xC5, 0xC5, 0xC5);
-    let text_w = cleartype_text.measure_width(ui, text, 11.0, CtWeight::Regular, tip_fg, tip_bg);
-    let tip_w = (text_w + 8.0).ceil().max(52.0);
-    let tip_h = 17.0;
+    let lines: Vec<&str> = text.lines().collect();
+    let max_w = lines
+        .iter()
+        .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, tip_fg, tip_bg))
+        .fold(0.0_f32, f32::max);
+    let tip_w = (max_w + 12.0).ceil().max(52.0);
+    let line_h = 15.0;
+    let tip_h = if lines.len() <= 1 {
+        19.0
+    } else {
+        (lines.len() as f32) * line_h + 6.0
+    };
     let tip_x = (anchor.x - tip_w * 0.5)
         .clamp(bounds.min.x - 1.0, (bounds.max.x - tip_w - 4.0).max(bounds.min.x))
         .round();
@@ -2847,16 +2856,45 @@ fn paint_instant_lv_tooltip(
         .interactable(false)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(tip_w, tip_h), Sense::hover());
-            ui.painter().rect_filled(rect, CornerRadius::same(4), tip_bg);
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(rect.center().x.round(), rect.center().y.round()),
-                text,
-                11.0,
-                CtWeight::Regular,
-                tip_fg,
+            let corner = CornerRadius::same(4);
+            let shadow = egui::Shadow {
+                offset: [0, 3],
+                blur: 10,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 90),
+            };
+            ui.painter().add(shadow.as_shape(rect, corner));
+            ui.painter().rect(
+                rect,
+                corner,
                 tip_bg,
+                Stroke::new(0.5, Color32::from_rgba_unmultiplied(0x2A, 0x2A, 0x2E, 180)),
+                StrokeKind::Outside,
             );
+            if lines.len() <= 1 {
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(rect.center().x.round(), rect.center().y.round()),
+                    lines.first().copied().unwrap_or(""),
+                    11.0,
+                    CtWeight::Regular,
+                    tip_fg,
+                    tip_bg,
+                );
+            } else {
+                for (idx, line) in lines.iter().enumerate() {
+                    let ly = (rect.min.y + 3.0 + (idx as f32) * line_h + line_h * 0.5).round();
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new((rect.min.x + 6.0).round(), ly),
+                        line,
+                        11.0,
+                        CtWeight::Regular,
+                        tip_fg,
+                        tip_bg,
+                    );
+                }
+            }
         });
 }
 
