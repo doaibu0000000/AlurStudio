@@ -24,6 +24,7 @@ pub struct LoadedMediaFile {
     pub height: u32,
     pub fps: f32,
     pub preview_image: Option<egui::ColorImage>,
+    pub filmstrip_image: Option<egui::ColorImage>,
     pub saved_hms: String,
 }
 
@@ -263,6 +264,12 @@ fn probe_and_decode_file(path: &Path) -> LoadedMediaFile {
         fps = 30.0;
     }
 
+    let filmstrip_image = if kind == MediaAssetKind::Video {
+        decode_video_filmstrip(path, duration_secs)
+    } else {
+        None
+    };
+
     LoadedMediaFile {
         path: path_str,
         file_name,
@@ -272,6 +279,7 @@ fn probe_and_decode_file(path: &Path) -> LoadedMediaFile {
         height,
         fps,
         preview_image,
+        filmstrip_image,
         saved_hms: local_time_hms(),
     }
 }
@@ -381,6 +389,24 @@ fn decode_video_frame(path: &Path) -> Option<egui::ColorImage> {
                 return Some(img);
             }
         }
+    }
+    None
+}
+
+fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<egui::ColorImage> {
+    let tiles = 8_u32;
+    let sample_fps = ((tiles as f64 + 0.5) / duration_secs.max(0.5)).clamp(0.1, 10.0);
+    let vf = format!(
+        "fps={sample_fps:.4},scale=96:104:force_original_aspect_ratio=increase,crop=96:104,tile={tiles}x1"
+    );
+    let out = hidden_command("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-vf", &vf, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+        .output()
+        .ok()?;
+    if out.status.success() && !out.stdout.is_empty() {
+        return decode_png_to_color_image(&out.stdout);
     }
     None
 }

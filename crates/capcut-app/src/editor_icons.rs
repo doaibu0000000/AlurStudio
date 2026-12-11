@@ -68,6 +68,7 @@ pub struct EditorIconTextures {
     pub filter_funnel_bars: TextureHandle,
     pub media_bar_search: TextureHandle,
     pub media_bar_grid: TextureHandle,
+    pub media_bar_list: TextureHandle,
     pub media_bar_sort: TextureHandle,
     pub ai_clipper: TextureHandle,
     pub ai_generate: TextureHandle,
@@ -194,8 +195,9 @@ impl EditorIconTextures {
             brand_settings: upload("ed_brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
             filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             media_bar_search: upload("ed_media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
-            media_bar_grid: upload("ed_media_bar_grid", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_GRID),
-            media_bar_sort: upload("ed_media_bar_sort", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SORT),
+            media_bar_grid: upload("ed_media_bar_grid", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_GRID),
+            media_bar_list: upload("ed_media_bar_list", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_LIST),
+            media_bar_sort: upload("ed_media_bar_sort", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_SORT),
             ai_clipper: upload("ed_ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
@@ -710,19 +712,38 @@ const OPS_MEDIA_BAR_SEARCH: &[DrawOp] = &[
     },
 ];
 
+// Exact CapCut `view_mode_grid.svg` (`20×20`): filled top-left tile + 3 outlined tiles.
 const OPS_MEDIA_BAR_GRID: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4 5L8 5C8.55 5 9 5.45 9 6L9 8C9 8.55 8.55 9 8 9L4 9C3.45 9 3 8.55 3 8L3 6C3 5.45 3.45 5 4 5Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
     DrawOp::Stroke {
-        path: "M3 3.6L6.6 3.6L6.6 7.2L3 7.2Z M9.4 3.6L13 3.6L13 7.2L9.4 7.2Z M3 9.6L6.6 9.6L6.6 13.2L3 13.2Z M9.4 9.6L13 9.6L13 13.2L9.4 13.2Z",
+        path: "M4.1 11.6L7.9 11.6C8.2 11.6 8.4 11.8 8.4 12.1L8.4 13.9C8.4 14.2 8.2 14.4 7.9 14.4L4.1 14.4C3.8 14.4 3.6 14.2 3.6 13.9L3.6 12.1C3.6 11.8 3.8 11.6 4.1 11.6Z M12.1 5.6L15.9 5.6C16.2 5.6 16.4 5.8 16.4 6.1L16.4 7.9C16.4 8.2 16.2 8.4 15.9 8.4L12.1 8.4C11.8 8.4 11.6 8.2 11.6 7.9L11.6 6.1C11.6 5.8 11.8 5.6 12.1 5.6Z M12.1 11.6L15.9 11.6C16.2 11.6 16.4 11.8 16.4 12.1L16.4 13.9C16.4 14.2 16.2 14.4 15.9 14.4L12.1 14.4C11.8 14.4 11.6 14.2 11.6 13.9L11.6 12.1C11.6 11.8 11.8 11.6 12.1 11.6Z",
         width: 1.2,
-        color: Color32::from_rgb(0xCC, 0xCC, 0xD2),
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
     },
 ];
 
+// Exact CapCut `view_mode_list.svg` (`20×20`): filled top bar + outlined bottom bar.
+const OPS_MEDIA_BAR_LIST: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4 5L16 5C16.55 5 17 5.45 17 6L17 8C17 8.55 16.55 9 16 9L4 9C3.45 9 3 8.55 3 8L3 6C3 5.45 3.45 5 4 5Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M4.1 11.6L15.9 11.6C16.2 11.6 16.4 11.8 16.4 12.1L16.4 13.9C16.4 14.2 16.2 14.4 15.9 14.4L4.1 14.4C3.8 14.4 3.6 14.2 3.6 13.9L3.6 12.1C3.6 11.8 3.8 11.6 4.1 11.6Z",
+        width: 1.25,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// Exact CapCut `material_order_left.svg` (`20×20`): 3 horizontal bars + down arrow.
 const OPS_MEDIA_BAR_SORT: &[DrawOp] = &[
     DrawOp::Stroke {
-        path: "M2.5 4.5L9.5 4.5 M2.5 8.2L8.0 8.2 M2.5 11.9L6.5 11.9 M11.8 4.2L11.8 12.2 M9.8 10.0L11.8 12.2L13.8 10.0",
+        path: "M3.88 6L9.88 6 M3.88 10L9.88 10 M3.88 14L9.88 14 M13.04 4.87L13.04 15.13L16.12 12.12",
         width: 1.25,
-        color: Color32::from_rgb(0xCC, 0xCC, 0xD2),
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
     },
 ];
 
@@ -1042,8 +1063,9 @@ mod tests {
             ("tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
             ("tl_placeholder_film", 24.0, 24.0, 24, 24, OPS_TL_PLACEHOLDER_FILM),
             ("media_bar_search", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SEARCH),
-            ("media_bar_grid", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_GRID),
-            ("media_bar_sort", 16.0, 16.0, 16, 16, OPS_MEDIA_BAR_SORT),
+            ("media_bar_grid", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_GRID),
+            ("media_bar_list", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_LIST),
+            ("media_bar_sort", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_SORT),
             ("ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ("cursor_track_header_close", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_CLOSE),
             ("cursor_track_header_open", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_OPEN),
