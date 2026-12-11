@@ -2514,9 +2514,9 @@ fn show_timeline_panel(
         &editor_icons.tl_magnet_off
     };
     let mag_tip = if state.timeline.main_track_magnet {
-        "Turn off main track magnet (P)"
+        "Turn off main track magnet(P)"
     } else {
-        "Turn on main track magnet (P)"
+        "Turn on main track magnet(P)"
     };
     if draw_right_btn(
         ui,
@@ -2538,9 +2538,9 @@ fn show_timeline_panel(
         &editor_icons.tl_snap_off
     };
     let snap_tip = if state.timeline.auto_snapping {
-        "Turn off auto snapping (N)"
+        "Turn off auto snapping(N)"
     } else {
-        "Turn on auto snapping (N)"
+        "Turn on auto snapping(N)"
     };
     if draw_right_btn(
         ui,
@@ -2588,9 +2588,9 @@ fn show_timeline_panel(
 
     // 6. Preview axis split button (`VEAnimSwitchMenuButton.qml`: `24×24` + `1px` gap + `13×24` chevron cap).
     let prev_tip = if state.timeline.preview_axis {
-        "Turn off preview axis (S)"
+        "Turn off preview axis(S)"
     } else {
-        "Turn on preview axis (S)"
+        "Turn on preview axis(S)"
     };
     let (prev_toggle, prev_arrow, prev_hov) = paint_timeline_split_switch(
         ui,
@@ -2630,7 +2630,7 @@ fn show_timeline_panel(
         right_tb.zoom_fit,
         &editor_icons.tl_zoom_fit,
         false,
-        "Zoom to fit timeline (Shift+Z)",
+        "Zoom to fit timeline(Shift+Z)",
     )
     .clicked()
     {
@@ -2644,7 +2644,7 @@ fn show_timeline_panel(
         right_tb.zoom_out,
         &editor_icons.tl_zoom_out,
         false,
-        "Zoom out (Ctrl+-)",
+        "Zoom out(Ctrl+-)",
     )
     .clicked()
     {
@@ -3411,8 +3411,6 @@ fn paint_timeline_split_switch(
         Some(hover_bg)
     } else if checked {
         Some(checked_bg)
-    } else if main_hov {
-        Some(partner_hover_bg)
     } else {
         None
     };
