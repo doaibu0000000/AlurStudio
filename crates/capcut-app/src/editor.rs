@@ -2344,7 +2344,14 @@ fn show_timeline_panel(
     let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_tl_fold_line"), Sense::click_and_drag());
     let fold_hovered = fold_resp.hovered() || fold_resp.dragged();
     if fold_hovered {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        let cursor = if ui_state.timeline_header_folded {
+            &editor_icons.cursor_fold_open
+        } else {
+            &editor_icons.cursor_fold_close
+        };
+        ui.ctx().set_cursor_image(Some(cursor.clone()));
+    } else {
+        ui.ctx().set_cursor_image(None);
     }
     if fold_resp.drag_started() {
         ui_state.fold_line_drag_start_x = ui.input(|i| i.pointer.interact_pos().map(|p| p.x));
@@ -2470,7 +2477,7 @@ fn show_timeline_panel(
             .map_or(tl_canvas.header_divider.center().y, |p| p.y);
         paint_instant_lv_tooltip(
             ui,
-            Pos2::new(tl_canvas.header_divider.min.x, pointer_y),
+            Pos2::new(tl_canvas.header_divider.center().x, pointer_y),
             rect,
             tip_text,
             cleartype_text,
@@ -2495,7 +2502,7 @@ fn paint_instant_lv_tooltip(
     let tip_x = (anchor.x - tip_w * 0.5)
         .clamp(bounds.min.x - 1.0, (bounds.max.x - tip_w - 4.0).max(bounds.min.x))
         .round();
-    let tip_y = (anchor.y + 18.0)
+    let tip_y = (anchor.y + 13.0)
         .clamp(bounds.min.y + 4.0, (bounds.max.y - tip_h - 4.0).max(bounds.min.y + 4.0))
         .round();
     let tip_pos = Pos2::new(tip_x, tip_y);
@@ -2731,7 +2738,7 @@ fn show_select_tool_popup(
     const POPUP_H: f32 = MARGIN * 2.0 + ROW_H * 4.0; // 118px
 
     let popup_size = Vec2::new(POPUP_W, POPUP_H);
-    let popup_pos = Pos2::new(anchor.min.x.round(), (toolbar_bottom_y + 1.0).round());
+    let popup_pos = Pos2::new(anchor.min.x.round(), toolbar_bottom_y.round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut close = false;
@@ -2743,20 +2750,29 @@ fn show_select_tool_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
 
-            // Smooth GPU analytical Gaussian drop shadow matching `IconComboBox.qml` L154-162
-            // (`horizontalOffset: 0, verticalOffset: 12, radius: 12, color: Alpha50B_Black_05`).
-            let shadow = egui::Shadow {
-                offset: [0, 8],
+            // Two-layer analytical GPU Gaussian drop shadow matching CapCut 9.9 `IconComboBox.qml`:
+            // ambient side/upper wrap (`offset: [0, 1], alpha: 70`) + soft downward falloff
+            // (`offset: [0, 7], alpha: 80`), avoiding a hard `#161616` bottom slab.
+            let corner = CornerRadius::same(4);
+            let ambient_shadow = egui::Shadow {
+                offset: [0, 1],
                 blur: 20,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 70),
             };
-            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(4)));
+            let drop_shadow = egui::Shadow {
+                offset: [0, 7],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+            };
+            ui.painter().add(ambient_shadow.as_shape(rect, corner));
+            ui.painter().add(drop_shadow.as_shape(rect, corner));
 
             let menu_bg = Color32::from_rgb(0x26, 0x26, 0x26);
             let highlight_bg = Color32::from_rgb(0x4F, 0x4F, 0x4F);
             let text_fg = Color32::from_rgb(0xEB, 0xEB, 0xEB);
-            ui.painter().rect_filled(rect, CornerRadius::same(4), menu_bg);
+            ui.painter().rect_filled(rect, corner, menu_bg);
 
             for (idx, tool) in TimelineSelectTool::ALL.into_iter().enumerate() {
                 let row = Rect::from_min_size(
@@ -2770,24 +2786,25 @@ fn show_select_tool_popup(
                 }
                 let is_highlighted = ui_state.select_tool_highlight_idx == idx;
                 let rbg = if is_highlighted {
-                    ui.painter().rect_filled(row, CornerRadius::same(4), highlight_bg);
+                    ui.painter().rect_filled(row, corner, highlight_bg);
                     highlight_bg
                 } else {
                     menu_bg
                 };
 
-                // `IconComboBox.qml` L189-200: `24×24` icon anchored at `(row.left, row.top)`.
+                // `IconComboBox.qml`: vertically center the `24×24` icon inside the `28px` row
+                // (`+2px` top/bottom) with label aligned cleanly to the row's vertical centerline.
                 let icon_tex = select_tool_icon(editor_icons, tool);
                 let icon_rect = Rect::from_min_size(
-                    Pos2::new(row.min.x.round(), row.min.y.round()),
+                    Pos2::new((row.min.x + 1.0).round(), (row.min.y + 2.0).round()),
                     Vec2::splat(24.0),
                 );
                 ui.painter().image(icon_tex.id(), icon_rect, uv, Color32::WHITE);
 
-                // `nameText` (`left: image.right + 4`, `LVFont.ButtonRegular11`, white).
+                // `nameText` (`left: image.right + 5`, `LVFont.ButtonRegular11`, white).
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new((row.min.x + 28.0).round(), row.center().y.round()),
+                    Pos2::new((row.min.x + 30.0).round(), row.center().y.round()),
                     tool.label(),
                     11.5,
                     CtWeight::Regular,
