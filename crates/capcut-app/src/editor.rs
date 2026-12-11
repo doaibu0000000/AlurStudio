@@ -2887,8 +2887,8 @@ fn paint_rich_feature_tooltip(
         .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, body_fg, card_bg))
         .fold(0.0_f32, f32::max);
     let title_w = cleartype_text.measure_width(ui, title, 12.5, CtWeight::SemiBold, title_fg, card_bg);
-    let card_w = (max_body_w.max(title_w) + 24.0).ceil().max(176.0);
-    let card_h = 34.0 + (lines.len() as f32) * 15.0;
+    let card_w = (max_body_w.max(title_w) + 20.0).ceil();
+    let card_h = 32.0 + (lines.len() as f32) * 15.0;
     let tip_x = anchor
         .x
         .clamp(bounds.min.x + 4.0, (bounds.max.x - card_w - 4.0).max(bounds.min.x + 4.0))
@@ -2914,7 +2914,7 @@ fn paint_rich_feature_tooltip(
             );
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 16.0).round()),
+                Pos2::new((rect.min.x + 10.0).round(), (rect.min.y + 15.0).round()),
                 title,
                 12.5,
                 CtWeight::SemiBold,
@@ -2922,10 +2922,10 @@ fn paint_rich_feature_tooltip(
                 card_bg,
             );
             for (idx, line) in lines.iter().enumerate() {
-                let ly = (rect.min.y + 34.0 + (idx as f32) * 15.0).round();
+                let ly = (rect.min.y + 33.0 + (idx as f32) * 15.0).round();
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new((rect.min.x + 12.0).round(), ly),
+                    Pos2::new((rect.min.x + 10.0).round(), ly),
                     line,
                     11.0,
                     CtWeight::Regular,
