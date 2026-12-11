@@ -935,9 +935,14 @@ fn show_main_menu_popup(
             let sub_w = match sub_idx {
                 0 => 128.0,
                 1 => 100.0,
+                2 => 168.0,
                 _ => 164.0,
             };
-            let sub_h = 8.0 + (sub_items.len() as f32) * ROW_H;
+            let sub_h = if sub_idx == 2 {
+                179.0
+            } else {
+                8.0 + (sub_items.len() as f32) * ROW_H
+            };
             let sub_pos = Pos2::new(
                 (popup_rect.max.x + 1.0).round(),
                 (popup_rect.min.y + (sub_idx as f32) * ROW_H).round(),
@@ -952,12 +957,24 @@ fn show_main_menu_popup(
                     let (rect, _) = ui.allocate_exact_size(srect.size(), Sense::hover());
                     let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                     paint_lv_menu_surface(ui.painter(), rect, 8);
-                    let mut sy = rect.min.y + 4.0;
+                    let mut sy = rect.min.y + if sub_idx == 2 { 2.0 } else { 4.0 };
                     for (s_idx, &(s_label, s_short, s_has_sub)) in sub_items.iter().enumerate() {
+                        if sub_idx == 2 && s_idx == 4 {
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(rect.min.x + 8.0, (sy + 3.0).round()),
+                                    Vec2::new(rect.width() - 16.0, 1.0),
+                                ),
+                                CornerRadius::ZERO,
+                                Color32::from_rgb(0x3D, 0x3D, 0x42),
+                            );
+                            sy += 7.0;
+                        }
+                        let row_h = if sub_idx == 2 { 28.0 } else { ROW_H };
                         let s_enabled = !(sub_idx == 1 && s_idx > 0);
                         let srow = Rect::from_min_size(
                             Pos2::new(rect.min.x + 4.0, sy),
-                            Vec2::new(rect.width() - 8.0, ROW_H),
+                            Vec2::new(rect.width() - 8.0, row_h),
                         );
                         let sresp = ui.interact(
                             srow,
@@ -978,14 +995,40 @@ fn show_main_menu_popup(
                         } else {
                             menu_bg
                         };
+                        if sub_idx == 2 {
+                            let checked = matches!(
+                                (s_idx, state.layout_mode),
+                                (0, EditorLayoutMode::Default)
+                                    | (1, EditorLayoutMode::Media)
+                                    | (2, EditorLayoutMode::Generative)
+                                    | (3, EditorLayoutMode::Attributes)
+                                    | (4, EditorLayoutMode::Vertical)
+                            );
+                            if checked {
+                                ui.painter().image(
+                                    editor_icons.menu_check_cyan.id(),
+                                    Rect::from_min_size(
+                                        Pos2::new(rect.min.x + 4.0, (srow.center().y - 14.0).round()),
+                                        Vec2::splat(28.0),
+                                    ),
+                                    uv,
+                                    Color32::WHITE,
+                                );
+                            }
+                        }
                         let label_fg = if s_enabled {
                             rgb(EditorPalette::TEXT_PRIMARY)
                         } else {
                             Color32::from_rgb(0x68, 0x68, 0x6C)
                         };
+                        let text_x = if sub_idx == 2 {
+                            rect.min.x + 34.0
+                        } else {
+                            srow.min.x + 8.0
+                        };
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(srow.min.x + 8.0, srow.center().y.round()),
+                            Pos2::new(text_x, srow.center().y.round()),
                             s_label,
                             11.5,
                             CtWeight::Regular,
@@ -1036,7 +1079,7 @@ fn show_main_menu_popup(
                             }
                             close = true;
                         }
-                        sy += ROW_H;
+                        sy += row_h;
                     }
                 });
 
