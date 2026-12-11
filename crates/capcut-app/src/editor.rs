@@ -1784,11 +1784,7 @@ fn show_media_panel(
                     if cresp.clicked() {
                         state.selected_tree_child = child;
                     }
-                    let cbg = if selected {
-                        let c = rgb(EditorPalette::TREE_ACTIVE_BG);
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else if cresp.hovered() {
+                    let cbg = if cresp.hovered() {
                         let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
                         ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
                         c
@@ -1998,8 +1994,66 @@ fn show_media_panel(
                 ui_state.show_toast(format!("{label} tool selected"), now);
             }
         }
+    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Timeline {
+        let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
+        let cards_top = (inner.max.y - card_h).round();
+        let divider_top = (cards_top - 24.0 - 8.0).round();
+        let import_rect = Rect::from_min_max(
+            inner.min,
+            Pos2::new(inner.max.x, (divider_top - 6.0).max(inner.min.y + 60.0)),
+        );
+        let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_tl_box"), Sense::click());
+        let imp_bg = if imp_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            rgb(EditorPalette::IMPORT_BOX_HOVER)
+        } else {
+            rgb(EditorPalette::IMPORT_BOX_BG)
+        };
+        ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
+
+        let imp_label = "Import";
+        let imp_tw = cleartype_text.measure_width(
+            ui,
+            imp_label,
+            13.0,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            imp_bg,
+        );
+        let row_w = 18.0 + 8.0 + imp_tw;
+        let row_cy = (import_rect.center().y - 10.0).round();
+        let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
+        ui.painter()
+            .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
+        ui.painter().image(
+            editor_icons.import_plus.id(),
+            Rect::from_center_size(circle_center, Vec2::splat(16.0)),
+            uv,
+            Color32::WHITE,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((circle_center.x + 9.0 + 8.0).round(), row_cy),
+            imp_label,
+            13.0,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            imp_bg,
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(import_rect.center().x.round(), (row_cy + 22.0).round()),
+            "Drag and drop XML, FCPXML, AAF files here",
+            10.5,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            imp_bg,
+        );
+        if imp_resp.clicked() {
+            ui_state.show_toast("Timeline importer ready — drag XML, FCPXML, or AAF files", now);
+        }
     } else {
-        // Clean empty state when switching to Audio / Text / Stickers / Effects / Timeline / Subprojects.
+        // Clean empty state when switching to Audio / Text / Stickers / Effects / Subprojects.
         let heading = format!(
             "{} · {}",
             state.active_media_tab.label(),
