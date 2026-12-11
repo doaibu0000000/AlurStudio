@@ -1994,7 +1994,10 @@ fn show_media_panel(
                 ui_state.show_toast(format!("{label} tool selected"), now);
             }
         }
-    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::Timeline {
+    } else if state.active_media_tab == MediaMainTab::Media
+        && matches!(state.selected_tree_child, MediaTreeChild::Timeline | MediaTreeChild::Subprojects)
+    {
+        let is_subprojects = state.selected_tree_child == MediaTreeChild::Subprojects;
         let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
         let cards_top = (inner.max.y - card_h).round();
         let divider_top = (cards_top - 24.0 - 8.0).round();
@@ -2002,7 +2005,11 @@ fn show_media_panel(
             inner.min,
             Pos2::new(inner.max.x, (divider_top - 6.0).max(inner.min.y + 60.0)),
         );
-        let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_tl_box"), Sense::click());
+        let imp_resp = ui.interact(
+            import_rect,
+            egui::Id::NULL.with(("ed_import_cat_box", is_subprojects)),
+            Sense::click(),
+        );
         let imp_bg = if imp_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             rgb(EditorPalette::IMPORT_BOX_HOVER)
@@ -2040,17 +2047,59 @@ fn show_media_panel(
             rgb(EditorPalette::TEXT_PRIMARY),
             imp_bg,
         );
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(import_rect.center().x.round(), (row_cy + 22.0).round()),
-            "Drag and drop XML, FCPXML, AAF files here",
-            10.5,
-            CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
-            imp_bg,
-        );
-        if imp_resp.clicked() {
-            ui_state.show_toast("Timeline importer ready — drag XML, FCPXML, or AAF files", now);
+        let sub_y = (row_cy + 22.0).round();
+        if is_subprojects {
+            let prefix = "Import subprojects (compound clips). ";
+            let link = "Learn more";
+            let muted_fg = rgb(EditorPalette::TEXT_MUTED);
+            let cyan_fg = rgb(EditorPalette::BRAND_CYAN);
+            let pw = cleartype_text.measure_width(ui, prefix, 10.5, CtWeight::Regular, muted_fg, imp_bg);
+            let lw = cleartype_text.measure_width(ui, link, 10.5, CtWeight::Regular, cyan_fg, imp_bg);
+            let start_x = (import_rect.center().x - (pw + lw) * 0.5).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(start_x, sub_y),
+                prefix,
+                10.5,
+                CtWeight::Regular,
+                muted_fg,
+                imp_bg,
+            );
+            let link_rect = Rect::from_min_size(
+                Pos2::new((start_x + pw).round(), (sub_y - 8.0).round()),
+                Vec2::new(lw, 16.0),
+            );
+            let link_resp = ui.interact(link_rect, egui::Id::NULL.with("ed_subproj_learn"), Sense::click());
+            if link_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((start_x + pw).round(), sub_y),
+                link,
+                10.5,
+                CtWeight::Regular,
+                cyan_fg,
+                imp_bg,
+            );
+            if link_resp.clicked() {
+                ui_state.show_toast("Subprojects let you nest reusable compound clips", now);
+            } else if imp_resp.clicked() {
+                ui_state.show_toast("Subproject importer ready — select a draft to import", now);
+            }
+        } else {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(import_rect.center().x.round(), sub_y),
+                "Drag and drop XML, FCPXML, AAF files here",
+                10.5,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_MUTED),
+                imp_bg,
+            );
+            if imp_resp.clicked() {
+                ui_state.show_toast("Timeline importer ready — drag XML, FCPXML, or AAF files", now);
+            }
         }
     } else {
         // Clean empty state when switching to Audio / Text / Stickers / Effects / Subprojects.
