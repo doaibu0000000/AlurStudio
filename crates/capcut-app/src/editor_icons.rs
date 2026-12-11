@@ -61,6 +61,7 @@ pub struct EditorIconTextures {
     pub import_from_device: TextureHandle,
     pub import_from_library: TextureHandle,
     pub favorites_empty_box: TextureHandle,
+    pub presets_empty_icon: TextureHandle,
     pub filter_funnel_bars: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
@@ -180,6 +181,7 @@ impl EditorIconTextures {
             import_from_device: upload("ed_import_from_device", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_DEVICE),
             import_from_library: upload("ed_import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
             favorites_empty_box: upload("ed_favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
+            presets_empty_icon: upload("ed_presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
             filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
@@ -590,6 +592,15 @@ const OPS_FAVORITES_EMPTY_BOX: &[DrawOp] = &[
     },
 ];
 
+// CapCut 9.9 My presets empty icon (person + small list lines, viewBox `0 0 32 32`)
+const OPS_PRESETS_EMPTY_ICON: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M16.0 6.0C18.76 6.0 21.0 8.24 21.0 11.0C21.0 13.76 18.76 16.0 16.0 16.0C13.24 16.0 11.0 13.76 11.0 11.0C11.0 8.24 13.24 6.0 16.0 6.0ZM7.5 25.5C7.5 21.2 11.0 18.2 15.8 18.2C16.8 18.2 17.7 18.35 18.5 18.6M19.5 22.0L26.5 22.0M19.5 25.5L26.5 25.5",
+        width: 2.1,
+        color: Color32::from_rgb(0x55, 0x55, 0x5A),
+    },
+];
+
 const OPS_FILTER_FUNNEL_BARS: &[DrawOp] = &[
     DrawOp::FillNonZero {
         path: "M1.5 3.0L8.8 3.0L6.0 7.2L6.0 13.0L4.3 11.7L4.3 7.2ZM9.4 5.5L14.8 5.5L14.8 6.8L9.4 6.8ZM9.4 8.5L13.4 8.5L13.4 9.8L9.4 9.8ZM9.4 11.5L12.0 11.5L12.0 12.8L9.4 12.8Z",
@@ -886,6 +897,7 @@ mod tests {
             ("import_from_device", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_DEVICE),
             ("import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
             ("favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
+            ("presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
             ("filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ("ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ("ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
