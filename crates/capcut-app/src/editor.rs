@@ -3387,8 +3387,8 @@ fn show_linkage_menu_popup(
     cleartype_text: &mut ClearTypeTextCache,
     now: f64,
 ) {
-    let popup_size = Vec2::new(142.0, 38.0);
-    let popup_pos = Pos2::new((anchor.max.x - popup_size.x).round(), (anchor.max.y + 4.0).round());
+    let popup_size = Vec2::new(178.0, 34.0);
+    let popup_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let mut close = false;
 
@@ -3401,13 +3401,13 @@ fn show_linkage_menu_popup(
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
             paint_lv_menu_surface(ui.painter(), rect, 8);
             let row = Rect::from_min_size(
-                Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0),
-                Vec2::new(rect.width() - 8.0, 28.0),
+                Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0),
+                Vec2::new(rect.width() - 8.0, 26.0),
             );
             let resp = ui.interact(row, egui::Id::NULL.with("ed_tl_link_settings"), Sense::click());
             let rbg = if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                let h = Color32::from_rgb(0x3E, 0x3E, 0x42);
+                let h = Color32::from_rgb(0x48, 0x48, 0x4A);
                 ui.painter().rect_filled(row, CornerRadius::same(4), h);
                 h
             } else {
@@ -3415,7 +3415,7 @@ fn show_linkage_menu_popup(
             };
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(row.min.x + 10.0, row.center().y.round()),
+                Pos2::new(row.min.x + 14.0, row.center().y.round()),
                 "Linkage settings",
                 11.5,
                 CtWeight::Regular,
