@@ -1717,11 +1717,13 @@ fn show_media_panel(
             }
             if resp.clicked() {
                 state.toggle_group(group);
-                if state.is_group_expanded(group)
-                    && !group.children().contains(&state.selected_tree_child)
-                {
-                    if let Some(&first) = group.children().first() {
-                        state.selected_tree_child = first;
+                if state.is_group_expanded(group) {
+                    if group == MediaTreeGroup::Dreamina {
+                        state.selected_tree_child = MediaTreeChild::DreaminaAssets;
+                    } else if !group.children().contains(&state.selected_tree_child) {
+                        if let Some(&first) = group.children().first() {
+                            state.selected_tree_child = first;
+                        }
                     }
                 }
             }
@@ -1731,7 +1733,11 @@ fn show_media_panel(
                 rgb(EditorPalette::TREE_GROUP_BG)
             };
             ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
-            let is_group_active = group.children().contains(&state.selected_tree_child);
+            let is_group_active = if group == MediaTreeGroup::Dreamina {
+                state.selected_tree_child == MediaTreeChild::DreaminaAssets
+            } else {
+                group.children().contains(&state.selected_tree_child)
+            };
             let text_fg = if is_group_active {
                 rgb(EditorPalette::BRAND_CYAN)
             } else {

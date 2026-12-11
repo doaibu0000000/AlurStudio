@@ -180,7 +180,7 @@ impl MediaTreeGroup {
                 MediaTreeChild::Atmosphere,
                 MediaTreeChild::Life,
             ],
-            Self::Dreamina => &[MediaTreeChild::DreaminaAssets],
+            Self::Dreamina => &[],
         }
     }
 }
