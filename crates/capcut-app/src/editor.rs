@@ -4166,7 +4166,7 @@ fn show_modify_dialog(
             resolution: state.details.resolution.clone(),
             frame_rate: fps,
             proxy_enabled: state.details.proxy_enabled,
-            proxy_resolution: "540p".to_owned(),
+            proxy_resolution: "720P".to_owned(),
             open_combo: None,
         }
     });
@@ -4184,7 +4184,7 @@ fn show_modify_dialog(
                 Color32::from_rgba_unmultiplied(0, 0, 0, 125),
             );
         });
-    let dlg_h = if draft.tab == 0 { 616.0 } else if draft.proxy_enabled { 288.0 } else { 252.0 };
+    let dlg_h = if draft.tab == 0 { 616.0 } else { 252.0 };
     let dlg_size = Vec2::new(512.0, dlg_h);
     let dlg_pos = Pos2::new(
         (window_rect.center().x - dlg_size.x * 0.5).round(),
@@ -4343,7 +4343,7 @@ fn show_modify_dialog(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 let track = if on {
-                    Color32::from_rgb(0x28, 0x4E, 0x54)
+                    cyan
                 } else {
                     Color32::from_rgb(0x42, 0x42, 0x46)
                 };
@@ -4512,33 +4512,34 @@ fn show_modify_dialog(
                 if paint_switch(ui, "ed_ps_px_sw", Pos2::new(val_x, y), draft.proxy_enabled) {
                     toggle_proxy = true;
                 }
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(val_x, y + 32.0),
-                    "Turn it on to edit smoothly and faster without losing",
-                    11.0,
-                    CtWeight::Regular,
-                    muted_fg,
-                    card_bg,
-                );
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(val_x, y + 47.0),
-                    "video quality.",
-                    11.0,
-                    CtWeight::Regular,
-                    muted_fg,
-                    card_bg,
-                );
-                if draft.proxy_enabled {
-                    y += 68.0;
-                    cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Proxy resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
+                if !draft.proxy_enabled {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(val_x, y + 32.0),
+                        "Turn it on to edit smoothly and faster without losing",
+                        11.0,
+                        CtWeight::Regular,
+                        muted_fg,
+                        card_bg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(val_x, y + 47.0),
+                        "video quality.",
+                        11.0,
+                        CtWeight::Regular,
+                        muted_fg,
+                        card_bg,
+                    );
+                } else {
+                    y += 38.0;
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
                     let (pr_rect, pr_click) = paint_combo(ui, cleartype_text, "proxy_resolution", y, &draft.proxy_resolution, draft.open_combo == Some("proxy_resolution"));
                     if pr_click {
                         draft.open_combo = if draft.open_combo == Some("proxy_resolution") { None } else { Some("proxy_resolution") };
                     }
                     if draft.open_combo == Some("proxy_resolution") {
-                        active_combo_popup = Some(("proxy_resolution", pr_rect, &["540p", "720p", "1080p"]));
+                        active_combo_popup = Some(("proxy_resolution", pr_rect, &["720P", "540P"]));
                     }
                 }
             }
