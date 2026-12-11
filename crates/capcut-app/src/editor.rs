@@ -3955,12 +3955,19 @@ fn show_modify_dialog(
         }
     });
 
-    // Scrim backdrop.
-    ui.painter().rect_filled(
-        window_rect,
-        CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 125),
-    );
+    // Modal scrim backdrop (blocks hover/clicks on underlying editor panels).
+    egui::Area::new(egui::Id::NULL.with("ed_modify_scrim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(window_rect.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (scrim_rect, _) = ui.allocate_exact_size(window_rect.size(), Sense::click_and_drag());
+            ui.painter().rect_filled(
+                scrim_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 125),
+            );
+        });
     let dlg_h = if draft.tab == 0 { 616.0 } else if draft.proxy_enabled { 288.0 } else { 252.0 };
     let dlg_size = Vec2::new(512.0, dlg_h);
     let dlg_pos = Pos2::new(
@@ -3969,6 +3976,8 @@ fn show_modify_dialog(
     );
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let mut save = false;
+    let mut pending_tab: Option<usize> = None;
+    let mut toggle_proxy = false;
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut hovered_tip: Option<(Pos2, &'static str)> = None;
     let mut active_combo_popup: Option<(&'static str, Rect, &[&'static str])> = None;
@@ -3976,9 +3985,10 @@ fn show_modify_dialog(
     egui::Area::new(egui::Id::NULL.with("ed_modify_dialog"))
         .order(egui::Order::Foreground)
         .fixed_pos(dlg_pos)
+        .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let (dlg_rect, _) = ui.allocate_exact_size(dlg_size, Sense::hover());
+            let (dlg_rect, _) = ui.allocate_exact_size(dlg_size, Sense::click_and_drag());
             let bg = Color32::from_rgb(0x22, 0x22, 0x24);
             let card_bg = Color32::from_rgb(0x19, 0x19, 0x1B);
             let field_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
@@ -4037,7 +4047,7 @@ fn show_modify_dialog(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if tresp.clicked() {
-                    draft.tab = t_idx;
+                    pending_tab = Some(t_idx);
                     draft.open_combo = None;
                 }
                 let active = draft.tab == t_idx;
@@ -4284,7 +4294,7 @@ fn show_modify_dialog(
                 let mut y = card_rect.min.y + 24.0;
                 cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Proxy", 11.5, CtWeight::Regular, text_fg, card_bg);
                 if paint_switch(ui, "ed_ps_px_sw", Pos2::new(val_x, y), draft.proxy_enabled) {
-                    draft.proxy_enabled = !draft.proxy_enabled;
+                    toggle_proxy = true;
                 }
                 cleartype_text.paint_left_center_w(
                     ui,
@@ -4326,7 +4336,7 @@ fn show_modify_dialog(
             let save_resp = ui.interact(save_rect, egui::Id::NULL.with("ed_ps_save"), Sense::click());
             let sbg = if save_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                rgb(EditorPalette::BRAND_CYAN_HOVER)
+                Color32::from_rgb(0x0C, 0xCB, 0xD7)
             } else {
                 cyan
             };
@@ -4471,6 +4481,15 @@ fn show_modify_dialog(
         if click_away {
             draft.open_combo = None;
         }
+    }
+
+    if let Some(next_tab) = pending_tab {
+        draft.tab = next_tab;
+        ui.ctx().request_repaint();
+    }
+    if toggle_proxy {
+        draft.proxy_enabled = !draft.proxy_enabled;
+        ui.ctx().request_repaint();
     }
 
     if let Some((tip_pos, tip_text)) = hovered_tip {
