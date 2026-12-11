@@ -83,6 +83,11 @@ impl AlurStudioApp {
                     include_bytes!("../assets/promo-banner-2.png"),
                 ),
             ],
+            invite_pro_hero: load_png_texture(
+                &cc.egui_ctx,
+                "alurstudio_invite_pro_hero",
+                include_bytes!("../assets/invite-pro-hero.png"),
+            ),
         };
 
         let sidebar_icons = svg_icons::SidebarIconTextures::load(&cc.egui_ctx);
