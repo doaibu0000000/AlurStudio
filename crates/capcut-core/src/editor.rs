@@ -75,10 +75,12 @@ pub enum MediaMainTab {
     Captions,
     Filters,
     Adjustment,
+    Templates,
+    AiAvatar,
 }
 
 impl MediaMainTab {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Media,
         Self::Audio,
         Self::Text,
@@ -88,6 +90,8 @@ impl MediaMainTab {
         Self::Captions,
         Self::Filters,
         Self::Adjustment,
+        Self::Templates,
+        Self::AiAvatar,
     ];
 
     #[must_use]
@@ -102,6 +106,8 @@ impl MediaMainTab {
             Self::Captions => "Captions",
             Self::Filters => "Filters",
             Self::Adjustment => "Adjustment",
+            Self::Templates => "Templates",
+            Self::AiAvatar => "AI avatar",
         }
     }
 }

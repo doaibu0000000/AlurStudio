@@ -1188,7 +1188,7 @@ fn show_media_panel(
     let now = ui.input(|i| i.time);
 
     // --- 1A. Top Horizontal Category Tab Strip (`NewTabPanel.qml`, `NewTabItem.qml`) ---
-    let tab_specs: [(MediaMainTab, &egui::TextureHandle, &egui::TextureHandle); 9] = [
+    let tab_specs: [(MediaMainTab, &egui::TextureHandle, &egui::TextureHandle); 11] = [
         (MediaMainTab::Media, &editor_icons.tab_media, &editor_icons.tab_media_sel),
         (MediaMainTab::Audio, &editor_icons.tab_audio, &editor_icons.tab_audio_sel),
         (MediaMainTab::Text, &editor_icons.tab_text, &editor_icons.tab_text_sel),
@@ -1198,6 +1198,8 @@ fn show_media_panel(
         (MediaMainTab::Captions, &editor_icons.tab_captions, &editor_icons.tab_captions_sel),
         (MediaMainTab::Filters, &editor_icons.tab_filters, &editor_icons.tab_filters_sel),
         (MediaMainTab::Adjustment, &editor_icons.tab_adjust, &editor_icons.tab_adjust_sel),
+        (MediaMainTab::Templates, &editor_icons.tab_templates, &editor_icons.tab_templates_sel),
+        (MediaMainTab::AiAvatar, &editor_icons.tab_ai_avatar, &editor_icons.tab_ai_avatar_sel),
     ];
 
     let tab_widths: Vec<f32> = tab_specs
@@ -1206,33 +1208,60 @@ fn show_media_panel(
             let tw = cleartype_text.measure_width(
                 ui,
                 tab.label(),
-                10.0,
-                CtWeight::SemiBold,
+                11.0,
+                CtWeight::Regular,
                 rgb(EditorPalette::TEXT_PRIMARY),
                 header_bg,
             );
-            tw.max(32.0) + 8.0
+            tw.max(40.0)
         })
         .collect();
-    let tab_spacing = 6.0;
+    let tab_spacing = 9.0;
     let total_tabs_w: f32 =
-        8.0 + tab_widths.iter().sum::<f32>() + tab_spacing * (tab_widths.len().saturating_sub(1) as f32);
+        12.0 + tab_widths.iter().sum::<f32>() + tab_spacing * (tab_widths.len().saturating_sub(1) as f32);
     let needs_scroll = total_tabs_w > header_rect.width();
-    let arrow_w = if needs_scroll { 20.0 } else { 0.0 };
-    let max_scroll_x = (total_tabs_w - (header_rect.width() - arrow_w)).max(0.0);
+    let max_scroll_x = (total_tabs_w - header_rect.width()).max(0.0);
+    if needs_scroll && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| header_rect.contains(p))) {
+        let delta = ui.input(|i| {
+            if i.smooth_scroll_delta.x.abs() > 0.1 {
+                -i.smooth_scroll_delta.x
+            } else if i.smooth_scroll_delta.y.abs() > 0.1 {
+                -i.smooth_scroll_delta.y
+            } else {
+                0.0
+            }
+        });
+        if delta.abs() > 0.1 {
+            ui_state.media_tab_scroll_x += delta;
+        }
+    }
     ui_state.media_tab_scroll_x = ui_state.media_tab_scroll_x.clamp(0.0, max_scroll_x);
 
-    let tab_clip = Rect::from_min_max(
-        header_rect.min,
-        Pos2::new((header_rect.max.x - arrow_w + 4.0).min(header_rect.max.x), header_rect.max.y),
+    let show_left_arrow = needs_scroll && ui_state.media_tab_scroll_x > 0.5;
+    let show_right_arrow = needs_scroll && ui_state.media_tab_scroll_x < max_scroll_x - 0.5;
+    let left_arrow_hit = Rect::from_min_size(
+        Pos2::new(header_rect.min.x + 3.0, (header_rect.center().y - 11.0).round()),
+        Vec2::new(16.0, 22.0),
     );
+    let right_arrow_hit = Rect::from_min_size(
+        Pos2::new(header_rect.max.x - 19.0, (header_rect.center().y - 11.0).round()),
+        Vec2::new(16.0, 22.0),
+    );
+
+    let tab_clip = header_rect;
     ui.scope_builder(egui::UiBuilder::new().max_rect(tab_clip), |ui| {
         ui.set_clip_rect(tab_clip);
         let mut tx = (header_rect.min.x + 6.0 - ui_state.media_tab_scroll_x).round();
         for (idx, &(tab, norm_tex, sel_tex)) in tab_specs.iter().enumerate() {
             let tw = tab_widths[idx];
             let trect = Rect::from_min_size(Pos2::new(tx, header_rect.min.y), Vec2::new(tw, header_rect.height()));
-            let hit = trect.intersect(tab_clip);
+            let mut hit = trect.intersect(tab_clip);
+            if show_left_arrow && hit.intersects(left_arrow_hit) {
+                hit.min.x = hit.min.x.max(left_arrow_hit.max.x);
+            }
+            if show_right_arrow && hit.intersects(right_arrow_hit) {
+                hit.max.x = hit.max.x.min(right_arrow_hit.min.x);
+            }
             let resp = if hit.is_positive() {
                 ui.interact(hit, egui::Id::NULL.with(("ed_mtab", idx)), Sense::click())
             } else {
@@ -1278,42 +1307,57 @@ fn show_media_panel(
         }
     });
 
-    if needs_scroll {
-        let arrow_rect = Rect::from_min_size(
-            Pos2::new(header_rect.max.x - 19.0, (header_rect.center().y - 11.0).round()),
-            Vec2::new(16.0, 22.0),
-        );
-        // Subtle fade backing so clipped tab text smoothly recedes behind `>`.
+    if show_left_arrow {
         ui.painter().rect_filled(
             Rect::from_min_max(
-                Pos2::new(arrow_rect.min.x - 4.0, header_rect.min.y + 4.0),
-                Pos2::new(header_rect.max.x - 2.0, header_rect.max.y - 4.0),
+                Pos2::new(header_rect.min.x + 2.0, header_rect.min.y + 4.0),
+                Pos2::new(left_arrow_hit.max.x + 3.0, header_rect.max.y - 4.0),
             ),
             CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(0x30, 0x30, 0x30, 232),
+            Color32::from_rgba_unmultiplied(0x30, 0x30, 0x30, 218),
         );
-        let arrow_resp = ui.interact(arrow_rect, egui::Id::NULL.with("ed_mtab_scroll"), Sense::click());
-        let icon_tint = if arrow_resp.hovered() {
+        let left_resp = ui.interact(left_arrow_hit, egui::Id::NULL.with("ed_mtab_scroll_left"), Sense::click());
+        let tint = if left_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             Color32::WHITE
         } else {
             Color32::from_rgb(0xDC, 0xDC, 0xE0)
         };
-        let at_end = ui_state.media_tab_scroll_x >= max_scroll_x - 2.0;
-        let tex = if at_end {
-            &editor_icons.tab_scroll_left
-        } else {
-            &editor_icons.tab_scroll_right
-        };
-        // `SwitchToRight_New.svg` / `SwitchToLeft_New.svg` already include their exact `#4F4F4F` rounded pill.
         ui.painter().image(
-            tex.id(),
-            Rect::from_center_size(arrow_rect.center().round(), Vec2::splat(22.0)),
+            editor_icons.tab_scroll_left.id(),
+            Rect::from_center_size(left_arrow_hit.center().round(), Vec2::splat(22.0)),
             uv,
-            icon_tint,
+            tint,
         );
-        if arrow_resp.clicked() {
-            ui_state.media_tab_scroll_x = if at_end { 0.0 } else { max_scroll_x };
+        if left_resp.clicked() {
+            ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x - header_rect.width()).max(0.0);
+        }
+    }
+
+    if show_right_arrow {
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                Pos2::new(right_arrow_hit.min.x - 3.0, header_rect.min.y + 4.0),
+                Pos2::new(header_rect.max.x - 2.0, header_rect.max.y - 4.0),
+            ),
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(0x30, 0x30, 0x30, 218),
+        );
+        let right_resp = ui.interact(right_arrow_hit, egui::Id::NULL.with("ed_mtab_scroll_right"), Sense::click());
+        let tint = if right_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xDC, 0xDC, 0xE0)
+        };
+        ui.painter().image(
+            editor_icons.tab_scroll_right.id(),
+            Rect::from_center_size(right_arrow_hit.center().round(), Vec2::splat(22.0)),
+            uv,
+            tint,
+        );
+        if right_resp.clicked() {
+            ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x + header_rect.width()).min(max_scroll_x);
         }
     }
 
