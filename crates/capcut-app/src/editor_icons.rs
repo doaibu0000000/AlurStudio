@@ -21,6 +21,8 @@ const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 pub struct EditorIconTextures {
     scale_key: u32,
     pub menu_arrow_down: TextureHandle,
+    pub menu_arrow_up: TextureHandle,
+    pub menu_sub_arrow: TextureHandle,
     pub layout_btn: TextureHandle,
     pub layout_btn_active: TextureHandle,
     pub layout_arrow_down: TextureHandle,
@@ -134,6 +136,8 @@ impl EditorIconTextures {
         Self {
             scale_key: scale_key(ppp),
             menu_arrow_down: upload("ed_menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
+            menu_arrow_up: upload("ed_menu_arrow_up", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_UP),
+            menu_sub_arrow: upload("ed_menu_sub_arrow", 8.0, 12.0, 8, 12, OPS_MENU_SUB_ARROW),
             layout_btn: upload("ed_layout_btn", 20.0, 20.0, 22, 22, OPS_LAYOUT_BTN),
             layout_btn_active: upload("ed_layout_btn_active", 20.0, 20.0, 22, 22, OPS_LAYOUT_BTN_ACTIVE),
             layout_arrow_down: upload("ed_layout_arrow_down", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_DOWN),
@@ -334,6 +338,16 @@ fn build_custom_cursor(
 // CapCut 9.9 REA SVG: `icoRoll-down.svg` (viewBox `0 0 12 8`)
 const OPS_MENU_ARROW_DOWN: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M5.8 6C5.6 6 5.5 5.9 5.3 5.8L2.5 3.6C2.1 3.3 2.1 2.7 2.4 2.4C2.7 2 3.2 1.9 3.6 2.2L5.8 4L8 2.2C8.4 1.9 9 2 9.3 2.4C9.6 2.8 9.5 3.3 9.2 3.6L6.4 5.8C6.2 5.9 6 6 5.8 6Z", color: Color32::from_rgb(0x97, 0x97, 0x97) },
+];
+
+// CapCut 9.9 REA SVG: `icoRoll-up.svg` (viewBox `0 0 12 8`)
+const OPS_MENU_ARROW_UP: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M8.8 6C8.6 6 8.4 5.9 8.2 5.8L6 4L3.8 5.8C3.4 6.1 2.8 6 2.5 5.6C2.2 5.3 2.3 4.7 2.7 4.4L5.5 2.2C5.8 2 6.2 2 6.5 2.2L9.3 4.4C9.7 4.7 9.7 5.2 9.4 5.6C9.3 5.9 9 6 8.8 6Z", color: Color32::from_rgb(0x97, 0x97, 0x97) },
+];
+
+// CapCut 9.9 REA SVG: `/FusionUI/res/controls/arrow-right_1.svg` (viewBox `0 0 8 12`, submenu chevron)
+const OPS_MENU_SUB_ARROW: &[DrawOp] = &[
+    DrawOp::FillEvenOdd { path: "M1.95 9.465C1.598 9.113 1.598 8.543 1.95 8.192L4.14 6L1.95 3.808C1.598 3.457 1.598 2.887 1.95 2.535C2.302 2.184 2.871 2.184 3.223 2.535L6.052 5.364C6.403 5.716 6.403 6.285 6.052 6.637L3.222 9.465C2.871 9.816 2.301 9.816 1.95 9.465Z", color: Color32::from_rgb(0xCC, 0xCC, 0xCC) },
 ];
 
 // CapCut 9.9 REA SVG: `layout_entry_btn.svg` (viewBox `0 0 20 20` rendered at `22×22` -> exact `18×14` visible)
@@ -780,6 +794,8 @@ mod tests {
     fn all_editor_icons_rasterize_non_empty() {
         let specs: &[(&str, f32, f32, usize, usize, &[DrawOp])] = &[
             ("menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
+            ("menu_arrow_up", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_UP),
+            ("menu_sub_arrow", 8.0, 12.0, 8, 12, OPS_MENU_SUB_ARROW),
             ("layout_btn", 20.0, 20.0, 22, 22, OPS_LAYOUT_BTN),
             ("layout_btn_active", 20.0, 20.0, 22, 22, OPS_LAYOUT_BTN_ACTIVE),
             ("layout_arrow_down", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_DOWN),
