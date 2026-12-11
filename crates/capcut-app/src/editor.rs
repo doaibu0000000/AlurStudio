@@ -933,7 +933,12 @@ fn show_main_menu_popup(
                 ("Environment Testing", "", false),
                 ("Version:9.9.0", "", false),
             ],
-            4 => &[("Help center", "", false), ("Feedback", "", false)],
+            4 => &[
+                ("Feedback", "", false),
+                ("Shortcuts", "", false),
+                ("Walkthrough", "", false),
+                ("About", "", false),
+            ],
             5 => &[("My account", "", false), ("Sign out", "", false)],
             _ => &[],
         };
@@ -943,6 +948,7 @@ fn show_main_menu_popup(
                 1 => 100.0,
                 2 => 168.0,
                 3 => 155.0,
+                4 => 111.0,
                 _ => 164.0,
             };
             let sub_h = if sub_idx == 2 {
