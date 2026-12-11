@@ -304,7 +304,7 @@ impl ProjectDetails {
             proxy_enabled: false,
             aspect_ratio: "Original".to_owned(),
             resolution: "Adapted".to_owned(),
-            frame_rate: "30fps".to_owned(),
+            frame_rate: "30.00fps".to_owned(),
             color_space: "Rec.709 SDR".to_owned(),
         }
     }

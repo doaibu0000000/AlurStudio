@@ -2246,8 +2246,7 @@ fn show_details_panel(
         + 1.0 + 16.0  // Separator
         + 16.0 + 16.0 // Aspect ratio
         + 16.0 + 16.0 // Resolution
-        + 16.0 + 16.0 // Frame rate
-        + 16.0 + 12.0; // Color space
+        + 16.0 + 8.0; // Frame rate
 
     let max_scroll = (total_rows_h - list_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| list_rect.contains(p))) {
@@ -2376,7 +2375,6 @@ fn show_details_panel(
         paint_row(ui, cleartype_text, "Aspect ratio:", &state.details.aspect_ratio, None, &mut y);
         paint_row(ui, cleartype_text, "Resolution:", &state.details.resolution, None, &mut y);
         paint_row(ui, cleartype_text, "Frame rate:", &state.details.frame_rate, None, &mut y);
-        paint_row(ui, cleartype_text, "Color space:", &state.details.color_space, None, &mut y);
     });
 }
 
