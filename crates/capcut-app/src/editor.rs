@@ -31,6 +31,7 @@ pub enum EditorCommand {
 pub struct EditorUiState {
     pub menu_open: bool,
     pub main_menu_submenu: Option<usize>,
+    pub main_menu_import_open: bool,
     pub layout_menu_open: bool,
     pub select_tool_menu_open: bool,
     pub select_tool_highlight_idx: usize,
@@ -853,11 +854,14 @@ fn show_main_menu_popup(
                 let resp = ui.interact(row, egui::Id::NULL.with(("ed_mm_row", idx)), Sense::click());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    if ui_state.main_menu_submenu != Some(idx) {
+                        ui_state.main_menu_import_open = false;
+                    }
                     ui_state.main_menu_submenu = has_sub.then_some(idx);
                 }
                 let active_sub = has_sub && ui_state.main_menu_submenu == Some(idx);
                 let rbg = if resp.hovered() || active_sub {
-                    let h = Color32::from_rgb(0x3E, 0x3E, 0x44);
+                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
                     ui.painter().rect_filled(row, CornerRadius::same(4), h);
                     h
                 } else {
@@ -896,35 +900,42 @@ fn show_main_menu_popup(
             }
         });
 
+    let mut import_rect: Option<Rect> = None;
     if let Some(sub_idx) = ui_state.main_menu_submenu {
-        let sub_items: &[(&str, &str)] = match sub_idx {
-            0 => &[("New project", "Ctrl+N"), ("Import", "Ctrl+I"), ("Export", "Ctrl+E")],
+        // `(label, shortcut, has_nested_submenu)`
+        let sub_items: &[(&str, &str, bool)] = match sub_idx {
+            0 => &[
+                ("New project", "", false),
+                ("New timeline", "", false),
+                ("Import", "", true),
+                ("Export", "", false),
+            ],
             1 => &[
-                ("Undo", "Ctrl+Z"),
-                ("Redo", "Ctrl+Shift+Z"),
-                ("Copy", "Ctrl+C"),
-                ("Cut", "Ctrl+X"),
-                ("Paste", "Ctrl+V"),
-                ("Delete", "Del"),
+                ("Undo", "Ctrl+Z", false),
+                ("Redo", "Ctrl+Shift+Z", false),
+                ("Copy", "Ctrl+C", false),
+                ("Cut", "Ctrl+X", false),
+                ("Paste", "Ctrl+V", false),
+                ("Delete", "Del", false),
             ],
             2 => &[
-                ("Default", ""),
-                ("Media", ""),
-                ("Generative", ""),
-                ("Attributes", ""),
-                ("Vertical", ""),
-                ("Reset current layout", ""),
+                ("Default", "", false),
+                ("Media", "", false),
+                ("Generative", "", false),
+                ("Attributes", "", false),
+                ("Vertical", "", false),
+                ("Reset current layout", "", false),
             ],
-            3 => &[("Shortcuts", ""), ("Project settings", "")],
-            4 => &[("Help center", ""), ("Feedback", "")],
-            5 => &[("My account", ""), ("Sign out", "")],
+            3 => &[("Shortcuts", "", false), ("Project settings", "", false)],
+            4 => &[("Help center", "", false), ("Feedback", "", false)],
+            5 => &[("My account", "", false), ("Sign out", "", false)],
             _ => &[],
         };
         if !sub_items.is_empty() {
-            let sub_w = 186.0;
+            let sub_w = if sub_idx == 0 { 148.0 } else { 186.0 };
             let sub_h = 10.0 + (sub_items.len() as f32) * ROW_H;
             let sub_pos = Pos2::new(
-                (popup_rect.max.x + 2.0).round(),
+                (popup_rect.max.x + 1.0).round(),
                 (popup_rect.min.y + (sub_idx as f32) * ROW_H).round(),
             );
             let srect = Rect::from_min_size(sub_pos, Vec2::new(sub_w, sub_h));
@@ -938,7 +949,7 @@ fn show_main_menu_popup(
                     let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                     paint_lv_menu_surface(ui.painter(), rect, 8);
                     let mut sy = rect.min.y + 5.0;
-                    for (s_idx, &(s_label, s_short)) in sub_items.iter().enumerate() {
+                    for (s_idx, &(s_label, s_short, s_has_sub)) in sub_items.iter().enumerate() {
                         let srow = Rect::from_min_size(
                             Pos2::new(rect.min.x + 4.0, sy),
                             Vec2::new(rect.width() - 8.0, ROW_H),
@@ -948,9 +959,15 @@ fn show_main_menu_popup(
                             egui::Id::NULL.with(("ed_mm_sub", sub_idx, s_idx)),
                             Sense::click(),
                         );
-                        let rbg = if sresp.hovered() {
+                        if sresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let h = Color32::from_rgb(0x3E, 0x3E, 0x44);
+                            if sub_idx == 0 {
+                                ui_state.main_menu_import_open = s_has_sub;
+                            }
+                        }
+                        let import_active = sub_idx == 0 && s_has_sub && ui_state.main_menu_import_open;
+                        let rbg = if sresp.hovered() || import_active {
+                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
                             ui.painter().rect_filled(srow, CornerRadius::same(4), h);
                             h
                         } else {
@@ -965,7 +982,17 @@ fn show_main_menu_popup(
                             rgb(EditorPalette::TEXT_PRIMARY),
                             rbg,
                         );
-                        if !s_short.is_empty() {
+                        if s_has_sub {
+                            ui.painter().image(
+                                editor_icons.menu_sub_arrow.id(),
+                                Rect::from_min_size(
+                                    Pos2::new((srow.max.x - 16.0).round(), (srow.center().y - 6.0).round()),
+                                    Vec2::new(8.0, 12.0),
+                                ),
+                                uv,
+                                Color32::from_rgb(0xCC, 0xCC, 0xCC),
+                            );
+                        } else if !s_short.is_empty() {
                             let sw = cleartype_text.measure_width(
                                 ui,
                                 s_short,
@@ -984,7 +1011,7 @@ fn show_main_menu_popup(
                                 rbg,
                             );
                         }
-                        if sresp.clicked() {
+                        if sresp.clicked() && !s_has_sub {
                             match (sub_idx, s_label) {
                                 (0, "New project") => *command = Some(EditorCommand::NewProject),
                                 (2, "Default") => state.layout_mode = EditorLayoutMode::Default,
@@ -1002,6 +1029,61 @@ fn show_main_menu_popup(
                         sy += ROW_H;
                     }
                 });
+
+            if sub_idx == 0 && ui_state.main_menu_import_open {
+                let imp_items: &[&str] = &["Media", "Timeline"];
+                let imp_pos = Pos2::new(
+                    (srect.max.x + 1.0).round(),
+                    (srect.min.y + 2.0 * ROW_H).round(),
+                );
+                let irect = Rect::from_min_size(
+                    imp_pos,
+                    Vec2::new(132.0, 10.0 + (imp_items.len() as f32) * ROW_H),
+                );
+                import_rect = Some(irect);
+                egui::Area::new(egui::Id::NULL.with("ed_main_menu_import_sub"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(imp_pos)
+                    .interactable(true)
+                    .show(ui.ctx(), |ui| {
+                        let (rect, _) = ui.allocate_exact_size(irect.size(), Sense::hover());
+                        let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                        paint_lv_menu_surface(ui.painter(), rect, 8);
+                        let mut iy = rect.min.y + 5.0;
+                        for (i_idx, &i_label) in imp_items.iter().enumerate() {
+                            let irow = Rect::from_min_size(
+                                Pos2::new(rect.min.x + 4.0, iy),
+                                Vec2::new(rect.width() - 8.0, ROW_H),
+                            );
+                            let iresp = ui.interact(
+                                irow,
+                                egui::Id::NULL.with(("ed_mm_imp", i_idx)),
+                                Sense::click(),
+                            );
+                            let rbg = if iresp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                                ui.painter().rect_filled(irow, CornerRadius::same(4), h);
+                                h
+                            } else {
+                                menu_bg
+                            };
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new(irow.min.x + 10.0, irow.center().y.round()),
+                                i_label,
+                                12.0,
+                                CtWeight::Regular,
+                                rgb(EditorPalette::TEXT_PRIMARY),
+                                rbg,
+                            );
+                            if iresp.clicked() {
+                                close = true;
+                            }
+                            iy += ROW_H;
+                        }
+                    });
+            }
         }
     }
 
@@ -1011,11 +1093,13 @@ fn show_main_menu_popup(
                 !popup_rect.contains(p)
                     && !anchor.contains(p)
                     && submenu_rect.is_none_or(|sr| !sr.contains(p))
+                    && import_rect.is_none_or(|ir| !ir.contains(p))
             })
     });
     if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         ui_state.menu_open = false;
         ui_state.main_menu_submenu = None;
+        ui_state.main_menu_import_open = false;
     }
 }
 
