@@ -3078,29 +3078,27 @@ fn show_select_tool_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
 
-            // Two-layer analytical GPU Gaussian drop shadow matching CapCut 9.9 `IconComboBox.qml`:
-            // ambient side/upper wrap (`offset: [0, 1], alpha: 70`) + soft downward falloff
-            // (`offset: [0, 7], alpha: 80`), avoiding a hard `#161616` bottom slab.
+            // Tight GPU Gaussian drop shadow + subtle 0.5px hairline matching `IconComboBox.qml`
+            // without casting a wide dark halo across the timeline canvas.
             let corner = CornerRadius::same(4);
-            let ambient_shadow = egui::Shadow {
-                offset: [0, 1],
-                blur: 20,
-                spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 70),
-            };
             let drop_shadow = egui::Shadow {
-                offset: [0, 7],
-                blur: 20,
+                offset: [0, 3],
+                blur: 10,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 95),
             };
-            ui.painter().add(ambient_shadow.as_shape(rect, corner));
             ui.painter().add(drop_shadow.as_shape(rect, corner));
 
             let menu_bg = Color32::from_rgb(0x26, 0x26, 0x26);
             let highlight_bg = Color32::from_rgb(0x4F, 0x4F, 0x4F);
             let text_fg = Color32::from_rgb(0xEB, 0xEB, 0xEB);
-            ui.painter().rect_filled(rect, corner, menu_bg);
+            ui.painter().rect(
+                rect,
+                corner,
+                menu_bg,
+                Stroke::new(0.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x14, 120)),
+                StrokeKind::Outside,
+            );
 
             for (idx, tool) in TimelineSelectTool::ALL.into_iter().enumerate() {
                 let row = Rect::from_min_size(
