@@ -4231,7 +4231,24 @@ fn show_modify_dialog(
                     draft.open_combo = if draft.open_combo == Some("aspect_ratio") { None } else { Some("aspect_ratio") };
                 }
                 if draft.open_combo == Some("aspect_ratio") {
-                    active_combo_popup = Some(("aspect_ratio", ar_rect, &["Original", "16:9", "9:16", "1:1", "4:3", "2.35:1"]));
+                    active_combo_popup = Some((
+                        "aspect_ratio",
+                        ar_rect,
+                        &[
+                            "Original",
+                            "---",
+                            "16:9",
+                            "4:3",
+                            "2.35:1",
+                            "2:1",
+                            "1.85:1",
+                            "---",
+                            "9:16",
+                            "3:4",
+                            "5.8-inch",
+                            "1:1",
+                        ],
+                    ));
                 }
                 y += 36.0;
 
@@ -4339,8 +4356,17 @@ fn show_modify_dialog(
             _ => String::new(),
         };
         let row_h = 28.0;
-        let pop_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 3.0).round());
-        let pop_size = Vec2::new(anchor.width(), 12.0 + (opts.len() as f32) * row_h);
+        let div_h = 9.0;
+        let total_rows_h: f32 = opts.iter().map(|&o| if o == "---" { div_h } else { row_h }).sum();
+        let pop_w = if key == "aspect_ratio" { 216.0 } else { anchor.width() };
+        let pop_h = 12.0 + total_rows_h;
+        let pop_y = if key == "aspect_ratio" || anchor.max.y + 3.0 + pop_h > window_rect.max.y - 16.0 {
+            (anchor.center().y - pop_h * 0.5).clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 12.0).max(window_rect.min.y + 8.0))
+        } else {
+            anchor.max.y + 3.0
+        };
+        let pop_pos = Pos2::new(anchor.min.x.round(), pop_y.round());
+        let pop_size = Vec2::new(pop_w, pop_h);
         let pop_rect = Rect::from_min_size(pop_pos, pop_size);
         egui::Area::new(egui::Id::NULL.with(("ed_ps_cmb_pop", key)))
             .order(egui::Order::Tooltip)
@@ -4350,11 +4376,23 @@ fn show_modify_dialog(
                 let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
                 let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                 paint_lv_menu_surface(ui.painter(), rect, 6);
+                let mut cy = rect.min.y + 6.0;
                 for (idx, &opt) in opts.iter().enumerate() {
+                    if opt == "---" {
+                        let line_y = (cy + div_h * 0.5).round();
+                        ui.painter().hline(
+                            (rect.min.x + 4.0)..=(rect.max.x - 4.0),
+                            line_y,
+                            Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+                        );
+                        cy += div_h;
+                        continue;
+                    }
                     let row = Rect::from_min_size(
-                        Pos2::new(rect.min.x + 4.0, rect.min.y + 6.0 + (idx as f32) * row_h),
+                        Pos2::new(rect.min.x + 4.0, cy),
                         Vec2::new(rect.width() - 8.0, row_h),
                     );
+                    cy += row_h;
                     let resp = ui.interact(row, egui::Id::NULL.with(("ed_ps_opt", key, idx)), Sense::click());
                     let rbg = if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -4380,6 +4418,33 @@ fn show_modify_dialog(
                         rgb(EditorPalette::TEXT_PRIMARY),
                         rbg,
                     );
+                    if key == "aspect_ratio" {
+                        let icon_sz = match opt {
+                            "16:9" => Some(Vec2::new(17.0, 9.0)),
+                            "4:3" => Some(Vec2::new(16.0, 12.0)),
+                            "2.35:1" => Some(Vec2::new(17.0, 7.0)),
+                            "2:1" => Some(Vec2::new(17.0, 8.0)),
+                            "1.85:1" => Some(Vec2::new(17.0, 9.0)),
+                            "9:16" => Some(Vec2::new(9.0, 17.0)),
+                            "3:4" => Some(Vec2::new(12.0, 16.0)),
+                            "5.8-inch" => Some(Vec2::new(8.0, 17.0)),
+                            "1:1" => Some(Vec2::new(15.0, 15.0)),
+                            _ => None,
+                        };
+                        if let Some(sz) = icon_sz {
+                            let ir = Rect::from_center_size(
+                                Pos2::new((row.max.x - 20.0).round(), row.center().y.round()),
+                                sz,
+                            );
+                            ui.painter().rect(
+                                ir,
+                                CornerRadius::ZERO,
+                                Color32::from_rgb(0x48, 0x48, 0x4C),
+                                Stroke::new(1.0, Color32::from_rgb(0xB8, 0xB8, 0xC0)),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    }
                     if resp.clicked() {
                         match key {
                             "color_space" => draft.color_space = opt.to_owned(),
