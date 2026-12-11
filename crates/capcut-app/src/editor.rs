@@ -66,6 +66,8 @@ pub struct EditorUiState {
     pub details_scroll_y: f32,
     pub editpilot_offset: Vec2,
     pub status_toast: Option<(String, f64)>,
+    pub tl_tip_text: Option<String>,
+    pub tl_tip_since: f64,
 }
 
 impl EditorUiState {
@@ -2829,23 +2831,36 @@ fn show_timeline_panel(
     // Instant `LVToolTip` (`LVToolTipWindow.qml`: `needDelayShow: false`, `#141414`, `r=4`, `4×2` padding,
     // `#C5C5C5` `11px` Regular) floating cleanly over `foldLine` when hovered.
     if let Some((tip_pos, tip_text)) = split_hovered_tip.or(tl_hovered_tip) {
-        paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
-    } else if fold_hovered {
-        let tip_text = if ui_state.timeline_header_folded {
-            "Expand panel"
+        if ui_state.tl_tip_text.as_deref() != Some(tip_text) {
+            ui_state.tl_tip_text = Some(tip_text.to_owned());
+            ui_state.tl_tip_since = now;
+        }
+        let elapsed = now - ui_state.tl_tip_since;
+        if elapsed >= 0.50 {
+            paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
         } else {
-            "Hide panel"
-        };
-        let pointer_y = ui
-            .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
-            .map_or(tl_canvas.header_divider.center().y, |p| p.y);
-        paint_instant_lv_tooltip(
-            ui,
-            Pos2::new(tl_canvas.header_divider.center().x, pointer_y),
-            rect,
-            tip_text,
-            cleartype_text,
-        );
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64((0.50 - elapsed).max(0.01)));
+        }
+    } else {
+        ui_state.tl_tip_text = None;
+        if fold_hovered {
+            let tip_text = if ui_state.timeline_header_folded {
+                "Expand panel"
+            } else {
+                "Hide panel"
+            };
+            let pointer_y = ui
+                .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
+                .map_or(tl_canvas.header_divider.center().y, |p| p.y);
+            paint_instant_lv_tooltip(
+                ui,
+                Pos2::new(tl_canvas.header_divider.center().x, pointer_y),
+                rect,
+                tip_text,
+                cleartype_text,
+            );
+        }
     }
 }
 
