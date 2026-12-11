@@ -2705,9 +2705,7 @@ fn show_timeline_panel(
     let fold_hit = tl_canvas.header_divider.expand2(Vec2::new(4.0, 0.0));
     let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_tl_fold_line"), Sense::click_and_drag());
     let fold_hovered = fold_resp.hovered() || fold_resp.dragged();
-    if let Some((tip_pos, tip_text)) = split_hovered_tip.or(tl_hovered_tip) {
-        paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
-    } else if fold_hovered {
+    if fold_hovered {
         let cursor = if ui_state.timeline_header_folded {
             &editor_icons.cursor_fold_open
         } else {
