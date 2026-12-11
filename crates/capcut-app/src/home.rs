@@ -704,6 +704,7 @@ pub struct HomeWorkspaceState {
     pub promo_carousel: PromoCarouselState,
     pub cloud_space_textures: crate::cloud_space::CloudSpaceTextures,
     pub project_search_open: bool,
+    pub project_search_focus_req: bool,
     pub project_search_query: String,
     pub project_list_mode: bool,
     pub project_view_menu_open: bool,
@@ -2471,43 +2472,153 @@ fn show_projects_section(
         Color32::WHITE,
     );
 
-    let search_w = if state.project_search_open { 148.0 } else { 24.0 };
-    let search_rect = Rect::from_min_size(
-        Pos2::new((view_rect.min.x - gap - search_w).round(), btn_top),
-        Vec2::new(search_w, btn_h),
-    );
-    let (search_resp, _) = paint_projects_toolbar_btn(
-        ui,
-        search_rect,
-        "projects_btn_search",
+    // Exact CapCut REA `VESingleSearchEdit` (`HomePageOpenProjectNewUI.qml` + `VESingleSearchEdit.qml`):
+    // collapsed `24×24` `QUIButton` (`#29292D`, `r=4`), expands over `200ms` to `252×26` (`#141414`,
+    // `1px #2E2E2E` border, `r=4`, `search_grey0.svg` 16×16 @ `+4`, `"Search project name"` `#747674` @ `+24`).
+    let search_anim = ui.ctx().animate_bool_with_time(
+        egui::Id::NULL.with("projects_search_anim"),
         state.project_search_open,
+        0.2,
     );
-    ui.painter().image(
-        sidebar_icons.projects_search.id(),
-        Rect::from_min_size(search_rect.min, Vec2::splat(24.0)),
-        uv,
-        Color32::WHITE,
-    );
-    if state.project_search_open {
-        let edit_rect = Rect::from_min_max(
-            Pos2::new(search_rect.min.x + 24.0, search_rect.min.y + 4.0),
-            Pos2::new(search_rect.max.x - 6.0, search_rect.max.y - 4.0),
+    if !state.project_search_open && search_anim <= 0.01 {
+        let search_rect = Rect::from_min_size(
+            Pos2::new((view_rect.min.x - gap - 24.0).round(), btn_top),
+            Vec2::splat(24.0),
         );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut state.project_search_query)
-                    .frame(egui::Frame::NONE)
-                    .desired_width(edit_rect.width())
-                    .font(FontId::new(11.0, FontFamily::Name(BODY_FONT_FAMILY.into())))
-                    .text_color(Color32::from_rgb(232, 234, 236))
-                    .hint_text("Search project name"),
+        let (search_resp, _) =
+            paint_projects_toolbar_btn(ui, search_rect, "projects_btn_search", false);
+        ui.painter().image(
+            sidebar_icons.projects_search.id(),
+            search_rect,
+            uv,
+            Color32::WHITE,
+        );
+        if search_resp.clicked() {
+            state.project_search_open = true;
+            state.project_search_focus_req = true;
+        }
+    } else {
+        let max_search_w = (view_rect.min.x - gap - (section_rect.min.x + 80.0))
+            .clamp(80.0, 252.0);
+        let search_w = (24.0 + (max_search_w - 24.0) * search_anim).round();
+        let search_rect = Rect::from_min_size(
+            Pos2::new((view_rect.min.x - gap - search_w).round(), btn_top),
+            Vec2::new(search_w, 26.0),
+        );
+        let search_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+        let border_col = Color32::from_rgb(0x2E, 0x2E, 0x2E);
+        ui.painter().rect(
+            search_rect,
+            CornerRadius::same(4),
+            search_bg,
+            Stroke::new(1.0, border_col),
+            egui::StrokeKind::Inside,
+        );
+
+        let show_close = !state.project_search_query.is_empty() && search_w >= 64.0;
+        let close_rect = Rect::from_min_size(
+            Pos2::new((search_rect.max.x - 4.0 - 12.0).round(), (search_rect.min.y + 7.0).round()),
+            Vec2::splat(12.0),
+        );
+
+        let mut close_clicked = false;
+        let mut focus_edit = state.project_search_focus_req;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(search_rect), |ui| {
+            ui.set_clip_rect(search_rect.intersect(clip_rect));
+
+            // `search_grey0.svg` (`16×16`, `leftMargin: 4`, vertically centered in `26px`).
+            ui.painter().image(
+                sidebar_icons.projects_search_grey.id(),
+                Rect::from_min_size(
+                    Pos2::new((search_rect.min.x + 4.0).round(), (search_rect.min.y + 5.0).round()),
+                    Vec2::splat(16.0),
+                ),
+                uv,
+                Color32::WHITE,
             );
-            if edit.lost_focus() && state.project_search_query.is_empty() {
-                state.project_search_open = false;
+
+            // ClearType placeholder `"Search project name"` (`#747674`, `10.5px` Regular, `x = +24`).
+            if state.project_search_query.is_empty() && search_w > 36.0 {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((search_rect.min.x + 24.0).round(), search_rect.center().y.round()),
+                    "Search project name",
+                    10.5,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0x74, 0x76, 0x74),
+                    search_bg,
+                );
+            }
+
+            let right_pad = if show_close { 20.0 } else { 6.0 };
+            let edit_rect = Rect::from_min_max(
+                Pos2::new((search_rect.min.x + 24.0).round(), (search_rect.min.y + 5.0).round()),
+                Pos2::new(
+                    (search_rect.max.x - right_pad).max(search_rect.min.x + 26.0),
+                    (search_rect.max.y - 3.0).round(),
+                ),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
+                let mut visuals = ui.style().visuals.clone();
+                visuals.extreme_bg_color = Color32::TRANSPARENT;
+                visuals.selection.stroke = Stroke::NONE;
+                visuals.text_cursor.stroke = Stroke::new(1.0, Color32::from_rgb(0xD4, 0xD4, 0xD4));
+                ui.style_mut().visuals = visuals;
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut state.project_search_query)
+                        .id(egui::Id::NULL.with("projects_search_input"))
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .desired_width(edit_rect.width())
+                        .font(FontId::new(10.5, FontFamily::Name(BODY_FONT_FAMILY.into())))
+                        .text_color(Color32::from_rgb(0xE0, 0xE0, 0xE0)),
+                );
+                if focus_edit {
+                    edit.request_focus();
+                    focus_edit = false;
+                }
+                if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    state.project_search_query.clear();
+                    state.project_search_open = false;
+                }
+            });
+
+            if show_close {
+                let close_resp = ui.interact(
+                    close_rect,
+                    egui::Id::NULL.with("projects_search_clear"),
+                    Sense::click(),
+                );
+                if close_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().image(
+                    sidebar_icons.projects_search_close.id(),
+                    close_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+                if close_resp.clicked() {
+                    close_clicked = true;
+                }
             }
         });
-    } else if search_resp.clicked() {
-        state.project_search_open = true;
+        state.project_search_focus_req = focus_edit;
+
+        if close_clicked {
+            state.project_search_query.clear();
+            state.project_search_open = false;
+        } else if state.project_search_open && state.project_search_query.is_empty() {
+            let clicked_outside = ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !search_rect.contains(p))
+            });
+            if clicked_outside {
+                state.project_search_open = false;
+            }
+        }
     }
 
     // Exact CapCut REA List-mode table header bar (`menuBar` in `HomePageOpenProjectNewUI.qml`):
