@@ -29,17 +29,18 @@ pub struct LoadedMediaFile {
 }
 
 /// Decodes a single video frame at an arbitrary timestamp (`time_secs`) on a background thread
-/// for instant Media-card scrubbing and rough-cut handle preview.
+/// using Lanczos-3 scaling matched 1:1 to `target_phys` (when provided) for razor-sharp Player stills.
 pub fn decode_video_frame_at_async(
     asset_id: u64,
     seq: u64,
     path: String,
     time_secs: f64,
+    target_phys: Option<(u32, u32)>,
     ctx: egui::Context,
 ) -> mpsc::Receiver<(u64, u64, egui::ColorImage)> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        if let Some(img) = decode_video_frame_at(Path::new(&path), time_secs) {
+        if let Some(img) = decode_video_frame_at(Path::new(&path), time_secs, target_phys) {
             let _ = tx.send((asset_id, seq, img));
             ctx.request_repaint();
         }
@@ -387,15 +388,29 @@ fn decode_png_to_color_image(bytes: &[u8]) -> Option<egui::ColorImage> {
 
 fn decode_video_frame(path: &Path) -> Option<egui::ColorImage> {
     for seek in [0.15_f64, 0.0_f64] {
-        if let Some(img) = decode_video_frame_at(path, seek) {
+        if let Some(img) = decode_video_frame_at(path, seek, None) {
             return Some(img);
         }
     }
     None
 }
 
-fn decode_video_frame_at(path: &Path, time_secs: f64) -> Option<egui::ColorImage> {
+fn decode_video_frame_at(
+    path: &Path,
+    time_secs: f64,
+    target_phys: Option<(u32, u32)>,
+) -> Option<egui::ColorImage> {
     let seek = format!("{:.3}", time_secs.max(0.0));
+    let vf = match target_phys {
+        Some((tw, th)) if tw >= 2 && th >= 2 => {
+            let cw = (tw.min(1920) & !1).max(2);
+            let ch = (th.min(1920) & !1).max(2);
+            format!(
+                "scale={cw}:{ch}:flags=lanczos+accurate_rnd+full_chroma_int"
+            )
+        }
+        _ => "scale='min(1080,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int".to_owned(),
+    };
     let out = hidden_command("ffmpeg")
         .args(["-v", "error", "-ss", &seek, "-i"])
         .arg(path)
@@ -403,7 +418,7 @@ fn decode_video_frame_at(path: &Path, time_secs: f64) -> Option<egui::ColorImage
             "-frames:v",
             "1",
             "-vf",
-            "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease",
+            &vf,
             "-f",
             "image2pipe",
             "-vcodec",
@@ -454,7 +469,7 @@ fn decode_photo_image(path: &Path) -> Option<egui::ColorImage> {
             "-frames:v",
             "1",
             "-vf",
-            "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease",
+            "scale='min(1440,iw)':'min(1440,ih)':force_original_aspect_ratio=decrease:flags=lanczos+accurate_rnd+full_chroma_int",
             "-f",
             "image2pipe",
             "-vcodec",

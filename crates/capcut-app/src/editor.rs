@@ -21,7 +21,7 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::icons;
 use crate::media_import::{self, LoadedMediaFile};
-use crate::media_playback::VideoPlaybackEngine;
+use crate::media_playback::{self, VideoPlaybackEngine};
 use crate::svg_icons::SidebarIconTextures;
 
 /// Actions returned from the Editor workspace back to `AlurStudioApp`.
@@ -85,6 +85,8 @@ pub struct EditorUiState {
     pub media_filmstrips: HashMap<u64, egui::TextureHandle>,
     pub media_trim_ranges: HashMap<u64, (f32, f32)>,
     pub player_live_texture: Option<(u64, egui::TextureHandle)>,
+    pub player_target_phys_size: (u32, u32),
+    pub player_still_req_key: Option<(u64, u32, u32)>,
     pub media_import_rx: Option<mpsc::Receiver<Vec<LoadedMediaFile>>>,
     pub media_seek_rx: Option<mpsc::Receiver<(u64, u64, egui::ColorImage)>>,
     pub media_seek_seq: u64,
@@ -438,6 +440,7 @@ pub fn show_editor_workspace(
         state.preview_time_secs = 0.0;
         ui_state.playback = None;
         ui_state.player_live_texture = None;
+        ui_state.player_still_req_key = None;
         ui_state.audio_levels = [0.0, 0.0];
     }
 
@@ -597,10 +600,17 @@ fn poll_media_imports_and_playback(
                     ui.ctx().request_repaint();
                 }
             } else {
-                let needs_start = ui_state
-                    .playback
-                    .as_ref()
-                    .is_none_or(|e| e.asset_id != asset.id);
+                let desired_phys = media_playback::compute_viewport_playback_dimensions(
+                    asset.width,
+                    asset.height,
+                    ui_state.player_target_phys_size.0,
+                    ui_state.player_target_phys_size.1,
+                );
+                let needs_start = ui_state.playback.as_ref().is_none_or(|e| {
+                    e.asset_id != asset.id
+                        || (e.target_w as i32 - desired_phys.0 as i32).abs() > 16
+                        || (e.target_h as i32 - desired_phys.1 as i32).abs() > 16
+                });
                 if needs_start {
                     if state.preview_time_secs < in_secs
                         || state.preview_time_secs >= (out_secs - 0.05).max(in_secs)
@@ -610,6 +620,7 @@ fn poll_media_imports_and_playback(
                     ui_state.playback = Some(VideoPlaybackEngine::start(
                         &asset,
                         state.preview_time_secs,
+                        desired_phys,
                         ui.ctx().clone(),
                     ));
                 }
@@ -647,6 +658,7 @@ fn poll_media_imports_and_playback(
                         state.is_playing = false;
                         state.preview_time_secs = in_secs;
                         ui_state.player_live_texture = None;
+                        ui_state.player_still_req_key = None;
                         ui_state.audio_levels = [0.0, 0.0];
                     } else {
                         ui.ctx().request_repaint();
@@ -3213,21 +3225,31 @@ fn show_media_panel(
             }
             state.preview_time_secs = seek_secs;
             if let Some(asset) = state.selected_media().cloned() {
+                let desired_phys = media_playback::compute_viewport_playback_dimensions(
+                    asset.width,
+                    asset.height,
+                    ui_state.player_target_phys_size.0,
+                    ui_state.player_target_phys_size.1,
+                );
                 if state.is_playing && asset.kind != MediaAssetKind::Photo {
                     ui_state.playback = Some(VideoPlaybackEngine::start(
                         &asset,
                         state.preview_time_secs,
+                        desired_phys,
                         ui.ctx().clone(),
                     ));
                 } else if asset.kind == MediaAssetKind::Video {
                     if immediate || (now - ui_state.media_seek_last_at) >= 0.065 {
                         ui_state.media_seek_last_at = now;
                         ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
+                        ui_state.player_still_req_key =
+                            Some((asset.id, desired_phys.0, desired_phys.1));
                         ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
                             asset.id,
                             ui_state.media_seek_seq,
                             asset.path.clone(),
                             state.preview_time_secs,
+                            Some(desired_phys),
                             ui.ctx().clone(),
                         ));
                     }
@@ -5890,6 +5912,30 @@ fn show_preview_axis_menu_popup(
     }
 }
 
+/// Computes the Player video display `Rect` snapped to exact integer physical screen pixels
+/// (even-aligned width & height) together with its physical `(w_px, h_px)` dimensions.
+fn compute_player_frame_rect(
+    canvas_rect: Rect,
+    src_w: f32,
+    src_h: f32,
+    ppp: f32,
+) -> (Rect, (u32, u32)) {
+    let cw_px = (canvas_rect.width() * ppp).floor().max(2.0);
+    let ch_px = (canvas_rect.height() * ppp).floor().max(2.0);
+    let scale = (cw_px / src_w.max(1.0)).min(ch_px / src_h.max(1.0));
+    let draw_w_px = (((src_w * scale).round() as u32).max(2) / 2) * 2;
+    let draw_h_px = (((src_h * scale).round() as u32).max(2) / 2) * 2;
+    let draw_w_px = draw_w_px.clamp(2, (cw_px as u32 & !1).max(2));
+    let draw_h_px = draw_h_px.clamp(2, (ch_px as u32 & !1).max(2));
+    let min_x_px = (canvas_rect.center().x * ppp - (draw_w_px as f32) * 0.5).round();
+    let min_y_px = (canvas_rect.center().y * ppp - (draw_h_px as f32) * 0.5).round();
+    let rect = Rect::from_min_size(
+        Pos2::new(min_x_px / ppp, min_y_px / ppp),
+        Vec2::new((draw_w_px as f32) / ppp, (draw_h_px as f32) / ppp),
+    );
+    (rect, (draw_w_px, draw_h_px))
+}
+
 /// Panel 4: Right Full-Height Player (`Player.qml` + `ControlItem.qml` + `AudioIndicatorIcon.qml`).
 fn show_player_panel(
     ui: &mut egui::Ui,
@@ -5958,10 +6004,12 @@ fn show_player_panel(
         body_rect.max,
     );
 
-    // Live Preview Canvas (renders real-time decoded video frame when playing/paused, else cover frame).
+    // Live Preview Canvas (`Player.qml` L621-624: `topMargin: 1, left/right/bottomMargin: 8`).
+    // Snap `frame_rect` to exact integer physical display pixels (`ppp`) so 1:1 Lanczos-3 frames
+    // render with zero sub-pixel offset and zero GPU bilinear softening.
     let canvas_rect = Rect::from_min_max(
-        Pos2::new(body_rect.min.x + 8.0, body_rect.min.y + 4.0),
-        Pos2::new(body_rect.max.x - 8.0, (ctrl_rect.min.y - 4.0).max(body_rect.min.y + 8.0)),
+        Pos2::new(body_rect.min.x + 8.0, body_rect.min.y + 1.0),
+        Pos2::new(body_rect.max.x - 8.0, (ctrl_rect.min.y - 8.0).max(body_rect.min.y + 8.0)),
     );
     if let Some(ref asset) = selected_asset {
         let preview_tex = ui_state
@@ -5969,12 +6017,53 @@ fn show_player_panel(
             .as_ref()
             .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
             .or_else(|| ui_state.media_textures.get(&asset.id));
-        if let Some(tex) = preview_tex {
+        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+            (asset.width as f32, asset.height as f32)
+        } else if let Some(tex) = preview_tex {
             let ts = tex.resolution_vec2();
-            if ts.x > 0.0 && ts.y > 0.0 && canvas_rect.is_positive() {
-                let scale = (canvas_rect.width() / ts.x).min(canvas_rect.height() / ts.y);
-                let draw_sz = Vec2::new((ts.x * scale).round(), (ts.y * scale).round());
-                let frame_rect = Rect::from_center_size(canvas_rect.center(), draw_sz);
+            (ts.x, ts.y)
+        } else {
+            (0.0, 0.0)
+        };
+        if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
+            let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+            let (frame_rect, frame_phys) =
+                compute_player_frame_rect(canvas_rect, src_w, src_h, ppp);
+            ui_state.player_target_phys_size = frame_phys;
+
+            // When paused on a video, automatically decode a crisp 1:1 Lanczos-3 frame at the exact
+            // Player physical pixel size (eliminates double-resampling & resize blur).
+            if asset.kind == MediaAssetKind::Video && !state.is_playing {
+                let target_phys = media_playback::compute_viewport_playback_dimensions(
+                    asset.width,
+                    asset.height,
+                    frame_phys.0,
+                    frame_phys.1,
+                );
+                let live_matches = ui_state.player_live_texture.as_ref().is_some_and(|(id, tex)| {
+                    if *id != asset.id {
+                        return false;
+                    }
+                    let [tw, th] = tex.resolution();
+                    (tw as i32 - target_phys.0 as i32).abs() <= 4
+                        && (th as i32 - target_phys.1 as i32).abs() <= 4
+                });
+                let req_key = (asset.id, target_phys.0, target_phys.1);
+                if !live_matches && ui_state.player_still_req_key != Some(req_key) {
+                    ui_state.player_still_req_key = Some(req_key);
+                    ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
+                    ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                        asset.id,
+                        ui_state.media_seek_seq,
+                        asset.path.clone(),
+                        state.preview_time_secs,
+                        Some(target_phys),
+                        ui.ctx().clone(),
+                    ));
+                }
+            }
+
+            if let Some(tex) = preview_tex {
                 ui.painter().rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
                 ui.painter().image(tex.id(), frame_rect, uv, Color32::WHITE);
             }
@@ -7251,5 +7340,19 @@ mod tests {
         // 6. Clicking an open floating popup overlapping the Media grid or Timeline.
         assert!(!classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, true));
         assert!(!classify_media_deselect_click(rects.timeline.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, true));
+    }
+
+    #[test]
+    fn player_frame_rect_snaps_to_exact_physical_pixels() {
+        let canvas = Rect::from_min_size(Pos2::new(867.0, 79.0), Vec2::new(385.0, 520.0));
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let (rect, (w_px, h_px)) = compute_player_frame_rect(canvas, 576.0, 1080.0, ppp);
+            assert_eq!(w_px % 2, 0);
+            assert_eq!(h_px % 2, 0);
+            assert!(((rect.min.x * ppp) - (rect.min.x * ppp).round()).abs() < 1e-3);
+            assert!(((rect.min.y * ppp) - (rect.min.y * ppp).round()).abs() < 1e-3);
+            assert!(((rect.width() * ppp) - (w_px as f32)).abs() < 1e-3);
+            assert!(((rect.height() * ppp) - (h_px as f32)).abs() < 1e-3);
+        }
     }
 }

@@ -37,6 +37,8 @@ struct PlaybackShared {
 /// Active background video + audio playback session for one imported media asset.
 pub struct VideoPlaybackEngine {
     pub asset_id: u64,
+    pub target_w: u32,
+    pub target_h: u32,
     stop_flag: Arc<AtomicBool>,
     shared: Arc<Mutex<PlaybackShared>>,
     video_thread: Option<std::thread::JoinHandle<()>>,
@@ -44,8 +46,14 @@ pub struct VideoPlaybackEngine {
 }
 
 impl VideoPlaybackEngine {
-    /// Starts synchronized video frame streaming + stereo audio output from `start_secs`.
-    pub fn start(asset: &ImportedMediaAsset, start_secs: f64, ctx: egui::Context) -> Self {
+    /// Starts synchronized video frame streaming + stereo audio output from `start_secs`,
+    /// decoding with Lanczos-3 directly at the Player viewport's physical pixel dimensions.
+    pub fn start(
+        asset: &ImportedMediaAsset,
+        start_secs: f64,
+        target_phys: (u32, u32),
+        ctx: egui::Context,
+    ) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Mutex::new(PlaybackShared {
             latest_frame: None,
@@ -57,7 +65,12 @@ impl VideoPlaybackEngine {
         let path = asset.path.clone();
         let duration_secs = asset.duration_secs.max(0.1);
         let play_fps = asset.fps.clamp(15.0, 30.0) as f64;
-        let (play_w, play_h) = compute_playback_dimensions(asset.width, asset.height, 540);
+        let (play_w, play_h) = compute_viewport_playback_dimensions(
+            asset.width,
+            asset.height,
+            target_phys.0,
+            target_phys.1,
+        );
 
         let video_thread = if asset.kind == MediaAssetKind::Video {
             let v_stop = Arc::clone(&stop_flag);
@@ -103,6 +116,8 @@ impl VideoPlaybackEngine {
 
         Self {
             asset_id: asset.id,
+            target_w: play_w,
+            target_h: play_h,
             stop_flag,
             shared,
             video_thread,
@@ -159,6 +174,47 @@ pub fn compute_playback_dimensions(src_w: u32, src_h: u32, max_side: u32) -> (u3
     (w.max(2), h.max(2))
 }
 
+/// Computes exact even-aligned physical-pixel `(width, height)` that fits `src_w × src_h` inside
+/// the Player's physical viewport `target_phys_w × target_phys_h` without upscaling past native
+/// source resolution (capped at `1440px` max side for smooth real-time 30fps playback).
+pub fn compute_viewport_playback_dimensions(
+    src_w: u32,
+    src_h: u32,
+    target_phys_w: u32,
+    target_phys_h: u32,
+) -> (u32, u32) {
+    if src_w == 0 || src_h == 0 {
+        return if target_phys_w >= 2 && target_phys_h >= 2 {
+            ((target_phys_w & !1).max(2), (target_phys_h & !1).max(2))
+        } else {
+            (960, 540)
+        };
+    }
+    if target_phys_w < 2 || target_phys_h < 2 {
+        return compute_playback_dimensions(src_w, src_h, 1080);
+    }
+    let tw = (target_phys_w & !1).max(2);
+    let th = (target_phys_h & !1).max(2);
+    // If the caller already fitted `(tw, th)` to the video's aspect ratio (within 2px rounding)
+    // and within both native resolution and the 1440px cap, lock 1:1 to exact display pixels so
+    // GPU rendering performs zero fractional stretching.
+    let aspect_diff = ((tw as i64) * (src_h as i64) - (th as i64) * (src_w as i64)).abs();
+    if tw <= src_w
+        && th <= src_h
+        && tw <= 1440
+        && th <= 1440
+        && aspect_diff <= 2 * (src_w.max(src_h) as i64)
+    {
+        return (tw, th);
+    }
+    let fit_scale = (tw as f32 / src_w as f32).min(th as f32 / src_h as f32);
+    let cap_scale = (1440.0 / src_w.max(src_h) as f32).min(1.0);
+    let scale = fit_scale.min(cap_scale);
+    let w = (((src_w as f32 * scale).round() as u32).max(2) / 2) * 2;
+    let h = (((src_h as f32 * scale).round() as u32).max(2) / 2) * 2;
+    (w.max(2), h.max(2))
+}
+
 /// Maps 16-bit PCM stereo chunk to `[left, right]` meter ratios in `0.0..=1.0` matching
 /// CapCut's `AudioIndicatorIcon.qml` (`-48 dB .. 0 dB` range).
 pub fn pcm16_stereo_levels(bytes: &[u8]) -> [f32; 2] {
@@ -210,7 +266,11 @@ fn run_video_decode_loop(
     shared: &Mutex<PlaybackShared>,
     ctx: &egui::Context,
 ) {
-    let vf = format!("scale={w}:{h}:flags=fast_bilinear,fps={play_fps:.3}");
+    // High-sharpness Lanczos-3 downscale with accurate rounding + full chroma interpolation,
+    // matching CapCut's native-DPI Player sharpness (avoids `fast_bilinear` text smearing).
+    let vf = format!(
+        "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
+    );
     let seek = format!("{:.3}", start_secs.max(0.0));
     let Ok(mut child) = hidden_ffmpeg()
         .args(["-v", "error", "-ss", &seek, "-i", path, "-an", "-vf", &vf])
@@ -520,6 +580,12 @@ mod tests {
         assert_eq!(compute_playback_dimensions(1920, 1080, 540), (540, 304));
         assert_eq!(compute_playback_dimensions(360, 640, 540), (304, 540));
         assert_eq!(compute_playback_dimensions(0, 0, 540), (480, 270));
+
+        // 1:1 physical-pixel viewport matching (never upscales small video, supports HiDPI sharply).
+        assert_eq!(compute_viewport_playback_dimensions(576, 1080, 294, 552), (294, 552));
+        assert_eq!(compute_viewport_playback_dimensions(1080, 1920, 442, 828), (442, 786));
+        assert_eq!(compute_viewport_playback_dimensions(400, 720, 800, 1440), (400, 720));
+        assert_eq!(compute_viewport_playback_dimensions(2160, 3840, 1200, 2000), (810, 1440));
     }
 
     #[test]
