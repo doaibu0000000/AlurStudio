@@ -2651,7 +2651,7 @@ fn show_timeline_panel(
         right_tb.zoom_in,
         &editor_icons.tl_zoom_in,
         false,
-        "Zoom in (Ctrl+=)",
+        "Zoom in(Ctrl++)",
     )
     .clicked()
     {
