@@ -2552,17 +2552,23 @@ fn show_projects_section(
 
             let right_pad = if show_close { 20.0 } else { 6.0 };
             let edit_rect = Rect::from_min_max(
-                Pos2::new((search_rect.min.x + 24.0).round(), (search_rect.min.y + 5.0).round()),
+                Pos2::new((search_rect.min.x + 20.0).round(), (search_rect.min.y + 6.0).round()),
                 Pos2::new(
-                    (search_rect.max.x - right_pad).max(search_rect.min.x + 26.0),
-                    (search_rect.max.y - 3.0).round(),
+                    (search_rect.max.x - right_pad).max(search_rect.min.x + 22.0),
+                    (search_rect.max.y - 4.0).round(),
                 ),
             );
+            let is_empty = state.project_search_query.is_empty();
+            let mut has_focus = false;
             ui.scope_builder(egui::UiBuilder::new().max_rect(edit_rect), |ui| {
                 let mut visuals = ui.style().visuals.clone();
                 visuals.extreme_bg_color = Color32::TRANSPARENT;
                 visuals.selection.stroke = Stroke::NONE;
-                visuals.text_cursor.stroke = Stroke::new(1.0, Color32::from_rgb(0xD4, 0xD4, 0xD4));
+                visuals.text_cursor.stroke = if is_empty {
+                    Stroke::NONE
+                } else {
+                    Stroke::new(1.0, Color32::from_rgb(0xE5, 0xE5, 0xE5))
+                };
                 ui.style_mut().visuals = visuals;
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut state.project_search_query)
@@ -2577,11 +2583,31 @@ fn show_projects_section(
                     edit.request_focus();
                     focus_edit = false;
                 }
-                if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                has_focus = edit.has_focus();
+                if has_focus && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     state.project_search_query.clear();
                     state.project_search_open = false;
                 }
             });
+
+            // Exact CapCut `VESingleSearchEdit` blinking caret when empty: `1×12` `#E5E5E5`
+            // at `rel x = 20`, `rel y = 7..19` (4px left of `"Search project name"`).
+            if is_empty && has_focus && search_w > 28.0 {
+                let t = ui.input(|i| i.time);
+                let blink_on = ((t * 2.0).floor() as i64) % 2 == 0;
+                if blink_on {
+                    let caret_rect = Rect::from_min_size(
+                        Pos2::new((search_rect.min.x + 20.0).round(), (search_rect.min.y + 7.0).round()),
+                        Vec2::new(1.0, 12.0),
+                    );
+                    ui.painter().rect_filled(
+                        caret_rect,
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(0xE5, 0xE5, 0xE5),
+                    );
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
 
             if show_close {
                 let close_resp = ui.interact(
