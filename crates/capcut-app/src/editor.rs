@@ -3066,7 +3066,7 @@ fn show_select_tool_popup(
     const POPUP_H: f32 = MARGIN * 2.0 + ROW_H * 4.0; // 118px
 
     let popup_size = Vec2::new(POPUP_W, POPUP_H);
-    let popup_pos = Pos2::new(anchor.min.x.round(), (toolbar_bottom_y - 1.0).round());
+    let popup_pos = Pos2::new(anchor.min.x.round(), (toolbar_bottom_y + 1.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut close = false;
