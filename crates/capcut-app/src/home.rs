@@ -2994,7 +2994,7 @@ fn show_invite_pro_modal(
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new((title_rect.min.x + 14.0).round(), title_rect.center().y.round()),
-                "capcut.com/capcut_pc_web/fission_send?enter_from=homepage_tab",
+                "github.com/doaibu0000000/AlurStudio · Komunitas Open Source",
                 11.0,
                 CtWeight::Regular,
                 Color32::from_rgb(0xB4, 0xB6, 0xBC),
@@ -3065,11 +3065,11 @@ fn show_invite_pro_modal(
             let pad_x = 28.0;
             let left_x = (body.min.x + pad_x).round();
 
-            // Left heading ("Invite friends to\nget free Pro").
+            // Left heading ("Gabung Komunitas\nAlurStudio Open Source").
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, (body.min.y + 48.0).round()),
-                "Invite friends to",
+                "Gabung Komunitas",
                 26.0,
                 CtWeight::Bold,
                 Color32::WHITE,
@@ -3078,7 +3078,7 @@ fn show_invite_pro_modal(
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, (body.min.y + 82.0).round()),
-                "get free Pro",
+                "AlurStudio Open Source",
                 26.0,
                 CtWeight::Bold,
                 Color32::WHITE,
@@ -3089,9 +3089,9 @@ fn show_invite_pro_modal(
             let sub_fg = Color32::from_rgb(0x8D, 0x95, 0xA6);
             let sub_y = (body.min.y + 114.0).round();
             for (i, line) in [
-                "For each friend that installs and launches CapCut",
-                "Desktop from your invite link, you will both get a 7-day",
-                "free Pro.",
+                "Gratis selamanya dan dikembangkan terbuka bersama",
+                "komunitas. Ajak kreator dan developer untuk berbagi",
+                "ide, masukan, dan kontribusi.",
             ]
             .into_iter()
             .enumerate()
@@ -3111,9 +3111,9 @@ fn show_invite_pro_modal(
             let cyan = Color32::from_rgb(0x00, 0xC8, 0xD4);
             let benefit_fg = Color32::from_rgb(0xEB, 0xEE, 0xF5);
             let bullets: [(&[&str], f32); 3] = [
-                (&["You can enjoy Pro benefits on both CapCut Mobile and", "Desktop."], 174.0),
-                (&["You can get up to 70 days of free Pro by inviting 10 friends."], 210.0),
-                (&["No credit card required. No auto renewal."], 234.0),
+                (&["100% gratis dan open source tanpa langganan atau", "biaya tersembunyi."], 174.0),
+                (&["Laporkan bug, usulkan fitur, atau berkontribusi di GitHub."], 210.0),
+                (&["Dapatkan update rilis terbaru & diskusi bersama komunitas."], 234.0),
             ];
             for (lines, rel_y) in bullets {
                 let cy = (body.min.y + rel_y).round();
@@ -3140,12 +3140,12 @@ fn show_invite_pro_modal(
                 }
             }
 
-            // Right 3D illustration.
+            // Right 3D illustration (440x266 aspect ratio).
             if let Some(hero_tex) = &suite_textures.invite_pro_hero {
-                let hero_w = 248.0;
-                let hero_h = 215.0;
+                let hero_w = 264.0;
+                let hero_h = 160.0;
                 let hero_rect = Rect::from_min_size(
-                    Pos2::new((body.max.x - hero_w - 22.0).round(), (body.min.y + 34.0).round()),
+                    Pos2::new((body.max.x - hero_w - 18.0).round(), (body.min.y + 58.0).round()),
                     Vec2::new(hero_w, hero_h),
                 );
                 ui.painter().image(
@@ -3163,8 +3163,8 @@ fn show_invite_pro_modal(
             let card_h = 58.0;
             let card_bg = Color32::from_rgb(0x1E, 0x22, 0x32);
             for (idx, (title, value)) in [
-                ("Days of free Pro you've got", "0"),
-                ("Friends you've invited", "0"),
+                ("Status & Lisensi", "Open Source"),
+                ("Akses Fitur", "100% Gratis"),
             ]
             .into_iter()
             .enumerate()
@@ -3185,14 +3185,14 @@ fn show_invite_pro_modal(
                     ui,
                     Pos2::new(c_rect.center().x.round(), (c_rect.min.y + 39.0).round()),
                     value,
-                    22.0,
+                    19.0,
                     CtWeight::Bold,
                     Color32::from_rgb(0x00, 0xD2, 0xDE),
                     card_bg,
                 );
             }
 
-            // Full-width "Copy invite link" cyan button.
+            // Full-width cyan CTA button.
             let btn_rect = Rect::from_min_size(
                 Pos2::new(left_x, (cards_y + card_h + 12.0).round()),
                 Vec2::new(pop_w - pad_x * 2.0, 38.0),
@@ -3206,7 +3206,7 @@ fn show_invite_pro_modal(
             };
             ui.painter().rect_filled(btn_rect, CornerRadius::same(6), btn_bg);
             let copied_active = home_state.invite_copied_until.is_some_and(|t| now < t);
-            let btn_label = if copied_active { "Invite link copied!" } else { "Copy invite link" };
+            let btn_label = if copied_active { "Tautan komunitas disalin!" } else { "Salin tautan komunitas" };
             cleartype_text.paint_center_w(
                 ui,
                 btn_rect.center(),
@@ -3217,21 +3217,21 @@ fn show_invite_pro_modal(
                 btn_bg,
             );
             if btn_resp.clicked() {
-                ui.ctx().copy_text("https://www.capcut.com/capcut_pc_web/fission_receive?invite=alurstudio".to_string());
+                ui.ctx().copy_text("https://github.com/doaibu0000000/AlurStudio".to_string());
                 home_state.invite_copied_until = Some(now + 2.0);
             }
 
-            // Bottom legal disclaimer.
+            // Bottom open-source footer.
             let foot_y = (btn_rect.max.y + 16.0).round();
             let foot_fg = Color32::from_rgb(0x7B, 0x81, 0x90);
             let link_fg = Color32::from_rgb(0xB6, 0xBA, 0xC6);
             let fbg = Color32::from_rgb(0x12, 0x16, 0x24);
             let segs = [
-                ("By continuing, you agree to our ", false),
-                ("Terms of Service", true),
-                (" and acknowledge that you have read our ", false),
-                ("Privacy Policy", true),
-                (". Only users who have never", false),
+                ("Dengan bergabung, kamu dapat mengunjungi ", false),
+                ("Repositori GitHub", true),
+                (" dan mendukung melalui ", false),
+                ("GitHub Sponsors", true),
+                (". AlurStudio adalah", false),
             ];
             let mut sx = left_x;
             for (text, is_link) in segs {
@@ -3239,6 +3239,19 @@ fn show_invite_pro_modal(
                 let w = cleartype_text.measure_width(ui, text, 10.0, CtWeight::Regular, col, fbg);
                 cleartype_text.paint_left_center_w(ui, Pos2::new(sx, foot_y), text, 10.0, CtWeight::Regular, col, fbg);
                 if is_link {
+                    let link_rect = Rect::from_min_size(Pos2::new(sx, foot_y - 7.0), Vec2::new(w, 14.0));
+                    let lresp = ui.interact(link_rect, egui::Id::NULL.with(("inv_foot_link", text)), Sense::click());
+                    if lresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if lresp.clicked() {
+                        let url = if text == "Repositori GitHub" {
+                            "https://github.com/doaibu0000000/AlurStudio"
+                        } else {
+                            CREATOR_SPONSOR_URL
+                        };
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
                     ui.painter().line_segment(
                         [Pos2::new(sx, foot_y + 6.0), Pos2::new(sx + w, foot_y + 6.0)],
                         Stroke::new(1.0, col),
@@ -3249,7 +3262,7 @@ fn show_invite_pro_modal(
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, foot_y + 14.0),
-                "installed CapCut's desktop app on their computer can participate in this activity as a new user. Each new user can only get the free",
+                "editor video desktop native berbasis Rust yang gratis selamanya tanpa iklan maupun paywall. Dukungan dan kontribusimu",
                 10.0,
                 CtWeight::Regular,
                 foot_fg,
@@ -3258,7 +3271,7 @@ fn show_invite_pro_modal(
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, foot_y + 28.0),
-                "CapCut Pro offer once. CapCut Pro is currently unavailable on CapCut's desktop app in some countries or regions. If you can't access",
+                "sangat berarti untuk menjaga proyek open source ini tetap hidup dan terus berkembang bagi semua kreator.",
                 10.0,
                 CtWeight::Regular,
                 foot_fg,
