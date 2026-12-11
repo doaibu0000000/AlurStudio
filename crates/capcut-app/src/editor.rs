@@ -2493,7 +2493,7 @@ fn show_timeline_panel(
         right_tb.voiceover,
         &editor_icons.tl_voiceover,
         false,
-        "Record voiceover",
+        "Voiceover",
     )
     .clicked()
     {
