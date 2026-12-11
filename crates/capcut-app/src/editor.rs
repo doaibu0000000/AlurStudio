@@ -1247,8 +1247,8 @@ fn show_media_panel(
             }
             let icon_tex = if is_sel { sel_tex } else { norm_tex };
             let icon_rect = Rect::from_min_size(
-                Pos2::new((trect.center().x - 9.0).round(), (trect.min.y + 5.0).round()),
-                Vec2::splat(18.0),
+                Pos2::new((trect.center().x - 10.0).round(), (trect.min.y + 4.0).round()),
+                Vec2::splat(20.0),
             );
             let tint = if is_sel {
                 Color32::WHITE
