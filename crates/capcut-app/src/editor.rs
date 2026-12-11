@@ -32,6 +32,9 @@ pub struct EditorUiState {
     pub menu_open: bool,
     pub layout_menu_open: bool,
     pub select_tool_menu_open: bool,
+    pub linkage_menu_open: bool,
+    pub preview_axis_menu_open: bool,
+    pub preview_audio_only: bool,
     pub player_menu_open: bool,
     pub modify_dialog_open: bool,
     pub editing_title: bool,
@@ -1916,7 +1919,7 @@ fn show_timeline_panel(
     ui.painter().rect_filled(
         tb_rect,
         CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
-        Color32::from_rgb(0x28, 0x28, 0x29),
+        panel_bg,
     );
     ui.painter().rect_filled(
         Rect::from_min_size(
@@ -1924,8 +1927,14 @@ fn show_timeline_panel(
             Vec2::new(tb_rect.width(), 1.0),
         ),
         CornerRadius::ZERO,
-        rgb(EditorPalette::HAIRLINE_DARK),
+        Color32::from_rgb(0x1E, 0x1E, 0x1F),
     );
+
+    // Pre-compute exact right-toolbar geometry (`MainTimeLineToolBar.qml` `toolRightButtons`:
+    // `spacing: 12`, `rightMargin: 4`, `24×24` buttons, `38×24` `VEAnimSwitchMenuButton` split pills,
+    // top-anchored `1×16` `#3B3B3B` dividers, optional `96px` `VESlider` when width >= 944px).
+    let right_tb = compute_timeline_right_toolbar_layout(tb_rect);
+    let left_limit_x = right_tb.voiceover.min.x - 16.0;
 
     // Helper to draw a 24×24 timeline toolbar icon button.
     let draw_tl_btn = |ui: &mut egui::Ui,
@@ -1943,7 +1952,7 @@ fn show_timeline_panel(
             ui.painter().rect_filled(
                 brect,
                 CornerRadius::same(4),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+                Color32::from_rgb(0x3B, 0x3B, 0x3B),
             );
         }
         ui.painter().image(
@@ -1960,9 +1969,9 @@ fn show_timeline_panel(
 
     let draw_tl_sep = |painter: &egui::Painter, x: f32| {
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(x, (tb_cy - 7.0).round()), Vec2::new(1.0, 14.0)),
+            Rect::from_min_size(Pos2::new(x, (tb_cy - 8.0).round()), Vec2::new(1.0, 16.0)),
             CornerRadius::ZERO,
-            Color32::from_rgb(0x36, 0x36, 0x3B),
+            Color32::from_rgb(0x3B, 0x3B, 0x3B),
         );
     };
 
@@ -1983,7 +1992,7 @@ fn show_timeline_panel(
         ui.painter().rect_filled(
             sel_rect,
             CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            Color32::from_rgb(0x3B, 0x3B, 0x3B),
         );
     }
     ui.painter().image(
@@ -2000,6 +2009,8 @@ fn show_timeline_panel(
     );
     if sel_resp.clicked() {
         ui_state.select_tool_menu_open = !ui_state.select_tool_menu_open;
+        ui_state.linkage_menu_open = false;
+        ui_state.preview_axis_menu_open = false;
     }
     lx += 42.0;
 
@@ -2015,13 +2026,13 @@ fn show_timeline_panel(
         ("tl_marker", &editor_icons.tl_marker, soft_icon, "Add marker (M)"),
     ];
     for (id, tex, tint, tip) in left_tools {
-        if lx + 56.0 < tb_rect.max.x - 240.0 {
+        if lx + 46.0 < left_limit_x {
             draw_tl_btn(ui, id, lx, 24.0, tex, 19.0, tint, tip);
             lx += 28.0;
         }
     }
     // Compact `<` overflow pill button (`SwitchToLeft_New.svg`, matching Image 2!).
-    if lx + 24.0 < tb_rect.max.x - 230.0 {
+    if lx + 18.0 < left_limit_x {
         let more_rect = Rect::from_min_size(Pos2::new(lx + 2.0, (tb_cy - 10.0).round()), Vec2::new(14.0, 20.0));
         let more_resp = ui.interact(more_rect, egui::Id::NULL.with("tl_more_left"), Sense::click());
         let tint = if more_resp.hovered() {
@@ -2038,122 +2049,229 @@ fn show_timeline_panel(
         );
     }
 
-    // Right toolbar buttons (right-to-left: Zoom+, Zoom-, ZoomFit | Preview v, Linkage v, Snap, Magnet | Voiceover).
-    let mut rx = (tb_rect.max.x - 8.0).round();
-    if draw_tl_btn(ui, "tl_zoom_in", rx - 24.0, 24.0, &editor_icons.tl_zoom_in, 19.0, Color32::WHITE, "Zoom in (Ctrl+=)").clicked() {
-        state.timeline.zoom_in();
-    }
-    rx -= 28.0;
-    if draw_tl_btn(ui, "tl_zoom_out", rx - 24.0, 24.0, &editor_icons.tl_zoom_out, 19.0, Color32::WHITE, "Zoom out (Ctrl+-)").clicked() {
-        state.timeline.zoom_out();
-    }
-    rx -= 28.0;
-    if draw_tl_btn(ui, "tl_zoom_fit", rx - 24.0, 24.0, &editor_icons.tl_zoom_fit, 19.0, Color32::WHITE, "Zoom to fit timeline (Shift+Z)").clicked() {
-        state.timeline.zoom_fit();
-    }
-    rx -= 28.0;
-    draw_tl_sep(ui.painter(), rx - 2.0);
-    rx -= 8.0;
-
-    // Preview axis + chevron (`34×22`).
-    let prev_rect = Rect::from_min_size(Pos2::new(rx - 34.0, (tb_cy - 11.0).round()), Vec2::new(34.0, 22.0));
-    let prev_resp = ui.interact(prev_rect, egui::Id::NULL.with("tl_preview_axis"), Sense::click());
-    if prev_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if state.timeline.preview_axis {
-        ui.painter().rect_filled(prev_rect, CornerRadius::same(4), Color32::from_rgb(0x1B, 0x1B, 0x1C));
-    } else if prev_resp.hovered() {
-        ui.painter().rect_filled(prev_rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(255, 255, 255, 16));
-    }
-    let prev_tex = if state.timeline.preview_axis {
-        &editor_icons.tl_preview_on
-    } else {
-        &editor_icons.tl_preview_off
+    // --- Right Toolbar (`MainTimeLineToolBar.qml` `toolRightButtons`, `spacing: 12`, `rightMargin: 4`) ---
+    // Native 24×24 icon button helper matching `MainTimeLineToolBarBtn.qml` (`radius: 4`, hover `#3B3B3B`).
+    let draw_right_btn = |ui: &mut egui::Ui,
+                          id: &str,
+                          brect: Rect,
+                          tex: &egui::TextureHandle,
+                          checked: bool,
+                          tip: &str| -> egui::Response {
+        let resp = ui.interact(brect, egui::Id::NULL.with(id), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            if !checked {
+                ui.painter().rect_filled(
+                    brect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(0x3B, 0x3B, 0x3B),
+                );
+            }
+        }
+        ui.painter().image(tex.id(), brect, uv, Color32::WHITE);
+        if resp.hovered() && checked {
+            ui.painter().rect_filled(
+                brect,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+            );
+        }
+        if resp.hovered() && !tip.is_empty() {
+            resp.clone().on_hover_text(tip);
+        }
+        resp
     };
-    ui.painter().image(
-        prev_tex.id(),
-        Rect::from_min_size(Pos2::new(prev_rect.min.x + 1.0, (tb_cy - 10.5).round()), Vec2::splat(21.0)),
-        uv,
-        Color32::WHITE,
-    );
-    ui.painter().image(
-        editor_icons.tl_chevron.id(),
-        Rect::from_min_size(Pos2::new(prev_rect.max.x - 10.0, (tb_cy - 2.5).round()), Vec2::new(8.0, 5.0)),
-        uv,
-        Color32::WHITE,
-    );
-    if prev_resp.clicked() {
-        state.timeline.preview_axis = !state.timeline.preview_axis;
-    }
-    rx -= 40.0;
 
-    // Linkage + chevron (`34×22`, cyan ON by default!).
-    let link_rect = Rect::from_min_size(Pos2::new(rx - 34.0, (tb_cy - 11.0).round()), Vec2::new(34.0, 22.0));
-    let link_resp = ui.interact(link_rect, egui::Id::NULL.with("tl_linkage"), Sense::click());
-    if link_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    // 1. Voiceover microphone (`audioRecord`, `voiceover.svg`, 24×24).
+    if draw_right_btn(
+        ui,
+        "tl_voiceover",
+        right_tb.voiceover,
+        &editor_icons.tl_voiceover,
+        false,
+        "Record voiceover",
+    )
+    .clicked()
+    {
+        ui_state.show_toast("Voiceover recorder ready", now);
     }
-    if state.timeline.linkage {
-        ui.painter().rect_filled(link_rect, CornerRadius::same(4), Color32::from_rgb(0x1B, 0x1B, 0x1C));
-    } else if link_resp.hovered() {
-        ui.painter().rect_filled(link_rect, CornerRadius::same(4), Color32::from_rgba_unmultiplied(255, 255, 255, 16));
-    }
-    let link_tex = if state.timeline.linkage {
-        &editor_icons.tl_linkage_on
-    } else {
-        &editor_icons.tl_linkage_off
-    };
-    ui.painter().image(
-        link_tex.id(),
-        Rect::from_min_size(Pos2::new(link_rect.min.x + 1.0, (tb_cy - 10.5).round()), Vec2::splat(21.0)),
-        uv,
-        Color32::WHITE,
-    );
-    ui.painter().image(
-        editor_icons.tl_chevron.id(),
-        Rect::from_min_size(Pos2::new(link_rect.max.x - 10.0, (tb_cy - 2.5).round()), Vec2::new(8.0, 5.0)),
-        uv,
-        Color32::WHITE,
-    );
-    if link_resp.clicked() {
-        state.timeline.linkage = !state.timeline.linkage;
-    }
-    rx -= 40.0;
 
-    // Auto snapping (`22×22`, cyan ON by default!).
-    let snap_tex = if state.timeline.auto_snapping {
-        &editor_icons.tl_snap_on
-    } else {
-        &editor_icons.tl_snap_off
-    };
-    if draw_tl_btn(ui, "tl_snap", rx - 24.0, 24.0, snap_tex, 21.0, Color32::WHITE, "Turn off auto snapping (N)").clicked() {
-        state.timeline.auto_snapping = !state.timeline.auto_snapping;
-    }
-    rx -= 28.0;
+    // 2. Top-anchored vertical separator (`MainTimeLineToolBar.qml` L957-962: `1×16`, `#3B3B3B`, y = 0).
+    ui.painter().rect_filled(
+        right_tb.sep_left,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x3B, 0x3B, 0x3B),
+    );
 
-    // Main track magnet (`22×22`, cyan ON by default!).
+    // 3. Main track magnet (`mainTrackAdsorb`, `24×24`, cyan `#00C1CD` on `#1B1B1C` when ON).
     let mag_tex = if state.timeline.main_track_magnet {
         &editor_icons.tl_magnet_on
     } else {
         &editor_icons.tl_magnet_off
     };
-    if draw_tl_btn(ui, "tl_magnet", rx - 24.0, 24.0, mag_tex, 21.0, Color32::WHITE, "Turn off main track magnet (P)").clicked() {
+    let mag_tip = if state.timeline.main_track_magnet {
+        "Turn off main track magnet (P)"
+    } else {
+        "Turn on main track magnet (P)"
+    };
+    if draw_right_btn(
+        ui,
+        "tl_magnet",
+        right_tb.magnet,
+        mag_tex,
+        state.timeline.main_track_magnet,
+        mag_tip,
+    )
+    .clicked()
+    {
         state.timeline.main_track_magnet = !state.timeline.main_track_magnet;
     }
-    rx -= 28.0;
 
-    draw_tl_sep(ui.painter(), rx - 2.0);
-    rx -= 8.0;
-
-    // Voiceover microphone icon.
-    if draw_tl_btn(ui, "tl_voiceover", rx - 24.0, 24.0, &editor_icons.tl_voiceover, 19.0, Color32::WHITE, "Record voiceover").clicked() {
-        ui_state.show_toast("Voiceover recorder ready", now);
+    // 4. Auto snapping (`adsorb`, `24×24`, cyan `#00C1CD` on `#1B1B1C` when ON).
+    let snap_tex = if state.timeline.auto_snapping {
+        &editor_icons.tl_snap_on
+    } else {
+        &editor_icons.tl_snap_off
+    };
+    let snap_tip = if state.timeline.auto_snapping {
+        "Turn off auto snapping (N)"
+    } else {
+        "Turn on auto snapping (N)"
+    };
+    if draw_right_btn(
+        ui,
+        "tl_snap",
+        right_tb.snapping,
+        snap_tex,
+        state.timeline.auto_snapping,
+        snap_tip,
+    )
+    .clicked()
+    {
+        state.timeline.auto_snapping = !state.timeline.auto_snapping;
     }
 
-    // Select-tool dropdown popup.
+    // 5. Linkage split button (`VEAnimSwitchMenuButton.qml`: `24×24` + `1px #262626` gap + `13×24` `#141414` chevron cap).
+    let link_tip = if state.timeline.linkage {
+        "Turn off linkage"
+    } else {
+        "Turn on linkage"
+    };
+    let (link_toggle, link_arrow) = paint_timeline_split_switch(
+        ui,
+        "tl_linkage",
+        right_tb.linkage_main,
+        right_tb.linkage_arrow,
+        state.timeline.linkage,
+        ui_state.linkage_menu_open,
+        &editor_icons.tl_linkage_on,
+        &editor_icons.tl_linkage_off,
+        &editor_icons.tl_split_arrow_down,
+        &editor_icons.tl_split_arrow_up,
+        link_tip,
+    );
+    if link_toggle {
+        state.timeline.linkage = !state.timeline.linkage;
+    }
+    if link_arrow {
+        ui_state.linkage_menu_open = !ui_state.linkage_menu_open;
+        ui_state.preview_axis_menu_open = false;
+        ui_state.select_tool_menu_open = false;
+    }
+
+    // 6. Preview axis split button (`VEAnimSwitchMenuButton.qml`: `24×24` + `1px` gap + `13×24` chevron cap).
+    let prev_tip = if state.timeline.preview_axis {
+        "Turn off preview axis (S)"
+    } else {
+        "Turn on preview axis (S)"
+    };
+    let (prev_toggle, prev_arrow) = paint_timeline_split_switch(
+        ui,
+        "tl_preview_axis",
+        right_tb.preview_main,
+        right_tb.preview_arrow,
+        state.timeline.preview_axis,
+        ui_state.preview_axis_menu_open,
+        &editor_icons.tl_preview_on,
+        &editor_icons.tl_preview_off,
+        &editor_icons.tl_split_arrow_down,
+        &editor_icons.tl_split_arrow_up,
+        prev_tip,
+    );
+    if prev_toggle {
+        state.timeline.preview_axis = !state.timeline.preview_axis;
+    }
+    if prev_arrow {
+        ui_state.preview_axis_menu_open = !ui_state.preview_axis_menu_open;
+        ui_state.linkage_menu_open = false;
+        ui_state.select_tool_menu_open = false;
+    }
+
+    // 7. Second top-anchored vertical separator (`MainTimeLineToolBar.qml` L1125-1129: `1×16`, `#3B3B3B`, y = 0).
+    ui.painter().rect_filled(
+        right_tb.sep_right,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x3B, 0x3B, 0x3B),
+    );
+
+    // 8. Zoom to fit timeline (`quicklyAdjustZoomFit`, `/TimeLine/resources/ToolBar/timeline.svg`, 24×24).
+    if draw_right_btn(
+        ui,
+        "tl_zoom_fit",
+        right_tb.zoom_fit,
+        &editor_icons.tl_zoom_fit,
+        false,
+        "Zoom to fit timeline (Shift+Z)",
+    )
+    .clicked()
+    {
+        state.timeline.zoom_fit();
+    }
+
+    // 9. Zoom out (`-`, `zoom_in.svg`, 24×24).
+    if draw_right_btn(
+        ui,
+        "tl_zoom_out",
+        right_tb.zoom_out,
+        &editor_icons.tl_zoom_out,
+        false,
+        "Zoom out (Ctrl+-)",
+    )
+    .clicked()
+    {
+        state.timeline.zoom_out();
+    }
+
+    // 10. Optional `VESlider` (`96px` wide, shown when Timeline width >= 944px matching `MainTimeLineToolBar.qml`).
+    if let Some(slider_rect) = right_tb.zoom_slider {
+        paint_timeline_zoom_slider(ui, slider_rect, &mut state.timeline.zoom_level);
+    }
+
+    // 11. Zoom in (`+`, `zoom_out.svg`, 24×24).
+    if draw_right_btn(
+        ui,
+        "tl_zoom_in",
+        right_tb.zoom_in,
+        &editor_icons.tl_zoom_in,
+        false,
+        "Zoom in (Ctrl+=)",
+    )
+    .clicked()
+    {
+        state.timeline.zoom_in();
+    }
+
+    // Toolbar dropdown popups.
     if ui_state.select_tool_menu_open {
         show_select_tool_popup(ui, sel_rect, state, ui_state, cleartype_text);
+    }
+    if ui_state.linkage_menu_open {
+        let anchor = right_tb.linkage_main.union(right_tb.linkage_arrow);
+        show_linkage_menu_popup(ui, anchor, ui_state, cleartype_text, now);
+    }
+    if ui_state.preview_axis_menu_open {
+        let anchor = right_tb.preview_main.union(right_tb.preview_arrow);
+        show_preview_axis_menu_popup(ui, anchor, ui_state, editor_icons, cleartype_text, now);
     }
 
     // --- 3B. Ruler, Playhead, Empty Dropzone & Bottom Horizontal Scrollbar ---
@@ -2327,6 +2445,372 @@ fn show_select_tool_popup(
     });
     if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         ui_state.select_tool_menu_open = false;
+    }
+}
+
+/// Exact CapCut 9.9 Timeline right-toolbar item geometry (`MainTimeLineToolBar.qml` `toolRightButtons`).
+#[derive(Debug, Clone, Copy)]
+struct TimelineRightToolbarLayout {
+    voiceover: Rect,
+    sep_left: Rect,
+    magnet: Rect,
+    snapping: Rect,
+    linkage_main: Rect,
+    linkage_arrow: Rect,
+    preview_main: Rect,
+    preview_arrow: Rect,
+    sep_right: Rect,
+    zoom_fit: Rect,
+    zoom_out: Rect,
+    zoom_slider: Option<Rect>,
+    zoom_in: Rect,
+}
+
+/// Computes exact physical-pixel rects for `MainTimeLineToolBar.qml`'s `toolRightButtons` `Row`
+/// (`spacing: 12`, `rightMargin: 4`, `24×24` icon buttons, `38×24` `VEAnimSwitchMenuButton` split pills,
+/// top-anchored `1×16` vertical dividers, and adaptive `96px` `VESlider` when `tb_rect.width() >= 944px`).
+fn compute_timeline_right_toolbar_layout(tb_rect: Rect) -> TimelineRightToolbarLayout {
+    const SPACING: f32 = 12.0;
+    const RIGHT_MARGIN: f32 = 4.0;
+    const BTN: f32 = 24.0;
+    const ARROW_W: f32 = 13.0;
+    const SPLIT_GAP: f32 = 1.0;
+    const SLIDER_W: f32 = 96.0;
+    // Matches `MainTimeLineToolBar.qml` L85-127: `constRightX (438 + 4) <= root.width / 2 - 30`.
+    let show_slider = tb_rect.width() >= 944.0;
+    let total_width = if show_slider { 438.0 } else { 330.0 };
+
+    let btn_y = (tb_rect.min.y + 4.0).round();
+    let sep_y = tb_rect.min.y.round();
+    let mut x = (tb_rect.max.x - RIGHT_MARGIN - total_width).round();
+
+    let voiceover = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    x += BTN + SPACING;
+
+    let sep_left = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
+    x += 1.0 + SPACING;
+
+    let magnet = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    x += BTN + SPACING;
+
+    let snapping = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    x += BTN + SPACING;
+
+    let linkage_main = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    let linkage_arrow = Rect::from_min_size(
+        Pos2::new(x + BTN + SPLIT_GAP, btn_y),
+        Vec2::new(ARROW_W, BTN),
+    );
+    x += BTN + SPLIT_GAP + ARROW_W + SPACING;
+
+    let preview_main = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    let preview_arrow = Rect::from_min_size(
+        Pos2::new(x + BTN + SPLIT_GAP, btn_y),
+        Vec2::new(ARROW_W, BTN),
+    );
+    x += BTN + SPLIT_GAP + ARROW_W + SPACING;
+
+    let sep_right = Rect::from_min_size(Pos2::new(x, sep_y), Vec2::new(1.0, 16.0));
+    x += 1.0 + SPACING;
+
+    let zoom_fit = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    x += BTN + SPACING;
+
+    let zoom_out = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+    x += BTN + SPACING;
+
+    let zoom_slider = if show_slider {
+        let r = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::new(SLIDER_W, BTN));
+        x += SLIDER_W + SPACING;
+        Some(r)
+    } else {
+        None
+    };
+
+    let zoom_in = Rect::from_min_size(Pos2::new(x, btn_y), Vec2::splat(BTN));
+
+    TimelineRightToolbarLayout {
+        voiceover,
+        sep_left,
+        magnet,
+        snapping,
+        linkage_main,
+        linkage_arrow,
+        preview_main,
+        preview_arrow,
+        sep_right,
+        zoom_fit,
+        zoom_out,
+        zoom_slider,
+        zoom_in,
+    }
+}
+
+/// Renders CapCut 9.9's `VEAnimSwitchMenuButton.qml` (`38×24`, outer `radius: 4`):
+/// left `24×24` switch + `1px` `#262626` gap + right `13×24` `#141414` dropdown chevron cap
+/// (`new_color_table_downIcon.svg` / `new_color_table_upIcon.svg`, `12×8`, `#EBEBEB`).
+#[allow(clippy::too_many_arguments)]
+fn paint_timeline_split_switch(
+    ui: &mut egui::Ui,
+    id: &str,
+    main_rect: Rect,
+    arrow_rect: Rect,
+    checked: bool,
+    menu_open: bool,
+    tex_on: &egui::TextureHandle,
+    tex_off: &egui::TextureHandle,
+    arrow_down: &egui::TextureHandle,
+    arrow_up: &egui::TextureHandle,
+    tip: &str,
+) -> (bool, bool) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let main_resp = ui.interact(main_rect, egui::Id::NULL.with((id, "main")), Sense::click());
+    let arrow_resp = ui.interact(arrow_rect, egui::Id::NULL.with((id, "arrow")), Sense::click());
+
+    let main_hov = main_resp.hovered();
+    let arrow_hov = arrow_resp.hovered();
+    if main_hov || arrow_hov {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    let checked_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+    let hover_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+    let partner_hover_bg = Color32::from_rgb(0x2F, 0x2F, 0x2F);
+    let left_radius = CornerRadius { nw: 4, ne: 0, sw: 4, se: 0 };
+    let right_radius = CornerRadius { nw: 0, ne: 4, sw: 0, se: 4 };
+
+    // Left 24×24 switch half (`VEAnimSwitchButton` clipped on outer left corners, square inner seam).
+    if checked {
+        ui.painter().rect_filled(main_rect, left_radius, checked_bg);
+        ui.painter().image(tex_on.id(), main_rect, uv, Color32::WHITE);
+        if main_hov {
+            ui.painter().rect_filled(
+                main_rect,
+                left_radius,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+            );
+        }
+    } else {
+        if main_hov {
+            ui.painter().rect_filled(main_rect, left_radius, hover_bg);
+        } else if arrow_hov || menu_open {
+            ui.painter().rect_filled(main_rect, left_radius, partner_hover_bg);
+        }
+        ui.painter().image(tex_off.id(), main_rect, uv, Color32::WHITE);
+    }
+
+    // Right 13×24 dropdown chevron cap (`QUIButton`, `leftMargin: 1`, `checkedMaskColor: #141414`).
+    let arrow_bg = if arrow_hov || menu_open {
+        Some(hover_bg)
+    } else if checked {
+        Some(checked_bg)
+    } else if main_hov {
+        Some(partner_hover_bg)
+    } else {
+        None
+    };
+    if let Some(bg) = arrow_bg {
+        ui.painter().rect_filled(arrow_rect, right_radius, bg);
+    }
+    let arrow_tex = if menu_open { arrow_up } else { arrow_down };
+    let arrow_img_rect = Rect::from_min_size(
+        Pos2::new((arrow_rect.min.x + 1.0).round(), (arrow_rect.min.y + 8.0).round()),
+        Vec2::new(12.0, 8.0),
+    );
+    ui.painter().image(arrow_tex.id(), arrow_img_rect, uv, Color32::WHITE);
+
+    if main_hov && !tip.is_empty() {
+        main_resp.clone().on_hover_text(tip);
+    }
+
+    (main_resp.clicked(), arrow_resp.clicked())
+}
+
+/// Renders CapCut 9.9's `VESlider` (`width: 96`, `#FFFFFF1F` track, `#D4D4D4` fill, white thumb)
+/// between Zoom Out and Zoom In when the Timeline toolbar is wide enough (`>= 944px`).
+fn paint_timeline_zoom_slider(ui: &mut egui::Ui, rect: Rect, zoom_level: &mut f32) {
+    let resp = ui.interact(rect, egui::Id::NULL.with("tl_zoom_slider"), Sense::click_and_drag());
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if (resp.clicked() || resp.dragged()) && rect.width() > 8.0 {
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            let t = ((pos.x - (rect.min.x + 4.0)) / (rect.width() - 8.0)).clamp(0.0, 1.0);
+            *zoom_level = t;
+        }
+    }
+
+    let cy = rect.center().y.round();
+    let track_rect = Rect::from_min_size(
+        Pos2::new(rect.min.x, cy - 1.0),
+        Vec2::new(rect.width(), 2.0),
+    );
+    ui.painter().rect_filled(
+        track_rect,
+        CornerRadius::same(1),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 31),
+    );
+
+    let frac = zoom_level.clamp(0.0, 1.0);
+    let knob_x = (rect.min.x + 4.0 + frac * (rect.width() - 8.0)).round();
+    if knob_x > rect.min.x {
+        ui.painter().rect_filled(
+            Rect::from_min_max(track_rect.min, Pos2::new(knob_x, track_rect.max.y)),
+            CornerRadius::same(1),
+            Color32::from_rgb(0xD4, 0xD4, 0xD4),
+        );
+    }
+    let thumb_rect = Rect::from_center_size(Pos2::new(knob_x, cy), Vec2::new(6.0, 10.0));
+    ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), Color32::WHITE);
+}
+
+/// Compact popup for `Linkage` chevron (`MainTimeLineToolBar.qml` `customLinkageMenu`).
+fn show_linkage_menu_popup(
+    ui: &egui::Ui,
+    anchor: Rect,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    now: f64,
+) {
+    let popup_size = Vec2::new(142.0, 38.0);
+    let popup_pos = Pos2::new((anchor.max.x - popup_size.x).round(), (anchor.max.y + 4.0).round());
+    let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    let mut close = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_tl_linkage_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                menu_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x40)),
+                StrokeKind::Inside,
+            );
+            let row = Rect::from_min_size(
+                Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0),
+                Vec2::new(rect.width() - 8.0, 28.0),
+            );
+            let resp = ui.interact(row, egui::Id::NULL.with("ed_tl_link_settings"), Sense::click());
+            let rbg = if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let h = Color32::from_rgb(0x3E, 0x3E, 0x42);
+                ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                h
+            } else {
+                menu_bg
+            };
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(row.min.x + 10.0, row.center().y.round()),
+                "Linkage settings",
+                11.5,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                rbg,
+            );
+            if resp.clicked() {
+                ui_state.show_toast("Main track linkage settings", now);
+                close = true;
+            }
+        });
+
+    let clicked_out = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.linkage_menu_open = false;
+    }
+}
+
+/// Compact popup for `Preview axis` chevron (`MainTimeLineToolBar.qml` `previewAxisMenu`).
+fn show_preview_axis_menu_popup(
+    ui: &egui::Ui,
+    anchor: Rect,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    now: f64,
+) {
+    let popup_size = Vec2::new(178.0, 66.0);
+    let popup_pos = Pos2::new((anchor.max.x - popup_size.x).round(), (anchor.max.y + 4.0).round());
+    let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut close = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_tl_preview_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                menu_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x40)),
+                StrokeKind::Inside,
+            );
+            let items = [
+                ("Preview audio & video", false),
+                ("Preview audio only", true),
+            ];
+            for (idx, (label, audio_only)) in items.into_iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0 + (idx as f32) * 28.0),
+                    Vec2::new(rect.width() - 8.0, 28.0),
+                );
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_tl_prev_opt", idx)), Sense::click());
+                let active = ui_state.preview_audio_only == audio_only;
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let h = Color32::from_rgb(0x3E, 0x3E, 0x42);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                    h
+                } else {
+                    menu_bg
+                };
+                if active {
+                    ui.painter().image(
+                        editor_icons.menu_check_cyan.id(),
+                        Rect::from_center_size(Pos2::new(row.min.x + 12.0, row.center().y.round()), Vec2::splat(20.0)),
+                        uv,
+                        Color32::WHITE,
+                    );
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row.min.x + 24.0, row.center().y.round()),
+                    label,
+                    11.5,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                if resp.clicked() {
+                    ui_state.preview_audio_only = audio_only;
+                    ui_state.show_toast(label, now);
+                    close = true;
+                }
+            }
+        });
+
+    let clicked_out = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.preview_axis_menu_open = false;
     }
 }
 
@@ -3003,5 +3487,44 @@ mod tests {
         state.left_column_ratio = 0.55;
         state.reset_current_layout();
         assert!((state.left_column_ratio - 0.678).abs() < 1e-5);
+    }
+
+    #[test]
+    fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
+        // Default 1268×650 Vertical layout Timeline toolbar (~848×32): slider hidden, total 330px, rightMargin 4px.
+        let narrow_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+        let layout = compute_timeline_right_toolbar_layout(narrow_tb);
+        assert!(layout.zoom_slider.is_none());
+        assert_eq!(layout.zoom_in.max.x - layout.voiceover.min.x, 330.0);
+        assert_eq!(layout.zoom_in.max.x, narrow_tb.max.x - 4.0);
+
+        // Exact 12px uniform spacing (`MainTimeLineToolBar.qml` `toolRightButtons.spacing: 12`).
+        assert_eq!(layout.sep_left.min.x - layout.voiceover.max.x, 12.0);
+        assert_eq!(layout.magnet.min.x - layout.sep_left.max.x, 12.0);
+        assert_eq!(layout.snapping.min.x - layout.magnet.max.x, 12.0);
+        assert_eq!(layout.linkage_main.min.x - layout.snapping.max.x, 12.0);
+        assert_eq!(layout.linkage_arrow.min.x - layout.linkage_main.max.x, 1.0);
+        assert_eq!(layout.linkage_arrow.width(), 13.0);
+        assert_eq!(layout.preview_main.min.x - layout.linkage_arrow.max.x, 12.0);
+        assert_eq!(layout.preview_arrow.min.x - layout.preview_main.max.x, 1.0);
+        assert_eq!(layout.sep_right.min.x - layout.preview_arrow.max.x, 12.0);
+        assert_eq!(layout.zoom_fit.min.x - layout.sep_right.max.x, 12.0);
+        assert_eq!(layout.zoom_out.min.x - layout.zoom_fit.max.x, 12.0);
+        assert_eq!(layout.zoom_in.min.x - layout.zoom_out.max.x, 12.0);
+
+        // Both vertical dividers are top-anchored (`y = tb.min.y`, `1×16`).
+        assert_eq!(layout.sep_left.min.y, narrow_tb.min.y);
+        assert_eq!(layout.sep_left.height(), 16.0);
+        assert_eq!(layout.sep_right.min.y, narrow_tb.min.y);
+        assert_eq!(layout.sep_right.height(), 16.0);
+
+        // Wide Timeline toolbar (>= 944px, e.g. Default layout): 96px `VESlider` appears cleanly.
+        let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
+        let wide = compute_timeline_right_toolbar_layout(wide_tb);
+        let slider = wide.zoom_slider.expect("zoom slider visible on wide timeline");
+        assert_eq!(wide.zoom_in.max.x - wide.voiceover.min.x, 438.0);
+        assert_eq!(slider.width(), 96.0);
+        assert_eq!(slider.min.x - wide.zoom_out.max.x, 12.0);
+        assert_eq!(wide.zoom_in.min.x - slider.max.x, 12.0);
     }
 }
