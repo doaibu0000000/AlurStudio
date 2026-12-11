@@ -1963,34 +1963,17 @@ fn show_media_panel(
                             menu_bg
                         };
                         let fg = rgb(EditorPalette::TEXT_PRIMARY);
-                        let ic_stroke = Stroke::new(1.2, Color32::from_rgb(0xD8, 0xD8, 0xDE));
-                        let ic_x = (row.min.x + 10.0).round();
                         let ic_cy = row.center().y.round();
-                        if idx == 0 {
-                            // Monitor icon (`From device`)
-                            let scr = Rect::from_min_size(Pos2::new(ic_x, ic_cy - 6.0), Vec2::new(13.0, 9.0));
-                            ui.painter().rect_stroke(scr, CornerRadius::same(1), ic_stroke, StrokeKind::Inside);
-                            ui.painter().line_segment(
-                                [Pos2::new(ic_x + 3.0, ic_cy + 5.0), Pos2::new(ic_x + 10.0, ic_cy + 5.0)],
-                                ic_stroke,
-                            );
-                            ui.painter().line_segment(
-                                [Pos2::new(ic_x + 6.5, ic_cy + 3.0), Pos2::new(ic_x + 6.5, ic_cy + 5.0)],
-                                ic_stroke,
-                            );
+                        let ic_rect = Rect::from_min_size(
+                            Pos2::new((row.min.x + 10.0).round(), (ic_cy - 8.0).round()),
+                            Vec2::splat(16.0),
+                        );
+                        let ic_tex = if idx == 0 {
+                            editor_icons.import_from_device.id()
                         } else {
-                            // Folder + sparkle icon (`From library`)
-                            let fld = Rect::from_min_size(Pos2::new(ic_x, ic_cy - 4.0), Vec2::new(13.0, 9.0));
-                            ui.painter().rect_stroke(fld, CornerRadius::same(1), ic_stroke, StrokeKind::Inside);
-                            ui.painter().line_segment(
-                                [Pos2::new(ic_x + 1.0, ic_cy - 5.5), Pos2::new(ic_x + 6.0, ic_cy - 5.5)],
-                                ic_stroke,
-                            );
-                            let sx = ic_x + 9.5;
-                            let sy = ic_cy + 2.5;
-                            ui.painter().line_segment([Pos2::new(sx - 2.0, sy), Pos2::new(sx + 2.0, sy)], ic_stroke);
-                            ui.painter().line_segment([Pos2::new(sx, sy - 2.0), Pos2::new(sx, sy + 2.0)], ic_stroke);
-                        }
+                            editor_icons.import_from_library.id()
+                        };
+                        ui.painter().image(ic_tex, ic_rect, uv, Color32::WHITE);
                         cleartype_text.paint_left_center_w(
                             ui,
                             Pos2::new((row.min.x + 31.0).round(), ic_cy),

@@ -58,6 +58,8 @@ pub struct EditorIconTextures {
     pub tab_scroll_right: TextureHandle,
     pub tab_scroll_left: TextureHandle,
     pub import_plus: TextureHandle,
+    pub import_from_device: TextureHandle,
+    pub import_from_library: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
     pub record: TextureHandle,
@@ -173,6 +175,8 @@ impl EditorIconTextures {
             tab_scroll_right: upload("ed_tab_scroll_right", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_RIGHT),
             tab_scroll_left: upload("ed_tab_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
             import_plus: upload("ed_import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
+            import_from_device: upload("ed_import_from_device", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_DEVICE),
+            import_from_library: upload("ed_import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             record: upload("ed_record", 14.0, 14.0, 18, 18, OPS_RECORD),
@@ -545,6 +549,30 @@ const OPS_IMPORT_PLUS: &[DrawOp] = &[
     DrawOp::Stroke { path: "M5.4 9L12.6 9M9 12.6L9 5.4", width: 1.350, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
 ];
 
+// CapCut 9.9 Import popup icons (`From device` monitor & `From library` folder + 4-point star, viewBox `0 0 16 16`)
+const OPS_IMPORT_FROM_DEVICE: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M2.7 2.2L13.3 2.2C14.13 2.2 14.8 2.87 14.8 3.7L14.8 10.6C14.8 11.43 14.13 12.1 13.3 12.1L2.7 12.1C1.87 12.1 1.2 11.43 1.2 10.6L1.2 3.7C1.2 2.87 1.87 2.2 2.7 2.2ZM2.6 3.55L2.6 9.3L13.4 9.3L13.4 3.55L2.6 3.55Z",
+        color: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+    },
+    DrawOp::FillNonZero {
+        path: "M7.15 12.0L8.85 12.0L8.85 13.45L11.2 13.45L11.2 14.65L4.8 14.65L4.8 13.45L7.15 13.45Z",
+        color: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+    },
+];
+
+const OPS_IMPORT_FROM_LIBRARY: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M1.6 4.2C1.6 3.37 2.27 2.7 3.1 2.7L6.0 2.7L7.35 4.2L13.1 4.2C13.93 4.2 14.6 4.87 14.6 5.7L14.6 8.3M1.6 4.2L1.6 11.7C1.6 12.53 2.27 13.2 3.1 13.2L8.6 13.2",
+        width: 1.45,
+        color: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+    },
+    DrawOp::FillNonZero {
+        path: "M12.4 8.7L13.18 11.02L15.5 11.8L13.18 12.58L12.4 14.9L11.62 12.58L9.3 11.8L11.62 11.02Z",
+        color: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+    },
+];
+
 // CapCut 9.9 REA SVG: `Al_Media.svg` (viewBox `0 0 16 16`)
 const OPS_AI_GENERATE: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M6.934 2.254C7.312 2.292 7.607 2.612 7.607 3C7.607 3.388 7.312 3.708 6.934 3.746L6.857 3.75L2 3.75C1.862 3.75 1.75 3.862 1.75 4L1.75 14C1.75 14.138 1.862 14.25 2 14.25L12 14.25C12.138 14.25 12.25 14.138 12.25 14L12.25 9.143C12.25 8.728 12.586 8.393 13 8.393C13.414 8.393 13.75 8.728 13.75 9.143L13.75 14C13.75 14.966 12.966 15.75 12 15.75L2 15.75C1.034 15.75 0.25 14.966 0.25 14L0.25 4C0.25 3.033 1.034 2.25 2 2.25L6.857 2.25L6.934 2.254ZM5.5 7.454C5.5 7.068 5.919 6.827 6.252 7.021L8.76 8.484C9.09 8.677 9.09 9.156 8.76 9.349L6.252 10.812C5.919 11.006 5.5 10.765 5.5 10.38L5.5 7.454ZM12.303 0.54C12.371 0.355 12.633 0.355 12.701 0.54L13.014 1.384C13.272 2.082 13.823 2.631 14.521 2.89L15.363 3.202C15.548 3.271 15.548 3.532 15.363 3.601L14.521 3.913C13.823 4.171 13.272 4.721 13.014 5.419L12.701 6.263C12.633 6.447 12.371 6.448 12.303 6.263L11.991 5.419C11.733 4.721 11.182 4.171 10.484 3.913L9.641 3.601C9.456 3.532 9.456 3.271 9.641 3.202L10.484 2.89C11.182 2.631 11.733 2.082 11.991 1.384L12.303 0.54Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
@@ -831,6 +859,8 @@ mod tests {
             ("tab_scroll_right", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_RIGHT),
             ("tab_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
             ("import_plus", 18.0, 18.0, 18, 18, OPS_IMPORT_PLUS),
+            ("import_from_device", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_DEVICE),
+            ("import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
             ("ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ("ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             ("record", 14.0, 14.0, 18, 18, OPS_RECORD),
