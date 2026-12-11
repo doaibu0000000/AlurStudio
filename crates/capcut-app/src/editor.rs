@@ -4075,7 +4075,8 @@ fn show_modify_dialog(
                                ct: &mut ClearTypeTextCache,
                                id_key: &'static str,
                                y: f32,
-                               val: &str|
+                               val: &str,
+                               is_open: bool|
              -> (Rect, bool) {
                 let r = Rect::from_min_size(Pos2::new(val_x, y), Vec2::new(val_w, 24.0));
                 let resp = ui.interact(r, egui::Id::NULL.with(("ed_ps_cmb", id_key)), Sense::click());
@@ -4095,8 +4096,13 @@ fn show_modify_dialog(
                     text_fg,
                     bg_c,
                 );
+                let arrow_tex = if is_open {
+                    editor_icons.menu_arrow_up.id()
+                } else {
+                    editor_icons.menu_arrow_down.id()
+                };
                 ui.painter().image(
-                    editor_icons.menu_arrow_down.id(),
+                    arrow_tex,
                     Rect::from_min_size(Pos2::new(r.max.x - 18.0, (r.center().y - 3.5).round()), Vec2::new(10.0, 7.0)),
                     uv,
                     Color32::from_rgb(0xC8, 0xC8, 0xCE),
@@ -4172,12 +4178,12 @@ fn show_modify_dialog(
 
                 // Color space
                 cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Color space", 11.5, CtWeight::Regular, text_fg, card_bg);
-                let (cs_rect, cs_click) = paint_combo(ui, cleartype_text, "color_space", y, &draft.color_space);
+                let (cs_rect, cs_click) = paint_combo(ui, cleartype_text, "color_space", y, &draft.color_space, draft.open_combo == Some("color_space"));
                 if cs_click {
                     draft.open_combo = if draft.open_combo == Some("color_space") { None } else { Some("color_space") };
                 }
                 if draft.open_combo == Some("color_space") {
-                    active_combo_popup = Some(("color_space", cs_rect, &["Rec. 709 SDR", "Rec. 2020 HLG", "Rec. 2020 PQ"]));
+                    active_combo_popup = Some(("color_space", cs_rect, &["Rec. 709 SDR", "Rec. 2020 SDR", "Rec. 2100 HLG", "Rec. 2100 PQ"]));
                 }
                 y += 38.0;
 
@@ -4220,7 +4226,7 @@ fn show_modify_dialog(
                 y += 32.0;
 
                 cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Aspect ratio", 11.5, CtWeight::Regular, text_fg, card_bg);
-                let (ar_rect, ar_click) = paint_combo(ui, cleartype_text, "aspect_ratio", y, &draft.aspect_ratio);
+                let (ar_rect, ar_click) = paint_combo(ui, cleartype_text, "aspect_ratio", y, &draft.aspect_ratio, draft.open_combo == Some("aspect_ratio"));
                 if ar_click {
                     draft.open_combo = if draft.open_combo == Some("aspect_ratio") { None } else { Some("aspect_ratio") };
                 }
@@ -4230,7 +4236,7 @@ fn show_modify_dialog(
                 y += 36.0;
 
                 cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
-                let (res_rect, res_click) = paint_combo(ui, cleartype_text, "resolution", y, &draft.resolution);
+                let (res_rect, res_click) = paint_combo(ui, cleartype_text, "resolution", y, &draft.resolution, draft.open_combo == Some("resolution"));
                 if res_click {
                     draft.open_combo = if draft.open_combo == Some("resolution") { None } else { Some("resolution") };
                 }
@@ -4246,7 +4252,7 @@ fn show_modify_dialog(
                 if ui.interact(fr_tip_rect, egui::Id::NULL.with("ed_ps_fr_tip"), Sense::hover()).hovered() {
                     hovered_tip = Some((Pos2::new(fr_tip_rect.center().x, fr_tip_rect.max.y), "Set the frame rate for the current timeline."));
                 }
-                let (fr_rect, fr_click) = paint_combo(ui, cleartype_text, "frame_rate", y, &draft.frame_rate);
+                let (fr_rect, fr_click) = paint_combo(ui, cleartype_text, "frame_rate", y, &draft.frame_rate, draft.open_combo == Some("frame_rate"));
                 if fr_click {
                     draft.open_combo = if draft.open_combo == Some("frame_rate") { None } else { Some("frame_rate") };
                 }
@@ -4280,7 +4286,7 @@ fn show_modify_dialog(
                 if draft.proxy_enabled {
                     y += 68.0;
                     cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Proxy resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
-                    let (pr_rect, pr_click) = paint_combo(ui, cleartype_text, "proxy_resolution", y, &draft.proxy_resolution);
+                    let (pr_rect, pr_click) = paint_combo(ui, cleartype_text, "proxy_resolution", y, &draft.proxy_resolution, draft.open_combo == Some("proxy_resolution"));
                     if pr_click {
                         draft.open_combo = if draft.open_combo == Some("proxy_resolution") { None } else { Some("proxy_resolution") };
                     }
@@ -4324,8 +4330,17 @@ fn show_modify_dialog(
         });
 
     if let Some((key, anchor, opts)) = active_combo_popup {
+        let current_val = match key {
+            "color_space" => draft.color_space.clone(),
+            "aspect_ratio" => draft.aspect_ratio.clone(),
+            "resolution" => draft.resolution.clone(),
+            "frame_rate" => draft.frame_rate.clone(),
+            "proxy_resolution" => draft.proxy_resolution.clone(),
+            _ => String::new(),
+        };
+        let row_h = 28.0;
         let pop_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 3.0).round());
-        let pop_size = Vec2::new(anchor.width(), 8.0 + (opts.len() as f32) * 26.0);
+        let pop_size = Vec2::new(anchor.width(), 12.0 + (opts.len() as f32) * row_h);
         let pop_rect = Rect::from_min_size(pop_pos, pop_size);
         egui::Area::new(egui::Id::NULL.with(("ed_ps_cmb_pop", key)))
             .order(egui::Order::Tooltip)
@@ -4337,8 +4352,8 @@ fn show_modify_dialog(
                 paint_lv_menu_surface(ui.painter(), rect, 6);
                 for (idx, &opt) in opts.iter().enumerate() {
                     let row = Rect::from_min_size(
-                        Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 26.0),
-                        Vec2::new(rect.width() - 8.0, 26.0),
+                        Pos2::new(rect.min.x + 4.0, rect.min.y + 6.0 + (idx as f32) * row_h),
+                        Vec2::new(rect.width() - 8.0, row_h),
                     );
                     let resp = ui.interact(row, egui::Id::NULL.with(("ed_ps_opt", key, idx)), Sense::click());
                     let rbg = if resp.hovered() {
@@ -4349,9 +4364,16 @@ fn show_modify_dialog(
                     } else {
                         menu_bg
                     };
+                    if opt == current_val {
+                        let chk_rect = Rect::from_center_size(
+                            Pos2::new((row.min.x + 15.0).round(), row.center().y.round()),
+                            Vec2::splat(13.0),
+                        );
+                        ui.painter().image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+                    }
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(row.min.x + 8.0, row.center().y.round()),
+                        Pos2::new(row.min.x + 30.0, row.center().y.round()),
                         opt,
                         11.5,
                         CtWeight::Regular,
