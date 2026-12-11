@@ -34,6 +34,8 @@ pub struct EditorUiState {
     pub select_tool_menu_open: bool,
     pub select_tool_highlight_idx: usize,
     pub timeline_left_scrolled: bool,
+    pub timeline_header_folded: bool,
+    pub fold_line_drag_start_x: Option<f32>,
     pub linkage_menu_open: bool,
     pub preview_axis_menu_open: bool,
     pub preview_audio_only: bool,
@@ -753,7 +755,9 @@ fn show_title_bar(
             );
         }
     }
-    let layout_icon_tex = if ui_state.layout_menu_open {
+    // CapCut 9.9 keeps `layout_entry_btn.svg` in neutral `#949494` while the Layout menu is open,
+    // brightening only on direct pointer hover; the chevron flips to `arrow_up.svg` (`#979797`).
+    let layout_icon_tex = if layout_resp.hovered() && !ui_state.layout_menu_open {
         &editor_icons.layout_btn_active
     } else {
         &editor_icons.layout_btn
@@ -827,19 +831,8 @@ fn show_main_menu_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_rect.size(), Sense::hover());
-            let menu_bg = Color32::from_rgb(0x2E, 0x2E, 0x32);
-            ui.painter().rect_filled(
-                rect.translate(Vec2::new(0.0, 3.0)).expand(2.0),
-                CornerRadius::same(9),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 84),
-            );
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(8),
-                menu_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)),
-                StrokeKind::Inside,
-            );
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            paint_lv_menu_surface(ui.painter(), rect, 8);
 
             let mut y = rect.min.y + 5.0;
             for (idx, entry) in items.iter().enumerate() {
@@ -930,6 +923,33 @@ fn show_main_menu_popup(
     }
 }
 
+/// Paints CapCut 9.9's `LVMenu.qml` popup chrome: smooth GPU Gaussian `DropShadow`
+/// (`verticalOffset: 30, radius: 50, Alpha50B`), `#303030` surface, crisp dark `#181818`
+/// outer border (`Line_Level0`), and whisper-subtle inner `Line_Level3` rim.
+fn paint_lv_menu_surface(painter: &egui::Painter, rect: Rect, radius: u8) {
+    let corner = CornerRadius::same(radius);
+    let shadow = egui::Shadow {
+        offset: [0, 14],
+        blur: 40,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+    };
+    painter.add(shadow.as_shape(rect, corner));
+    painter.rect(
+        rect,
+        corner,
+        Color32::from_rgb(0x30, 0x30, 0x30),
+        Stroke::new(1.0, Color32::from_rgb(0x18, 0x18, 0x18)),
+        StrokeKind::Outside,
+    );
+    painter.rect_stroke(
+        rect,
+        corner,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8)),
+        StrokeKind::Inside,
+    );
+}
+
 /// CapCut 9.9 `Layout` dropdown menu (`LVMenu.qml` + `LVCheckableMenuItem.qml`):
 /// `168×179`, `#303030`, `r=8`, `Default / Media / Generative / Attributes | ✓ Vertical / Reset current layout`.
 fn show_layout_menu_popup(
@@ -959,21 +979,7 @@ fn show_layout_menu_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            // Soft ambient drop shadow matching `LVMenu.qml`.
-            for (expand, dy, alpha) in [(4.0, 4.0, 34), (2.0, 2.0, 52)] {
-                ui.painter().rect_filled(
-                    rect.translate(Vec2::new(0.0, dy)).expand(expand),
-                    CornerRadius::same(8 + expand as u8),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
-                );
-            }
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(8),
-                menu_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x24, 0x24, 0x24)),
-                StrokeKind::Inside,
-            );
+            paint_lv_menu_surface(ui.painter(), rect, 8);
 
             let mut y = rect.min.y + 2.0;
 
@@ -2324,14 +2330,53 @@ fn show_timeline_panel(
     }
 
     // --- 3B. Track-Header Divider, Empty Dropzone, Playhead Cursor & Bottom Scrollbar (`MainTimeLine.qml`) ---
-    let tl_canvas = compute_timeline_canvas_layout(rect, tb_rect, state.timeline.playhead_fraction);
-
-    // 1. Left `timeLineHeader` vertical divider (`foldWidth: 28`, `1px` `#141414` from ruler bottom to panel bottom).
-    ui.painter().rect_filled(
-        tl_canvas.header_divider,
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x14, 0x14, 0x14),
+    let tl_canvas = compute_timeline_canvas_layout(
+        rect,
+        tb_rect,
+        state.timeline.playhead_fraction,
+        ui_state.timeline_header_folded,
     );
+
+    // 1. Interactive left `timeLineHeader` vertical divider (`MainTimeLine.qml` `foldLine` + `foldLineMouseArea`):
+    //    idle `#141414`, hover `#686868` (`Alpha30W_White_03`), instant `#141414` `"Hide panel"` / `"Expand panel"`
+    //    `LVToolTip`, and click/drag toggle between unfolded (`28px`) and folded (`6px`).
+    let fold_hit = tl_canvas.header_divider.expand2(Vec2::new(4.0, 0.0));
+    let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_tl_fold_line"), Sense::click_and_drag());
+    let fold_hovered = fold_resp.hovered() || fold_resp.dragged();
+    if fold_hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+    if fold_resp.drag_started() {
+        ui_state.fold_line_drag_start_x = ui.input(|i| i.pointer.interact_pos().map(|p| p.x));
+    }
+    if fold_resp.dragged() {
+        if let (Some(start_x), Some(cur_x)) = (
+            ui_state.fold_line_drag_start_x,
+            ui.input(|i| i.pointer.interact_pos().map(|p| p.x)),
+        ) {
+            let dx = cur_x - start_x;
+            if !ui_state.timeline_header_folded && dx < -6.0 {
+                ui_state.timeline_header_folded = true;
+                ui_state.fold_line_drag_start_x = None;
+            } else if ui_state.timeline_header_folded && dx > 6.0 {
+                ui_state.timeline_header_folded = false;
+                ui_state.fold_line_drag_start_x = None;
+            }
+        }
+    }
+    if fold_resp.drag_stopped() {
+        ui_state.fold_line_drag_start_x = None;
+    }
+    if fold_resp.clicked() {
+        ui_state.timeline_header_folded = !ui_state.timeline_header_folded;
+    }
+    let fold_color = if fold_hovered {
+        Color32::from_rgb(0x68, 0x68, 0x68)
+    } else {
+        Color32::from_rgb(0x14, 0x14, 0x14)
+    };
+    ui.painter()
+        .rect_filled(tl_canvas.header_divider, CornerRadius::ZERO, fold_color);
 
     // 2. Dashed empty dropzone (`MainTimeLine.qml` `timeLinePlaceHolder`: `height: 70`, `radius: 8`,
     //    fill `#2A2A2A` (`Alpha2W_White_002`), border `dashPattern: [1, 3]` `#3A3A3A` (`Alpha10W_White_01`)).
@@ -2411,6 +2456,67 @@ fn show_timeline_panel(
     };
     ui.painter()
         .rect_filled(tl_canvas.scrollbar_rect, CornerRadius::same(3), sb_color);
+
+    // Instant `LVToolTip` (`LVToolTipWindow.qml`: `needDelayShow: false`, `#141414`, `r=4`, `4×2` padding,
+    // `#C5C5C5` `11px` Regular) floating cleanly over `foldLine` when hovered.
+    if fold_hovered {
+        let tip_text = if ui_state.timeline_header_folded {
+            "Expand panel"
+        } else {
+            "Hide panel"
+        };
+        let pointer_y = ui
+            .input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
+            .map_or(tl_canvas.header_divider.center().y, |p| p.y);
+        paint_instant_lv_tooltip(
+            ui,
+            Pos2::new(tl_canvas.header_divider.min.x, pointer_y),
+            rect,
+            tip_text,
+            cleartype_text,
+        );
+    }
+}
+
+/// Renders CapCut 9.9's instant `LVToolTipWindow.qml` (`#141414`, `radius: 4`, `4px` horizontal / `2px` vertical
+/// padding, `#C5C5C5` `11px` Regular) directly at the hovered control point with zero delay.
+fn paint_instant_lv_tooltip(
+    ui: &egui::Ui,
+    anchor: Pos2,
+    bounds: Rect,
+    text: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let tip_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+    let tip_fg = Color32::from_rgb(0xC5, 0xC5, 0xC5);
+    let text_w = cleartype_text.measure_width(ui, text, 11.0, CtWeight::Regular, tip_fg, tip_bg);
+    let tip_w = (text_w + 8.0).ceil().max(52.0);
+    let tip_h = 17.0;
+    let tip_x = (anchor.x - tip_w * 0.5)
+        .clamp(bounds.min.x - 1.0, (bounds.max.x - tip_w - 4.0).max(bounds.min.x))
+        .round();
+    let tip_y = (anchor.y + 18.0)
+        .clamp(bounds.min.y + 4.0, (bounds.max.y - tip_h - 4.0).max(bounds.min.y + 4.0))
+        .round();
+    let tip_pos = Pos2::new(tip_x, tip_y);
+
+    egui::Area::new(egui::Id::NULL.with("ed_lv_instant_tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(tip_pos)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(tip_w, tip_h), Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(4), tip_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), rect.center().y.round()),
+                text,
+                11.0,
+                CtWeight::Regular,
+                tip_fg,
+                tip_bg,
+            );
+        });
 }
 
 /// Exact CapCut 9.9 Timeline canvas geometry (`MainTimeLine.qml`: `timeLineHeader`, `timeLinePlaceHolder`,
@@ -2436,15 +2542,16 @@ fn compute_timeline_canvas_layout(
     panel_rect: Rect,
     tb_rect: Rect,
     playhead_fraction: f32,
+    header_folded: bool,
 ) -> TimelineCanvasLayout {
-    const HEADER_W: f32 = 28.0; // `foldWidth = horizontalPadding * 2 (12) + itemWidth (16)`
+    let header_w: f32 = if header_folded { 6.0 } else { 28.0 }; // `foldWidth = 28`, collapsed slim edge = `6`
     const RULER_H: f32 = 27.0;  // `timelineRuler.rulerHeightSpan`
     const TIME_LEFT_MARGIN: f32 = 50.0; // `VECContext.timelineOffset` -> `28 + 50 = 78px`
     const END_SHADOW_W: f32 = 6.0; // `timelineEndShadow.width`
     const SCROLLBAR_H: f32 = 6.0;
     const SCROLLBAR_BOTTOM_MARGIN: f32 = 2.0;
 
-    let header_div_x = (panel_rect.min.x + HEADER_W - 1.0).round();
+    let header_div_x = (panel_rect.min.x + header_w - 1.0).round();
     let header_divider = Rect::from_min_max(
         Pos2::new(header_div_x, (tb_rect.max.y + RULER_H).round()),
         Pos2::new(header_div_x + 1.0, panel_rect.max.y.round()),
@@ -2459,7 +2566,7 @@ fn compute_timeline_canvas_layout(
 
     let flicker_top = (tb_rect.max.y + RULER_H).round();
     let flicker_bottom = (sb_min_y - 4.0).max(flicker_top + 40.0).round();
-    let drop_left = (panel_rect.min.x + HEADER_W + TIME_LEFT_MARGIN).round();
+    let drop_left = (panel_rect.min.x + header_w + TIME_LEFT_MARGIN).round();
     let drop_right = (panel_rect.max.x - END_SHADOW_W).max(drop_left + 120.0).round();
     let drop_h = 70.0_f32.min((flicker_bottom - flicker_top - 12.0).max(40.0)).round();
     let drop_top = ((flicker_top + flicker_bottom - drop_h) * 0.5).round();
@@ -2636,22 +2743,15 @@ fn show_select_tool_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
 
-            // Soft Qt `DropShadow` (`verticalOffset: 12, radius: 12, rgba(0,0,0,0.5)`).
-            for (expand, y_shift, alpha) in [
-                (10.0, 8.0, 10u8),
-                (8.0, 6.0, 14u8),
-                (6.0, 5.0, 20u8),
-                (4.0, 3.0, 28u8),
-                (2.0, 2.0, 38u8),
-                (1.0, 1.0, 48u8),
-            ] {
-                let srect = rect.expand(expand).translate(Vec2::new(0.0, y_shift));
-                ui.painter().rect_filled(
-                    srect,
-                    CornerRadius::same(4 + (expand * 0.5) as u8),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
-                );
-            }
+            // Smooth GPU analytical Gaussian drop shadow matching `IconComboBox.qml` L154-162
+            // (`horizontalOffset: 0, verticalOffset: 12, radius: 12, color: Alpha50B_Black_05`).
+            let shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 20,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(4)));
 
             let menu_bg = Color32::from_rgb(0x26, 0x26, 0x26);
             let highlight_bg = Color32::from_rgb(0x4F, 0x4F, 0x4F);
@@ -2962,13 +3062,7 @@ fn show_linkage_menu_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(6),
-                menu_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x40)),
-                StrokeKind::Inside,
-            );
+            paint_lv_menu_surface(ui.painter(), rect, 8);
             let row = Rect::from_min_size(
                 Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0),
                 Vec2::new(rect.width() - 8.0, 28.0),
@@ -3030,13 +3124,7 @@ fn show_preview_axis_menu_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            ui.painter().rect(
-                rect,
-                CornerRadius::same(6),
-                menu_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x40)),
-                StrokeKind::Inside,
-            );
+            paint_lv_menu_surface(ui.painter(), rect, 8);
             let items = [
                 ("Preview audio & video", false),
                 ("Preview audio only", true),
@@ -3848,7 +3936,7 @@ mod tests {
     fn timeline_canvas_layout_matches_capcut_qml_and_rea() {
         let panel = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(848.0, 274.0));
         let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
-        let c = compute_timeline_canvas_layout(panel, tb, 0.0);
+        let c = compute_timeline_canvas_layout(panel, tb, 0.0, false);
 
         // `timeLineHeader` (`foldWidth = 28px`) 1px divider starts below 27px ruler band and reaches panel bottom.
         assert_eq!(c.header_divider.min.x, panel.min.x + 27.0);
@@ -3874,5 +3962,11 @@ mod tests {
         assert_eq!(c.scrollbar_rect.min.x, c.header_divider.min.x + 3.0);
         assert_eq!(c.scrollbar_rect.height(), 6.0);
         assert_eq!(c.scrollbar_rect.max.y, panel.max.y - 2.0);
+
+        // Folded `timeLineHeader` collapses to 6px slim edge and shifts dropzone & scrollbar left cleanly.
+        let folded = compute_timeline_canvas_layout(panel, tb, 0.0, true);
+        assert_eq!(folded.header_divider.min.x, panel.min.x + 5.0);
+        assert_eq!(folded.drop_rect.min.x, panel.min.x + 56.0);
+        assert_eq!(folded.scrollbar_rect.min.x, folded.header_divider.min.x + 3.0);
     }
 }

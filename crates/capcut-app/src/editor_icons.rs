@@ -224,9 +224,9 @@ const OPS_LAYOUT_ARROW_DOWN: &[DrawOp] = &[
     DrawOp::Stroke { path: "M4.066 2.35L6.839 4.538L9.612 2.35", width: 1.750, color: Color32::from_rgb(0x97, 0x97, 0x97) },
 ];
 
-// CapCut 9.9 REA SVG: `/HomeScene/resources/arrow_up.svg` (viewBox `0 0 14 8`, `sourceSize: 12×7`, active `#E0E0E0`)
+// CapCut 9.9 REA SVG: `/HomeScene/resources/arrow_up.svg` (viewBox `0 0 14 8`, `sourceSize: 12×7`, `#979797` matching CapCut open Layout menu)
 const OPS_LAYOUT_ARROW_UP: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M4.066 4.85L6.839 2.662L9.612 4.85", width: 1.750, color: Color32::from_rgb(0xE0, 0xE0, 0xE0) },
+    DrawOp::Stroke { path: "M4.066 4.85L6.839 2.662L9.612 4.85", width: 1.750, color: Color32::from_rgb(0x97, 0x97, 0x97) },
 ];
 
 // CapCut 9.9 REA SVG: `checkedMenuItem.svg` from `FusionUI.dll` (viewBox `0 0 28 28`, `#00C1CD`)
