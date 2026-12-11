@@ -1472,8 +1472,8 @@ fn paint_tab_scroll_page_btn(
     ui.painter().add(egui::Shape::mesh(mesh));
 
     let corner = CornerRadius {
-        nw: if is_right { 0 } else { 7 },
-        ne: if is_right { 7 } else { 0 },
+        nw: if is_right { 0 } else { 8 },
+        ne: if is_right { 8 } else { 0 },
         sw: 0,
         se: 0,
     };
@@ -1484,7 +1484,7 @@ fn paint_tab_scroll_page_btn(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         Color32::WHITE
     } else {
-        Color32::from_rgb(0xDC, 0xDC, 0xE0)
+        Color32::from_rgb(0xEE, 0xEE, 0xF0)
     };
     ui.painter().image(
         tex.id(),
@@ -1525,14 +1525,17 @@ fn show_media_panel(
         (MediaMainTab::AiAvatar, &editor_icons.tab_ai_avatar, &editor_icons.tab_ai_avatar_sel),
     ];
 
+    // Exact CapCut `NewTabItem.qml` (`width: Math.max(40, title.implicitWidth)`, `font: LVFont.SubtitleSemibold10`)
+    // and `NewTabPanel.qml` (`leftPadding: 4`, `rightPadding: 4`, `spacing: 9`).
+    let tab_font_size = 10.0;
     let tab_widths: Vec<f32> = tab_specs
         .iter()
         .map(|(tab, _, _)| {
             let tw = cleartype_text.measure_width(
                 ui,
                 tab.label(),
-                11.0,
-                CtWeight::Regular,
+                tab_font_size,
+                CtWeight::SemiBold,
                 rgb(EditorPalette::TEXT_PRIMARY),
                 header_bg,
             );
@@ -1541,7 +1544,7 @@ fn show_media_panel(
         .collect();
     let tab_spacing = 9.0;
     let total_tabs_w: f32 =
-        12.0 + tab_widths.iter().sum::<f32>() + tab_spacing * (tab_widths.len().saturating_sub(1) as f32);
+        8.0 + tab_widths.iter().sum::<f32>() + tab_spacing * (tab_widths.len().saturating_sub(1) as f32);
     let needs_scroll = total_tabs_w > header_rect.width();
     let max_scroll_x = (total_tabs_w - header_rect.width()).max(0.0);
     if needs_scroll && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| header_rect.contains(p))) {
@@ -1563,18 +1566,18 @@ fn show_media_panel(
     let show_left_arrow = needs_scroll && ui_state.media_tab_scroll_x > 0.5;
     let show_right_arrow = needs_scroll && ui_state.media_tab_scroll_x < max_scroll_x - 0.5;
     let left_arrow_hit = Rect::from_min_max(
-        Pos2::new(header_rect.min.x, header_rect.min.y + 1.0),
+        header_rect.min,
         Pos2::new(header_rect.min.x + 24.0, header_rect.max.y - 1.0),
     );
     let right_arrow_hit = Rect::from_min_max(
-        Pos2::new(header_rect.max.x - 24.0, header_rect.min.y + 1.0),
+        Pos2::new(header_rect.max.x - 24.0, header_rect.min.y),
         Pos2::new(header_rect.max.x, header_rect.max.y - 1.0),
     );
 
     let tab_clip = header_rect;
     ui.scope_builder(egui::UiBuilder::new().max_rect(tab_clip), |ui| {
         ui.set_clip_rect(tab_clip);
-        let mut tx = (header_rect.min.x + 6.0 - ui_state.media_tab_scroll_x).round();
+        let mut tx = (header_rect.min.x + 4.0 - ui_state.media_tab_scroll_x).round();
         for (idx, &(tab, norm_tex, sel_tex)) in tab_specs.iter().enumerate() {
             let tw = tab_widths[idx];
             let trect = Rect::from_min_size(Pos2::new(tx, header_rect.min.y), Vec2::new(tw, header_rect.height()));
@@ -1599,30 +1602,24 @@ fn show_media_panel(
             }
             let icon_tex = if is_sel { sel_tex } else { norm_tex };
             let icon_rect = Rect::from_min_size(
-                Pos2::new((trect.center().x - 10.0).round(), (trect.min.y + 4.0).round()),
+                Pos2::new((trect.center().x - 10.0).round(), (trect.min.y + 6.0).round()),
                 Vec2::splat(20.0),
             );
-            let tint = if is_sel {
-                Color32::WHITE
-            } else if resp.hovered() {
-                Color32::from_rgb(0xFF, 0xFF, 0xFF)
-            } else {
-                Color32::from_rgb(0xD8, 0xD8, 0xDE)
-            };
-            ui.painter().image(icon_tex.id(), icon_rect, uv, tint);
+            // SVGs already encode `#E5E5E5` / `#00C1CD`; keep full `#FFFFFF` tint so icons stay crisp.
+            ui.painter().image(icon_tex.id(), icon_rect, uv, Color32::WHITE);
             let label_fg = if is_sel {
                 rgb(EditorPalette::BRAND_CYAN)
             } else if resp.hovered() {
                 Color32::WHITE
             } else {
-                Color32::from_rgb(0xCC, 0xCC, 0xD2)
+                Color32::from_rgb(0xD5, 0xD5, 0xD8)
             };
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(trect.center().x.round(), (trect.max.y - 10.0).round()),
+                Pos2::new(trect.center().x.round(), (trect.min.y + 31.0).round()),
                 tab.label(),
-                11.0,
-                CtWeight::Regular,
+                tab_font_size,
+                CtWeight::SemiBold,
                 label_fg,
                 header_bg,
             );
