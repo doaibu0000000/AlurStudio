@@ -40,7 +40,7 @@ pub struct EditorUiState {
     pub fold_line_drag_start_x: Option<f32>,
     pub linkage_menu_open: bool,
     pub preview_axis_menu_open: bool,
-    pub preview_audio_only: bool,
+    pub preview_video_and_audio: bool,
     pub player_menu_open: bool,
     pub modify_dialog_open: bool,
     pub editing_title: bool,
@@ -2646,7 +2646,15 @@ fn show_timeline_panel(
     }
     if ui_state.preview_axis_menu_open {
         let anchor = right_tb.preview_main.union(right_tb.preview_arrow);
-        show_preview_axis_menu_popup(ui, anchor, ui_state, editor_icons, cleartype_text, now);
+        show_preview_axis_menu_popup(
+            ui,
+            anchor,
+            state.timeline.preview_axis,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            now,
+        );
     }
 
     // --- 3B. Track-Header Divider, Empty Dropzone, Playhead Cursor & Bottom Scrollbar (`MainTimeLine.qml`) ---
@@ -3443,13 +3451,14 @@ fn show_linkage_menu_popup(
 fn show_preview_axis_menu_popup(
     ui: &egui::Ui,
     anchor: Rect,
+    preview_axis_enabled: bool,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     now: f64,
 ) {
-    let popup_size = Vec2::new(178.0, 66.0);
-    let popup_pos = Pos2::new((anchor.max.x - popup_size.x).round(), (anchor.max.y + 4.0).round());
+    let popup_size = Vec2::new(191.0, 62.0);
+    let popup_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut close = false;
@@ -3463,43 +3472,57 @@ fn show_preview_axis_menu_popup(
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
             paint_lv_menu_surface(ui.painter(), rect, 8);
             let items = [
-                ("Preview audio & video", false),
-                ("Preview audio only", true),
+                ("Preview video and audio", true),
+                ("Preview video only", false),
             ];
-            for (idx, (label, audio_only)) in items.into_iter().enumerate() {
+            for (idx, (label, video_and_audio)) in items.into_iter().enumerate() {
                 let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0 + (idx as f32) * 28.0),
-                    Vec2::new(rect.width() - 8.0, 28.0),
+                    Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 27.0),
+                    Vec2::new(rect.width() - 8.0, 27.0),
                 );
-                let resp = ui.interact(row, egui::Id::NULL.with(("ed_tl_prev_opt", idx)), Sense::click());
-                let active = ui_state.preview_audio_only == audio_only;
-                let rbg = if resp.hovered() {
+                let resp = ui.interact(
+                    row,
+                    egui::Id::NULL.with(("ed_tl_prev_opt", idx)),
+                    if preview_axis_enabled { Sense::click() } else { Sense::hover() },
+                );
+                let active = ui_state.preview_video_and_audio == video_and_audio;
+                let rbg = if resp.hovered() && preview_axis_enabled {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x3E, 0x3E, 0x42);
+                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
                     ui.painter().rect_filled(row, CornerRadius::same(4), h);
                     h
                 } else {
                     menu_bg
                 };
                 if active {
+                    let check_tint = if preview_axis_enabled {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                    };
                     ui.painter().image(
                         editor_icons.menu_check_cyan.id(),
-                        Rect::from_center_size(Pos2::new(row.min.x + 12.0, row.center().y.round()), Vec2::splat(20.0)),
+                        Rect::from_center_size(Pos2::new(row.min.x + 14.0, row.center().y.round()), Vec2::splat(24.0)),
                         uv,
-                        Color32::WHITE,
+                        check_tint,
                     );
                 }
+                let text_fg = if preview_axis_enabled {
+                    rgb(EditorPalette::TEXT_PRIMARY)
+                } else {
+                    Color32::from_rgb(0x68, 0x68, 0x6C)
+                };
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 24.0, row.center().y.round()),
+                    Pos2::new(row.min.x + 30.0, row.center().y.round()),
                     label,
                     11.5,
                     CtWeight::Regular,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    text_fg,
                     rbg,
                 );
-                if resp.clicked() {
-                    ui_state.preview_audio_only = audio_only;
+                if resp.clicked() && preview_axis_enabled {
+                    ui_state.preview_video_and_audio = video_and_audio;
                     ui_state.show_toast(label, now);
                     close = true;
                 }
