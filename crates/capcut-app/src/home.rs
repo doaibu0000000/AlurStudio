@@ -708,7 +708,11 @@ pub struct HomeWorkspaceState {
     pub project_list_mode: bool,
     pub project_view_menu_open: bool,
     pub project_sort_asc: bool,
-    pub trash_active: bool,
+    pub trash_window_open: bool,
+    pub trash_window_pos: Option<Pos2>,
+    pub trash_list_mode: bool,
+    pub trash_mode_menu_open: bool,
+    pub trash_dwm_hwnd: isize,
     pub project_sync_active: bool,
     pub invite_modal_open: bool,
     pub invite_copied_until: Option<f64>,
@@ -783,6 +787,9 @@ pub fn show_workspace(
     };
     if home_state.invite_modal_open {
         show_invite_pro_modal(ui, home_state, suite_textures, cleartype_text);
+    }
+    if home_state.trash_window_open {
+        show_trash_window(ui, home_state, sidebar_icons, cleartype_text);
     }
     start_clicked
 }
@@ -2340,7 +2347,7 @@ fn show_projects_section(
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(section_rect.min.x, header_center_y),
-        if state.trash_active { "Trash" } else { "Projects" },
+        "Projects",
         14.0,
         CtWeight::SemiBold,
         Color32::from_rgb(224, 224, 224), // exact CapCut REA `#e0e0e0`
@@ -2393,9 +2400,19 @@ fn show_projects_section(
         Vec2::new(trash_w, btn_h),
     );
     let (trash_resp, trash_bg) =
-        paint_projects_toolbar_btn(ui, trash_rect, "projects_btn_trash", state.trash_active);
+        paint_projects_toolbar_btn(ui, trash_rect, "projects_btn_trash", false);
     if trash_resp.clicked() {
-        state.trash_active = !state.trash_active;
+        // CapCut `HomePageRecycleBinButton.qml` opens the separate `RecycleBinView` `LVWindow`
+        // (`512×(435 + titleBar)`) centered over the main window.
+        if !state.trash_window_open {
+            let size = Vec2::new(TRASH_WINDOW_W, TRASH_WINDOW_H);
+            state.trash_window_pos = ui
+                .ctx()
+                .input(|i| i.viewport().outer_rect)
+                .map(|outer| (outer.center() - size * 0.5).round());
+            state.trash_mode_menu_open = false;
+        }
+        state.trash_window_open = true;
     }
     ui.painter().image(
         sidebar_icons.projects_trash.id(),
@@ -2619,9 +2636,7 @@ fn show_projects_section(
     ui.painter()
         .image(sidebar_icons.projects_empty.id(), empty_rect, uv, Color32::WHITE);
 
-    let empty_msg = if state.trash_active {
-        "Deleted projects stay in Trash for 30 days before permanent removal."
-    } else if !state.project_search_query.trim().is_empty() {
+    let empty_msg = if !state.project_search_query.trim().is_empty() {
         "No related projects found"
     } else {
         "Project edited will be saved automatically. Start creating your own videos!"
@@ -2933,6 +2948,344 @@ fn build_create_banner_image(
         }
     }
     ColorImage::from_rgba_unmultiplied([phys_w, phys_h], &rgba)
+}
+
+/// CapCut `RecycleBinView.qml`: `fixedWidth: 512`, `fixedHeight: 435 + titleBar.height` (34 + 1px edge).
+const TRASH_WINDOW_W: f32 = 512.0;
+const TRASH_WINDOW_H: f32 = 470.0;
+
+/// Renders CapCut's REA-verified `RecycleBinView` (`LVWindow`, title `pc_trash_bin` = "Trash")
+/// as a separate native window: `Recently moved (N)` header + `VEModeBtn` (Grid/List) + disabled
+/// clear-all button, the 30-day retention tip, and the centered `recycle_bin_empty_icon` state.
+fn show_trash_window(
+    ui: &mut egui::Ui,
+    state: &mut HomeWorkspaceState,
+    sidebar_icons: &SidebarIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let viewport_id = egui::ViewportId::from_hash_of("home_trash_window");
+    let mut builder = egui::ViewportBuilder::default()
+        .with_title("Trash")
+        .with_inner_size([TRASH_WINDOW_W, TRASH_WINDOW_H])
+        .with_min_inner_size([TRASH_WINDOW_W, TRASH_WINDOW_H])
+        .with_resizable(false)
+        .with_decorations(false)
+        .with_transparent(false);
+    if let Some(pos) = state.trash_window_pos {
+        builder = builder.with_position(pos);
+    }
+
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut close_window = false;
+    let mut configured_hwnd = state.trash_dwm_hwnd;
+    let mut list_mode = state.trash_list_mode;
+    let mut menu_open = state.trash_mode_menu_open;
+
+    ui.ctx().show_viewport_immediate(viewport_id, builder, |vui, _class| {
+        configured_hwnd = crate::app::configure_modal_windows_surface("Trash", configured_hwnd);
+        let body_bg = Color32::from_rgb(0x1B, 0x1B, 0x1C); // `LVWindow` content surface
+        let frame = egui::Frame::NONE
+            .fill(body_bg)
+            .stroke(Stroke::NONE)
+            .inner_margin(egui::Margin::ZERO);
+
+        egui::CentralPanel::default().frame(frame).show(vui, |ui| {
+            let full = ui.max_rect();
+            ui.set_min_size(full.size());
+            let w = full.width();
+            let at = |x: f32, y: f32| Pos2::new((full.min.x + x).round(), (full.min.y + y).round());
+
+            // 1. `LVWindow.TitleBar` (34px `#303030`) + 1px black bottom edge.
+            let title_h = 34.0;
+            let title_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            let title_rect = Rect::from_min_size(full.min, Vec2::new(w, title_h));
+            ui.painter().rect_filled(title_rect, CornerRadius::ZERO, title_bg);
+            ui.painter().rect_filled(
+                Rect::from_min_size(at(0.0, title_h), Vec2::new(w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::BLACK,
+            );
+
+            let close_rect = Rect::from_min_size(at(w - 34.0, 1.0), Vec2::splat(32.0));
+            let min_rect = Rect::from_min_size(at(w - 66.0, 1.0), Vec2::splat(32.0));
+            let drag_rect = Rect::from_min_max(full.min, Pos2::new(min_rect.min.x, title_rect.max.y));
+            let drag_resp =
+                ui.interact(drag_rect, egui::Id::NULL.with("trash_win_drag"), Sense::click_and_drag());
+            if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                ui.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                at(7.0, title_h * 0.5),
+                "Trash",
+                12.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0),
+                title_bg,
+            );
+
+            let min_resp = ui.interact(min_rect, egui::Id::NULL.with("trash_win_min"), Sense::click());
+            if min_resp.hovered() {
+                ui.painter().rect_filled(min_rect, CornerRadius::same(4), Color32::from_rgb(0x44, 0x44, 0x48));
+            }
+            ui.painter().image(sidebar_icons.header_win_minimize.id(), min_rect, uv, Color32::WHITE);
+            if min_resp.clicked() {
+                ui.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+
+            let close_resp = ui.interact(close_rect, egui::Id::NULL.with("trash_win_close"), Sense::click());
+            if close_resp.is_pointer_button_down_on() {
+                ui.painter().rect_filled(close_rect, CornerRadius::same(4), Color32::from_rgb(0x45, 0x0B, 0x0B));
+            } else if close_resp.hovered() {
+                ui.painter().rect_filled(close_rect, CornerRadius::same(4), Color32::from_rgb(0xAE, 0x1C, 0x1C));
+            }
+            ui.painter().image(sidebar_icons.header_win_close.id(), close_rect, uv, Color32::WHITE);
+            if close_resp.clicked() {
+                close_window = true;
+            }
+
+            // 2. `titleAndTipColumn` (`top: titleBar.bottom + 24`, `left: 24`, `right: 21`, `spacing: 8`).
+            let body_top = title_h + 1.0;
+            let row_cy = body_top + 24.0 + 12.0;
+            cleartype_text.paint_left_center_w(
+                ui,
+                at(24.0, row_cy),
+                "Recently moved (0)",
+                13.0,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0), // `LVColor.Text_Primary`, `LVFont.Body13`
+                body_bg,
+            );
+
+            // `VEModeBtn` (40×24) + 8px + `recycleBinBtn` (24×24, `recycle_bin_open_icon.svg`).
+            let btn_bg = Color32::from_rgb(0x29, 0x29, 0x2D);
+            let clear_rect = Rect::from_min_size(at(w - 21.0 - 24.0, body_top + 24.0), Vec2::splat(24.0));
+            let mode_rect = Rect::from_min_size(
+                Pos2::new(clear_rect.min.x - 8.0 - 40.0, clear_rect.min.y),
+                Vec2::new(40.0, 24.0),
+            );
+            let mode_resp = ui.interact(mode_rect, egui::Id::NULL.with("trash_mode_btn"), Sense::click());
+            let mode_bg = if mode_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(68, 68, 72)
+            } else {
+                btn_bg
+            };
+            ui.painter().rect_filled(mode_rect, CornerRadius::same(4), mode_bg);
+            let mode_tex = if list_mode { &sidebar_icons.projects_list } else { &sidebar_icons.projects_grid };
+            ui.painter().image(
+                mode_tex.id(),
+                Rect::from_min_size(mode_rect.min + Vec2::new(2.0, 2.0), Vec2::splat(20.0)),
+                uv,
+                Color32::WHITE,
+            );
+            let chevron_tex = if menu_open {
+                &sidebar_icons.projects_chevron_up
+            } else {
+                &sidebar_icons.projects_chevron
+            };
+            ui.painter().image(
+                chevron_tex.id(),
+                Rect::from_min_size(mode_rect.min + Vec2::new(30.0, 4.0), Vec2::new(8.0, 16.0)),
+                uv,
+                Color32::WHITE,
+            );
+            if mode_resp.clicked() {
+                menu_open = !menu_open;
+            }
+
+            // Clear-all is `enabled: recycleDraftGrid.count > 0` -> disabled (dimmed glyph) when empty.
+            ui.painter().rect_filled(clear_rect, CornerRadius::same(4), btn_bg);
+            ui.painter().image(
+                sidebar_icons.trash_clear_all.id(),
+                clear_rect,
+                uv,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            );
+
+            // `recycleBinTips` (`LVFont.ButtonRegular11`, `LVColor.Grey0`, word-wrapped).
+            let grey0 = Color32::from_rgb(0x4C, 0x4C, 0x4C);
+            let tips_top = body_top + 24.0 + 24.0 + 8.0;
+            for (i, line) in [
+                "Items show the days remaining before deletion. After that time, they will be permanently",
+                "deleted. Items can be kept here for up to 30 days.",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    at(24.0, tips_top + 6.0 + (i as f32) * 14.0),
+                    line,
+                    11.0,
+                    CtWeight::Regular,
+                    grey0,
+                    body_bg,
+                );
+            }
+
+            // `menuBarLayout` (26px list-mode column header + 2 dividing lines, `visible: !boxStyleMode`).
+            if list_mode {
+                let bar_top = (tips_top + 28.0 + 12.0).round();
+                let bar_h = 26.0;
+                let bar_cy = (bar_top + bar_h * 0.5).round();
+                let line_col = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(at(24.0, bar_top), Vec2::new(w - 45.0, 1.0)),
+                    CornerRadius::ZERO,
+                    line_col,
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_size(at(24.0, bar_top + bar_h), Vec2::new(w - 45.0, 1.0)),
+                    CornerRadius::ZERO,
+                    line_col,
+                );
+                let cb_rect = Rect::from_center_size(at(30.0, bar_cy), Vec2::splat(12.0));
+                ui.painter().rect_stroke(
+                    cb_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, grey0),
+                    egui::StrokeKind::Inside,
+                );
+                for (col_x, label) in [
+                    (46.0, "All"),
+                    (98.0, "Name"),
+                    (214.0, "Size"),
+                    (294.0, "Deleted"),
+                    (408.0, "Days left"),
+                ] {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        at(col_x, bar_cy),
+                        label,
+                        11.0,
+                        CtWeight::SemiBold,
+                        grey0,
+                        body_bg,
+                    );
+                }
+            }
+
+            // 3. `emptyStateItem`: Column (`48×48` icon, `spacing: 4`, text) centered below the title bar.
+            let col_h = 48.0 + 4.0 + 15.0;
+            let col_top = (body_top + (TRASH_WINDOW_H - body_top - col_h) * 0.5).round();
+            ui.painter().image(
+                sidebar_icons.trash_empty.id(),
+                Rect::from_min_size(at(w * 0.5 - 24.0, col_top), Vec2::new(48.0, 49.0)),
+                uv,
+                Color32::WHITE,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                at(w * 0.5, col_top + 48.0 + 4.0 + 7.5),
+                "Trash is empty",
+                11.0,
+                CtWeight::Regular,
+                grey0,
+                body_bg,
+            );
+
+            // 4. `VEModeBtn` dropdown (`LVMenu`: `98×62`, `r=8`, `#303030`, 2×28px rows, check on selection).
+            let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if menu_open {
+                let popup_size = Vec2::new(98.0, 62.0);
+                let popup_pos = Pos2::new((mode_rect.min.x - 19.0).round(), (mode_rect.max.y + 3.0).round());
+                let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+                let mut close_menu = false;
+                egui::Area::new(egui::Id::NULL.with("trash_mode_menu"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(popup_pos)
+                    .interactable(true)
+                    .show(ui.ctx(), |ui| {
+                        let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(
+                            rect.translate(Vec2::new(0.0, 2.0)).expand(1.5),
+                            CornerRadius::same(9),
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 72),
+                        );
+                        let menu_bg = Color32::from_rgb(48, 48, 48);
+                        painter.rect(
+                            rect,
+                            CornerRadius::same(8),
+                            menu_bg,
+                            Stroke::new(1.0, Color32::from_rgb(36, 36, 36)),
+                            egui::StrokeKind::Inside,
+                        );
+                        for (idx, (label, is_list)) in [("Grid", false), ("List", true)].into_iter().enumerate() {
+                            let row_rect = Rect::from_min_size(
+                                Pos2::new(rect.min.x + 4.0, (rect.min.y + 3.0 + (idx as f32) * 28.0).round()),
+                                Vec2::new(rect.width() - 8.0, 28.0),
+                            );
+                            let resp = ui.interact(
+                                row_rect,
+                                egui::Id::NULL.with(("trash_mode_opt", label)),
+                                Sense::click(),
+                            );
+                            let row_bg = if resp.hovered() {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                painter.rect_filled(
+                                    row_rect.shrink2(Vec2::new(0.0, 1.0)),
+                                    CornerRadius::same(4),
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 20),
+                                );
+                                Color32::from_rgb(64, 64, 64)
+                            } else {
+                                menu_bg
+                            };
+                            if list_mode == is_list {
+                                painter.image(
+                                    sidebar_icons.projects_menu_check.id(),
+                                    Rect::from_min_size(
+                                        Pos2::new(row_rect.min.x, (row_rect.center().y - 14.0).round()),
+                                        Vec2::splat(28.0),
+                                    ),
+                                    uv,
+                                    Color32::WHITE,
+                                );
+                            }
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new((rect.min.x + 34.0).round(), row_rect.center().y.round()),
+                                label,
+                                11.0,
+                                CtWeight::Medium,
+                                Color32::from_rgb(250, 250, 250),
+                                row_bg,
+                            );
+                            if resp.clicked() {
+                                list_mode = is_list;
+                                close_menu = true;
+                            }
+                        }
+                    });
+                let clicked_outside = ui.input(|i| {
+                    i.pointer.primary_pressed()
+                        && i.pointer
+                            .interact_pos()
+                            .is_some_and(|p| !popup_rect.contains(p) && !mode_rect.contains(p))
+                });
+                if close_menu || clicked_outside || esc_pressed {
+                    menu_open = false;
+                }
+            } else if esc_pressed {
+                close_window = true;
+            }
+        });
+
+        if vui.input(|i| i.viewport().close_requested()) {
+            close_window = true;
+        }
+    });
+
+    state.trash_dwm_hwnd = configured_hwnd;
+    state.trash_list_mode = list_mode;
+    state.trash_mode_menu_open = menu_open;
+    if close_window {
+        state.trash_window_open = false;
+        state.trash_mode_menu_open = false;
+        state.trash_dwm_hwnd = 0;
+    }
 }
 
 /// Renders the "Invite friends to get free Pro" popup modal triggered by "Gabung Komunitas".
