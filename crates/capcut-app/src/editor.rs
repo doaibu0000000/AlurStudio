@@ -2878,7 +2878,7 @@ fn paint_rich_feature_tooltip(
     body: &str,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let card_bg = Color32::from_rgb(0x2D, 0x2D, 0x30);
+    let card_bg = Color32::from_rgb(0x28, 0x28, 0x2A);
     let title_fg = rgb(EditorPalette::TEXT_PRIMARY);
     let body_fg = Color32::from_rgb(0x9C, 0x9C, 0xA4);
     let lines: Vec<&str> = body.lines().collect();
@@ -2887,13 +2887,13 @@ fn paint_rich_feature_tooltip(
         .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, body_fg, card_bg))
         .fold(0.0_f32, f32::max);
     let title_w = cleartype_text.measure_width(ui, title, 12.5, CtWeight::SemiBold, title_fg, card_bg);
-    let card_w = (max_body_w.max(title_w) + 20.0).ceil();
+    let card_w = (max_body_w.max(title_w) + 26.0).ceil();
     let card_h = 32.0 + (lines.len() as f32) * 15.0;
     let tip_x = anchor
         .x
         .clamp(bounds.min.x + 4.0, (bounds.max.x - card_w - 4.0).max(bounds.min.x + 4.0))
         .round();
-    let tip_y = (anchor.y + 10.0)
+    let tip_y = (anchor.y + 11.0)
         .clamp(bounds.min.y + 4.0, (bounds.max.y - card_h - 4.0).max(bounds.min.y + 4.0))
         .round();
     let tip_pos = Pos2::new(tip_x, tip_y);
@@ -2909,7 +2909,7 @@ fn paint_rich_feature_tooltip(
                 rect,
                 corner,
                 card_bg,
-                Stroke::new(0.5, Color32::from_rgb(0x18, 0x18, 0x1A)),
+                Stroke::new(0.75, Color32::from_rgb(0x16, 0x16, 0x18)),
                 StrokeKind::Inside,
             );
             cleartype_text.paint_left_center_w(
