@@ -710,12 +710,15 @@ pub struct HomeWorkspaceState {
     pub project_sort_asc: bool,
     pub trash_active: bool,
     pub project_sync_active: bool,
+    pub invite_modal_open: bool,
+    pub invite_copied_until: Option<f64>,
 }
 
 /// Embedded thumbnail textures for the bottom-left sidebar promotional banner carousel.
 #[derive(Default)]
 pub struct SuiteTextures {
     pub promo_banners: [Option<egui::TextureHandle>; 2],
+    pub invite_pro_hero: Option<egui::TextureHandle>,
 }
 
 const CREATOR_GITHUB_URL: &str = "https://github.com/doaibu0000000";
@@ -748,6 +751,7 @@ pub fn show_workspace(
         card_rect,
         promo_slide,
         &mut home_state.promo_carousel,
+        &mut home_state.invite_modal_open,
         suite_textures,
         sidebar_icons,
         cleartype_text,
@@ -766,7 +770,7 @@ pub fn show_workspace(
         cleartype_text,
         main_dragging,
     );
-    if *active_nav == SidebarNavItem::PersonalSpace {
+    let start_clicked = if *active_nav == SidebarNavItem::PersonalSpace {
         crate::cloud_space::show_cloud_space_page(
             ui,
             area,
@@ -776,7 +780,11 @@ pub fn show_workspace(
         false
     } else {
         show_main_home_content(ui, area, home_state, sidebar_icons, cleartype_text)
+    };
+    if home_state.invite_modal_open {
+        show_invite_pro_modal(ui, home_state, suite_textures, cleartype_text);
     }
+    start_clicked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1234,6 +1242,7 @@ fn show_sidebar_footer(
     card_rect: Rect,
     promo_slide: &mut usize,
     promo_carousel: &mut PromoCarouselState,
+    invite_modal_open: &mut bool,
     suite_textures: &SuiteTextures,
     sidebar_icons: &SidebarIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -1294,7 +1303,7 @@ fn show_sidebar_footer(
         invite_bg,
     );
     if invite_resp.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(CREATOR_GITHUB_URL));
+        *invite_modal_open = true;
     }
 
     // 2. Exact CapCut REA `CommonCarouselBanner.qml` (`180×80`, `r=8`, `5000ms` auto-roll,
@@ -2924,6 +2933,350 @@ fn build_create_banner_image(
         }
     }
     ColorImage::from_rgba_unmultiplied([phys_w, phys_h], &rgba)
+}
+
+/// Renders the "Invite friends to get free Pro" popup modal triggered by "Gabung Komunitas".
+fn show_invite_pro_modal(
+    ui: &mut egui::Ui,
+    home_state: &mut HomeWorkspaceState,
+    suite_textures: &SuiteTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let ctx = ui.ctx().clone();
+    let screen = ctx.content_rect();
+    let now = ctx.input(|i| i.time);
+    let mut close_modal = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+    // Dimmed backdrop covering the main window.
+    egui::Area::new(egui::Id::NULL.with("home_invite_pro_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(&ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 145));
+            if resp.clicked() {
+                close_modal = true;
+            }
+        });
+
+    let pop_w = 684.0_f32.min((screen.width() - 32.0).max(480.0)).round();
+    let pop_h = 486.0_f32.min((screen.height() - 32.0).max(380.0)).round();
+    let pop_pos = Pos2::new(
+        (screen.center().x - pop_w * 0.5).round(),
+        (screen.center().y - pop_h * 0.5).round(),
+    );
+
+    egui::Area::new(egui::Id::NULL.with("home_invite_pro_modal"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_pos)
+        .interactable(true)
+        .show(&ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+            let radius = 8.0;
+
+            // Outer drop shadow.
+            ui.painter().rect_filled(
+                rect.expand(1.0).translate(Vec2::new(0.0, 4.0)),
+                CornerRadius::same(9),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+            );
+
+            // Title bar (34px, #242426).
+            let title_h = 34.0;
+            let title_rect = Rect::from_min_size(rect.min, Vec2::new(pop_w, title_h));
+            let title_bg = Color32::from_rgb(0x24, 0x24, 0x26);
+            ui.painter().rect_filled(
+                title_rect,
+                CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 },
+                title_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((title_rect.min.x + 14.0).round(), title_rect.center().y.round()),
+                "capcut.com/capcut_pc_web/fission_send?enter_from=homepage_tab",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xB4, 0xB6, 0xBC),
+                title_bg,
+            );
+
+            // Window controls on titlebar right (`—` and `×`).
+            let close_rect = Rect::from_center_size(
+                Pos2::new((title_rect.max.x - 18.0).round(), title_rect.center().y.round()),
+                Vec2::splat(24.0),
+            );
+            let min_rect = Rect::from_center_size(
+                Pos2::new((close_rect.min.x - 18.0).round(), title_rect.center().y.round()),
+                Vec2::splat(24.0),
+            );
+            let min_resp = ui.interact(min_rect, egui::Id::NULL.with("inv_pro_min"), Sense::click());
+            if min_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(min_rect, CornerRadius::same(4), Color32::from_rgb(0x36, 0x36, 0x3A));
+            }
+            ui.painter().line_segment(
+                [
+                    Pos2::new(min_rect.center().x - 5.0, min_rect.center().y),
+                    Pos2::new(min_rect.center().x + 5.0, min_rect.center().y),
+                ],
+                Stroke::new(1.2, Color32::from_rgb(0xD4, 0xD4, 0xD8)),
+            );
+            if min_resp.clicked() {
+                close_modal = true;
+            }
+
+            let close_resp = ui.interact(close_rect, egui::Id::NULL.with("inv_pro_close"), Sense::click());
+            if close_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(close_rect, CornerRadius::same(4), Color32::from_rgb(0x36, 0x36, 0x3A));
+            }
+            let cx = close_rect.center();
+            ui.painter().line_segment(
+                [Pos2::new(cx.x - 4.5, cx.y - 4.5), Pos2::new(cx.x + 4.5, cx.y + 4.5)],
+                Stroke::new(1.3, Color32::from_rgb(0xD4, 0xD4, 0xD8)),
+            );
+            ui.painter().line_segment(
+                [Pos2::new(cx.x + 4.5, cx.y - 4.5), Pos2::new(cx.x - 4.5, cx.y + 4.5)],
+                Stroke::new(1.3, Color32::from_rgb(0xD4, 0xD4, 0xD8)),
+            );
+            if close_resp.clicked() {
+                close_modal = true;
+            }
+
+            // Body area with deep midnight-navy gradient (#121622 -> #14335D at top-right).
+            let body = Rect::from_min_max(Pos2::new(rect.min.x, title_rect.max.y), rect.max);
+            ui.painter().rect_filled(
+                body,
+                CornerRadius { nw: 0, ne: 0, sw: radius as u8, se: radius as u8 },
+                Color32::from_rgb(0x12, 0x16, 0x24),
+            );
+            let mut mesh = egui::Mesh::default();
+            let grad_rect = Rect::from_min_max(body.min, Pos2::new(body.max.x, (body.max.y - 8.0).max(body.min.y)));
+            mesh.colored_vertex(grad_rect.left_top(), Color32::from_rgb(0x12, 0x18, 0x2A));
+            mesh.colored_vertex(grad_rect.right_top(), Color32::from_rgb(0x16, 0x38, 0x66));
+            mesh.colored_vertex(grad_rect.right_bottom(), Color32::from_rgb(0x12, 0x16, 0x24));
+            mesh.colored_vertex(grad_rect.left_bottom(), Color32::from_rgb(0x12, 0x14, 0x20));
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+
+            let bg_hint = Color32::from_rgb(0x13, 0x19, 0x2B);
+            let pad_x = 28.0;
+            let left_x = (body.min.x + pad_x).round();
+
+            // Left heading ("Invite friends to\nget free Pro").
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, (body.min.y + 48.0).round()),
+                "Invite friends to",
+                26.0,
+                CtWeight::Bold,
+                Color32::WHITE,
+                bg_hint,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, (body.min.y + 82.0).round()),
+                "get free Pro",
+                26.0,
+                CtWeight::Bold,
+                Color32::WHITE,
+                bg_hint,
+            );
+
+            // Subtitle (3 lines).
+            let sub_fg = Color32::from_rgb(0x8D, 0x95, 0xA6);
+            let sub_y = (body.min.y + 114.0).round();
+            for (i, line) in [
+                "For each friend that installs and launches CapCut",
+                "Desktop from your invite link, you will both get a 7-day",
+                "free Pro.",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(left_x, sub_y + (i as f32) * 16.0),
+                    line,
+                    12.0,
+                    CtWeight::Regular,
+                    sub_fg,
+                    bg_hint,
+                );
+            }
+
+            // 3 benefit checkmarks.
+            let cyan = Color32::from_rgb(0x00, 0xC8, 0xD4);
+            let benefit_fg = Color32::from_rgb(0xEB, 0xEE, 0xF5);
+            let bullets: [(&[&str], f32); 3] = [
+                (&["You can enjoy Pro benefits on both CapCut Mobile and", "Desktop."], 174.0),
+                (&["You can get up to 70 days of free Pro by inviting 10 friends."], 210.0),
+                (&["No credit card required. No auto renewal."], 234.0),
+            ];
+            for (lines, rel_y) in bullets {
+                let cy = (body.min.y + rel_y).round();
+                let c_pos = Pos2::new((left_x + 6.0).round(), cy);
+                ui.painter().circle_filled(c_pos, 6.5, cyan);
+                ui.painter().line_segment(
+                    [Pos2::new(c_pos.x - 3.0, cy + 0.2), Pos2::new(c_pos.x - 0.8, cy + 2.4)],
+                    Stroke::new(1.5, Color32::WHITE),
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(c_pos.x - 0.8, cy + 2.4), Pos2::new(c_pos.x + 3.2, cy - 2.2)],
+                    Stroke::new(1.5, Color32::WHITE),
+                );
+                for (li, line) in lines.iter().enumerate() {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new((left_x + 20.0).round(), cy + (li as f32) * 15.0),
+                        line,
+                        11.5,
+                        CtWeight::Medium,
+                        benefit_fg,
+                        bg_hint,
+                    );
+                }
+            }
+
+            // Right 3D illustration.
+            if let Some(hero_tex) = &suite_textures.invite_pro_hero {
+                let hero_w = 248.0;
+                let hero_h = 215.0;
+                let hero_rect = Rect::from_min_size(
+                    Pos2::new((body.max.x - hero_w - 22.0).round(), (body.min.y + 34.0).round()),
+                    Vec2::new(hero_w, hero_h),
+                );
+                ui.painter().image(
+                    hero_tex.id(),
+                    hero_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+
+            // Stats row (2 dark rounded cards).
+            let cards_y = (body.min.y + 260.0).round();
+            let card_gap = 12.0;
+            let card_w = ((pop_w - pad_x * 2.0 - card_gap) * 0.5).round();
+            let card_h = 58.0;
+            let card_bg = Color32::from_rgb(0x1E, 0x22, 0x32);
+            for (idx, (title, value)) in [
+                ("Days of free Pro you've got", "0"),
+                ("Friends you've invited", "0"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cx = left_x + (idx as f32) * (card_w + card_gap);
+                let c_rect = Rect::from_min_size(Pos2::new(cx, cards_y), Vec2::new(card_w, card_h));
+                ui.painter().rect_filled(c_rect, CornerRadius::same(10), card_bg);
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(c_rect.center().x.round(), (c_rect.min.y + 17.0).round()),
+                    title,
+                    11.0,
+                    CtWeight::Regular,
+                    sub_fg,
+                    card_bg,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(c_rect.center().x.round(), (c_rect.min.y + 39.0).round()),
+                    value,
+                    22.0,
+                    CtWeight::Bold,
+                    Color32::from_rgb(0x00, 0xD2, 0xDE),
+                    card_bg,
+                );
+            }
+
+            // Full-width "Copy invite link" cyan button.
+            let btn_rect = Rect::from_min_size(
+                Pos2::new(left_x, (cards_y + card_h + 12.0).round()),
+                Vec2::new(pop_w - pad_x * 2.0, 38.0),
+            );
+            let btn_resp = ui.interact(btn_rect, egui::Id::NULL.with("inv_pro_copy_btn"), Sense::click());
+            let btn_bg = if btn_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x0C, 0xD5, 0xE2)
+            } else {
+                cyan
+            };
+            ui.painter().rect_filled(btn_rect, CornerRadius::same(6), btn_bg);
+            let copied_active = home_state.invite_copied_until.is_some_and(|t| now < t);
+            let btn_label = if copied_active { "Invite link copied!" } else { "Copy invite link" };
+            cleartype_text.paint_center_w(
+                ui,
+                btn_rect.center(),
+                btn_label,
+                13.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                btn_bg,
+            );
+            if btn_resp.clicked() {
+                ui.ctx().copy_text("https://www.capcut.com/capcut_pc_web/fission_receive?invite=alurstudio".to_string());
+                home_state.invite_copied_until = Some(now + 2.0);
+            }
+
+            // Bottom legal disclaimer.
+            let foot_y = (btn_rect.max.y + 16.0).round();
+            let foot_fg = Color32::from_rgb(0x7B, 0x81, 0x90);
+            let link_fg = Color32::from_rgb(0xB6, 0xBA, 0xC6);
+            let fbg = Color32::from_rgb(0x12, 0x16, 0x24);
+            let segs = [
+                ("By continuing, you agree to our ", false),
+                ("Terms of Service", true),
+                (" and acknowledge that you have read our ", false),
+                ("Privacy Policy", true),
+                (". Only users who have never", false),
+            ];
+            let mut sx = left_x;
+            for (text, is_link) in segs {
+                let col = if is_link { link_fg } else { foot_fg };
+                let w = cleartype_text.measure_width(ui, text, 10.0, CtWeight::Regular, col, fbg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(sx, foot_y), text, 10.0, CtWeight::Regular, col, fbg);
+                if is_link {
+                    ui.painter().line_segment(
+                        [Pos2::new(sx, foot_y + 6.0), Pos2::new(sx + w, foot_y + 6.0)],
+                        Stroke::new(1.0, col),
+                    );
+                }
+                sx += w;
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, foot_y + 14.0),
+                "installed CapCut's desktop app on their computer can participate in this activity as a new user. Each new user can only get the free",
+                10.0,
+                CtWeight::Regular,
+                foot_fg,
+                fbg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, foot_y + 28.0),
+                "CapCut Pro offer once. CapCut Pro is currently unavailable on CapCut's desktop app in some countries or regions. If you can't access",
+                10.0,
+                CtWeight::Regular,
+                foot_fg,
+                fbg,
+            );
+
+            // Subtle outer border around the modal.
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(radius as u8),
+                Stroke::new(1.0, Color32::from_rgb(0x30, 0x34, 0x42)),
+                egui::StrokeKind::Inside,
+            );
+        });
+
+    if close_modal {
+        home_state.invite_modal_open = false;
+    }
 }
 
 #[cfg(test)]
