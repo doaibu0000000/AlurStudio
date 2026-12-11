@@ -2307,6 +2307,8 @@ fn show_timeline_panel(
         });
     }
 
+    let mut tl_hovered_tip: Option<(Pos2, &'static str)> = None;
+
     // --- Left Header Buttons (`MainTimeLineToolBar.qml` `toolHeaderButtons`: `leftMargin: 4, spacing: 8`) ---
     // 1. Add timeline (`+`, `addTimeline.svg`, native 24×24).
     let add_resp = ui.interact(left_tb.add_btn, egui::Id::NULL.with("tl_add"), Sense::click());
@@ -2320,7 +2322,7 @@ fn show_timeline_panel(
     }
     ui.painter().image(editor_icons.tl_add.id(), left_tb.add_btn, uv, Color32::WHITE);
     if add_resp.hovered() {
-        add_resp.clone().on_hover_text("Add timeline");
+        tl_hovered_tip = Some((Pos2::new(left_tb.add_btn.center().x, left_tb.add_btn.max.y - 8.0), "Add timeline"));
     }
     if add_resp.clicked() {
         ui_state.show_toast("Main timeline active", now);
@@ -2353,7 +2355,10 @@ fn show_timeline_panel(
     );
     ui.painter().image(combo_arrow_tex.id(), combo_arrow_rect, uv, Color32::WHITE);
     if sel_resp.hovered() && !ui_state.select_tool_menu_open {
-        sel_resp.clone().on_hover_text("Select / Split mode (A / B / [ / ])");
+        tl_hovered_tip = Some((
+            Pos2::new(sel_rect.center().x, sel_rect.max.y - 8.0),
+            "Select / Split mode (A / B / [ / ])",
+        ));
     }
     if sel_resp.clicked() {
         ui_state.select_tool_menu_open = !ui_state.select_tool_menu_open;
@@ -2407,7 +2412,7 @@ fn show_timeline_panel(
             }
             left_clip_painter.image(tex.id(), brect, uv, Color32::WHITE);
             if resp.hovered() && !tip.is_empty() {
-                resp.clone().on_hover_text(tip);
+                tl_hovered_tip = Some((Pos2::new(brect.center().x, brect.max.y - 8.0), tip));
             }
             if resp.clicked() && !toast.is_empty() {
                 ui_state.show_toast(toast, now);
@@ -2418,7 +2423,7 @@ fn show_timeline_panel(
             left_clip_painter.image(tex.id(), brect, uv, disabled_tint);
             let resp = ui.interact(hit, egui::Id::NULL.with(id), Sense::hover());
             if resp.hovered() && !tip.is_empty() {
-                resp.on_hover_text(tip);
+                tl_hovered_tip = Some((Pos2::new(brect.center().x, brect.max.y - 8.0), tip));
             }
         }
     }
@@ -2448,12 +2453,12 @@ fn show_timeline_panel(
 
     // --- Right Toolbar (`MainTimeLineToolBar.qml` `toolRightButtons`, `spacing: 12`, `rightMargin: 4`) ---
     // Native 24×24 icon button helper matching `MainTimeLineToolBarBtn.qml` (`radius: 4`, hover `#3B3B3B`).
-    let draw_right_btn = |ui: &mut egui::Ui,
-                          id: &str,
-                          brect: Rect,
-                          tex: &egui::TextureHandle,
-                          checked: bool,
-                          tip: &str| -> egui::Response {
+    let mut draw_right_btn = |ui: &mut egui::Ui,
+                              id: &str,
+                              brect: Rect,
+                              tex: &egui::TextureHandle,
+                              checked: bool,
+                              tip: &'static str| -> egui::Response {
         let resp = ui.interact(brect, egui::Id::NULL.with(id), Sense::click());
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2474,7 +2479,7 @@ fn show_timeline_panel(
             );
         }
         if resp.hovered() && !tip.is_empty() {
-            resp.clone().on_hover_text(tip);
+            tl_hovered_tip = Some((Pos2::new(brect.center().x, brect.max.y - 8.0), tip));
         }
         resp
     };
@@ -2554,7 +2559,7 @@ fn show_timeline_panel(
     } else {
         "Turn on linkage"
     };
-    let (link_toggle, link_arrow) = paint_timeline_split_switch(
+    let (link_toggle, link_arrow, link_hov) = paint_timeline_split_switch(
         ui,
         "tl_linkage",
         right_tb.linkage_main,
@@ -2565,8 +2570,11 @@ fn show_timeline_panel(
         &editor_icons.tl_linkage_off,
         &editor_icons.tl_split_arrow_down,
         &editor_icons.tl_split_arrow_up,
-        link_tip,
     );
+    let mut split_hovered_tip: Option<(Pos2, &'static str)> = None;
+    if link_hov {
+        split_hovered_tip = Some((Pos2::new(right_tb.linkage_main.center().x, right_tb.linkage_main.max.y - 8.0), link_tip));
+    }
     if link_toggle {
         state.timeline.linkage = !state.timeline.linkage;
     }
@@ -2582,7 +2590,7 @@ fn show_timeline_panel(
     } else {
         "Turn on preview axis (S)"
     };
-    let (prev_toggle, prev_arrow) = paint_timeline_split_switch(
+    let (prev_toggle, prev_arrow, prev_hov) = paint_timeline_split_switch(
         ui,
         "tl_preview_axis",
         right_tb.preview_main,
@@ -2593,8 +2601,10 @@ fn show_timeline_panel(
         &editor_icons.tl_preview_off,
         &editor_icons.tl_split_arrow_down,
         &editor_icons.tl_split_arrow_up,
-        prev_tip,
     );
+    if prev_hov {
+        split_hovered_tip = Some((Pos2::new(right_tb.preview_main.center().x, right_tb.preview_main.max.y - 8.0), prev_tip));
+    }
     if prev_toggle {
         state.timeline.preview_axis = !state.timeline.preview_axis;
     }
@@ -2693,7 +2703,9 @@ fn show_timeline_panel(
     let fold_hit = tl_canvas.header_divider.expand2(Vec2::new(4.0, 0.0));
     let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_tl_fold_line"), Sense::click_and_drag());
     let fold_hovered = fold_resp.hovered() || fold_resp.dragged();
-    if fold_hovered {
+    if let Some((tip_pos, tip_text)) = split_hovered_tip.or(tl_hovered_tip) {
+        paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
+    } else if fold_hovered {
         let cursor = if ui_state.timeline_header_folded {
             &editor_icons.cursor_fold_open
         } else {
@@ -2816,7 +2828,9 @@ fn show_timeline_panel(
 
     // Instant `LVToolTip` (`LVToolTipWindow.qml`: `needDelayShow: false`, `#141414`, `r=4`, `4×2` padding,
     // `#C5C5C5` `11px` Regular) floating cleanly over `foldLine` when hovered.
-    if fold_hovered {
+    if let Some((tip_pos, tip_text)) = split_hovered_tip.or(tl_hovered_tip) {
+        paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
+    } else if fold_hovered {
         let tip_text = if ui_state.timeline_header_folded {
             "Expand panel"
         } else {
@@ -3342,8 +3356,7 @@ fn paint_timeline_split_switch(
     tex_off: &egui::TextureHandle,
     arrow_down: &egui::TextureHandle,
     arrow_up: &egui::TextureHandle,
-    tip: &str,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let main_resp = ui.interact(main_rect, egui::Id::NULL.with((id, "main")), Sense::click());
     let arrow_resp = ui.interact(arrow_rect, egui::Id::NULL.with((id, "arrow")), Sense::click());
@@ -3400,11 +3413,7 @@ fn paint_timeline_split_switch(
     );
     ui.painter().image(arrow_tex.id(), arrow_img_rect, uv, Color32::WHITE);
 
-    if main_hov && !tip.is_empty() {
-        main_resp.clone().on_hover_text(tip);
-    }
-
-    (main_resp.clicked(), arrow_resp.clicked())
+    (main_resp.clicked(), arrow_resp.clicked(), main_hov)
 }
 
 /// Renders CapCut 9.9's `VESlider` (`width: 96`, `#FFFFFF1F` track, `#D4D4D4` fill, white thumb)
