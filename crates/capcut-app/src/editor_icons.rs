@@ -56,7 +56,11 @@ pub struct EditorIconTextures {
     pub help_tip: TextureHandle,
     pub tl_add: TextureHandle,
     pub tl_select: TextureHandle,
-    pub tl_chevron: TextureHandle,
+    pub tl_mode_split: TextureHandle,
+    pub tl_mode_select_left: TextureHandle,
+    pub tl_mode_select_right: TextureHandle,
+    pub tl_combo_arrow_down: TextureHandle,
+    pub tl_combo_arrow_up: TextureHandle,
     pub tl_split_arrow_down: TextureHandle,
     pub tl_split_arrow_up: TextureHandle,
     pub tl_undo: TextureHandle,
@@ -66,6 +70,10 @@ pub struct EditorIconTextures {
     pub tl_split: TextureHandle,
     pub tl_delete: TextureHandle,
     pub tl_marker: TextureHandle,
+    pub tl_video_expand: TextureHandle,
+    pub tl_ai_smart_edit: TextureHandle,
+    pub tl_scroll_left: TextureHandle,
+    pub tl_scroll_right: TextureHandle,
     pub tl_voiceover: TextureHandle,
     pub tl_magnet_on: TextureHandle,
     pub tl_magnet_off: TextureHandle,
@@ -153,18 +161,26 @@ impl EditorIconTextures {
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             record: upload("ed_record", 14.0, 14.0, 18, 18, OPS_RECORD),
             help_tip: upload("ed_help_tip", 10.0, 10.0, 10, 10, OPS_HELP_TIP),
-            tl_add: upload("ed_tl_add", 24.0, 24.0, 20, 20, OPS_TL_ADD),
-            tl_select: upload("ed_tl_select", 24.0, 24.0, 20, 20, OPS_TL_SELECT),
-            tl_chevron: upload("ed_tl_chevron", 9.0, 6.0, 9, 6, OPS_TL_CHEVRON),
+            tl_add: upload("ed_tl_add", 24.0, 24.0, 24, 24, OPS_TL_ADD),
+            tl_select: upload("ed_tl_select", 24.0, 24.0, 24, 24, OPS_TL_SELECT),
+            tl_mode_split: upload("ed_tl_mode_split", 24.0, 24.0, 24, 24, OPS_TL_MODE_SPLIT),
+            tl_mode_select_left: upload("ed_tl_mode_select_left", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_LEFT),
+            tl_mode_select_right: upload("ed_tl_mode_select_right", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_RIGHT),
+            tl_combo_arrow_down: upload("ed_tl_combo_arrow_down", 14.0, 8.0, 14, 8, OPS_TL_COMBO_ARROW_DOWN),
+            tl_combo_arrow_up: upload("ed_tl_combo_arrow_up", 14.0, 8.0, 14, 8, OPS_TL_COMBO_ARROW_UP),
             tl_split_arrow_down: upload("ed_tl_split_arrow_down", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_DOWN),
             tl_split_arrow_up: upload("ed_tl_split_arrow_up", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_UP),
-            tl_undo: upload("ed_tl_undo", 24.0, 24.0, 20, 20, OPS_TL_UNDO),
-            tl_redo: upload("ed_tl_redo", 24.0, 24.0, 20, 20, OPS_TL_REDO),
-            tl_delete_left: upload("ed_tl_delete_left", 24.0, 24.0, 20, 20, OPS_TL_DELETE_LEFT),
-            tl_delete_right: upload("ed_tl_delete_right", 24.0, 24.0, 20, 20, OPS_TL_DELETE_RIGHT),
-            tl_split: upload("ed_tl_split", 24.0, 24.0, 20, 20, OPS_TL_SPLIT),
-            tl_delete: upload("ed_tl_delete", 24.0, 24.0, 20, 20, OPS_TL_DELETE),
-            tl_marker: upload("ed_tl_marker", 24.0, 24.0, 20, 20, OPS_TL_MARKER),
+            tl_undo: upload("ed_tl_undo", 24.0, 24.0, 24, 24, OPS_TL_UNDO),
+            tl_redo: upload("ed_tl_redo", 24.0, 24.0, 24, 24, OPS_TL_REDO),
+            tl_delete_left: upload("ed_tl_delete_left", 24.0, 24.0, 24, 24, OPS_TL_DELETE_LEFT),
+            tl_delete_right: upload("ed_tl_delete_right", 24.0, 24.0, 24, 24, OPS_TL_DELETE_RIGHT),
+            tl_split: upload("ed_tl_split", 24.0, 24.0, 24, 24, OPS_TL_SPLIT),
+            tl_delete: upload("ed_tl_delete", 24.0, 24.0, 24, 24, OPS_TL_DELETE),
+            tl_marker: upload("ed_tl_marker", 24.0, 24.0, 24, 24, OPS_TL_MARKER),
+            tl_video_expand: upload("ed_tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
+            tl_ai_smart_edit: upload("ed_tl_ai_smart_edit", 24.0, 24.0, 24, 24, OPS_TL_AI_SMART_EDIT),
+            tl_scroll_left: upload("ed_tl_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
+            tl_scroll_right: upload("ed_tl_scroll_right", 24.0, 24.0, 24, 24, OPS_TL_SCROLL_RIGHT),
             tl_voiceover: upload("ed_tl_voiceover", 24.0, 24.0, 24, 24, OPS_TL_VOICEOVER),
             tl_magnet_on: upload("ed_tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
             tl_magnet_off: upload("ed_tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
@@ -357,6 +373,12 @@ const OPS_TAB_SCROLL_LEFT: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M9.585 12.44C9.345 12.196 9.345 11.804 9.585 11.561L12.944 8.162L13.833 9.041L10.909 12L13.833 14.959L12.944 15.838L9.585 12.44Z", color: Color32::from_rgb(0xCC, 0xCC, 0xCC) },
 ];
 
+// CapCut 9.9 REA SVG: `SwitchToRight_New.svg` (`FusionUI.dll`, viewBox `0 0 24 24`)
+const OPS_TL_SCROLL_RIGHT: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M10 2L14 2C16.209 2 18 3.791 18 6L18 18C18 20.209 16.209 22 14 22L10 22C7.791 22 6 20.209 6 18L6 6C6 3.791 7.791 2 10 2Z", color: Color32::from_rgb(0x4F, 0x4F, 0x4F) },
+    DrawOp::FillEvenOdd { path: "M14.331 12.44C14.572 12.196 14.572 11.804 14.331 11.561L10.973 8.162L10.084 9.041L13.008 12L10.084 14.959L10.973 15.838L14.331 12.44Z", color: Color32::from_rgb(0xCC, 0xCC, 0xCC) },
+];
+
 // CapCut 9.9 REA SVG: `addMedia.svg` (viewBox `0 0 18 18`)
 const OPS_IMPORT_PLUS: &[DrawOp] = &[
     DrawOp::Stroke { path: "M5.4 9L12.6 9M9 12.6L9 5.4", width: 1.350, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
@@ -392,9 +414,29 @@ const OPS_TL_SELECT: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M7.213 5.41C7.457 5.266 7.761 5.271 8 5.424L16.812 11.103C17.032 11.245 17.161 11.491 17.155 11.752C17.148 12.014 17.006 12.253 16.779 12.383L14.506 13.689L15.926 16.143C16.133 16.501 16.01 16.96 15.652 17.167L13.192 18.591C13.02 18.691 12.815 18.718 12.623 18.667C12.431 18.616 12.267 18.49 12.167 18.318L10.747 15.861L8.662 17.064C8.438 17.193 8.162 17.198 7.934 17.076C7.705 16.954 7.556 16.722 7.539 16.464L6.846 6.104C6.827 5.821 6.969 5.552 7.213 5.408ZM8.955 15.163L10.647 14.189L10.715 14.154C11.066 13.997 11.479 14.131 11.671 14.464L13.089 16.918L14.25 16.245L12.832 13.789C12.732 13.617 12.705 13.412 12.757 13.22C12.809 13.027 12.935 12.863 13.107 12.764L14.963 11.697L8.442 7.494L8.955 15.164Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
 ];
 
-// CapCut 9.9 REA SVG: `arrow_down.svg` (viewBox `0 0 9 6`)
-const OPS_TL_CHEVRON: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M1.473 1.828L4.301 4.657L7.129 1.828", width: 1.250, color: rgba(0xFF, 0xFF, 0xFF, 0xCC) },
+// CapCut 9.9 REA SVG: `split-1.svg` (`IconComboBox` Split tool, viewBox `0 0 24 24`, 75% white)
+const OPS_TL_MODE_SPLIT: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M17 6.25C17.966 6.25 18.75 7.034 18.75 8L18.75 9.89C18.75 9.975 18.735 10.06 18.707 10.14L18.675 10.218L17.459 12.716L18.601 14.24L18.665 14.343C18.721 14.45 18.75 14.569 18.75 14.69L18.75 16.5C18.75 17.19 18.19 17.75 17.5 17.75L6.5 17.75C5.81 17.75 5.25 17.19 5.25 16.5L5.25 14.66C5.25 14.477 5.317 14.3 5.438 14.163L6.736 12.695L5.35 10.273C5.285 10.16 5.25 10.031 5.25 9.9L5.25 8C5.25 7.034 6.034 6.25 7 6.25L17 6.25ZM12.75 16.25L17.25 16.25L17.25 14.94L15.984 13.25C15.816 13.025 15.787 12.725 15.91 12.472L16.747 10.75L12.75 10.75L12.75 16.25ZM8.306 12.417L8.356 12.525C8.454 12.785 8.4 13.079 8.216 13.287L6.75 14.943L6.75 16.25L11.25 16.25L11.25 10.75L7.35 10.75L8.306 12.417ZM7 7.75C6.862 7.75 6.75 7.862 6.75 8L6.75 9.25L17.25 9.25L17.25 8C17.25 7.862 17.138 7.75 17 7.75L7 7.75Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
+];
+
+// CapCut 9.9 REA SVG: `select_rightward.svg` (left-pointing double arrows for `Select leftward [`, viewBox `0 0 24 24`)
+const OPS_TL_MODE_SELECT_LEFT: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M15.503 11.236C15.728 11.056 16.036 11.021 16.296 11.146C16.556 11.271 16.721 11.534 16.721 11.822L16.72 13.639L19.183 13.639C19.597 13.64 19.932 13.975 19.932 14.389L19.932 17.196C19.932 17.61 19.596 17.946 19.182 17.946L16.72 17.946L16.72 19.763C16.72 20.051 16.555 20.313 16.295 20.438C16.036 20.563 15.728 20.528 15.503 20.349L10.533 16.378C10.355 16.236 10.252 16.02 10.252 15.793C10.252 15.565 10.355 15.349 10.533 15.207L15.503 11.237ZM12.2 15.793L15.219 18.203L15.219 17.196C15.22 16.782 15.555 16.447 15.969 16.446L18.433 16.446L18.433 15.138L15.97 15.138C15.613 15.137 15.305 14.885 15.235 14.535L15.22 14.389L15.219 13.382L12.2 15.792ZM9.503 4.236C9.728 4.056 10.036 4.021 10.296 4.146C10.556 4.271 10.721 4.534 10.721 4.822L10.72 6.64L13.183 6.64C13.597 6.641 13.932 6.976 13.932 7.39L13.932 10.197C13.932 10.611 13.596 10.947 13.182 10.947L10.72 10.947L10.72 12.765C10.719 13.053 10.554 13.314 10.295 13.439C10.036 13.564 9.728 13.529 9.503 13.35L4.533 9.379C4.355 9.237 4.252 9.021 4.252 8.793C4.252 8.566 4.355 8.35 4.533 8.208L9.503 4.238ZM6.2 8.793L9.219 11.203L9.219 10.196C9.22 9.782 9.555 9.447 9.969 9.446L12.433 9.446L12.433 8.14L9.97 8.14C9.612 8.139 9.305 7.887 9.235 7.536L9.22 7.39L9.219 6.383L6.2 8.792Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
+];
+
+// CapCut 9.9 REA SVG: `select_leftward.svg` (right-pointing double arrows for `Select rightward ]`, viewBox `0 0 24 24`)
+const OPS_TL_MODE_SELECT_RIGHT: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M8.29 11.146C8.55 11.021 8.858 11.056 9.083 11.236L14.053 15.206C14.231 15.348 14.335 15.564 14.335 15.792C14.335 16.02 14.231 16.236 14.053 16.378L9.083 20.349C8.858 20.529 8.55 20.564 8.29 20.439C8.031 20.314 7.865 20.052 7.865 19.764L7.866 17.946L5.403 17.946C4.989 17.945 4.654 17.61 4.654 17.196L4.654 14.388C4.654 13.974 4.99 13.638 5.404 13.638L7.866 13.638L7.866 11.822C7.866 11.534 8.031 11.271 8.29 11.146ZM9.366 14.388L9.351 14.535C9.281 14.886 8.974 15.139 8.616 15.139L6.153 15.139L6.153 16.446L8.616 16.446C9.03 16.447 9.365 16.782 9.366 17.196L9.367 18.204L12.386 15.793L9.367 13.382L9.367 14.389ZM13.29 4.146C13.55 4.021 13.858 4.056 14.083 4.236L19.053 8.206C19.231 8.348 19.335 8.564 19.335 8.792C19.335 9.02 19.231 9.236 19.053 9.378L14.083 13.349C13.858 13.529 13.55 13.564 13.29 13.439C13.031 13.314 12.865 13.052 12.865 12.764L12.866 10.946L10.403 10.946C9.989 10.945 9.654 10.61 9.654 10.196L9.654 7.39C9.654 6.976 9.99 6.64 10.404 6.64L12.866 6.64L12.866 4.822C12.866 4.534 13.031 4.271 13.29 4.146ZM14.366 7.389L14.351 7.535C14.281 7.886 13.974 8.139 13.616 8.139L11.153 8.139L11.153 9.446L13.616 9.446C14.03 9.447 14.365 9.782 14.366 10.196L14.367 11.204L17.386 8.793L14.367 6.382L14.367 7.389Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
+];
+
+// CapCut 9.9 REA SVG: `/GeneralBizUI/resources/controls/combobox/new_color_table_downPull.svg` (`IconComboBox`, `14×8`)
+const OPS_TL_COMBO_ARROW_DOWN: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M4.066 1.919L6.839 4.107L9.612 1.919", width: 1.750, color: Color32::from_rgb(0xEB, 0xEB, 0xEB) },
+];
+
+// CapCut 9.9 REA SVG: `/GeneralBizUI/resources/controls/combobox/new_color_table_upPull.svg` (`IconComboBox` open, `14×8`)
+const OPS_TL_COMBO_ARROW_UP: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M4.066 5.419L6.839 3.232L9.612 5.419", width: 1.750, color: Color32::from_rgb(0xEB, 0xEB, 0xEB) },
 ];
 
 // CapCut 9.9 REA SVG: `/GeneralBizUI/resources/controls/spinbox/new_color_table_downIcon.svg`
@@ -409,14 +451,14 @@ const OPS_TL_SPLIT_ARROW_UP: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M8.6 6.3C8.4 6.3 8.2 6.2 8.1 6.1L5.8 4.3L3.6 6.1C3.2 6.4 2.7 6.3 2.4 6C2.1 5.6 2.1 5 2.5 4.7L5.3 2.5C5.6 2.2 6.1 2.2 6.4 2.5L9.2 4.7C9.5 5 9.6 5.6 9.3 6C9.1 6.2 8.9 6.3 8.6 6.3Z", color: Color32::from_rgb(0xEB, 0xEB, 0xEB) },
 ];
 
-// CapCut 9.9 REA SVG: `undo.svg` (viewBox `0 0 24 24`)
+// CapCut 9.9 REA SVG: `/TimeLine/resources/ToolBar/undo_1.svg` (viewBox `0 0 24 24`, 75% white)
 const OPS_TL_UNDO: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M8.947 5.456L6.852 8.017L12.741 8.017C15.175 8.017 17.148 9.926 17.148 12.281C17.148 14.635 15.175 16.544 12.741 16.544L6.852 16.544", width: 1.485, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::FillNonZero { path: "M16.5 13C16.5 11.205 15.045 9.75 13.25 9.75L8.56 9.75L10.28 11.47L10.332 11.526C10.579 11.824 10.558 12.261 10.285 12.535C10.011 12.808 9.574 12.829 9.276 12.582L9.22 12.53L6.22 9.53C5.928 9.237 5.928 8.763 6.22 8.47L9.22 5.47C9.407 5.269 9.689 5.187 9.954 5.255C10.22 5.322 10.428 5.53 10.495 5.796C10.563 6.061 10.481 6.343 10.28 6.53L8.56 8.25L13.25 8.25C15.873 8.25 18 10.377 18 13C18 15.623 15.873 17.75 13.25 17.75L6.75 17.75C6.336 17.75 6 17.414 6 17C6 16.586 6.336 16.25 6.75 16.25L13.25 16.25C15.045 16.25 16.5 14.795 16.5 13Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
 ];
 
-// CapCut 9.9 REA SVG: `redo.svg` (viewBox `0 0 24 24`)
+// CapCut 9.9 REA SVG: `/TimeLine/resources/ToolBar/reset.svg` (new toolbar Redo, viewBox `0 0 24 24`, 75% white)
 const OPS_TL_REDO: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M15.053 5.456L17.148 8.017L11.259 8.017C8.825 8.017 6.852 9.926 6.852 12.281C6.852 14.635 8.825 16.544 11.259 16.544L17.148 16.544", width: 1.485, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::FillNonZero { path: "M7.5 13C7.5 11.205 8.955 9.75 10.75 9.75L15.44 9.75L13.72 11.47L13.668 11.526C13.421 11.824 13.442 12.261 13.715 12.535C13.989 12.808 14.426 12.829 14.724 12.582L14.78 12.53L17.78 9.53C18.072 9.237 18.072 8.763 17.78 8.47L14.78 5.47C14.593 5.269 14.311 5.187 14.046 5.255C13.78 5.322 13.572 5.53 13.505 5.796C13.437 6.061 13.519 6.343 13.72 6.53L15.44 8.25L10.75 8.25C8.127 8.25 6 10.377 6 13C6 15.623 8.127 17.75 10.75 17.75L17.25 17.75C17.664 17.75 18 17.414 18 17C18 16.586 17.664 16.25 17.25 16.25L10.75 16.25C8.955 16.25 7.5 14.795 7.5 13Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
 ];
 
 // CapCut 9.9 REA SVG: `delete_left.svg` (viewBox `0 0 24 24`)
@@ -444,6 +486,19 @@ const OPS_TL_DELETE: &[DrawOp] = &[
 // CapCut 9.9 REA SVG: `add_marker.svg` (viewBox `0 0 24 24`)
 const OPS_TL_MARKER: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M15.75 7C15.75 6.862 15.638 6.75 15.5 6.75L8.5 6.75C8.362 6.75 8.25 6.862 8.25 7L8.25 13.648L12 16.552L15.75 13.648L15.75 7ZM17.25 13.771C17.25 14.11 17.113 14.432 16.874 14.666L16.764 14.761L12.459 18.093C12.189 18.302 11.811 18.302 11.541 18.093L7.235 14.76C6.929 14.523 6.75 14.157 6.75 13.77L6.75 7C6.75 6.034 7.534 5.25 8.5 5.25L15.5 5.25C16.466 5.25 17.25 6.034 17.25 7L17.25 13.771Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/ToolBar/video_expand.svg` (viewBox `0 0 24 24`)
+const OPS_TL_VIDEO_EXPAND: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M8.326 16.255C8.326 15.796 8.698 15.424 9.158 15.424C9.617 15.424 9.989 15.796 9.989 16.255L9.989 17.919C9.989 18.378 9.617 18.75 9.158 18.75L5.832 18.75C5.372 18.75 5 18.378 5 17.919C5 17.459 5.372 17.087 5.832 17.087L8.326 17.087L8.326 16.255ZM8.326 13.181L8.326 10.518C8.326 10.059 8.699 9.686 9.158 9.686C9.617 9.686 9.989 10.059 9.989 10.518L9.989 13.181C9.989 13.64 9.617 14.012 9.158 14.012C8.698 14.012 8.326 13.64 8.326 13.181ZM8.326 7.495L8.326 6.663L5.832 6.663C5.372 6.663 5 6.291 5 5.832C5 5.372 5.372 5 5.832 5L9.158 5L9.243 5.004C9.662 5.047 9.989 5.401 9.989 5.832L9.989 7.495C9.989 7.954 9.617 8.326 9.158 8.326C8.698 8.326 8.326 7.954 8.326 7.495Z", color: rgba(0xFF, 0xFF, 0xFF, 0x4D) },
+    DrawOp::FillNonZero { path: "M13.591 5L13.506 5.004C13.087 5.047 12.76 5.401 12.76 5.832L12.76 17.919C12.76 18.378 13.132 18.75 13.591 18.75L16.917 18.75C17.377 18.75 17.749 18.378 17.749 17.919C17.749 17.459 17.377 17.087 16.917 17.087L14.423 17.087L14.423 6.663L16.917 6.663C17.377 6.663 17.749 6.291 17.749 5.832C17.749 5.372 17.377 5 16.917 5L13.591 5Z", color: Color32::from_rgb(0xCA, 0xCA, 0xCA) },
+    DrawOp::FillNonZero { path: "M18.75 9.139C18.819 8.954 19.08 8.954 19.148 9.139L19.46 9.982C19.718 10.68 20.269 11.23 20.967 11.488L21.811 11.801C21.995 11.869 21.995 12.131 21.811 12.199L20.967 12.512C20.269 12.77 19.718 13.32 19.46 14.018L19.148 14.861C19.08 15.046 18.819 15.046 18.75 14.861L18.438 14.018C18.179 13.32 17.629 12.77 16.932 12.512L16.088 12.199C15.903 12.131 15.903 11.869 16.088 11.801L16.932 11.488C17.629 11.23 18.179 10.68 18.438 9.982L18.75 9.139Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/ToolBar/ai_smart_edit.svg` (viewBox `0 0 24 24`)
+const OPS_TL_AI_SMART_EDIT: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M6.883 5.5L7.09 6.059C7.473 7.094 8.289 7.91 9.324 8.293L9.883 8.5L8.998 8.828C8.17 9.134 7.517 9.787 7.21 10.615L6.883 11.5L6.676 10.941C6.293 9.906 5.477 9.09 4.442 8.707L3.883 8.5L4.768 8.172C5.596 7.866 6.249 7.213 6.555 6.385L6.883 5.5Z", width: 1.200, color: Color32::from_rgb(0xD4, 0xD4, 0xD4) },
+    DrawOp::FillEvenOdd { path: "M14.58 7.533C15.138 6.976 16.021 6.942 16.619 7.429L16.623 7.432L16.731 7.53L16.735 7.533L16.734 7.534L18.237 9.036L18.335 9.144L18.339 9.147C18.827 9.746 18.791 10.628 18.233 11.185L10.662 18.748L10.655 18.755L10.547 18.843L10.539 18.85L10.539 18.849C10.407 18.938 10.25 18.985 10.089 18.985L7.226 18.986L7.216 18.986L7.145 18.979L7.134 18.978L7.134 18.977C6.925 18.935 6.769 18.75 6.77 18.53L6.771 15.669C6.771 15.454 6.857 15.248 7.009 15.097L14.58 7.533ZM8.037 15.858L8.037 17.718L9.9 17.718L15.387 12.239L13.524 10.378L8.037 15.858ZM15.839 8.428C15.739 8.329 15.576 8.329 15.476 8.429L14.422 9.482L16.283 11.344L17.337 10.29L17.37 10.249C17.426 10.164 17.426 10.053 17.37 9.969L17.338 9.928L15.839 8.428Z", color: rgba(0xFF, 0xFF, 0xFF, 0xCC) },
 ];
 
 // CapCut 9.9 REA SVG: `voiceover.svg` (viewBox `0 0 24 24`)
@@ -595,18 +650,26 @@ mod tests {
             ("ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
             ("record", 14.0, 14.0, 18, 18, OPS_RECORD),
             ("help_tip", 10.0, 10.0, 10, 10, OPS_HELP_TIP),
-            ("tl_add", 24.0, 24.0, 20, 20, OPS_TL_ADD),
-            ("tl_select", 24.0, 24.0, 20, 20, OPS_TL_SELECT),
-            ("tl_chevron", 9.0, 6.0, 9, 6, OPS_TL_CHEVRON),
+            ("tl_add", 24.0, 24.0, 24, 24, OPS_TL_ADD),
+            ("tl_select", 24.0, 24.0, 24, 24, OPS_TL_SELECT),
+            ("tl_mode_split", 24.0, 24.0, 24, 24, OPS_TL_MODE_SPLIT),
+            ("tl_mode_select_left", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_LEFT),
+            ("tl_mode_select_right", 24.0, 24.0, 24, 24, OPS_TL_MODE_SELECT_RIGHT),
+            ("tl_combo_arrow_down", 14.0, 8.0, 14, 8, OPS_TL_COMBO_ARROW_DOWN),
+            ("tl_combo_arrow_up", 14.0, 8.0, 14, 8, OPS_TL_COMBO_ARROW_UP),
             ("tl_split_arrow_down", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_DOWN),
             ("tl_split_arrow_up", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_UP),
-            ("tl_undo", 24.0, 24.0, 20, 20, OPS_TL_UNDO),
-            ("tl_redo", 24.0, 24.0, 20, 20, OPS_TL_REDO),
-            ("tl_delete_left", 24.0, 24.0, 20, 20, OPS_TL_DELETE_LEFT),
-            ("tl_delete_right", 24.0, 24.0, 20, 20, OPS_TL_DELETE_RIGHT),
-            ("tl_split", 24.0, 24.0, 20, 20, OPS_TL_SPLIT),
-            ("tl_delete", 24.0, 24.0, 20, 20, OPS_TL_DELETE),
-            ("tl_marker", 24.0, 24.0, 20, 20, OPS_TL_MARKER),
+            ("tl_undo", 24.0, 24.0, 24, 24, OPS_TL_UNDO),
+            ("tl_redo", 24.0, 24.0, 24, 24, OPS_TL_REDO),
+            ("tl_delete_left", 24.0, 24.0, 24, 24, OPS_TL_DELETE_LEFT),
+            ("tl_delete_right", 24.0, 24.0, 24, 24, OPS_TL_DELETE_RIGHT),
+            ("tl_split", 24.0, 24.0, 24, 24, OPS_TL_SPLIT),
+            ("tl_delete", 24.0, 24.0, 24, 24, OPS_TL_DELETE),
+            ("tl_marker", 24.0, 24.0, 24, 24, OPS_TL_MARKER),
+            ("tl_video_expand", 24.0, 24.0, 24, 24, OPS_TL_VIDEO_EXPAND),
+            ("tl_ai_smart_edit", 24.0, 24.0, 24, 24, OPS_TL_AI_SMART_EDIT),
+            ("tl_scroll_left", 24.0, 24.0, 24, 24, OPS_TAB_SCROLL_LEFT),
+            ("tl_scroll_right", 24.0, 24.0, 24, 24, OPS_TL_SCROLL_RIGHT),
             ("tl_voiceover", 24.0, 24.0, 24, 24, OPS_TL_VOICEOVER),
             ("tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
             ("tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
