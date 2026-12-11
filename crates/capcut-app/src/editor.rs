@@ -2383,13 +2383,13 @@ fn show_timeline_panel(
 
     // --- Scrollable `leftTabBar` (`MainTimeLineToolBar.qml` L298-377: `spacing: 12`, 9 native 24×24 tools) ---
     let left_tools: [(&str, &egui::TextureHandle, bool, &str, &str); 9] = [
-        ("tl_undo", &editor_icons.tl_undo, true, "Undo (Ctrl+Z)", "Nothing to undo"),
-        ("tl_redo", &editor_icons.tl_redo, false, "Redo (Ctrl+Shift+Z)", ""),
-        ("tl_split", &editor_icons.tl_split, false, "Split (Ctrl+B)", ""),
-        ("tl_del_l", &editor_icons.tl_delete_left, false, "Delete left (Q)", ""),
-        ("tl_del_r", &editor_icons.tl_delete_right, false, "Delete right (W)", ""),
-        ("tl_delete", &editor_icons.tl_delete, true, "Delete (Del)", "Select a clip to delete"),
-        ("tl_marker", &editor_icons.tl_marker, true, "Add marker (M)", "Marker added at playhead"),
+        ("tl_undo", &editor_icons.tl_undo, true, "Undo(Ctrl+Z)", "Nothing to undo"),
+        ("tl_redo", &editor_icons.tl_redo, false, "Redo(Ctrl+Shift+Z)", ""),
+        ("tl_split", &editor_icons.tl_split, false, "Split(Ctrl+B)", ""),
+        ("tl_del_l", &editor_icons.tl_delete_left, false, "Delete left(Q)", ""),
+        ("tl_del_r", &editor_icons.tl_delete_right, false, "Delete right(W)", ""),
+        ("tl_delete", &editor_icons.tl_delete, true, "Delete(D)", "Select a clip to delete"),
+        ("tl_marker", &editor_icons.tl_marker, true, "Add marker(M)", "Marker added at playhead"),
         ("tl_video_expand", &editor_icons.tl_video_expand, true, "AI extend\nDrag to extend your clip from either\nend.", "AI extend ready"),
         ("tl_ai_smart_edit", &editor_icons.tl_ai_smart_edit, true, "AI edit\nEdit images and videos just by\ndescribing what you want", "AI edit ready"),
     ];
