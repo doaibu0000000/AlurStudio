@@ -2904,14 +2904,8 @@ fn paint_rich_feature_tooltip(
         .interactable(false)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
-            let corner = CornerRadius::same(2);
-            ui.painter().rect(
-                rect,
-                corner,
-                card_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x16)),
-                StrokeKind::Inside,
-            );
+            let corner = CornerRadius::same(3);
+            ui.painter().rect_filled(rect, corner, card_bg);
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 16.0).round()),
