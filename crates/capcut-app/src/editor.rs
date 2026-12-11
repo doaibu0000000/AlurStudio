@@ -1803,12 +1803,28 @@ fn show_media_panel(
                     } else {
                         rgb(EditorPalette::TEXT_SECONDARY)
                     };
+                    let weight = if selected { CtWeight::Medium } else { CtWeight::Regular };
+                    let max_lbl_w = (child_rect.width() - 14.0).max(24.0);
+                    let raw_lbl = child.label();
+                    let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, cfg, cbg) <= max_lbl_w {
+                        raw_lbl.to_owned()
+                    } else {
+                        let mut s = String::new();
+                        for ch in raw_lbl.chars() {
+                            let cand = format!("{s}{ch}...");
+                            if cleartype_text.measure_width(ui, &cand, 11.0, weight, cfg, cbg) > max_lbl_w {
+                                break;
+                            }
+                            s.push(ch);
+                        }
+                        format!("{s}...")
+                    };
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
-                        child.label(),
+                        &disp_lbl,
                         11.0,
-                        if selected { CtWeight::Medium } else { CtWeight::Regular },
+                        weight,
                         cfg,
                         cbg,
                     );
