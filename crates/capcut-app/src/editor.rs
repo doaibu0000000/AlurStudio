@@ -1119,23 +1119,23 @@ fn show_main_menu_popup(
 fn paint_lv_menu_surface(painter: &egui::Painter, rect: Rect, radius: u8) {
     let corner = CornerRadius::same(radius);
     let shadow = egui::Shadow {
-        offset: [0, 14],
-        blur: 40,
+        offset: [0, 6],
+        blur: 24,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, 75),
     };
     painter.add(shadow.as_shape(rect, corner));
     painter.rect(
         rect,
         corner,
         Color32::from_rgb(0x30, 0x30, 0x30),
-        Stroke::new(1.0, Color32::from_rgb(0x18, 0x18, 0x18)),
+        Stroke::new(0.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x14, 150)),
         StrokeKind::Outside,
     );
     painter.rect_stroke(
         rect,
         corner,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8)),
+        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 8)),
         StrokeKind::Inside,
     );
 }
