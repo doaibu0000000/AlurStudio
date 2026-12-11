@@ -2147,7 +2147,13 @@ fn show_details_panel(
                 if hit.is_positive() {
                     let resp = ui.interact(hit, egui::Id::NULL.with(("ed_det_tip", key)), Sense::hover());
                     if resp.hovered() {
-                        resp.on_hover_text(tip);
+                        paint_instant_lv_tooltip(
+                            ui,
+                            Pos2::new(icon_rect.center().x, icon_rect.max.y - 2.0),
+                            ui.ctx().content_rect(),
+                            tip,
+                            ct,
+                        );
                     }
                 }
             }
@@ -2194,7 +2200,7 @@ fn show_details_panel(
             cleartype_text,
             "Arrange layers",
             state.details.arrange_layers_label(),
-            Some("Allow free placement of layers anywhere on the timeline."),
+            Some("Layers can be reordered in every new project by default."),
             &mut y,
         );
         paint_row(
