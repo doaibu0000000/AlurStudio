@@ -4365,9 +4365,9 @@ fn show_modify_dialog(
                         menu_bg
                     };
                     if opt == current_val {
-                        let chk_rect = Rect::from_center_size(
-                            Pos2::new((row.min.x + 15.0).round(), row.center().y.round()),
-                            Vec2::splat(13.0),
+                        let chk_rect = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, (row.center().y - 14.0).round()),
+                            Vec2::splat(28.0),
                         );
                         ui.painter().image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
                     }
