@@ -3961,7 +3961,7 @@ fn show_modify_dialog(
         CornerRadius::ZERO,
         Color32::from_rgba_unmultiplied(0, 0, 0, 125),
     );
-    let dlg_h = if draft.tab == 0 { 616.0 } else if draft.proxy_enabled { 248.0 } else { 228.0 };
+    let dlg_h = if draft.tab == 0 { 616.0 } else if draft.proxy_enabled { 288.0 } else { 252.0 };
     let dlg_size = Vec2::new(512.0, dlg_h);
     let dlg_pos = Pos2::new(
         (window_rect.center().x - dlg_size.x * 0.5).round(),
@@ -4002,8 +4002,8 @@ fn show_modify_dialog(
                 StrokeKind::Inside,
             );
 
-            // Title bar ("Project settings" + ×).
-            let title_y = (dlg_rect.min.y + 22.0).round();
+            // Title bar ("Project settings" + subtle divider).
+            let title_y = (dlg_rect.min.y + 20.0).round();
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new((dlg_rect.min.x + 18.0).round(), title_y),
@@ -4013,26 +4013,15 @@ fn show_modify_dialog(
                 text_fg,
                 bg,
             );
-            let close_rect = Rect::from_center_size(
-                Pos2::new((dlg_rect.max.x - 20.0).round(), title_y),
-                Vec2::splat(20.0),
+            ui.painter().hline(
+                dlg_rect.min.x..=dlg_rect.max.x,
+                (dlg_rect.min.y + 38.0).round(),
+                Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x30)),
             );
-            let close_resp = ui.interact(close_rect, egui::Id::NULL.with("ed_ps_close"), Sense::click());
-            if close_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                ui.painter().rect_filled(close_rect, CornerRadius::same(4), Color32::from_rgb(0x34, 0x34, 0x38));
-            }
-            let x_c = if close_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0x9E, 0x9E, 0xA6) };
-            let c_mid = close_rect.center();
-            ui.painter().line_segment([c_mid + Vec2::new(-4.0, -4.0), c_mid + Vec2::new(4.0, 4.0)], Stroke::new(1.2, x_c));
-            ui.painter().line_segment([c_mid + Vec2::new(4.0, -4.0), c_mid + Vec2::new(-4.0, 4.0)], Stroke::new(1.2, x_c));
-            if close_resp.clicked() {
-                close = true;
-            }
 
             // Segmented tab strip (`Details` | `Performance`).
             let tab_outer = Rect::from_min_size(
-                Pos2::new(dlg_rect.min.x + 16.0, dlg_rect.min.y + 44.0),
+                Pos2::new(dlg_rect.min.x + 16.0, dlg_rect.min.y + 48.0),
                 Vec2::new(dlg_rect.width() - 32.0, 26.0),
             );
             let tab_track_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
@@ -4124,12 +4113,11 @@ fn show_modify_dialog(
                 let track = if on {
                     Color32::from_rgb(0x28, 0x4E, 0x54)
                 } else {
-                    Color32::from_rgb(0x3A, 0x3A, 0x3E)
+                    Color32::from_rgb(0x42, 0x42, 0x46)
                 };
                 ui.painter().rect_filled(r, CornerRadius::same(8), track);
                 let knob_x = if on { r.max.x - 8.0 } else { r.min.x + 8.0 };
-                let knob_c = if on { Color32::WHITE } else { Color32::from_rgb(0x9E, 0x9E, 0xA6) };
-                ui.painter().circle_filled(Pos2::new(knob_x, r.center().y), 5.5, knob_c);
+                ui.painter().circle_filled(Pos2::new(knob_x, r.center().y), 5.5, Color32::WHITE);
                 resp.clicked()
             };
 
@@ -4266,23 +4254,31 @@ fn show_modify_dialog(
                     active_combo_popup = Some(("frame_rate", fr_rect, &["24.00 fps", "25.00 fps", "30.00 fps", "50.00 fps", "60.00 fps"]));
                 }
             } else {
-                let mut y = card_rect.min.y + 22.0;
-                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Proxy mode", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let mut y = card_rect.min.y + 24.0;
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Proxy", 11.5, CtWeight::Regular, text_fg, card_bg);
                 if paint_switch(ui, "ed_ps_px_sw", Pos2::new(val_x, y), draft.proxy_enabled) {
                     draft.proxy_enabled = !draft.proxy_enabled;
                 }
-                if !draft.proxy_enabled {
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(val_x, y + 28.0),
-                        "Turn on proxy mode to improve editing fluidity",
-                        11.0,
-                        CtWeight::Regular,
-                        muted_fg,
-                        card_bg,
-                    );
-                } else {
-                    y += 38.0;
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(val_x, y + 32.0),
+                    "Turn it on to edit smoothly and faster without losing",
+                    11.0,
+                    CtWeight::Regular,
+                    muted_fg,
+                    card_bg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(val_x, y + 47.0),
+                    "video quality.",
+                    11.0,
+                    CtWeight::Regular,
+                    muted_fg,
+                    card_bg,
+                );
+                if draft.proxy_enabled {
+                    y += 68.0;
                     cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Proxy resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
                     let (pr_rect, pr_click) = paint_combo(ui, cleartype_text, "proxy_resolution", y, &draft.proxy_resolution);
                     if pr_click {
