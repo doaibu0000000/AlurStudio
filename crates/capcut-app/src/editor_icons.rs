@@ -62,6 +62,9 @@ pub struct EditorIconTextures {
     pub import_from_library: TextureHandle,
     pub favorites_empty_box: TextureHandle,
     pub presets_empty_icon: TextureHandle,
+    pub brand_assets_empty_icon: TextureHandle,
+    pub brand_refresh: TextureHandle,
+    pub brand_settings: TextureHandle,
     pub filter_funnel_bars: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
@@ -182,6 +185,9 @@ impl EditorIconTextures {
             import_from_library: upload("ed_import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
             favorites_empty_box: upload("ed_favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
             presets_empty_icon: upload("ed_presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
+            brand_assets_empty_icon: upload("ed_brand_assets_empty_icon", 36.0, 32.0, 36, 32, OPS_BRAND_ASSETS_EMPTY_ICON),
+            brand_refresh: upload("ed_brand_refresh", 16.0, 16.0, 16, 16, OPS_BRAND_REFRESH),
+            brand_settings: upload("ed_brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
             filter_funnel_bars: upload("ed_filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
@@ -601,6 +607,35 @@ const OPS_PRESETS_EMPTY_ICON: &[DrawOp] = &[
     },
 ];
 
+// CapCut 9.9 Brand assets empty icon (viewBox `0 0 36 32`) + header refresh/settings (`0 0 16 16`)
+const OPS_BRAND_ASSETS_EMPTY_ICON: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M9.0 14.0L28.5 14.0C30.15 14.0 31.5 15.35 31.5 17.0L31.5 24.5C31.5 26.15 30.15 27.5 28.5 27.5L9.0 27.5C6.2 27.5 4.5 25.0 4.5 20.75C4.5 16.5 6.2 14.0 9.0 14.0ZM10.0 14.0L22.5 6.8C23.9 6.0 25.6 6.6 26.2 8.1L28.4 14.0M14.5 14.0L21.5 10.2",
+        width: 2.0,
+        color: Color32::from_rgb(0x55, 0x55, 0x5A),
+    },
+    DrawOp::FillNonZero {
+        path: "M9.5 19.25C10.38 19.25 11.1 19.97 11.1 20.85C11.1 21.73 10.38 22.45 9.5 22.45C8.62 22.45 7.9 21.73 7.9 20.85C7.9 19.97 8.62 19.25 9.5 19.25Z",
+        color: Color32::from_rgb(0x55, 0x55, 0x5A),
+    },
+];
+
+const OPS_BRAND_REFRESH: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M3.2 7.5C3.5 4.8 5.8 3.0 8.5 3.2C10.2 3.3 11.7 4.2 12.5 5.6M12.8 8.5C12.5 11.2 10.2 13.0 7.5 12.8C5.8 12.7 4.3 11.8 3.5 10.4M10.2 5.6L12.7 5.7L12.6 3.2M5.8 10.4L3.3 10.3L3.4 12.8",
+        width: 1.35,
+        color: Color32::from_rgb(0xC8, 0xC8, 0xCE),
+    },
+];
+
+const OPS_BRAND_SETTINGS: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M8.0 2.2L13.0 5.1L13.0 10.9L8.0 13.8L3.0 10.9L3.0 5.1ZM8.0 6.1C9.05 6.1 9.9 6.95 9.9 8.0C9.9 9.05 9.05 9.9 8.0 9.9C6.95 9.9 6.1 9.05 6.1 8.0C6.1 6.95 6.95 6.1 8.0 6.1Z",
+        width: 1.35,
+        color: Color32::from_rgb(0xC8, 0xC8, 0xCE),
+    },
+];
+
 const OPS_FILTER_FUNNEL_BARS: &[DrawOp] = &[
     DrawOp::FillNonZero {
         path: "M1.5 3.0L8.8 3.0L6.0 7.2L6.0 13.0L4.3 11.7L4.3 7.2ZM9.4 5.5L14.8 5.5L14.8 6.8L9.4 6.8ZM9.4 8.5L13.4 8.5L13.4 9.8L9.4 9.8ZM9.4 11.5L12.0 11.5L12.0 12.8L9.4 12.8Z",
@@ -898,6 +933,9 @@ mod tests {
             ("import_from_library", 16.0, 16.0, 16, 16, OPS_IMPORT_FROM_LIBRARY),
             ("favorites_empty_box", 36.0, 30.0, 36, 30, OPS_FAVORITES_EMPTY_BOX),
             ("presets_empty_icon", 32.0, 32.0, 32, 32, OPS_PRESETS_EMPTY_ICON),
+            ("brand_assets_empty_icon", 36.0, 32.0, 36, 32, OPS_BRAND_ASSETS_EMPTY_ICON),
+            ("brand_refresh", 16.0, 16.0, 16, 16, OPS_BRAND_REFRESH),
+            ("brand_settings", 16.0, 16.0, 16, 16, OPS_BRAND_SETTINGS),
             ("filter_funnel_bars", 16.0, 16.0, 16, 16, OPS_FILTER_FUNNEL_BARS),
             ("ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ("ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
