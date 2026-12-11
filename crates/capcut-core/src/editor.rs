@@ -451,6 +451,129 @@ impl ImportedMediaAsset {
     }
 }
 
+/// Video clip spatial transform properties (`SegmentTransformView.qml`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoTransform {
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub uniform_scale: bool,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub rotate_deg: f32,
+}
+
+impl Default for VideoTransform {
+    fn default() -> Self {
+        Self {
+            scale_x: 100.0,
+            scale_y: 100.0,
+            uniform_scale: true,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            rotate_deg: 0.0,
+        }
+    }
+}
+
+impl VideoTransform {
+    /// Restores default identity transform (`100%`, `0`, `0`, `0.00°`).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A placed clip segment on the Timeline main video track (`MainTimeLineSegmentVideo.qml`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineClip {
+    pub id: u64,
+    pub media_id: u64,
+    pub start_secs: f64,
+    pub trim_in_secs: f64,
+    pub trim_out_secs: f64,
+    pub transform: VideoTransform,
+}
+
+impl TimelineClip {
+    /// Active duration of the clip on the Timeline.
+    #[must_use]
+    pub fn duration_secs(&self) -> f64 {
+        (self.trim_out_secs - self.trim_in_secs).max(0.1)
+    }
+
+    /// Timeline end timestamp (`start_secs + duration_secs`).
+    #[must_use]
+    pub fn end_secs(&self) -> f64 {
+        self.start_secs + self.duration_secs()
+    }
+}
+
+/// Toggle states for the main Timeline track header (`TimeLineTrackHeader.qml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MainTrackHeaderState {
+    pub locked: bool,
+    pub hidden: bool,
+    pub muted: bool,
+}
+
+/// Top-level tabs in the Video Clip Inspector (`DraftInspectorVideo.qml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VideoInspectorTab {
+    #[default]
+    Video,
+    Audio,
+    Speed,
+    Animation,
+    Adjust,
+    Ai,
+}
+
+impl VideoInspectorTab {
+    pub const ALL: [Self; 6] = [
+        Self::Video,
+        Self::Audio,
+        Self::Speed,
+        Self::Animation,
+        Self::Adjust,
+        Self::Ai,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Speed => "Speed",
+            Self::Animation => "Animation",
+            Self::Adjust => "Adjust",
+            Self::Ai => "AI",
+        }
+    }
+}
+
+/// Sub-tabs inside the `Video` tab (`VideoSettingSubView.qml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VideoBasicSubTab {
+    #[default]
+    Basic,
+    RemoveBg,
+    Mask,
+    Retouch,
+}
+
+impl VideoBasicSubTab {
+    pub const ALL: [Self; 4] = [Self::Basic, Self::RemoveBg, Self::Mask, Self::Retouch];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::RemoveBg => "Remove BG",
+            Self::Mask => "Mask",
+            Self::Retouch => "Retouch",
+        }
+    }
+}
+
 /// Complete domain state for an active Editor session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorWorkspaceState {
@@ -462,6 +585,16 @@ pub struct EditorWorkspaceState {
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
     pub selected_media_id: Option<u64>,
+    pub timeline_clips: Vec<TimelineClip>,
+    pub next_timeline_clip_id: u64,
+    pub selected_timeline_clip_id: Option<u64>,
+    pub timeline_playhead_secs: f64,
+    pub main_track: MainTrackHeaderState,
+    pub video_inspector_tab: VideoInspectorTab,
+    pub video_sub_tab: VideoBasicSubTab,
+    pub transform_expanded: bool,
+    pub timeline_undo_stack: Vec<Vec<TimelineClip>>,
+    pub timeline_redo_stack: Vec<Vec<TimelineClip>>,
     pub auto_saved_time: Option<String>,
     pub preview_time_secs: f64,
     pub next_media_id: u64,
@@ -490,6 +623,16 @@ impl EditorWorkspaceState {
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
             selected_media_id: None,
+            timeline_clips: Vec::new(),
+            next_timeline_clip_id: 1,
+            selected_timeline_clip_id: None,
+            timeline_playhead_secs: 0.0,
+            main_track: MainTrackHeaderState::default(),
+            video_inspector_tab: VideoInspectorTab::Video,
+            video_sub_tab: VideoBasicSubTab::Basic,
+            transform_expanded: true,
+            timeline_undo_stack: Vec::new(),
+            timeline_redo_stack: Vec::new(),
             auto_saved_time: None,
             preview_time_secs: 0.0,
             next_media_id: 1,
@@ -538,6 +681,196 @@ impl EditorWorkspaceState {
     pub fn selected_media(&self) -> Option<&ImportedMediaAsset> {
         let id = self.selected_media_id?;
         self.imported_media.iter().find(|m| m.id == id)
+    }
+
+    /// Finds an imported media asset by id.
+    #[must_use]
+    pub fn media_by_id(&self, id: u64) -> Option<&ImportedMediaAsset> {
+        self.imported_media.iter().find(|m| m.id == id)
+    }
+
+    /// Returns true if the given media asset has at least one clip placed on the Timeline.
+    #[must_use]
+    pub fn is_media_added_to_timeline(&self, media_id: u64) -> bool {
+        self.timeline_clips.iter().any(|c| c.media_id == media_id)
+    }
+
+    /// Total duration of all clips on the Timeline main track.
+    #[must_use]
+    pub fn timeline_duration_secs(&self) -> f64 {
+        self.timeline_clips
+            .iter()
+            .map(TimelineClip::end_secs)
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// Adds an imported media asset onto the Timeline main track (matching CapCut drag-drop & `+`),
+    /// selects the newly placed clip, deselects the Media bin card, and records an Undo snapshot.
+    pub fn add_media_to_timeline(
+        &mut self,
+        media_id: u64,
+        in_ratio: f32,
+        out_ratio: f32,
+        saved_hms: String,
+    ) -> Option<u64> {
+        let asset = self.media_by_id(media_id)?.clone();
+        let dur = asset.duration_secs.max(0.1);
+        let in_r = in_ratio.clamp(0.0, 0.99) as f64;
+        let out_r = out_ratio.clamp((in_r + 0.01) as f32, 1.0) as f64;
+        let trim_in_secs = in_r * dur;
+        let trim_out_secs = (out_r * dur).max(trim_in_secs + 0.1);
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let was_empty = self.timeline_clips.is_empty();
+        let start_secs = self.timeline_duration_secs();
+        let clip_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+
+        self.timeline_clips.push(TimelineClip {
+            id: clip_id,
+            media_id,
+            start_secs,
+            trim_in_secs,
+            trim_out_secs,
+            transform: VideoTransform::default(),
+        });
+
+        self.selected_media_id = None;
+        self.selected_timeline_clip_id = Some(clip_id);
+        self.is_playing = false;
+        if was_empty {
+            self.timeline_playhead_secs = 0.0;
+        }
+        self.video_inspector_tab = VideoInspectorTab::Video;
+        self.video_sub_tab = VideoBasicSubTab::Basic;
+        self.auto_saved_time = Some(saved_hms);
+        Some(clip_id)
+    }
+
+    /// Returns the currently selected Timeline clip (if any).
+    #[must_use]
+    pub fn selected_timeline_clip(&self) -> Option<&TimelineClip> {
+        let id = self.selected_timeline_clip_id?;
+        self.timeline_clips.iter().find(|c| c.id == id)
+    }
+
+    /// Returns a mutable reference to the currently selected Timeline clip (if any).
+    #[must_use]
+    pub fn selected_timeline_clip_mut(&mut self) -> Option<&mut TimelineClip> {
+        let id = self.selected_timeline_clip_id?;
+        self.timeline_clips.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Resolves the Timeline clip covering `time_secs` (or the last clip if playhead sits right at end).
+    #[must_use]
+    pub fn active_timeline_clip_at(
+        &self,
+        time_secs: f64,
+    ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
+        let clip = self
+            .timeline_clips
+            .iter()
+            .find(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .or_else(|| {
+                self.timeline_clips
+                    .last()
+                    .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
+            })?;
+        let asset = self.media_by_id(clip.media_id)?;
+        Some((clip, asset))
+    }
+
+    /// Deletes the currently selected Timeline clip and compacts the main track when magnet is ON.
+    pub fn delete_selected_timeline_clip(&mut self) -> bool {
+        let Some(sel_id) = self.selected_timeline_clip_id else {
+            return false;
+        };
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
+            return false;
+        };
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips.remove(idx);
+        if self.timeline.main_track_magnet {
+            let mut cursor = 0.0;
+            for c in &mut self.timeline_clips {
+                c.start_secs = cursor;
+                cursor = c.end_secs();
+            }
+        }
+        self.selected_timeline_clip_id = None;
+        self.is_playing = false;
+        let max_t = self.timeline_duration_secs();
+        if self.timeline_playhead_secs > max_t {
+            self.timeline_playhead_secs = max_t;
+        }
+        true
+    }
+
+    /// Splits the selected Timeline clip at `timeline_playhead_secs` if playhead lies strictly inside it.
+    pub fn split_selected_timeline_clip(&mut self) -> bool {
+        let Some(sel_id) = self.selected_timeline_clip_id else {
+            return false;
+        };
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
+            return false;
+        };
+        let clip = self.timeline_clips[idx].clone();
+        let t = self.timeline_playhead_secs;
+        if t <= clip.start_secs + 0.08 || t >= clip.end_secs() - 0.08 {
+            return false;
+        }
+        let split_offset = t - clip.start_secs;
+        let split_src = clip.trim_in_secs + split_offset;
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let right_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+
+        self.timeline_clips[idx].trim_out_secs = split_src;
+        let right = TimelineClip {
+            id: right_id,
+            media_id: clip.media_id,
+            start_secs: t,
+            trim_in_secs: split_src,
+            trim_out_secs: clip.trim_out_secs,
+            transform: clip.transform,
+        };
+        self.timeline_clips.insert(idx + 1, right);
+        self.selected_timeline_clip_id = Some(right_id);
+        true
+    }
+
+    /// Undoes the last Timeline edit (`Ctrl+Z`).
+    pub fn undo_timeline(&mut self) -> bool {
+        let Some(prev) = self.timeline_undo_stack.pop() else {
+            return false;
+        };
+        self.timeline_redo_stack.push(self.timeline_clips.clone());
+        self.timeline_clips = prev;
+        self.selected_timeline_clip_id = self.timeline_clips.last().map(|c| c.id);
+        self.is_playing = false;
+        let max_t = self.timeline_duration_secs();
+        self.timeline_playhead_secs = self.timeline_playhead_secs.min(max_t);
+        true
+    }
+
+    /// Redoes the last undone Timeline edit (`Ctrl+Shift+Z`).
+    pub fn redo_timeline(&mut self) -> bool {
+        let Some(next) = self.timeline_redo_stack.pop() else {
+            return false;
+        };
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_clips = next;
+        self.selected_timeline_clip_id = self.timeline_clips.last().map(|c| c.id);
+        self.is_playing = false;
+        let max_t = self.timeline_duration_secs();
+        self.timeline_playhead_secs = self.timeline_playhead_secs.min(max_t);
+        true
     }
 
     /// Resets the panel split ratios for the active layout mode back to CapCut 9.9 defaults.
@@ -777,5 +1110,53 @@ mod tests {
         assert_eq!(ImportedMediaAsset::format_timecode(item.duration_secs, item.fps), "00:00:13:23");
         assert_eq!(item.kind.preview_header_label(), "Previewing — video");
         assert_eq!(state.auto_saved_time.as_deref(), Some("21:12:17"));
+    }
+
+    #[test]
+    fn adding_splitting_deleting_and_undoing_timeline_clips_works() {
+        let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+        let media_id = state.add_imported_media(
+            "C:/Downloads/demo.mp4".to_owned(),
+            "demo.mp4".to_owned(),
+            MediaAssetKind::Video,
+            14.0,
+            1080,
+            1920,
+            30.0,
+            "23:04:43".to_owned(),
+        );
+        assert!(!state.is_media_added_to_timeline(media_id));
+
+        let clip_id = state
+            .add_media_to_timeline(media_id, 0.0, 1.0, "23:05:03".to_owned())
+            .expect("clip dropped onto timeline");
+        assert!(state.is_media_added_to_timeline(media_id));
+        assert_eq!(state.selected_media_id, None);
+        assert_eq!(state.selected_timeline_clip_id, Some(clip_id));
+        assert!((state.timeline_duration_secs() - 14.0).abs() < 1e-6);
+
+        // Mutate transform & verify reset restores identity.
+        {
+            let clip = state.selected_timeline_clip_mut().unwrap();
+            clip.transform.scale_x = 150.0;
+            clip.transform.pos_x = 42.0;
+            clip.transform.rotate_deg = 15.0;
+            clip.transform.reset();
+            assert_eq!(clip.transform, VideoTransform::default());
+        }
+
+        // Split at 5.0s -> 2 clips totaling 14.0s.
+        state.timeline_playhead_secs = 5.0;
+        assert!(state.split_selected_timeline_clip());
+        assert_eq!(state.timeline_clips.len(), 2);
+        assert!((state.timeline_duration_secs() - 14.0).abs() < 1e-6);
+
+        // Delete right half, then undo & redo cleanly.
+        assert!(state.delete_selected_timeline_clip());
+        assert_eq!(state.timeline_clips.len(), 1);
+        assert!(state.undo_timeline());
+        assert_eq!(state.timeline_clips.len(), 2);
+        assert!(state.redo_timeline());
+        assert_eq!(state.timeline_clips.len(), 1);
     }
 }

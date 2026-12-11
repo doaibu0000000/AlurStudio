@@ -25,6 +25,7 @@ pub struct LoadedMediaFile {
     pub fps: f32,
     pub preview_image: Option<egui::ColorImage>,
     pub filmstrip_image: Option<egui::ColorImage>,
+    pub waveform_peaks: Vec<f32>,
     pub saved_hms: String,
 }
 
@@ -290,6 +291,12 @@ fn probe_and_decode_file(path: &Path) -> LoadedMediaFile {
         None
     };
 
+    let waveform_peaks = if matches!(kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
+        extract_audio_waveform_peaks(path, 96)
+    } else {
+        Vec::new()
+    };
+
     LoadedMediaFile {
         path: path_str,
         file_name,
@@ -300,6 +307,7 @@ fn probe_and_decode_file(path: &Path) -> LoadedMediaFile {
         fps,
         preview_image,
         filmstrip_image,
+        waveform_peaks,
         saved_hms: local_time_hms(),
     }
 }
@@ -431,6 +439,50 @@ fn decode_video_frame_at(
         return decode_png_to_color_image(&out.stdout);
     }
     None
+}
+
+/// Extracts normalized mono PCM peak buckets (`0.0..=1.0`) for Timeline clip audio waveforms.
+fn extract_audio_waveform_peaks(path: &Path, buckets: usize) -> Vec<f32> {
+    if buckets == 0 {
+        return Vec::new();
+    }
+    let out = match hidden_command("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-vn", "-ac", "1", "-ar", "2000", "-f", "s16le", "pipe:1"])
+        .output()
+    {
+        Ok(o) if o.status.success() && o.stdout.len() >= 4 => o,
+        _ => return Vec::new(),
+    };
+    let sample_count = out.stdout.len() / 2;
+    if sample_count == 0 {
+        return Vec::new();
+    }
+    let mut peaks = vec![0.0_f32; buckets];
+    let mut max_peak = 0.0_f32;
+    for (b, slot) in peaks.iter_mut().enumerate() {
+        let s0 = (b * sample_count) / buckets;
+        let s1 = (((b + 1) * sample_count) / buckets).max(s0 + 1).min(sample_count);
+        let mut p = 0.0_f32;
+        for i in s0..s1 {
+            let v = i16::from_le_bytes([out.stdout[i * 2], out.stdout[i * 2 + 1]]);
+            let mag = (v as f32 / 32768.0).abs();
+            if mag > p {
+                p = mag;
+            }
+        }
+        *slot = p;
+        if p > max_peak {
+            max_peak = p;
+        }
+    }
+    if max_peak > 1e-4 {
+        for p in &mut peaks {
+            *p = (*p / max_peak).clamp(0.08, 1.0);
+        }
+    }
+    peaks
 }
 
 fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<egui::ColorImage> {
