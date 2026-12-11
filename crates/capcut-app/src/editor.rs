@@ -30,6 +30,7 @@ pub enum EditorCommand {
 #[derive(Debug, Default)]
 pub struct EditorUiState {
     pub menu_open: bool,
+    pub main_menu_submenu: Option<usize>,
     pub layout_menu_open: bool,
     pub select_tool_menu_open: bool,
     pub select_tool_highlight_idx: usize,
@@ -406,8 +407,13 @@ fn show_title_bar(
         rgb(EditorPalette::TEXT_PRIMARY),
         menu_bg,
     );
+    let menu_arrow_tex = if ui_state.menu_open {
+        &editor_icons.menu_arrow_up
+    } else {
+        &editor_icons.menu_arrow_down
+    };
     ui.painter().image(
-        editor_icons.menu_arrow_down.id(),
+        menu_arrow_tex.id(),
         Rect::from_min_size(
             Pos2::new((menu_rect.max.x - 15.0).round(), (cy - 3.5).round()),
             Vec2::new(10.0, 7.0),
@@ -417,6 +423,7 @@ fn show_title_bar(
     );
     if menu_resp.clicked() {
         ui_state.menu_open = !ui_state.menu_open;
+        ui_state.main_menu_submenu = None;
         ui_state.layout_menu_open = false;
     }
 
@@ -792,7 +799,7 @@ fn show_title_bar(
 
     // Popups anchored to titlebar buttons.
     if ui_state.menu_open {
-        show_main_menu_popup(ui, menu_rect, state, ui_state, cleartype_text, command);
+        show_main_menu_popup(ui, menu_rect, state, ui_state, editor_icons, cleartype_text, command);
     }
     if ui_state.layout_menu_open {
         show_layout_menu_popup(ui, rect, layout_rect, state, ui_state, editor_icons, cleartype_text);
@@ -804,26 +811,29 @@ fn show_main_menu_popup(
     anchor: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     command: &mut Option<EditorCommand>,
 ) {
-    let menu_w = 190.0;
-    let items: &[Option<(&str, &str)>] = &[
-        Some(("New project", "Ctrl+N")),
-        Some(("Back to home page", "Ctrl+W")),
-        None,
-        Some(("Modify project settings", "")),
-        Some(("Switch layout", "")),
-        None,
-        Some(("Exit", "Alt+F4")),
+    const MENU_W: f32 = 176.0;
+    const ROW_H: f32 = 28.0;
+    const ITEMS: &[(&str, bool)] = &[
+        ("File", true),
+        ("Edit", true),
+        ("Layout", true),
+        ("More", true),
+        ("Help", true),
+        ("Account", true),
+        ("Settings", false),
+        ("Back to home page", false),
+        ("Quit", false),
     ];
-    let mut menu_h = 10.0;
-    for it in items {
-        menu_h += if it.is_some() { 28.0 } else { 9.0 };
-    }
-    let popup_pos = Pos2::new(anchor.min.x, anchor.max.y + 4.0);
-    let popup_rect = Rect::from_min_size(popup_pos, Vec2::new(menu_w, menu_h));
+    let menu_h = 10.0 + (ITEMS.len() as f32) * ROW_H;
+    let popup_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round());
+    let popup_rect = Rect::from_min_size(popup_pos, Vec2::new(MENU_W, menu_h));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut close = false;
+    let mut submenu_rect: Option<Rect> = None;
 
     egui::Area::new(egui::Id::NULL.with("ed_main_menu_popup"))
         .order(egui::Order::Foreground)
@@ -835,46 +845,130 @@ fn show_main_menu_popup(
             paint_lv_menu_surface(ui.painter(), rect, 8);
 
             let mut y = rect.min.y + 5.0;
-            for (idx, entry) in items.iter().enumerate() {
-                match entry {
-                    None => {
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(
-                                Pos2::new(rect.min.x + 10.0, (y + 4.0).round()),
-                                Vec2::new(rect.width() - 20.0, 1.0),
-                            ),
-                            CornerRadius::ZERO,
-                            Color32::from_rgb(0x3D, 0x3D, 0x42),
-                        );
-                        y += 9.0;
+            for (idx, &(label, has_sub)) in ITEMS.iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, y),
+                    Vec2::new(rect.width() - 8.0, ROW_H),
+                );
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_mm_row", idx)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui_state.main_menu_submenu = has_sub.then_some(idx);
+                }
+                let active_sub = has_sub && ui_state.main_menu_submenu == Some(idx);
+                let rbg = if resp.hovered() || active_sub {
+                    let h = Color32::from_rgb(0x3E, 0x3E, 0x44);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                    h
+                } else {
+                    menu_bg
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row.min.x + 10.0, row.center().y.round()),
+                    label,
+                    12.0,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                if has_sub {
+                    ui.painter().image(
+                        editor_icons.menu_sub_arrow.id(),
+                        Rect::from_min_size(
+                            Pos2::new((row.max.x - 16.0).round(), (row.center().y - 6.0).round()),
+                            Vec2::new(8.0, 12.0),
+                        ),
+                        uv,
+                        Color32::from_rgb(0xCC, 0xCC, 0xCC),
+                    );
+                }
+                if resp.clicked() && !has_sub {
+                    match label {
+                        "Settings" => ui_state.modify_dialog_open = true,
+                        "Back to home page" => *command = Some(EditorCommand::BackToHome),
+                        "Quit" => ui.send_viewport_cmd(ViewportCommand::Close),
+                        _ => {}
                     }
-                    Some((label, shortcut)) => {
-                        let row = Rect::from_min_size(
-                            Pos2::new(rect.min.x + 4.0, y),
-                            Vec2::new(rect.width() - 8.0, 28.0),
+                    close = true;
+                }
+                y += ROW_H;
+            }
+        });
+
+    if let Some(sub_idx) = ui_state.main_menu_submenu {
+        let sub_items: &[(&str, &str)] = match sub_idx {
+            0 => &[("New project", "Ctrl+N"), ("Import", "Ctrl+I"), ("Export", "Ctrl+E")],
+            1 => &[
+                ("Undo", "Ctrl+Z"),
+                ("Redo", "Ctrl+Shift+Z"),
+                ("Copy", "Ctrl+C"),
+                ("Cut", "Ctrl+X"),
+                ("Paste", "Ctrl+V"),
+                ("Delete", "Del"),
+            ],
+            2 => &[
+                ("Default", ""),
+                ("Media", ""),
+                ("Generative", ""),
+                ("Attributes", ""),
+                ("Vertical", ""),
+                ("Reset current layout", ""),
+            ],
+            3 => &[("Shortcuts", ""), ("Project settings", "")],
+            4 => &[("Help center", ""), ("Feedback", "")],
+            5 => &[("My account", ""), ("Sign out", "")],
+            _ => &[],
+        };
+        if !sub_items.is_empty() {
+            let sub_w = 186.0;
+            let sub_h = 10.0 + (sub_items.len() as f32) * ROW_H;
+            let sub_pos = Pos2::new(
+                (popup_rect.max.x + 2.0).round(),
+                (popup_rect.min.y + (sub_idx as f32) * ROW_H).round(),
+            );
+            let srect = Rect::from_min_size(sub_pos, Vec2::new(sub_w, sub_h));
+            submenu_rect = Some(srect);
+            egui::Area::new(egui::Id::NULL.with("ed_main_menu_submenu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(sub_pos)
+                .interactable(true)
+                .show(ui.ctx(), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(srect.size(), Sense::hover());
+                    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                    paint_lv_menu_surface(ui.painter(), rect, 8);
+                    let mut sy = rect.min.y + 5.0;
+                    for (s_idx, &(s_label, s_short)) in sub_items.iter().enumerate() {
+                        let srow = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, sy),
+                            Vec2::new(rect.width() - 8.0, ROW_H),
                         );
-                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_mm_row", idx)), Sense::click());
-                        let rbg = if resp.hovered() {
+                        let sresp = ui.interact(
+                            srow,
+                            egui::Id::NULL.with(("ed_mm_sub", sub_idx, s_idx)),
+                            Sense::click(),
+                        );
+                        let rbg = if sresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             let h = Color32::from_rgb(0x3E, 0x3E, 0x44);
-                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                            ui.painter().rect_filled(srow, CornerRadius::same(4), h);
                             h
                         } else {
                             menu_bg
                         };
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(row.min.x + 10.0, row.center().y.round()),
-                            label,
-                            11.5,
+                            Pos2::new(srow.min.x + 10.0, srow.center().y.round()),
+                            s_label,
+                            12.0,
                             CtWeight::Regular,
                             rgb(EditorPalette::TEXT_PRIMARY),
                             rbg,
                         );
-                        if !shortcut.is_empty() {
+                        if !s_short.is_empty() {
                             let sw = cleartype_text.measure_width(
                                 ui,
-                                shortcut,
+                                s_short,
                                 10.5,
                                 CtWeight::Regular,
                                 rgb(EditorPalette::TEXT_MUTED),
@@ -882,44 +976,46 @@ fn show_main_menu_popup(
                             );
                             cleartype_text.paint_left_center_w(
                                 ui,
-                                Pos2::new((row.max.x - 10.0 - sw).round(), row.center().y.round()),
-                                shortcut,
+                                Pos2::new((srow.max.x - 10.0 - sw).round(), srow.center().y.round()),
+                                s_short,
                                 10.5,
                                 CtWeight::Regular,
                                 rgb(EditorPalette::TEXT_MUTED),
                                 rbg,
                             );
                         }
-                        if resp.clicked() {
-                            match *label {
-                                "New project" => *command = Some(EditorCommand::NewProject),
-                                "Back to home page" => *command = Some(EditorCommand::BackToHome),
-                                "Modify project settings" => ui_state.modify_dialog_open = true,
-                                "Switch layout" => {
-                                    state.layout_mode = match state.layout_mode {
-                                        EditorLayoutMode::Vertical => EditorLayoutMode::Default,
-                                        _ => EditorLayoutMode::Vertical,
-                                    };
+                        if sresp.clicked() {
+                            match (sub_idx, s_label) {
+                                (0, "New project") => *command = Some(EditorCommand::NewProject),
+                                (2, "Default") => state.layout_mode = EditorLayoutMode::Default,
+                                (2, "Media") => state.layout_mode = EditorLayoutMode::Media,
+                                (2, "Generative") => state.layout_mode = EditorLayoutMode::Generative,
+                                (2, "Attributes") => state.layout_mode = EditorLayoutMode::Attributes,
+                                (2, "Vertical") | (2, "Reset current layout") => {
+                                    state.layout_mode = EditorLayoutMode::Vertical;
                                 }
-                                "Exit" => ui.send_viewport_cmd(ViewportCommand::Close),
+                                (3, "Project settings") => ui_state.modify_dialog_open = true,
                                 _ => {}
                             }
                             close = true;
                         }
-                        y += 28.0;
+                        sy += ROW_H;
                     }
-                }
-            }
-        });
+                });
+        }
+    }
 
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p))
+            && i.pointer.interact_pos().is_some_and(|p| {
+                !popup_rect.contains(p)
+                    && !anchor.contains(p)
+                    && submenu_rect.is_none_or(|sr| !sr.contains(p))
+            })
     });
     if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         ui_state.menu_open = false;
+        ui_state.main_menu_submenu = None;
     }
 }
 
