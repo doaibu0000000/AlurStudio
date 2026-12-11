@@ -117,6 +117,24 @@ pub struct EditorIconTextures {
     pub quick_edit_entry: TextureHandle,
     pub editpilot_logo: TextureHandle,
     pub tl_placeholder_film: TextureHandle,
+    pub th_video: TextureHandle,
+    pub th_lock_off: TextureHandle,
+    pub th_lock_on: TextureHandle,
+    pub th_hide_off: TextureHandle,
+    pub th_hide_on: TextureHandle,
+    pub th_mute_off: TextureHandle,
+    pub th_mute_on: TextureHandle,
+    pub th_more: TextureHandle,
+    pub th_cover_edit: TextureHandle,
+    pub insp_reset: TextureHandle,
+    pub insp_align_left: TextureHandle,
+    pub insp_align_hcenter: TextureHandle,
+    pub insp_align_right: TextureHandle,
+    pub insp_align_top: TextureHandle,
+    pub insp_align_vcenter: TextureHandle,
+    pub insp_align_bottom: TextureHandle,
+    pub insp_dist_h: TextureHandle,
+    pub insp_dist_v: TextureHandle,
     pub cursor_fold_close: egui::CustomCursorImage,
     pub cursor_fold_open: egui::CustomCursorImage,
     pub cursor_cut_left: egui::CustomCursorImage,
@@ -250,6 +268,24 @@ impl EditorIconTextures {
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
+            th_video: upload("ed_th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
+            th_lock_off: upload("ed_th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
+            th_lock_on: upload("ed_th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),
+            th_hide_off: upload("ed_th_hide_off", 16.0, 16.0, 16, 16, OPS_TH_HIDE_OFF),
+            th_hide_on: upload("ed_th_hide_on", 16.0, 16.0, 16, 16, OPS_TH_HIDE_ON),
+            th_mute_off: upload("ed_th_mute_off", 16.0, 16.0, 16, 16, OPS_TH_MUTE_OFF),
+            th_mute_on: upload("ed_th_mute_on", 16.0, 16.0, 16, 16, OPS_TH_MUTE_ON),
+            th_more: upload("ed_th_more", 21.0, 20.0, 16, 16, OPS_TH_MORE),
+            th_cover_edit: upload("ed_th_cover_edit", 18.0, 18.0, 14, 14, OPS_TH_COVER_EDIT),
+            insp_reset: upload("ed_insp_reset", 23.0, 22.0, 18, 18, OPS_INSP_RESET),
+            insp_align_left: upload("ed_insp_align_left", 26.0, 23.0, 26, 22, OPS_INSP_ALIGN_LEFT),
+            insp_align_hcenter: upload("ed_insp_align_hcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_HCENTER),
+            insp_align_right: upload("ed_insp_align_right", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_RIGHT),
+            insp_align_top: upload("ed_insp_align_top", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_TOP),
+            insp_align_vcenter: upload("ed_insp_align_vcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_VCENTER),
+            insp_align_bottom: upload("ed_insp_align_bottom", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_BOTTOM),
+            insp_dist_h: upload("ed_insp_dist_h", 26.0, 23.0, 26, 22, OPS_INSP_DIST_H),
+            insp_dist_v: upload("ed_insp_dist_v", 26.0, 23.0, 26, 22, OPS_INSP_DIST_V),
             cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, OPS_CURSOR_TRACK_HEADER_CLOSE),
             cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, OPS_CURSOR_TRACK_HEADER_OPEN),
             cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, OPS_CURSOR_CUT_LEFT),
@@ -996,6 +1032,143 @@ const OPS_MEDIA_CARD_ADD: &[DrawOp] = &[
     },
 ];
 
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/video.svg` (`16×16`)
+const OPS_TH_VIDEO: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2.635 3.827L13.365 3.827L13.365 12.173L2.635 12.173Z",
+        width: 0.955,
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M9.687 8.000L6.739 9.960L6.739 6.040L9.687 8.000Z",
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/lockOff.svg` (`16×16`)
+const OPS_TH_LOCK_OFF: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M4.819 7.490L11.181 7.490L11.181 11.280L4.819 11.280Z",
+        width: 1.273,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M9.909 6.250L9.909 5.992C9.909 4.938 9.054 4.083 8.000 4.083C6.946 4.083 6.091 4.938 6.091 5.992L6.091 7.250",
+        width: 1.273,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/lockOn.svg` (`16×16`)
+const OPS_TH_LOCK_ON: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4.819 7.490L11.181 7.490L11.181 11.280L4.819 11.280Z",
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M4.819 7.490L11.181 7.490L11.181 11.280L4.819 11.280Z",
+        width: 1.273,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+    DrawOp::Stroke {
+        path: "M9.909 7.250L9.909 5.992C9.909 4.938 9.054 4.083 8.000 4.083C6.946 4.083 6.091 4.938 6.091 5.992L6.091 7.250",
+        width: 1.273,
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/hideOff.svg` (`16×16`)
+const OPS_TH_HIDE_OFF: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M8 11.246C11.102 11.246 13.117 8.758 13.117 8C13.117 7.242 11.098 4.754 8 4.754C4.949 4.754 2.883 7.242 2.883 8C2.883 8.758 4.949 11.246 8 11.246ZM8 10.336C5.754 10.336 4.031 8.504 4.031 8C4.031 7.578 5.754 5.664 8 5.664C10.246 5.664 11.973 7.578 11.973 8C11.973 8.504 10.246 10.336 8 10.336ZM8.004 9.863C9.039 9.863 9.867 9.012 9.867 8C9.867 6.961 9.039 6.141 8.004 6.141C6.965 6.141 6.133 6.961 6.133 8C6.137 9.012 6.965 9.863 8.004 9.863ZM8 8.570C7.684 8.570 7.426 8.313 7.426 8C7.426 7.684 7.684 7.426 8 7.426C8.316 7.426 8.574 7.684 8.574 8C8.574 8.313 8.316 8.570 8 8.570Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/hideOn.svg` (`16×16`)
+const OPS_TH_HIDE_ON: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M10.971 11.409C11.092 11.530 11.287 11.534 11.404 11.409C11.529 11.280 11.525 11.097 11.404 10.976L5.014 4.589C4.893 4.468 4.697 4.468 4.576 4.589C4.459 4.702 4.459 4.905 4.576 5.022L10.971 11.409ZM11.315 10.194C12.389 9.452 13.049 8.476 13.049 8.050C13.049 7.300 11.049 4.847 7.998 4.847C7.369 4.847 6.783 4.952 6.252 5.124L7.338 6.214C7.545 6.136 7.768 6.093 8.002 6.093C9.088 6.093 9.971 6.960 9.971 8.050C9.971 8.284 9.928 8.507 9.842 8.714L11.315 10.194ZM7.998 11.253C8.662 11.253 9.275 11.136 9.826 10.944L8.732 9.851C8.510 9.952 8.260 10.007 8.002 10.007C6.912 10.007 6.029 9.112 6.029 8.050C6.029 7.784 6.084 7.534 6.186 7.304L4.752 5.870C3.623 6.620 2.951 7.616 2.951 8.050C2.951 8.796 4.986 11.253 7.998 11.253ZM9.189 7.976C9.189 7.335 8.670 6.815 8.025 6.815C7.998 6.815 7.971 6.815 7.943 6.819L9.182 8.058C9.186 8.030 9.189 8.003 9.189 7.976ZM6.799 8.022C6.799 8.663 7.326 9.183 7.963 9.183C7.994 9.183 8.021 9.179 8.053 9.179L6.803 7.929C6.803 7.960 6.799 7.991 6.799 8.022Z",
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/muteOff.svg` (`16×16`)
+const OPS_TH_MUTE_OFF: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3.942 9.890L5.102 9.890C5.128 9.890 5.155 9.899 5.181 9.921L6.930 11.485C7.172 11.701 7.356 11.802 7.607 11.802C7.971 11.802 8.248 11.525 8.248 11.160L8.248 4.854C8.248 4.489 7.971 4.199 7.602 4.199C7.361 4.199 7.185 4.300 6.930 4.529L5.181 6.080C5.155 6.106 5.128 6.115 5.102 6.115L3.942 6.115C3.261 6.115 2.905 6.489 2.905 7.201L2.905 8.809C2.905 9.521 3.261 9.890 3.942 9.890ZM4.078 8.959C3.964 8.959 3.906 8.897 3.906 8.787L3.906 7.223C3.906 7.108 3.964 7.047 4.078 7.047L5.326 7.047C5.449 7.047 5.532 7.025 5.629 6.937L7.123 5.570C7.141 5.553 7.163 5.544 7.189 5.544C7.220 5.544 7.246 5.566 7.246 5.605L7.246 10.396C7.246 10.435 7.220 10.461 7.189 10.461C7.167 10.461 7.145 10.453 7.123 10.431L5.629 9.073C5.537 8.985 5.449 8.959 5.326 8.959L4.078 8.959ZM11.531 11.116C11.773 11.257 12.063 11.200 12.221 10.962C12.779 10.141 13.096 9.090 13.096 7.996C13.096 6.902 12.779 5.843 12.221 5.030C12.063 4.792 11.773 4.735 11.531 4.876C11.267 5.030 11.237 5.351 11.417 5.641C11.843 6.295 12.089 7.126 12.089 7.996C12.089 8.862 11.839 9.692 11.417 10.352C11.237 10.637 11.267 10.958 11.531 11.116ZM9.677 9.960C9.909 10.106 10.195 10.048 10.349 9.837C10.705 9.345 10.916 8.690 10.916 7.996C10.916 7.302 10.705 6.647 10.349 6.150C10.195 5.939 9.909 5.887 9.677 6.032C9.426 6.190 9.369 6.493 9.575 6.827C9.791 7.148 9.909 7.561 9.909 7.996C9.909 8.431 9.786 8.844 9.575 9.165C9.373 9.499 9.426 9.802 9.677 9.960Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/muteOn.svg` (`16×16`)
+const OPS_TH_MUTE_ON: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M11.122 11.553C11.243 11.670 11.439 11.674 11.556 11.553C11.673 11.432 11.677 11.240 11.556 11.119L4.880 4.447C4.759 4.326 4.564 4.326 4.443 4.447C4.325 4.564 4.325 4.764 4.443 4.881L11.122 11.553ZM9.810 8.682L9.810 5.068C9.810 4.744 9.568 4.486 9.236 4.486C9.025 4.486 8.865 4.572 8.642 4.779L7.286 6.037C7.275 6.049 7.263 6.057 7.243 6.057L7.181 6.057L9.810 8.682ZM6.025 9.525L7.052 9.525C7.079 9.525 7.103 9.533 7.126 9.553L8.642 10.963C8.849 11.158 9.021 11.244 9.240 11.244C9.482 11.244 9.673 11.119 9.763 10.889L5.333 6.463C5.181 6.623 5.103 6.861 5.103 7.174L5.103 8.564C5.103 9.197 5.419 9.525 6.025 9.525Z",
+        color: Color32::from_rgb(0x00, 0xC1, 0xCD),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TextEditor/resources/more.svg` (`21×20`, 3 `#B2B2B2` dots)
+const OPS_TH_MORE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M5.771 8.636C6.524 8.636 7.134 9.247 7.134 10.000C7.134 10.753 6.524 11.364 5.771 11.364C5.018 11.364 4.407 10.753 4.407 10.000C4.407 9.247 5.018 8.636 5.771 8.636ZM10.316 8.636C11.069 8.636 11.680 9.247 11.680 10.000C11.680 10.753 11.069 11.364 10.316 11.364C9.563 11.364 8.952 10.753 8.952 10.000C8.952 9.247 9.563 8.636 10.316 8.636ZM14.862 8.636C15.615 8.636 16.225 9.247 16.225 10.000C16.225 10.753 15.615 11.364 14.862 11.364C14.108 11.364 13.498 10.753 13.498 10.000C13.498 9.247 14.108 8.636 14.862 8.636Z",
+        color: Color32::from_rgb(0xB2, 0xB2, 0xB2),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/btncoverEdit.svg` (`18×18`)
+const OPS_TH_COVER_EDIT: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M10.849 2.841L13.917 5.896L7.444 12.336L4.178 12.533L4.376 9.281L10.849 2.841ZM3.139 15.727L14.289 15.727",
+        width: 1.5,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+];
+
+// CapCut 9.9 REA SVG: `/FunctionPanel/resources/reset.svg` (`23×22`)
+const OPS_INSP_RESET: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M9.806 10.320L6.007 10.670C6.131 8.893 7.108 7.208 8.767 6.250C11.418 4.719 14.808 5.628 16.339 8.279C17.870 10.931 16.962 14.321 14.310 15.852C12.109 17.123 9.399 16.713 7.666 15.020",
+        width: 1.3,
+        color: Color32::from_rgb(0xB8, 0xB8, 0xBE),
+    },
+];
+
+// CapCut 9.9 REA SVGs: `/FunctionPanel/resources/segAlign*.svg` (`26..27×23`)
+const OPS_INSP_ALIGN_LEFT: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M9.5 9.805L19.5 9.805M9.5 13.805L15.5 13.805", width: 2.0, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M7.5 5.805L7.5 17.805", width: 1.3, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+];
+const OPS_INSP_ALIGN_HCENTER: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M7.338 9.730L19.338 9.730M9.338 13.731L17.338 13.731", width: 2.0, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M13.338 5.730L13.338 17.731", width: 1.3, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+];
+const OPS_INSP_ALIGN_RIGHT: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M17.175 9.805L7.175 9.805M17.175 13.805L11.175 13.805", width: 2.0, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M19.175 5.805L19.175 17.805", width: 1.3, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+];
+const OPS_INSP_ALIGN_TOP: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M11.088 8.230L11.088 18.231M15.088 8.230L15.088 14.231", width: 2.0, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M7.087 6.230L19.088 6.230", width: 1.3, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+];
+const OPS_INSP_ALIGN_VCENTER: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M11.350 17.731L11.350 5.730M15.350 15.731L15.350 7.730", width: 2.0, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M7.350 11.731L19.350 11.731", width: 1.3, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+];
+const OPS_INSP_ALIGN_BOTTOM: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M12.125 15.731L12.125 5.730M16.125 15.731L16.125 9.730", width: 2.0, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M8.125 17.731L20.125 17.731", width: 1.3, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+];
+const OPS_INSP_DIST_H: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M9.0 17.75L9.0 5.75M17.0 17.75L17.0 5.75", width: 1.3, color: Color32::from_rgb(0x50, 0x50, 0x57) },
+    DrawOp::Stroke { path: "M13.0 14.375L13.0 8.375", width: 2.0, color: Color32::from_rgb(0x50, 0x50, 0x57) },
+];
+const OPS_INSP_DIST_V: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M7.0 7.75L19.0 7.75M7.0 15.75L19.0 15.75", width: 1.3, color: Color32::from_rgb(0x50, 0x50, 0x57) },
+    DrawOp::Stroke { path: "M10.0 11.75L16.0 11.75", width: 2.0, color: Color32::from_rgb(0x50, 0x50, 0x57) },
+];
+
 // CapCut 9.9 REA SVG: `/TimeLine/resources/Cursor/cutLeft.svg` (`24×24`, rough-cut left trim cursor)
 const OPS_CURSOR_CUT_LEFT: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M13.310 22.000L13.190 21.950C11.576 21.225 10.538 19.619 10.540 17.850L10.540 6.200C10.538 4.431 11.576 2.825 13.190 2.100L13.270 2.100L13.400 2.100C13.682 2.100 13.910 2.328 13.910 2.610L13.910 21.440C13.910 21.575 13.856 21.705 13.761 21.801C13.665 21.896 13.535 21.950 13.400 21.950ZM19.870 16.610C19.757 16.611 19.646 16.580 19.550 16.520L17.950 15.520C17.816 15.433 17.723 15.296 17.690 15.140C17.659 14.985 17.688 14.825 17.770 14.690L19.460 12.000L17.770 9.390C17.688 9.250 17.666 9.083 17.709 8.926C17.753 8.770 17.858 8.638 18.000 8.560L19.600 7.560C19.696 7.501 19.807 7.470 19.920 7.470C20.125 7.467 20.317 7.569 20.430 7.740L22.980 11.740C23.110 11.937 23.110 12.193 22.980 12.390L20.430 16.390C20.285 16.540 20.074 16.604 19.870 16.560ZM4.130 16.610C3.925 16.613 3.733 16.511 3.620 16.340L1.070 12.340C0.941 12.139 0.941 11.881 1.070 11.680L3.620 7.680C3.733 7.509 3.925 7.407 4.130 7.410C4.243 7.410 4.354 7.441 4.450 7.500L6.050 8.500C6.184 8.586 6.278 8.722 6.312 8.878C6.346 9.033 6.316 9.196 6.230 9.330L4.540 12.000L6.230 14.610C6.312 14.745 6.341 14.905 6.310 15.060C6.277 15.216 6.184 15.353 6.050 15.440L4.450 16.440C4.354 16.500 4.243 16.531 4.130 16.530Z", color: Color32::from_rgb(0x04, 0x00, 0x00) },
@@ -1112,6 +1285,24 @@ mod tests {
             ("media_handle_left", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_LEFT),
             ("media_handle_right", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_RIGHT),
             ("media_card_add", 18.0, 18.0, 18, 18, OPS_MEDIA_CARD_ADD),
+            ("th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
+            ("th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
+            ("th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),
+            ("th_hide_off", 16.0, 16.0, 16, 16, OPS_TH_HIDE_OFF),
+            ("th_hide_on", 16.0, 16.0, 16, 16, OPS_TH_HIDE_ON),
+            ("th_mute_off", 16.0, 16.0, 16, 16, OPS_TH_MUTE_OFF),
+            ("th_mute_on", 16.0, 16.0, 16, 16, OPS_TH_MUTE_ON),
+            ("th_more", 21.0, 20.0, 16, 16, OPS_TH_MORE),
+            ("th_cover_edit", 18.0, 18.0, 14, 14, OPS_TH_COVER_EDIT),
+            ("insp_reset", 23.0, 22.0, 18, 18, OPS_INSP_RESET),
+            ("insp_align_left", 26.0, 23.0, 26, 22, OPS_INSP_ALIGN_LEFT),
+            ("insp_align_hcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_HCENTER),
+            ("insp_align_right", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_RIGHT),
+            ("insp_align_top", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_TOP),
+            ("insp_align_vcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_VCENTER),
+            ("insp_align_bottom", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_BOTTOM),
+            ("insp_dist_h", 26.0, 23.0, 26, 22, OPS_INSP_DIST_H),
+            ("insp_dist_v", 26.0, 23.0, 26, 22, OPS_INSP_DIST_V),
             ("ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ("cursor_track_header_close", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_CLOSE),
             ("cursor_track_header_open", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_OPEN),

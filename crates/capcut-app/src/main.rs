@@ -11,6 +11,7 @@ mod icons;
 mod media_import;
 mod media_playback;
 mod svg_icons;
+mod video_inspector;
 
 use capcut_core::theme::LayoutMetrics;
 use capcut_core::{APP_ID, APP_NAME};
