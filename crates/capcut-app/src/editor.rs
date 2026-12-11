@@ -4258,7 +4258,7 @@ fn show_modify_dialog(
                     draft.open_combo = if draft.open_combo == Some("resolution") { None } else { Some("resolution") };
                 }
                 if draft.open_combo == Some("resolution") {
-                    active_combo_popup = Some(("resolution", res_rect, &["Adapted", "480p", "720p", "1080p", "2K", "4K"]));
+                    active_combo_popup = Some(("resolution", res_rect, &["Adapted", "Custom"]));
                 }
                 y += 36.0;
 
