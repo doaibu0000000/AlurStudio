@@ -2887,13 +2887,13 @@ fn paint_rich_feature_tooltip(
         .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, body_fg, card_bg))
         .fold(0.0_f32, f32::max);
     let title_w = cleartype_text.measure_width(ui, title, 12.5, CtWeight::SemiBold, title_fg, card_bg);
-    let card_w = (max_body_w.max(title_w) + 28.0).ceil().max(186.0);
-    let card_h = 38.0 + (lines.len() as f32) * 16.0;
+    let card_w = (max_body_w.max(title_w) + 24.0).ceil().max(176.0);
+    let card_h = 34.0 + (lines.len() as f32) * 15.0;
     let tip_x = anchor
         .x
         .clamp(bounds.min.x + 4.0, (bounds.max.x - card_w - 4.0).max(bounds.min.x + 4.0))
         .round();
-    let tip_y = (anchor.y + 13.0)
+    let tip_y = (anchor.y + 10.0)
         .clamp(bounds.min.y + 4.0, (bounds.max.y - card_h - 4.0).max(bounds.min.y + 4.0))
         .round();
     let tip_pos = Pos2::new(tip_x, tip_y);
@@ -2904,24 +2904,24 @@ fn paint_rich_feature_tooltip(
         .interactable(false)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
-            let corner = CornerRadius::same(4);
+            let corner = CornerRadius::same(3);
             let shadow = egui::Shadow {
-                offset: [0, 4],
-                blur: 12,
+                offset: [0, 2],
+                blur: 6,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 75),
             };
             ui.painter().add(shadow.as_shape(rect, corner));
             ui.painter().rect(
                 rect,
                 corner,
                 card_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3D)),
-                StrokeKind::Inside,
+                Stroke::new(0.5, Color32::from_rgb(0x16, 0x16, 0x18)),
+                StrokeKind::Outside,
             );
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new((rect.min.x + 14.0).round(), (rect.min.y + 20.0).round()),
+                Pos2::new((rect.min.x + 12.0).round(), (rect.min.y + 16.0).round()),
                 title,
                 12.5,
                 CtWeight::SemiBold,
@@ -2929,10 +2929,10 @@ fn paint_rich_feature_tooltip(
                 card_bg,
             );
             for (idx, line) in lines.iter().enumerate() {
-                let ly = (rect.min.y + 40.0 + (idx as f32) * 16.0).round();
+                let ly = (rect.min.y + 34.0 + (idx as f32) * 15.0).round();
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new((rect.min.x + 14.0).round(), ly),
+                    Pos2::new((rect.min.x + 12.0).round(), ly),
                     line,
                     11.0,
                     CtWeight::Regular,
