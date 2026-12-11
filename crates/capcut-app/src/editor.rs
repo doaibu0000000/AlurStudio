@@ -2835,7 +2835,7 @@ fn show_timeline_panel(
         }
         let elapsed = now - ui_state.tl_tip_since;
         if elapsed >= 0.50 {
-            paint_instant_lv_tooltip(ui, tip_pos, rect, tip_text, cleartype_text);
+            paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
         } else {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64((0.50 - elapsed).max(0.01)));
