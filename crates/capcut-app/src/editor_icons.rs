@@ -552,11 +552,11 @@ const OPS_IMPORT_PLUS: &[DrawOp] = &[
 // CapCut 9.9 Import popup icons (`From device` monitor & `From library` folder + 4-point star, viewBox `0 0 16 16`)
 const OPS_IMPORT_FROM_DEVICE: &[DrawOp] = &[
     DrawOp::FillEvenOdd {
-        path: "M2.7 2.2L13.3 2.2C14.13 2.2 14.8 2.87 14.8 3.7L14.8 10.6C14.8 11.43 14.13 12.1 13.3 12.1L2.7 12.1C1.87 12.1 1.2 11.43 1.2 10.6L1.2 3.7C1.2 2.87 1.87 2.2 2.7 2.2ZM2.6 3.55L2.6 9.3L13.4 9.3L13.4 3.55L2.6 3.55Z",
+        path: "M3.2 2.6L12.8 2.6C13.63 2.6 14.3 3.27 14.3 4.1L14.3 9.7C14.3 10.53 13.63 11.2 12.8 11.2L3.2 11.2C2.37 11.2 1.7 10.53 1.7 9.7L1.7 4.1C1.7 3.27 2.37 2.6 3.2 2.6ZM3.1 3.95L3.1 9.85L12.9 9.85L12.9 3.95L3.1 3.95Z",
         color: Color32::from_rgb(0xE5, 0xE5, 0xE5),
     },
     DrawOp::FillNonZero {
-        path: "M7.15 12.0L8.85 12.0L8.85 13.45L11.2 13.45L11.2 14.65L4.8 14.65L4.8 13.45L7.15 13.45Z",
+        path: "M7.3 11.1L8.7 11.1L8.7 12.8L10.8 12.8L10.8 14.0L5.2 14.0L5.2 12.8L7.3 12.8Z",
         color: Color32::from_rgb(0xE5, 0xE5, 0xE5),
     },
 ];
