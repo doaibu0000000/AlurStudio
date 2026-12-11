@@ -27,6 +27,21 @@ pub enum EditorCommand {
 }
 
 /// Ephemeral UI interaction state owned by the Editor shell (popups, scroll offsets, dialogs).
+#[derive(Debug, Clone)]
+pub struct ModifyDialogDraft {
+    pub tab: usize,
+    pub name: String,
+    pub copy_media: bool,
+    pub color_space: String,
+    pub arrange_layers: bool,
+    pub aspect_ratio: String,
+    pub resolution: String,
+    pub frame_rate: String,
+    pub proxy_enabled: bool,
+    pub proxy_resolution: String,
+    pub open_combo: Option<&'static str>,
+}
+
 #[derive(Debug, Default)]
 pub struct EditorUiState {
     pub menu_open: bool,
@@ -43,6 +58,7 @@ pub struct EditorUiState {
     pub preview_video_and_audio: bool,
     pub player_menu_open: bool,
     pub modify_dialog_open: bool,
+    pub modify_draft: Option<ModifyDialogDraft>,
     pub editing_title: bool,
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
@@ -318,7 +334,7 @@ pub fn show_editor_workspace(
 
     // 5. Optional Modify Project Settings modal dialog.
     if ui_state.modify_dialog_open {
-        show_modify_dialog(ui, full, state, ui_state, cleartype_text);
+        show_modify_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     }
 
     // 6. Subtle non-blocking status toast (auto-fades after 2.4s).
@@ -3907,134 +3923,483 @@ fn show_editpilot_pill(
     }
 }
 
-/// Interactive `Modify` Project Settings modal dialog (`ProjectConfigDialog.qml`).
+/// Interactive `Project settings` modal dialog (`ProjectConfigDialog.qml`).
 fn show_modify_dialog(
     ui: &egui::Ui,
     window_rect: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    let draft = ui_state.modify_draft.get_or_insert_with(|| {
+        let fps = if state.details.frame_rate.ends_with("fps")
+            && !state.details.frame_rate.contains(' ')
+        {
+            state.details.frame_rate.replace("fps", " fps")
+        } else {
+            state.details.frame_rate.clone()
+        };
+        ModifyDialogDraft {
+            tab: 0,
+            name: state.details.name.clone(),
+            copy_media: false,
+            color_space: "Rec. 709 SDR".to_owned(),
+            arrange_layers: state.details.arrange_layers,
+            aspect_ratio: state.details.aspect_ratio.clone(),
+            resolution: state.details.resolution.clone(),
+            frame_rate: fps,
+            proxy_enabled: state.details.proxy_enabled,
+            proxy_resolution: "540p".to_owned(),
+            open_combo: None,
+        }
+    });
+
     // Scrim backdrop.
     ui.painter().rect_filled(
         window_rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 125),
     );
-    let dlg_size = Vec2::new(380.0, 290.0);
+    let dlg_h = if draft.tab == 0 { 616.0 } else if draft.proxy_enabled { 248.0 } else { 228.0 };
+    let dlg_size = Vec2::new(512.0, dlg_h);
     let dlg_pos = Pos2::new(
         (window_rect.center().x - dlg_size.x * 0.5).round(),
         (window_rect.center().y - dlg_size.y * 0.5).round(),
     );
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut save = false;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut hovered_tip: Option<(Pos2, &'static str)> = None;
+    let mut active_combo_popup: Option<(&'static str, Rect, &[&'static str])> = None;
 
     egui::Area::new(egui::Id::NULL.with("ed_modify_dialog"))
         .order(egui::Order::Foreground)
         .fixed_pos(dlg_pos)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let frame = egui::Frame::NONE
-                .fill(Color32::from_rgb(0x26, 0x26, 0x2A))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)))
-                .corner_radius(CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(18));
-            frame.show(ui, |ui| {
-                ui.set_min_size(dlg_size - Vec2::splat(36.0));
-                ui.set_max_size(dlg_size - Vec2::splat(36.0));
+            let (dlg_rect, _) = ui.allocate_exact_size(dlg_size, Sense::hover());
+            let bg = Color32::from_rgb(0x22, 0x22, 0x24);
+            let card_bg = Color32::from_rgb(0x19, 0x19, 0x1B);
+            let field_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+            let muted_fg = Color32::from_rgb(0x98, 0x98, 0x9E);
+            let header_fg = Color32::from_rgb(0x7E, 0x7E, 0x84);
+            let text_fg = rgb(EditorPalette::TEXT_PRIMARY);
+            let cyan = rgb(EditorPalette::BRAND_CYAN);
 
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Modify project settings")
-                            .size(14.0)
-                            .strong()
-                            .color(rgb(EditorPalette::TEXT_PRIMARY)),
-                    );
-                });
-                ui.add_space(12.0);
+            let shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 115),
+            };
+            ui.painter().add(shadow.as_shape(dlg_rect, CornerRadius::same(10)));
+            ui.painter().rect(
+                dlg_rect,
+                CornerRadius::same(10),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x34, 0x34, 0x38)),
+                StrokeKind::Inside,
+            );
 
-                egui::Grid::new("ed_modify_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 10.0])
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("Name:").color(rgb(EditorPalette::TEXT_MUTED)));
-                        let mut name_buf = state.details.name.clone();
-                        if ui.add(egui::TextEdit::singleline(&mut name_buf).desired_width(210.0)).changed() {
-                            let _ = state.rename_project(&name_buf);
-                        }
-                        ui.end_row();
+            // Title bar ("Project settings" + ×).
+            let title_y = (dlg_rect.min.y + 22.0).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((dlg_rect.min.x + 18.0).round(), title_y),
+                "Project settings",
+                12.5,
+                CtWeight::SemiBold,
+                text_fg,
+                bg,
+            );
+            let close_rect = Rect::from_center_size(
+                Pos2::new((dlg_rect.max.x - 20.0).round(), title_y),
+                Vec2::splat(20.0),
+            );
+            let close_resp = ui.interact(close_rect, egui::Id::NULL.with("ed_ps_close"), Sense::click());
+            if close_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(close_rect, CornerRadius::same(4), Color32::from_rgb(0x34, 0x34, 0x38));
+            }
+            let x_c = if close_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0x9E, 0x9E, 0xA6) };
+            let c_mid = close_rect.center();
+            ui.painter().line_segment([c_mid + Vec2::new(-4.0, -4.0), c_mid + Vec2::new(4.0, 4.0)], Stroke::new(1.2, x_c));
+            ui.painter().line_segment([c_mid + Vec2::new(4.0, -4.0), c_mid + Vec2::new(-4.0, 4.0)], Stroke::new(1.2, x_c));
+            if close_resp.clicked() {
+                close = true;
+            }
 
-                        ui.label(egui::RichText::new("Aspect ratio:").color(rgb(EditorPalette::TEXT_MUTED)));
-                        egui::ComboBox::from_id_salt("ed_mod_ratio")
-                            .selected_text(&state.details.aspect_ratio)
-                            .width(210.0)
-                            .show_ui(ui, |ui| {
-                                for opt in ["Original", "16:9", "9:16", "1:1", "4:3", "2.35:1"] {
-                                    ui.selectable_value(&mut state.details.aspect_ratio, opt.to_owned(), opt);
-                                }
-                            });
-                        ui.end_row();
+            // Segmented tab strip (`Details` | `Performance`).
+            let tab_outer = Rect::from_min_size(
+                Pos2::new(dlg_rect.min.x + 16.0, dlg_rect.min.y + 44.0),
+                Vec2::new(dlg_rect.width() - 32.0, 26.0),
+            );
+            let tab_track_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
+            ui.painter().rect_filled(tab_outer, CornerRadius::same(6), tab_track_bg);
+            let half_w = (tab_outer.width() - 4.0) * 0.5;
+            for (t_idx, t_label) in ["Details", "Performance"].into_iter().enumerate() {
+                let trect = Rect::from_min_size(
+                    Pos2::new(tab_outer.min.x + 2.0 + (t_idx as f32) * half_w, tab_outer.min.y + 2.0),
+                    Vec2::new(half_w, tab_outer.height() - 4.0),
+                );
+                let tresp = ui.interact(trect, egui::Id::NULL.with(("ed_ps_tab", t_idx)), Sense::click());
+                if tresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if tresp.clicked() {
+                    draft.tab = t_idx;
+                    draft.open_combo = None;
+                }
+                let active = draft.tab == t_idx;
+                let tbg = if active {
+                    let pill = Color32::from_rgb(0x38, 0x38, 0x3C);
+                    ui.painter().rect_filled(trect, CornerRadius::same(4), pill);
+                    pill
+                } else {
+                    tab_track_bg
+                };
+                let tfg = if active { text_fg } else { Color32::from_rgb(0xB4, 0xB4, 0xBC) };
+                cleartype_text.paint_center_w(
+                    ui,
+                    trect.center().round(),
+                    t_label,
+                    11.5,
+                    if active { CtWeight::Medium } else { CtWeight::Regular },
+                    tfg,
+                    tbg,
+                );
+            }
 
-                        ui.label(egui::RichText::new("Resolution:").color(rgb(EditorPalette::TEXT_MUTED)));
-                        egui::ComboBox::from_id_salt("ed_mod_res")
-                            .selected_text(&state.details.resolution)
-                            .width(210.0)
-                            .show_ui(ui, |ui| {
-                                for opt in ["Adapted", "480p", "720p", "1080p", "2K", "4K"] {
-                                    ui.selectable_value(&mut state.details.resolution, opt.to_owned(), opt);
-                                }
-                            });
-                        ui.end_row();
+            // Inner `#19191B` content card (`radius: 8`).
+            let card_rect = Rect::from_min_max(
+                Pos2::new(dlg_rect.min.x + 16.0, tab_outer.max.y + 14.0),
+                Pos2::new(dlg_rect.max.x - 16.0, dlg_rect.max.y - 58.0),
+            );
+            ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
 
-                        ui.label(egui::RichText::new("Frame rate:").color(rgb(EditorPalette::TEXT_MUTED)));
-                        egui::ComboBox::from_id_salt("ed_mod_fps")
-                            .selected_text(&state.details.frame_rate)
-                            .width(210.0)
-                            .show_ui(ui, |ui| {
-                                for opt in ["24fps", "25fps", "30fps", "50fps", "60fps"] {
-                                    ui.selectable_value(&mut state.details.frame_rate, opt.to_owned(), opt);
-                                }
-                            });
-                        ui.end_row();
+            let label_x = (card_rect.min.x + 22.0).round();
+            let val_x = (card_rect.min.x + 180.0).round();
+            let val_w = (card_rect.max.x - 22.0 - val_x).max(160.0);
 
-                        ui.label(egui::RichText::new("Arrange layers:").color(rgb(EditorPalette::TEXT_MUTED)));
-                        let al_label = state.details.arrange_layers_label();
-                        ui.checkbox(&mut state.details.arrange_layers, al_label);
-                        ui.end_row();
+            let paint_combo = |ui: &egui::Ui,
+                               ct: &mut ClearTypeTextCache,
+                               id_key: &'static str,
+                               y: f32,
+                               val: &str|
+             -> (Rect, bool) {
+                let r = Rect::from_min_size(Pos2::new(val_x, y), Vec2::new(val_w, 24.0));
+                let resp = ui.interact(r, egui::Id::NULL.with(("ed_ps_cmb", id_key)), Sense::click());
+                let bg_c = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    Color32::from_rgb(0x33, 0x33, 0x37)
+                } else {
+                    field_bg
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(4), bg_c);
+                ct.paint_left_center_w(
+                    ui,
+                    Pos2::new(r.min.x + 10.0, r.center().y.round()),
+                    val,
+                    11.5,
+                    CtWeight::Regular,
+                    text_fg,
+                    bg_c,
+                );
+                ui.painter().image(
+                    editor_icons.menu_arrow_down.id(),
+                    Rect::from_min_size(Pos2::new(r.max.x - 18.0, (r.center().y - 3.5).round()), Vec2::new(10.0, 7.0)),
+                    uv,
+                    Color32::from_rgb(0xC8, 0xC8, 0xCE),
+                );
+                (r, resp.clicked())
+            };
 
-                        ui.label(egui::RichText::new("Proxy:").color(rgb(EditorPalette::TEXT_MUTED)));
-                        let px_label = state.details.proxy_label();
-                        ui.checkbox(&mut state.details.proxy_enabled, px_label);
-                        ui.end_row();
-                    });
+            let paint_switch = |ui: &egui::Ui, id_key: &str, pos: Pos2, on: bool| -> bool {
+                let r = Rect::from_min_size(pos, Vec2::new(36.0, 16.0));
+                let resp = ui.interact(r, egui::Id::NULL.with(id_key), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let track = if on {
+                    Color32::from_rgb(0x28, 0x4E, 0x54)
+                } else {
+                    Color32::from_rgb(0x3A, 0x3A, 0x3E)
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(8), track);
+                let knob_x = if on { r.max.x - 8.0 } else { r.min.x + 8.0 };
+                let knob_c = if on { Color32::WHITE } else { Color32::from_rgb(0x9E, 0x9E, 0xA6) };
+                ui.painter().circle_filled(Pos2::new(knob_x, r.center().y), 5.5, knob_c);
+                resp.clicked()
+            };
 
-                ui.add_space(16.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (save_rect, save_resp) =
-                        ui.allocate_exact_size(Vec2::new(76.0, 26.0), Sense::click());
-                    let sbg = if save_resp.hovered() {
+            if draft.tab == 0 {
+                let mut y = card_rect.min.y + 20.0;
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Details", 11.5, CtWeight::Regular, header_fg, card_bg);
+                y += 30.0;
+
+                // Name
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Name", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let name_box = Rect::from_min_size(Pos2::new(val_x, y), Vec2::new(val_w, 24.0));
+                ui.painter().rect_filled(name_box, CornerRadius::same(4), field_bg);
+                let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(name_box.shrink2(Vec2::new(8.0, 3.0))));
+                child_ui.add(
+                    egui::TextEdit::singleline(&mut draft.name)
+                        .frame(egui::Frame::NONE)
+                        .font(FontId::new(11.5, FontFamily::Proportional))
+                        .text_color(text_fg),
+                );
+                y += 38.0;
+
+                // Save to
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 7.0), "Save to", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let full_path = state.details.full_path();
+                let path_lines = wrap_text_lines(ui, cleartype_text, &full_path, 11.0, val_w, muted_fg, card_bg);
+                for (li, line) in path_lines.iter().take(2).enumerate() {
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(val_x, y + 7.0 + (li as f32) * 15.0), line, 11.0, CtWeight::Regular, muted_fg, card_bg);
+                }
+                y += (path_lines.len().clamp(1, 2) as f32) * 15.0 + 18.0;
+
+                // Imported media
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Imported media", 11.5, CtWeight::Regular, text_fg, card_bg);
+                for (r_idx, (r_label, is_copy)) in [("Copy media to project", true), ("Stay in original location", false)].into_iter().enumerate() {
+                    let ry = y + (r_idx as f32) * 24.0;
+                    let rhit = Rect::from_min_size(Pos2::new(val_x, ry), Vec2::new(val_w, 18.0));
+                    let rresp = ui.interact(rhit, egui::Id::NULL.with(("ed_ps_imp", r_idx)), Sense::click());
+                    if rresp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        rgb(EditorPalette::BRAND_CYAN_HOVER)
-                    } else {
-                        rgb(EditorPalette::BRAND_CYAN)
-                    };
-                    ui.painter().rect_filled(save_rect, CornerRadius::same(4), sbg);
-                    cleartype_text.paint_center_w(
-                        ui,
-                        save_rect.center().round(),
-                        "Save",
-                        12.0,
-                        CtWeight::SemiBold,
-                        Color32::from_rgb(0x0D, 0x0D, 0x0D),
-                        sbg,
-                    );
-                    if save_resp.clicked() {
-                        close = true;
                     }
-                });
-            });
+                    if rresp.clicked() {
+                        draft.copy_media = is_copy;
+                    }
+                    let sel = draft.copy_media == is_copy;
+                    let rc = Pos2::new(val_x + 7.0, rhit.center().y);
+                    ui.painter().circle_stroke(rc, 6.0, Stroke::new(1.2, if sel { cyan } else { Color32::from_rgb(0x6C, 0x6C, 0x72) }));
+                    if sel {
+                        ui.painter().circle_filled(rc, 3.0, cyan);
+                    }
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(val_x + 20.0, rhit.center().y.round()), r_label, 11.5, CtWeight::Medium, text_fg, card_bg);
+                }
+                y += 58.0;
+
+                // Color space
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Color space", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let (cs_rect, cs_click) = paint_combo(ui, cleartype_text, "color_space", y, &draft.color_space);
+                if cs_click {
+                    draft.open_combo = if draft.open_combo == Some("color_space") { None } else { Some("color_space") };
+                }
+                if draft.open_combo == Some("color_space") {
+                    active_combo_popup = Some(("color_space", cs_rect, &["Rec. 709 SDR", "Rec. 2020 HLG", "Rec. 2020 PQ"]));
+                }
+                y += 38.0;
+
+                // Arrange layers (?)
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Arrange layers", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let al_kw = cleartype_text.measure_width(ui, "Arrange layers", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let al_tip_rect = Rect::from_min_size(Pos2::new((label_x + al_kw + 5.0).round(), y + 3.0), Vec2::splat(10.0));
+                ui.painter().image(editor_icons.help_tip.id(), al_tip_rect, uv, Color32::WHITE);
+                if ui.interact(al_tip_rect, egui::Id::NULL.with("ed_ps_al_tip"), Sense::hover()).hovered() {
+                    hovered_tip = Some((Pos2::new(al_tip_rect.center().x, al_tip_rect.max.y), "Layers can be reordered in every new project by default."));
+                }
+                if paint_switch(ui, "ed_ps_al_sw", Pos2::new(val_x, y), draft.arrange_layers) {
+                    draft.arrange_layers = !draft.arrange_layers;
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(val_x, y + 26.0),
+                    "*Cannot be turned off after turned on",
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xC9, 0xA8, 0x00),
+                    card_bg,
+                );
+                y += 50.0;
+
+                // Divider
+                ui.painter().rect_filled(
+                    Rect::from_min_size(Pos2::new(label_x, y), Vec2::new(card_rect.width() - 44.0, 1.0)),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(0x2A, 0x2A, 0x2E),
+                );
+                y += 18.0;
+
+                // Timeline settings
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Timeline settings", 11.5, CtWeight::Regular, header_fg, card_bg);
+                y += 30.0;
+
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Apply to", 11.5, CtWeight::Regular, text_fg, card_bg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(val_x, y + 8.0), "Timeline 01", 11.5, CtWeight::Regular, muted_fg, card_bg);
+                y += 32.0;
+
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Aspect ratio", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let (ar_rect, ar_click) = paint_combo(ui, cleartype_text, "aspect_ratio", y, &draft.aspect_ratio);
+                if ar_click {
+                    draft.open_combo = if draft.open_combo == Some("aspect_ratio") { None } else { Some("aspect_ratio") };
+                }
+                if draft.open_combo == Some("aspect_ratio") {
+                    active_combo_popup = Some(("aspect_ratio", ar_rect, &["Original", "16:9", "9:16", "1:1", "4:3", "2.35:1"]));
+                }
+                y += 36.0;
+
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let (res_rect, res_click) = paint_combo(ui, cleartype_text, "resolution", y, &draft.resolution);
+                if res_click {
+                    draft.open_combo = if draft.open_combo == Some("resolution") { None } else { Some("resolution") };
+                }
+                if draft.open_combo == Some("resolution") {
+                    active_combo_popup = Some(("resolution", res_rect, &["Adapted", "480p", "720p", "1080p", "2K", "4K"]));
+                }
+                y += 36.0;
+
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Frame rate", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let fr_kw = cleartype_text.measure_width(ui, "Frame rate", 11.5, CtWeight::Regular, text_fg, card_bg);
+                let fr_tip_rect = Rect::from_min_size(Pos2::new((label_x + fr_kw + 5.0).round(), y + 7.0), Vec2::splat(10.0));
+                ui.painter().image(editor_icons.help_tip.id(), fr_tip_rect, uv, Color32::WHITE);
+                if ui.interact(fr_tip_rect, egui::Id::NULL.with("ed_ps_fr_tip"), Sense::hover()).hovered() {
+                    hovered_tip = Some((Pos2::new(fr_tip_rect.center().x, fr_tip_rect.max.y), "Set the frame rate for the current timeline."));
+                }
+                let (fr_rect, fr_click) = paint_combo(ui, cleartype_text, "frame_rate", y, &draft.frame_rate);
+                if fr_click {
+                    draft.open_combo = if draft.open_combo == Some("frame_rate") { None } else { Some("frame_rate") };
+                }
+                if draft.open_combo == Some("frame_rate") {
+                    active_combo_popup = Some(("frame_rate", fr_rect, &["24.00 fps", "25.00 fps", "30.00 fps", "50.00 fps", "60.00 fps"]));
+                }
+            } else {
+                let mut y = card_rect.min.y + 22.0;
+                cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Proxy mode", 11.5, CtWeight::Regular, text_fg, card_bg);
+                if paint_switch(ui, "ed_ps_px_sw", Pos2::new(val_x, y), draft.proxy_enabled) {
+                    draft.proxy_enabled = !draft.proxy_enabled;
+                }
+                if !draft.proxy_enabled {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(val_x, y + 28.0),
+                        "Turn on proxy mode to improve editing fluidity",
+                        11.0,
+                        CtWeight::Regular,
+                        muted_fg,
+                        card_bg,
+                    );
+                } else {
+                    y += 38.0;
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Proxy resolution", 11.5, CtWeight::Regular, text_fg, card_bg);
+                    let (pr_rect, pr_click) = paint_combo(ui, cleartype_text, "proxy_resolution", y, &draft.proxy_resolution);
+                    if pr_click {
+                        draft.open_combo = if draft.open_combo == Some("proxy_resolution") { None } else { Some("proxy_resolution") };
+                    }
+                    if draft.open_combo == Some("proxy_resolution") {
+                        active_combo_popup = Some(("proxy_resolution", pr_rect, &["540p", "720p", "1080p"]));
+                    }
+                }
+            }
+
+            // Bottom Save & Cancel full-width 50/50 buttons (`height: 28`, `spacing: 8`).
+            let btn_y = dlg_rect.max.y - 44.0;
+            let btn_w = ((dlg_rect.width() - 32.0 - 8.0) * 0.5).floor();
+            let save_rect = Rect::from_min_size(Pos2::new(dlg_rect.min.x + 16.0, btn_y), Vec2::new(btn_w, 28.0));
+            let cancel_rect = Rect::from_min_size(Pos2::new(save_rect.max.x + 8.0, btn_y), Vec2::new(btn_w, 28.0));
+
+            let save_resp = ui.interact(save_rect, egui::Id::NULL.with("ed_ps_save"), Sense::click());
+            let sbg = if save_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                cyan
+            };
+            ui.painter().rect_filled(save_rect, CornerRadius::same(4), sbg);
+            cleartype_text.paint_center_w(ui, save_rect.center().round(), "Save", 12.0, CtWeight::SemiBold, Color32::WHITE, sbg);
+            if save_resp.clicked() {
+                save = true;
+            }
+
+            let cancel_resp = ui.interact(cancel_rect, egui::Id::NULL.with("ed_ps_cancel"), Sense::click());
+            let cbg = if cancel_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x58, 0x58, 0x5C)
+            } else {
+                Color32::from_rgb(0x48, 0x48, 0x4C)
+            };
+            ui.painter().rect_filled(cancel_rect, CornerRadius::same(4), cbg);
+            cleartype_text.paint_center_w(ui, cancel_rect.center().round(), "Cancel", 12.0, CtWeight::SemiBold, text_fg, cbg);
+            if cancel_resp.clicked() {
+                close = true;
+            }
         });
 
-    if close {
+    if let Some((key, anchor, opts)) = active_combo_popup {
+        let pop_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 3.0).round());
+        let pop_size = Vec2::new(anchor.width(), 8.0 + (opts.len() as f32) * 26.0);
+        let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+        egui::Area::new(egui::Id::NULL.with(("ed_ps_cmb_pop", key)))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pop_pos)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+                let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                paint_lv_menu_surface(ui.painter(), rect, 6);
+                for (idx, &opt) in opts.iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 26.0),
+                        Vec2::new(rect.width() - 8.0, 26.0),
+                    );
+                    let resp = ui.interact(row, egui::Id::NULL.with(("ed_ps_opt", key, idx)), Sense::click());
+                    let rbg = if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                        ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                        h
+                    } else {
+                        menu_bg
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(row.min.x + 8.0, row.center().y.round()),
+                        opt,
+                        11.5,
+                        CtWeight::Regular,
+                        rgb(EditorPalette::TEXT_PRIMARY),
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        match key {
+                            "color_space" => draft.color_space = opt.to_owned(),
+                            "aspect_ratio" => draft.aspect_ratio = opt.to_owned(),
+                            "resolution" => draft.resolution = opt.to_owned(),
+                            "frame_rate" => draft.frame_rate = opt.to_owned(),
+                            "proxy_resolution" => draft.proxy_resolution = opt.to_owned(),
+                            _ => {}
+                        }
+                        draft.open_combo = None;
+                    }
+                }
+            });
+        let click_away = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !pop_rect.contains(p) && !anchor.contains(p))
+        });
+        if click_away {
+            draft.open_combo = None;
+        }
+    }
+
+    if let Some((tip_pos, tip_text)) = hovered_tip {
+        paint_instant_lv_tooltip(ui, tip_pos, window_rect, tip_text, cleartype_text);
+    }
+
+    if save {
+        if let Some(d) = ui_state.modify_draft.take() {
+            let _ = state.rename_project(&d.name);
+            state.details.arrange_layers = d.arrange_layers;
+            state.details.aspect_ratio = d.aspect_ratio;
+            state.details.resolution = d.resolution;
+            state.details.frame_rate = d.frame_rate.replace(" fps", "fps");
+            state.details.proxy_enabled = d.proxy_enabled;
+        }
+        ui_state.modify_dialog_open = false;
+    } else if close {
+        ui_state.modify_draft = None;
         ui_state.modify_dialog_open = false;
     }
 }
