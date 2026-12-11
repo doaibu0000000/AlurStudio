@@ -939,7 +939,7 @@ fn show_main_menu_popup(
                 ("Walkthrough", "", false),
                 ("About", "", false),
             ],
-            5 => &[("My account", "", false), ("Sign out", "", false)],
+            5 => &[("Delete account", "", false)],
             _ => &[],
         };
         if !sub_items.is_empty() {
@@ -949,6 +949,7 @@ fn show_main_menu_popup(
                 2 => 168.0,
                 3 => 155.0,
                 4 => 111.0,
+                5 => 122.0,
                 _ => 164.0,
             };
             let sub_h = if sub_idx == 2 {
@@ -984,7 +985,7 @@ fn show_main_menu_popup(
                             sy += 7.0;
                         }
                         let row_h = if sub_idx == 2 { 28.0 } else { ROW_H };
-                        let s_enabled = !(sub_idx == 1 && s_idx > 0);
+                        let s_enabled = !((sub_idx == 1 && s_idx > 0) || sub_idx == 5);
                         let srow = Rect::from_min_size(
                             Pos2::new(rect.min.x + 4.0, sy),
                             Vec2::new(rect.width() - 8.0, row_h),
