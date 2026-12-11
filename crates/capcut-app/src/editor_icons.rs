@@ -20,7 +20,10 @@ pub struct EditorIconTextures {
     scale_key: u32,
     pub menu_arrow_down: TextureHandle,
     pub layout_btn: TextureHandle,
+    pub layout_btn_active: TextureHandle,
     pub layout_arrow_down: TextureHandle,
+    pub layout_arrow_up: TextureHandle,
+    pub menu_check_cyan: TextureHandle,
     pub shortcut_keyboard: TextureHandle,
     pub pro_diamond: TextureHandle,
     pub credits_star: TextureHandle,
@@ -114,12 +117,15 @@ impl EditorIconTextures {
             scale_key: scale_key(ppp),
             menu_arrow_down: upload("ed_menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
             layout_btn: upload("ed_layout_btn", 22.0, 22.0, 22, 22, OPS_LAYOUT_BTN),
+            layout_btn_active: upload("ed_layout_btn_active", 22.0, 22.0, 22, 22, OPS_LAYOUT_BTN_ACTIVE),
             layout_arrow_down: upload("ed_layout_arrow_down", 16.0, 16.0, 16, 16, OPS_LAYOUT_ARROW_DOWN),
+            layout_arrow_up: upload("ed_layout_arrow_up", 16.0, 16.0, 16, 16, OPS_LAYOUT_ARROW_UP),
+            menu_check_cyan: upload("ed_menu_check_cyan", 28.0, 28.0, 28, 28, OPS_MENU_CHECK_CYAN),
             shortcut_keyboard: upload("ed_shortcut_keyboard", 20.0, 20.0, 20, 20, OPS_SHORTCUT_KEYBOARD),
             pro_diamond: upload("ed_pro_diamond", 12.0, 12.0, 12, 12, OPS_PRO_DIAMOND),
             credits_star: upload("ed_credits_star", 8.0, 8.0, 12, 12, OPS_CREDITS_STAR),
-            share: upload("ed_share", 20.0, 20.0, 16, 16, OPS_SHARE),
-            export: upload("ed_export", 20.0, 20.0, 16, 16, OPS_EXPORT),
+            share: upload("ed_share", 20.0, 20.0, 20, 20, OPS_SHARE),
+            export: upload("ed_export", 20.0, 20.0, 20, 20, OPS_EXPORT),
             tab_media: upload("ed_tab_media", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA),
             tab_media_sel: upload("ed_tab_media_sel", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA_SEL),
             tab_audio: upload("ed_tab_audio", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO),
@@ -188,9 +194,24 @@ const OPS_LAYOUT_BTN: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M4.25 12.65L4.25 15.75L13.35 15.75L13.35 12.65L4.25 12.65ZM3 12.65L3 11.35L3 6C3 5.448 3.448 5 4 5L18 5C18.552 5 19 5.448 19 6L19 11.35L19 12.65L19 16C19 16.552 18.552 17 18 17L14.65 17L13.35 17L4 17C3.448 17 3 16.552 3 16L3 12.65ZM17.75 11.35L17.75 6.25L4.25 6.25L4.25 11.35L17.75 11.35ZM17.75 12.65L17.75 15.75L14.65 15.75L14.65 12.65L17.75 12.65Z", color: Color32::from_rgb(0x94, 0x94, 0x94) },
 ];
 
+// CapCut 9.9 REA SVG: `layout_entry_click_btn.svg` (viewBox `0 0 22 22`, active `#E0E0E0` when menu expanded)
+const OPS_LAYOUT_BTN_ACTIVE: &[DrawOp] = &[
+    DrawOp::FillEvenOdd { path: "M4.25 12.65L4.25 15.75L13.35 15.75L13.35 12.65L4.25 12.65ZM3 12.65L3 11.35L3 6C3 5.448 3.448 5 4 5L18 5C18.552 5 19 5.448 19 6L19 11.35L19 12.65L19 16C19 16.552 18.552 17 18 17L14.65 17L13.35 17L4 17C3.448 17 3 16.552 3 16L3 12.65ZM17.75 11.35L17.75 6.25L4.25 6.25L4.25 11.35L17.75 11.35ZM17.75 12.65L17.75 15.75L14.65 15.75L14.65 12.65L17.75 12.65Z", color: Color32::from_rgb(0xE0, 0xE0, 0xE0) },
+];
+
 // CapCut 9.9 REA SVG: `layout_entry_arrow_down.svg` (viewBox `0 0 16 16`)
 const OPS_LAYOUT_ARROW_DOWN: &[DrawOp] = &[
     DrawOp::Stroke { path: "M5.171 7L8 9.828L10.828 7", width: 1.250, color: Color32::from_rgb(0x7A, 0x7A, 0x7A) },
+];
+
+// CapCut 9.9 REA SVG: `layout_entry_arrow_up.svg` (viewBox `0 0 16 16`, active `#E0E0E0` when menu expanded)
+const OPS_LAYOUT_ARROW_UP: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M5.171 9L8 6.172L10.828 9", width: 1.250, color: Color32::from_rgb(0xE0, 0xE0, 0xE0) },
+];
+
+// CapCut 9.9 REA SVG: `checkedMenuItem.svg` from `FusionUI.dll` (viewBox `0 0 28 28`, `#00C1CD`)
+const OPS_MENU_CHECK_CYAN: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M17.712 11.652L12.939 16.425L10.288 13.773", width: 1.500, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
 ];
 
 // CapCut 9.9 REA SVG: `btn_help.svg` (viewBox `0 0 20 20` — `ShortCutButton` keyboard icon in `MainWindowStyleTitleBar.qml`)
@@ -198,10 +219,11 @@ const OPS_SHORTCUT_KEYBOARD: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M3.25 14.75L3.25 5.25L16.75 5.25L16.75 14.75L3.25 14.75ZM2 5C2 4.448 2.448 4 3 4L17 4C17.552 4 18 4.448 18 5L18 15C18 15.552 17.552 16 17 16L3 16C2.448 16 2 15.552 2 15L2 5ZM15 8.019L15 9.319L10.5 9.319L10.5 8.019L15 8.019ZM7.5 8.019L9 8.019L9 9.319L7.5 9.319L7.5 8.019ZM5 8.019L6.25 8.019L6.25 9.319L5 9.319L5 8.019ZM5 11.669L15 11.669L15 12.969L5 12.969L5 11.669Z", color: Color32::from_rgb(0x94, 0x94, 0x94) },
 ];
 
-// CapCut 9.9 REA SVG: `svip_small.svg` (viewBox `0 0 12 12`)
+// CapCut 9.9 REA SVG: `svip_subscribed_small.svg` (viewBox `0 0 12 12` — Pro diamond with white bottom-right checkmark)
 const OPS_PRO_DIAMOND: &[DrawOp] = &[
-    DrawOp::FillMultiLinearGradient { path: "M9.381 2.487C9.29 2.34 9.129 2.25 8.956 2.25L3.044 2.25C2.871 2.25 2.71 2.34 2.619 2.487L1.334 4.561C1.212 4.758 1.242 5.014 1.406 5.178L5.647 9.399C5.842 9.593 6.158 9.593 6.353 9.399L10.594 5.178C10.758 5.014 10.788 4.758 10.666 4.561L9.381 2.487Z", x0: 9.429, y0: 2.143, x1: 5.571, y1: 12.429, stops: &[(0.0000, [0xA8, 0x75, 0xFF, 0xFF]), (1.0000, [0x6D, 0x8C, 0xFF, 0xFF])] },
-    DrawOp::FillNonZero { path: "M5.789 4.759C6.803 4.759 7.821 5.797 7.821 6.762C7.821 5.802 8.842 4.759 9.834 4.759C8.842 4.759 7.821 3.741 7.821 2.736C7.821 3.741 6.813 4.759 5.789 4.759Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+    DrawOp::FillMultiLinearGradient { path: "M8.957 2.25C9.13 2.25 9.29 2.34 9.382 2.487L10.667 4.561C10.761 4.712 10.765 4.899 10.687 5.051C10.66 5.103 10.611 5.138 10.561 5.168C9.507 5.797 8.645 6.526 8.034 7.116C7.893 7.252 7.675 7.271 7.515 7.158L7.155 6.903C6.749 6.616 6.197 6.663 5.845 7.013C5.465 7.393 5.444 8.002 5.797 8.407C5.934 8.564 6.14 8.801 6.368 9.071C6.449 9.167 6.443 9.31 6.353 9.399C6.158 9.593 5.843 9.593 5.648 9.399L1.407 5.178C1.242 5.014 1.212 4.758 1.335 4.561L2.62 2.487C2.711 2.34 2.872 2.25 3.045 2.25L8.957 2.25ZM7.271 7.904C7.45 8.03 7.471 8.287 7.316 8.441L7.155 8.601C7.096 8.66 6.999 8.656 6.945 8.592C6.829 8.455 6.719 8.326 6.621 8.212C6.54 8.118 6.467 8.033 6.405 7.962L6.362 7.914C6.269 7.806 6.274 7.645 6.375 7.544C6.468 7.451 6.614 7.439 6.721 7.515L7.271 7.904Z", x0: 8.918, y0: 2.396, x1: 6.000, y1: 9.690, stops: &[(0.0000, [0x9B, 0x70, 0xFF, 0xFF]), (1.0000, [0x75, 0x8C, 0xFF, 0xFF])] },
+    DrawOp::FillNonZero { path: "M6.473 4.449C7.303 4.449 8.138 5.3 8.138 6.091C8.138 5.304 8.975 4.449 9.788 4.449C8.975 4.449 8.138 3.615 8.138 2.791C8.138 3.615 7.312 4.449 6.473 4.449Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+    DrawOp::FillNonZero { path: "M11.158 5.887C11.124 5.801 11.023 5.766 10.945 5.813C9.471 6.691 8.389 7.785 7.891 8.343L6.721 7.515C6.614 7.439 6.467 7.452 6.375 7.544C6.274 7.645 6.268 7.807 6.362 7.914C6.65 8.245 7.256 8.947 7.727 9.549C7.854 9.711 8.105 9.707 8.224 9.538C8.942 8.519 9.739 7.525 11.144 6.097C11.186 6.055 11.2 5.991 11.178 5.936L11.158 5.887Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
 ];
 
 // CapCut 9.9 REA SVG: `svip_credits_white.svg` (viewBox `0 0 8 8`)
@@ -532,12 +554,15 @@ mod tests {
         let specs: &[(&str, f32, f32, usize, usize, &[DrawOp])] = &[
             ("menu_arrow_down", 12.0, 8.0, 12, 8, OPS_MENU_ARROW_DOWN),
             ("layout_btn", 22.0, 22.0, 22, 22, OPS_LAYOUT_BTN),
+            ("layout_btn_active", 22.0, 22.0, 22, 22, OPS_LAYOUT_BTN_ACTIVE),
             ("layout_arrow_down", 16.0, 16.0, 16, 16, OPS_LAYOUT_ARROW_DOWN),
+            ("layout_arrow_up", 16.0, 16.0, 16, 16, OPS_LAYOUT_ARROW_UP),
+            ("menu_check_cyan", 28.0, 28.0, 28, 28, OPS_MENU_CHECK_CYAN),
             ("shortcut_keyboard", 20.0, 20.0, 20, 20, OPS_SHORTCUT_KEYBOARD),
             ("pro_diamond", 12.0, 12.0, 12, 12, OPS_PRO_DIAMOND),
             ("credits_star", 8.0, 8.0, 12, 12, OPS_CREDITS_STAR),
-            ("share", 20.0, 20.0, 16, 16, OPS_SHARE),
-            ("export", 20.0, 20.0, 16, 16, OPS_EXPORT),
+            ("share", 20.0, 20.0, 20, 20, OPS_SHARE),
+            ("export", 20.0, 20.0, 20, 20, OPS_EXPORT),
             ("tab_media", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA),
             ("tab_media_sel", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA_SEL),
             ("tab_audio", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO),

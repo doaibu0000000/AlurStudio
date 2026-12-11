@@ -12,26 +12,52 @@ pub enum AppScreen {
     Editor,
 }
 
-/// Panel docking layout preset selectable from the Editor top-right `Layout` menu.
+/// Panel docking layout preset selectable from the Editor top-right `Layout` menu
+/// (`Default`, `Media`, `Generative`, `Attributes` | `Vertical`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EditorLayoutMode {
-    /// Portrait/Vertical-Player layout: Top-Left Media, Top-Center Details,
-    /// Bottom-Left+Center Timeline, and full-height Right Player (`Player-Timeline 01`).
-    #[default]
-    PortraitPreview,
     /// Standard desktop layout: Top-Left Media, Top-Center Player, Top-Right Details,
-    /// and full-width Bottom Timeline.
-    Standard,
+    /// and full-width Bottom Timeline (`layout_default.svg`).
+    Default,
+    /// Full-height Left Media; Top-Right Player + Details over Bottom-Right Timeline (`layout_media.svg`).
+    Media,
+    /// AI/Generative-focused workspace with wide Top-Left Media and `Generate` expanded.
+    Generative,
+    /// Full-height Right Details inspector; Top-Left Media + Player over Bottom-Left Timeline (`layout_adjustment.svg`).
+    Attributes,
+    /// Portrait/Vertical-Player layout: Top-Left Media, Top-Center Details,
+    /// Bottom-Left+Center Timeline, and full-height Right Player (`layout_vertical.svg`).
+    #[default]
+    Vertical,
 }
 
 impl EditorLayoutMode {
-    pub const ALL: [Self; 2] = [Self::PortraitPreview, Self::Standard];
+    /// Top 4 layout presets shown above the separator in CapCut's Layout menu.
+    pub const TOP_GROUP: [Self; 4] = [
+        Self::Default,
+        Self::Media,
+        Self::Generative,
+        Self::Attributes,
+    ];
 
+    /// All 5 selectable layout presets in exact menu order.
+    pub const ALL: [Self; 5] = [
+        Self::Default,
+        Self::Media,
+        Self::Generative,
+        Self::Attributes,
+        Self::Vertical,
+    ];
+
+    /// Exact English label matching CapCut Desktop 9.9's `Layout` menu.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PortraitPreview => "Vertical preview",
-            Self::Standard => "Default",
+            Self::Default => "Default",
+            Self::Media => "Media",
+            Self::Generative => "Generative",
+            Self::Attributes => "Attributes",
+            Self::Vertical => "Vertical",
         }
     }
 }
@@ -330,7 +356,7 @@ impl EditorWorkspaceState {
     #[must_use]
     pub fn new_project(draft_name: impl Into<String>, projects_root: impl Into<String>) -> Self {
         Self {
-            layout_mode: EditorLayoutMode::PortraitPreview,
+            layout_mode: EditorLayoutMode::Vertical,
             active_media_tab: MediaMainTab::Media,
             selected_tree_child: MediaTreeChild::Media,
             // Only `Import` expanded on launch, matching CapCut 9.9 (`Yours`, `Generate`, `Spaces`, `Library`, `Dreamina` collapsed).
@@ -344,6 +370,13 @@ impl EditorWorkspaceState {
             media_details_ratio: 0.478,
             top_timeline_ratio: 0.536,
         }
+    }
+
+    /// Resets the panel split ratios for the active layout mode back to CapCut 9.9 defaults.
+    pub fn reset_current_layout(&mut self) {
+        self.left_column_ratio = 0.678;
+        self.media_details_ratio = 0.478;
+        self.top_timeline_ratio = 0.536;
     }
 
     /// Returns whether the given left-tree group is currently expanded.
@@ -393,10 +426,14 @@ impl EditorPalette {
     pub const IMPORT_BOX_BG: Rgb = Rgb::new(0x3B, 0x3B, 0x3B);
     /// Media Import dropzone hover fill (`#434346`).
     pub const IMPORT_BOX_HOVER: Rgb = Rgb::new(0x43, 0x43, 0x46);
-    /// Secondary button fill (`Menu`, `Pro`, `+ 500`, `Share`, `Modify` — `#353538`).
+    /// Secondary left-menu button fill (`LVColor.Black5`, `#353538`).
     pub const BUTTON_BG: Rgb = Rgb::new(0x35, 0x35, 0x38);
-    /// Secondary button hover fill (`#444448`).
+    /// Secondary left-menu button hover fill (`#444448`).
     pub const BUTTON_HOVER: Rgb = Rgb::new(0x44, 0x44, 0x48);
+    /// Titlebar right secondary pills (`Pro`, `+ 500`, `Share` — `LVColor.Fill_Button_Level3`, `#4F4F4F`).
+    pub const TITLEBAR_PILL_BG: Rgb = Rgb::new(0x4F, 0x4F, 0x4F);
+    /// Titlebar right secondary pills hover fill (`LVColor.Fill_Button_Level4`, `#5C5C60`).
+    pub const TITLEBAR_PILL_HOVER: Rgb = Rgb::new(0x5C, 0x5C, 0x60);
     /// Modify footer button fill (`VETextButton_secondary1`, `#48484C`).
     pub const MODIFY_BTN_BG: Rgb = Rgb::new(0x48, 0x48, 0x4C);
     /// Modify footer button hover fill (`#55555A`).
@@ -477,7 +514,9 @@ mod tests {
             "1211",
             "C:/Users/agung/AppData/Local/AlurStudio/User Data/Projects/com.alurstudio.draft",
         );
-        assert_eq!(state.layout_mode, EditorLayoutMode::PortraitPreview);
+        assert_eq!(state.layout_mode, EditorLayoutMode::Vertical);
+        assert_eq!(EditorLayoutMode::ALL.len(), 5);
+        assert_eq!(EditorLayoutMode::TOP_GROUP.len(), 4);
         assert_eq!(state.active_media_tab, MediaMainTab::Media);
         assert_eq!(state.selected_tree_child, MediaTreeChild::Media);
         assert!(state.is_group_expanded(MediaTreeGroup::Import));
