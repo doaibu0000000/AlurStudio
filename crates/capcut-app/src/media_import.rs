@@ -28,6 +28,25 @@ pub struct LoadedMediaFile {
     pub saved_hms: String,
 }
 
+/// Decodes a single video frame at an arbitrary timestamp (`time_secs`) on a background thread
+/// for instant Media-card scrubbing and rough-cut handle preview.
+pub fn decode_video_frame_at_async(
+    asset_id: u64,
+    seq: u64,
+    path: String,
+    time_secs: f64,
+    ctx: egui::Context,
+) -> mpsc::Receiver<(u64, u64, egui::ColorImage)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(img) = decode_video_frame_at(Path::new(&path), time_secs) {
+            let _ = tx.send((asset_id, seq, img));
+            ctx.request_repaint();
+        }
+    });
+    rx
+}
+
 /// Opens the native Windows `"Select a media resource"` file dialog on a background thread,
 /// probes + extracts thumbnails for every selected file, and wakes `ctx` when ready.
 pub fn open_media_file_dialog_async(ctx: egui::Context) -> mpsc::Receiver<Vec<LoadedMediaFile>> {
@@ -367,28 +386,34 @@ fn decode_png_to_color_image(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 fn decode_video_frame(path: &Path) -> Option<egui::ColorImage> {
-    for seek in ["0.15", "0"] {
-        let out = hidden_command("ffmpeg")
-            .args(["-v", "error", "-ss", seek, "-i"])
-            .arg(path)
-            .args([
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-",
-            ])
-            .output()
-            .ok()?;
-        if out.status.success() && !out.stdout.is_empty() {
-            if let Some(img) = decode_png_to_color_image(&out.stdout) {
-                return Some(img);
-            }
+    for seek in [0.15_f64, 0.0_f64] {
+        if let Some(img) = decode_video_frame_at(path, seek) {
+            return Some(img);
         }
+    }
+    None
+}
+
+fn decode_video_frame_at(path: &Path, time_secs: f64) -> Option<egui::ColorImage> {
+    let seek = format!("{:.3}", time_secs.max(0.0));
+    let out = hidden_command("ffmpeg")
+        .args(["-v", "error", "-ss", &seek, "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ])
+        .output()
+        .ok()?;
+    if out.status.success() && !out.stdout.is_empty() {
+        return decode_png_to_color_image(&out.stdout);
     }
     None
 }
