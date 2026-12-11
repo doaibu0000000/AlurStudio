@@ -169,7 +169,10 @@ impl MediaTreeGroup {
                 MediaTreeChild::AiDialogueScene,
             ],
             Self::Spaces => &[MediaTreeChild::MySpace],
-            Self::Library => &[MediaTreeChild::StockVideos],
+            Self::Library => &[
+                MediaTreeChild::Trending,
+                MediaTreeChild::ChristmasNewYear,
+            ],
             Self::Dreamina => &[MediaTreeChild::DreaminaAssets],
         }
     }
@@ -189,7 +192,8 @@ pub enum MediaTreeChild {
     AiVideo,
     AiDialogueScene,
     MySpace,
-    StockVideos,
+    Trending,
+    ChristmasNewYear,
     DreaminaAssets,
 }
 
@@ -207,7 +211,8 @@ impl MediaTreeChild {
             Self::AiVideo => "AI video",
             Self::AiDialogueScene => "AI dialogue scene",
             Self::MySpace => "My Space",
-            Self::StockVideos => "Stock videos",
+            Self::Trending => "Trending",
+            Self::ChristmasNewYear => "Christmas&NewYear",
             Self::DreaminaAssets => "Dreamina",
         }
     }
