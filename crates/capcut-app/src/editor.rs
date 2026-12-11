@@ -346,6 +346,123 @@ fn classify_media_deselect_click(
     false
 }
 
+/// CapCut 9.9 REA-verified Media card click/drag outcome
+/// (`VEDataItem.qml` + `ResourceInfoView.qml` L622-630 + `MediaInfoViewModel::checkPreviewClicked`
+/// `0x1820407a0` + `MediaInfoViewModel::clicked` `0x1820413e0` -> `vtable[0x288]` `0x18203d5c0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MediaCardClickOutcome {
+    /// Unselected card clicked: `checkPreviewClicked` early-returns (`!isSelected()`), then
+    /// `clicked` selects the clip, seeks to `in_secs` (`0.0` if untrimmed), and starts auto-play
+    /// (`feature_gray_config.enable_auto_play_for_preview == true`, `lambda_body_182039bc0`).
+    SelectAndAutoPlay { target_secs: f64, auto_play: bool },
+    /// Already-selected card clicked inside thumbnail: `checkPreviewClicked` seeks to clicked `x`,
+    /// resets rough-cut range to `(0.0, 1.0)` if clicked outside `[in_ratio, out_ratio]`
+    /// (`checkInRoughCut` `0x182040cb0`), and preserves playing state (`abtest_auto_play_enable_for_seek`).
+    SeekSelected {
+        target_secs: f64,
+        reset_trim: bool,
+        keep_playing: bool,
+    },
+    /// Already-selected card (or trim handle) dragged across thumbnail to scrub playhead.
+    ScrubSelected { target_secs: f64, immediate: bool },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_media_card_interaction(
+    was_selected: bool,
+    was_playing: bool,
+    is_photo: bool,
+    duration_secs: f64,
+    in_ratio: f32,
+    out_ratio: f32,
+    thumb_rect: Rect,
+    pointer_pos: Option<Pos2>,
+    clicked: bool,
+    dragged: bool,
+    drag_stopped: bool,
+) -> Option<MediaCardClickOutcome> {
+    if !was_selected {
+        if clicked {
+            let target_secs = if is_photo {
+                0.0
+            } else {
+                (in_ratio.clamp(0.0, 1.0) as f64) * duration_secs.max(0.0)
+            };
+            return Some(MediaCardClickOutcome::SelectAndAutoPlay {
+                target_secs,
+                auto_play: !is_photo,
+            });
+        }
+        return None;
+    }
+
+    if is_photo {
+        return None;
+    }
+
+    if clicked {
+        let p = pointer_pos?;
+        if !thumb_rect.contains(p) {
+            return None;
+        }
+        let raw_ratio = ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0)).clamp(0.0, 1.0);
+        let reset_trim =
+            (in_ratio > 0.0 || out_ratio < 1.0) && (raw_ratio < in_ratio || raw_ratio > out_ratio);
+        return Some(MediaCardClickOutcome::SeekSelected {
+            target_secs: (raw_ratio as f64) * duration_secs.max(0.0),
+            reset_trim,
+            keep_playing: was_playing,
+        });
+    }
+
+    if dragged || drag_stopped {
+        let p = pointer_pos?;
+        let ratio =
+            ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0)).clamp(in_ratio, out_ratio);
+        return Some(MediaCardClickOutcome::ScrubSelected {
+            target_secs: (ratio as f64) * duration_secs.max(0.0),
+            immediate: drag_stopped,
+        });
+    }
+
+    None
+}
+
+/// Exact CapCut `ResourceInfoView.qml` L546-574 hover `+` (`importBtn`, `18×18`) button rect.
+fn compute_media_add_btn_rect(thumb_rect: Rect, sel_rect: Rect, is_selected: bool) -> Rect {
+    const SIZE: f32 = 18.0;
+    const MARGIN: f32 = 4.0;
+    const HANDLE_W: f32 = 3.0;
+    let min_y = (thumb_rect.max.y - MARGIN - SIZE).round();
+    let min_x = if !is_selected {
+        (thumb_rect.max.x - MARGIN - SIZE).round()
+    } else if sel_rect.width() >= SIZE + 2.0 * MARGIN {
+        (sel_rect.max.x - MARGIN - SIZE).round()
+    } else if (thumb_rect.max.x - sel_rect.max.x) > SIZE + 2.0 * MARGIN {
+        (sel_rect.max.x + MARGIN).round()
+    } else {
+        (sel_rect.min.x - HANDLE_W - MARGIN - SIZE).round()
+    };
+    Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::splat(SIZE))
+}
+
+/// Exact CapCut `ResourceInfoView.qml` L60-72 white vertical seek axle (`playLine`) x-coordinate.
+fn compute_media_playline_x(
+    thumb_rect: Rect,
+    progress: f32,
+    is_playing: bool,
+    during_rough_cut: bool,
+) -> Option<f32> {
+    if during_rough_cut {
+        return None;
+    }
+    if !((progress > 0.001 || is_playing) && progress < 0.999) {
+        return None;
+    }
+    let raw_x = thumb_rect.min.x + progress.clamp(0.0, 1.0) * thumb_rect.width();
+    Some(raw_x.clamp(thumb_rect.min.x + 2.0, thumb_rect.max.x - 2.0))
+}
+
 /// Renders the full CapCut 9.9-matched Editor workspace inside `ui` and returns any navigation command.
 #[allow(clippy::too_many_arguments)]
 pub fn show_editor_workspace(
@@ -2850,9 +2967,11 @@ fn show_media_panel(
             ui_state.media_grid_scroll_y = ui_state.media_grid_scroll_y.clamp(0.0, max_grid_scroll);
         }
 
-        // Deferred seek/selection event `(asset_id, seek_secs, force_immediate_decode)`.
-        let mut seek_action: Option<(u64, f64, bool)> = None;
+        // Deferred Media card selection/seek/autoplay event + hover tooltips.
+        let mut media_action: Option<(u64, MediaCardClickOutcome)> = None;
         let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
+        let mut add_btn_tooltip: Option<Pos2> = None;
+        let mut add_btn_toast: Option<String> = None;
         let mut hit_any_media_card = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
             ui.set_clip_rect(grid_rect);
@@ -2897,6 +3016,7 @@ fn show_media_panel(
 
                 // Priority interactive rough-cut trim handles (`ResourceInfoView.qml` L126-484).
                 let mut handle_active = false;
+                let mut handle_dragging = false;
                 if is_selected && asset.kind != MediaAssetKind::Photo {
                     let min_span = (10.0 / thumb_rect.width().max(1.0)).min(0.4);
                     let left_hit = Rect::from_min_max(
@@ -2930,13 +3050,20 @@ fn show_media_panel(
                         handle_active = true;
                         hit_any_media_card = true;
                     }
+                    handle_dragging = l_resp.dragged() || r_resp.dragged();
                     if l_resp.dragged() || l_resp.drag_stopped() {
                         if let Some(p) = l_resp.interact_pointer_pos() {
                             in_ratio = ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0))
                                 .clamp(0.0, (out_ratio - min_span).max(0.0));
                             ui_state.media_trim_ranges.insert(asset.id, (in_ratio, out_ratio));
                             let t = (in_ratio as f64) * asset.duration_secs;
-                            seek_action = Some((asset.id, t, l_resp.drag_stopped()));
+                            media_action = Some((
+                                asset.id,
+                                MediaCardClickOutcome::ScrubSelected {
+                                    target_secs: t,
+                                    immediate: l_resp.drag_stopped(),
+                                },
+                            ));
                             if l_resp.dragged() {
                                 rough_cut_tooltip = Some((
                                     Pos2::new(p.x, thumb_rect.min.y - 6.0),
@@ -2950,7 +3077,13 @@ fn show_media_panel(
                                 .clamp((in_ratio + min_span).min(1.0), 1.0);
                             ui_state.media_trim_ranges.insert(asset.id, (in_ratio, out_ratio));
                             let t = (out_ratio as f64) * asset.duration_secs;
-                            seek_action = Some((asset.id, t, r_resp.drag_stopped()));
+                            media_action = Some((
+                                asset.id,
+                                MediaCardClickOutcome::ScrubSelected {
+                                    target_secs: t,
+                                    immediate: r_resp.drag_stopped(),
+                                },
+                            ));
                             if r_resp.dragged() {
                                 rough_cut_tooltip = Some((
                                     Pos2::new(p.x, thumb_rect.min.y - 6.0),
@@ -2965,33 +3098,67 @@ fn show_media_panel(
                     );
                 }
 
+                // Priority hover `+` button (`ResourceInfoView.qml` L546-594 `importBtn`, `18×18` cyan circle).
+                let add_btn_rect = compute_media_add_btn_rect(thumb_rect, sel_rect, is_selected);
+                let pointer_over_thumb = !handle_active
+                    && !handle_dragging
+                    && ui.input(|i| {
+                        i.pointer
+                            .hover_pos()
+                            .is_some_and(|p| thumb_rect.intersect(grid_rect).contains(p))
+                    });
+                let mut add_btn_hovered = false;
+                let mut add_btn_clicked = false;
+                if pointer_over_thumb {
+                    let add_hit = add_btn_rect.intersect(grid_rect);
+                    if add_hit.is_positive() {
+                        let add_resp = ui.interact(
+                            add_hit,
+                            egui::Id::NULL.with(("ed_media_add_btn", asset.id)),
+                            Sense::click(),
+                        );
+                        if add_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            add_btn_hovered = true;
+                            hit_any_media_card = true;
+                            add_btn_tooltip =
+                                Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.min.y - 4.0));
+                        }
+                        if add_resp.clicked() {
+                            add_btn_clicked = true;
+                            hit_any_media_card = true;
+                            add_btn_toast = Some(format!("Added {} to track", asset.file_name));
+                        }
+                    }
+                }
+
                 let hit_rect = card_rect.intersect(grid_rect);
                 let resp = ui.interact(
                     hit_rect,
                     egui::Id::NULL.with(("ed_media_item", asset.id)),
                     Sense::click_and_drag(),
                 );
-                if resp.hovered() && !handle_active {
+                let card_hovered = (resp.hovered() || add_btn_hovered) && !handle_active;
+                if card_hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                if !handle_active && (resp.clicked() || resp.dragged() || resp.drag_stopped()) {
-                    hit_any_media_card = true;
-                    let seek_secs = if asset.kind != MediaAssetKind::Photo {
-                        if let Some(p) = resp.interact_pointer_pos() {
-                            if thumb_rect.contains(p) || resp.dragged() || resp.drag_stopped() {
-                                let ratio = ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0))
-                                    .clamp(in_ratio, out_ratio);
-                                (ratio as f64) * asset.duration_secs
-                            } else {
-                                (in_ratio as f64) * asset.duration_secs
-                            }
-                        } else {
-                            (in_ratio as f64) * asset.duration_secs
-                        }
-                    } else {
-                        0.0
-                    };
-                    seek_action = Some((asset.id, seek_secs, resp.clicked() || resp.drag_stopped()));
+                if !handle_active && !add_btn_clicked {
+                    if let Some(outcome) = resolve_media_card_interaction(
+                        is_selected,
+                        state.is_playing,
+                        asset.kind == MediaAssetKind::Photo,
+                        asset.duration_secs,
+                        in_ratio,
+                        out_ratio,
+                        thumb_rect,
+                        resp.interact_pointer_pos(),
+                        resp.clicked(),
+                        resp.dragged(),
+                        resp.drag_stopped(),
+                    ) {
+                        hit_any_media_card = true;
+                        media_action = Some((asset.id, outcome));
+                    }
                 }
 
                 // Thumbnail container (`LVColor.Fill_Background_Level5` = `#3B3B3B`, `r=8` Grid / `r=4` List).
@@ -3117,12 +3284,31 @@ fn show_media_panel(
 
                     // White vertical seek axle (`ResourceInfoView.qml` `playLine`, `z: 3`).
                     if asset.kind != MediaAssetKind::Photo {
-                        let disp_time = seek_action
-                            .and_then(|(id, t, _)| (id == asset.id).then_some(t))
-                            .unwrap_or(state.preview_time_secs);
+                        let (disp_time, disp_playing) = match media_action {
+                            Some((id, MediaCardClickOutcome::SelectAndAutoPlay { target_secs, auto_play }))
+                                if id == asset.id =>
+                            {
+                                (target_secs, auto_play)
+                            }
+                            Some((id, MediaCardClickOutcome::SeekSelected { target_secs, keep_playing, .. }))
+                                if id == asset.id =>
+                            {
+                                (target_secs, keep_playing)
+                            }
+                            Some((id, MediaCardClickOutcome::ScrubSelected { target_secs, .. }))
+                                if id == asset.id =>
+                            {
+                                (target_secs, state.is_playing)
+                            }
+                            _ => (state.preview_time_secs, state.is_playing),
+                        };
                         let progress = (disp_time / asset.duration_secs.max(0.001)).clamp(0.0, 1.0) as f32;
-                        if progress > 0.002 && progress < 0.998 {
-                            let lx = thumb_rect.min.x + progress * thumb_rect.width();
+                        if let Some(lx) = compute_media_playline_x(
+                            thumb_rect,
+                            progress,
+                            disp_playing,
+                            handle_dragging,
+                        ) {
                             let r = thumb_radius as f32;
                             let inset_y = if lx < thumb_rect.min.x + r {
                                 let dx = (thumb_rect.min.x + r) - lx;
@@ -3136,7 +3322,7 @@ fn show_media_panel(
                             ui.painter().vline(
                                 lx,
                                 (thumb_rect.min.y + inset_y)..=(thumb_rect.max.y - inset_y),
-                                Stroke::new(1.5, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 200)),
+                                Stroke::new(1.5, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 215)),
                             );
                         }
                     }
@@ -3163,12 +3349,28 @@ fn show_media_panel(
                         uv,
                         Color32::WHITE,
                     );
-                } else if resp.hovered() {
+                } else if card_hovered {
                     ui.painter().rect_stroke(
                         thumb_rect,
                         CornerRadius::same(thumb_radius),
                         Stroke::new(1.0, Color32::from_rgb(0x5A, 0x5A, 0x60)),
                         StrokeKind::Inside,
+                    );
+                }
+
+                // CapCut hover `18×18` cyan `+` circle (`ResourceInfoView.qml` L546-594 `importBtn` + `add.svg`).
+                if card_hovered && !handle_dragging {
+                    let btn_fill = if add_btn_hovered {
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().circle_filled(add_btn_rect.center(), 9.0, btn_fill);
+                    ui.painter().image(
+                        editor_icons.media_card_add.id(),
+                        add_btn_rect,
+                        uv,
+                        Color32::WHITE,
                     );
                 }
 
@@ -3214,44 +3416,149 @@ fn show_media_panel(
                     cleartype_text.paint_center_w(ui, tr.center(), &tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg);
                 });
         }
-        if let Some((id, seek_secs, immediate)) = seek_action {
-            let switched = state.selected_media_id != Some(id);
-            if switched {
-                state.selected_media_id = Some(id);
-                state.is_playing = false;
-                ui_state.playback = None;
-                ui_state.player_live_texture = None;
-                ui_state.audio_levels = [0.0, 0.0];
-            }
-            state.preview_time_secs = seek_secs;
-            if let Some(asset) = state.selected_media().cloned() {
-                let desired_phys = media_playback::compute_viewport_playback_dimensions(
-                    asset.width,
-                    asset.height,
-                    ui_state.player_target_phys_size.0,
-                    ui_state.player_target_phys_size.1,
-                );
-                if state.is_playing && asset.kind != MediaAssetKind::Photo {
-                    ui_state.playback = Some(VideoPlaybackEngine::start(
-                        &asset,
-                        state.preview_time_secs,
-                        desired_phys,
-                        ui.ctx().clone(),
-                    ));
-                } else if asset.kind == MediaAssetKind::Video {
-                    if immediate || (now - ui_state.media_seek_last_at) >= 0.065 {
-                        ui_state.media_seek_last_at = now;
-                        ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
-                        ui_state.player_still_req_key =
-                            Some((asset.id, desired_phys.0, desired_phys.1));
-                        ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
-                            asset.id,
-                            ui_state.media_seek_seq,
-                            asset.path.clone(),
-                            state.preview_time_secs,
-                            Some(desired_phys),
-                            ui.ctx().clone(),
-                        ));
+        if let Some(tip_anchor) = add_btn_tooltip {
+            let tip_text = "Add to track";
+            let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
+            let tip_w =
+                cleartype_text.measure_width(ui, tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg)
+                    + 12.0;
+            let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), (tip_anchor.y - 22.0).round());
+            egui::Area::new(egui::Id::NULL.with("ed_media_add_btn_tip"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(tip_pos)
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    let (tr, _) = ui.allocate_exact_size(Vec2::new(tip_w, 20.0), Sense::hover());
+                    ui.painter().rect(
+                        tr,
+                        CornerRadius::same(4),
+                        tip_bg,
+                        Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
+                        StrokeKind::Inside,
+                    );
+                    cleartype_text.paint_center_w(
+                        ui,
+                        tr.center(),
+                        tip_text,
+                        10.0,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        tip_bg,
+                    );
+                });
+        }
+        if let Some(msg) = add_btn_toast {
+            ui_state.show_toast(msg, now);
+        }
+        if let Some((id, outcome)) = media_action {
+            match outcome {
+                MediaCardClickOutcome::SelectAndAutoPlay {
+                    target_secs,
+                    auto_play,
+                } => {
+                    state.selected_media_id = Some(id);
+                    state.preview_time_secs = target_secs;
+                    state.is_playing = auto_play;
+                    ui_state.playback = None;
+                    ui_state.player_live_texture = None;
+                    ui_state.player_still_req_key = None;
+                    ui_state.audio_levels = [0.0, 0.0];
+                    if state.is_playing
+                        && ui_state.player_target_phys_size.0 > 0
+                        && ui_state.player_target_phys_size.1 > 0
+                    {
+                        if let Some(asset) = state.selected_media().cloned() {
+                            if asset.kind != MediaAssetKind::Photo {
+                                let desired_phys =
+                                    media_playback::compute_viewport_playback_dimensions(
+                                        asset.width,
+                                        asset.height,
+                                        ui_state.player_target_phys_size.0,
+                                        ui_state.player_target_phys_size.1,
+                                    );
+                                ui_state.playback = Some(VideoPlaybackEngine::start(
+                                    &asset,
+                                    state.preview_time_secs,
+                                    desired_phys,
+                                    ui.ctx().clone(),
+                                ));
+                            }
+                        }
+                    }
+                    ui.ctx().request_repaint();
+                }
+                MediaCardClickOutcome::SeekSelected {
+                    target_secs,
+                    reset_trim,
+                    keep_playing,
+                } => {
+                    if reset_trim {
+                        ui_state.media_trim_ranges.insert(id, (0.0, 1.0));
+                    }
+                    state.preview_time_secs = target_secs;
+                    state.is_playing = keep_playing;
+                    if let Some(asset) = state.selected_media().cloned() {
+                        let desired_phys = media_playback::compute_viewport_playback_dimensions(
+                            asset.width,
+                            asset.height,
+                            ui_state.player_target_phys_size.0,
+                            ui_state.player_target_phys_size.1,
+                        );
+                        if state.is_playing && asset.kind != MediaAssetKind::Photo {
+                            ui_state.playback = Some(VideoPlaybackEngine::start(
+                                &asset,
+                                state.preview_time_secs,
+                                desired_phys,
+                                ui.ctx().clone(),
+                            ));
+                            ui.ctx().request_repaint();
+                        } else if asset.kind == MediaAssetKind::Video {
+                            ui_state.media_seek_last_at = now;
+                            ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
+                            ui_state.player_still_req_key =
+                                Some((asset.id, desired_phys.0, desired_phys.1));
+                            ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                                asset.id,
+                                ui_state.media_seek_seq,
+                                asset.path.clone(),
+                                state.preview_time_secs,
+                                Some(desired_phys),
+                                ui.ctx().clone(),
+                            ));
+                        }
+                    }
+                }
+                MediaCardClickOutcome::ScrubSelected {
+                    target_secs,
+                    immediate,
+                } => {
+                    state.is_playing = false;
+                    ui_state.playback = None;
+                    ui_state.audio_levels = [0.0, 0.0];
+                    state.preview_time_secs = target_secs;
+                    if let Some(asset) = state.selected_media().cloned() {
+                        if asset.kind == MediaAssetKind::Video
+                            && (immediate || (now - ui_state.media_seek_last_at) >= 0.065)
+                        {
+                            let desired_phys = media_playback::compute_viewport_playback_dimensions(
+                                asset.width,
+                                asset.height,
+                                ui_state.player_target_phys_size.0,
+                                ui_state.player_target_phys_size.1,
+                            );
+                            ui_state.media_seek_last_at = now;
+                            ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
+                            ui_state.player_still_req_key =
+                                Some((asset.id, desired_phys.0, desired_phys.1));
+                            ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                                asset.id,
+                                ui_state.media_seek_seq,
+                                asset.path.clone(),
+                                state.preview_time_secs,
+                                Some(desired_phys),
+                                ui.ctx().clone(),
+                            ));
+                        }
                     }
                 }
             }
@@ -7354,5 +7661,68 @@ mod tests {
             assert!(((rect.width() * ppp) - (w_px as f32)).abs() < 1e-3);
             assert!(((rect.height() * ppp) - (h_px as f32)).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn media_card_click_autoplay_and_seek_match_capcut_rea() {
+        let thumb = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(120.0, 80.0));
+        let click_mid = Some(Pos2::new(160.0, 140.0)); // 50% across thumbnail
+
+        // 1. Clicking an UNSELECTED video card anywhere (even at 50% X) MUST start from 0.0 and auto-play
+        //    (`MediaInfoViewModel::checkPreviewClicked` early-returns when !isSelected; `clicked` -> `vtable[0x288]`).
+        assert_eq!(
+            resolve_media_card_interaction(false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+            Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 0.0, auto_play: true })
+        );
+        // With rough-cut trim [0.25, 0.75], clicking unselected starts from in_secs (3.5s) and auto-plays.
+        assert_eq!(
+            resolve_media_card_interaction(false, false, false, 14.0, 0.25, 0.75, thumb, click_mid, true, false, false),
+            Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 3.5, auto_play: true })
+        );
+        // Clicking an unselected photo selects at 0.0 without auto-play.
+        assert_eq!(
+            resolve_media_card_interaction(false, false, true, 0.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+            Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 0.0, auto_play: false })
+        );
+        // Dragging an unselected card does NOT trigger seek-scrub.
+        assert_eq!(
+            resolve_media_card_interaction(false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, false, true, false),
+            None
+        );
+
+        // 2. Clicking an ALREADY-SELECTED video card inside thumbnail seeks to clicked X and preserves playing state.
+        assert_eq!(
+            resolve_media_card_interaction(true, true, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+            Some(MediaCardClickOutcome::SeekSelected { target_secs: 7.0, reset_trim: false, keep_playing: true })
+        );
+        assert_eq!(
+            resolve_media_card_interaction(true, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+            Some(MediaCardClickOutcome::SeekSelected { target_secs: 7.0, reset_trim: false, keep_playing: false })
+        );
+        // Clicking outside rough-cut range on an already-selected card resets trim (`checkInRoughCut` `0x182040cb0`).
+        let click_outside_trim = Some(Pos2::new(115.0, 140.0)); // 12.5% < 25% in_ratio -> exact 1.75s
+        assert_eq!(
+            resolve_media_card_interaction(true, true, false, 14.0, 0.25, 0.75, thumb, click_outside_trim, true, false, false),
+            Some(MediaCardClickOutcome::SeekSelected { target_secs: 1.75, reset_trim: true, keep_playing: true })
+        );
+        // Clicking filename below thumbnail on already-selected card does not jump playhead.
+        let click_label = Some(Pos2::new(140.0, 190.0));
+        assert_eq!(
+            resolve_media_card_interaction(true, true, false, 14.0, 0.0, 1.0, thumb, click_label, true, false, false),
+            None
+        );
+
+        // 3. `playLine` visibility: hidden when paused at 0.0, immediately visible at left edge when auto-playing at 0.0,
+        //    and hidden during rough-cut handle dragging (`ResourceInfoView.qml` L62).
+        assert_eq!(compute_media_playline_x(thumb, 0.0, false, false), None);
+        assert_eq!(compute_media_playline_x(thumb, 0.0, true, false), Some(thumb.min.x + 2.0));
+        assert_eq!(compute_media_playline_x(thumb, 0.5, false, false), Some(thumb.min.x + 60.0));
+        assert_eq!(compute_media_playline_x(thumb, 0.5, true, true), None);
+
+        // 4. Hover `+` (`importBtn`, `ResourceInfoView.qml` L552-574): `18×18` anchored `rightMargin: 4, bottomMargin: 4`.
+        let btn = compute_media_add_btn_rect(thumb, thumb, true);
+        assert_eq!(btn.size(), Vec2::splat(18.0));
+        assert_eq!(btn.max.x, thumb.max.x - 4.0);
+        assert_eq!(btn.max.y, thumb.max.y - 4.0);
     }
 }

@@ -72,6 +72,7 @@ pub struct EditorIconTextures {
     pub media_bar_sort: TextureHandle,
     pub media_handle_left: TextureHandle,
     pub media_handle_right: TextureHandle,
+    pub media_card_add: TextureHandle,
     pub ai_clipper: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
@@ -204,6 +205,7 @@ impl EditorIconTextures {
             media_bar_sort: upload("ed_media_bar_sort", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_SORT),
             media_handle_left: upload("ed_media_handle_left", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_LEFT),
             media_handle_right: upload("ed_media_handle_right", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_RIGHT),
+            media_card_add: upload("ed_media_card_add", 18.0, 18.0, 18, 18, OPS_MEDIA_CARD_ADD),
             ai_clipper: upload("ed_ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
@@ -985,6 +987,15 @@ const OPS_MEDIA_HANDLE_RIGHT: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M1 5.5L2 5.5L2 6.5L1 6.5ZM1 7L2 7L2 8L1 8ZM1 8.5L2 8.5L2 9.5L1 9.5ZM1 10L2 10L2 11L1 11ZM1 11.5L2 11.5L2 12.5L1 12.5Z", color: Color32::from_rgb(0xB2, 0xB2, 0xB2) },
 ];
 
+// CapCut 9.9 REA SVG: `/MaterialPanel/resource/Base/add.svg` (`18×18`, `#FFFFFF`, `stroke-width: 1.35`, `stroke-linecap: square`)
+// Exact square-capped cross: horizontal `(4.725..13.275, 8.325..9.675)` + vertical `(8.325..9.675, 4.725..13.275)`.
+const OPS_MEDIA_CARD_ADD: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M4.725 8.325L13.275 8.325L13.275 9.675L4.725 9.675ZM8.325 4.725L9.675 4.725L9.675 13.275L8.325 13.275Z",
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+];
+
 // CapCut 9.9 REA SVG: `/TimeLine/resources/Cursor/cutLeft.svg` (`24×24`, rough-cut left trim cursor)
 const OPS_CURSOR_CUT_LEFT: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M13.310 22.000L13.190 21.950C11.576 21.225 10.538 19.619 10.540 17.850L10.540 6.200C10.538 4.431 11.576 2.825 13.190 2.100L13.270 2.100L13.400 2.100C13.682 2.100 13.910 2.328 13.910 2.610L13.910 21.440C13.910 21.575 13.856 21.705 13.761 21.801C13.665 21.896 13.535 21.950 13.400 21.950ZM19.870 16.610C19.757 16.611 19.646 16.580 19.550 16.520L17.950 15.520C17.816 15.433 17.723 15.296 17.690 15.140C17.659 14.985 17.688 14.825 17.770 14.690L19.460 12.000L17.770 9.390C17.688 9.250 17.666 9.083 17.709 8.926C17.753 8.770 17.858 8.638 18.000 8.560L19.600 7.560C19.696 7.501 19.807 7.470 19.920 7.470C20.125 7.467 20.317 7.569 20.430 7.740L22.980 11.740C23.110 11.937 23.110 12.193 22.980 12.390L20.430 16.390C20.285 16.540 20.074 16.604 19.870 16.560ZM4.130 16.610C3.925 16.613 3.733 16.511 3.620 16.340L1.070 12.340C0.941 12.139 0.941 11.881 1.070 11.680L3.620 7.680C3.733 7.509 3.925 7.407 4.130 7.410C4.243 7.410 4.354 7.441 4.450 7.500L6.050 8.500C6.184 8.586 6.278 8.722 6.312 8.878C6.346 9.033 6.316 9.196 6.230 9.330L4.540 12.000L6.230 14.610C6.312 14.745 6.341 14.905 6.310 15.060C6.277 15.216 6.184 15.353 6.050 15.440L4.450 16.440C4.354 16.500 4.243 16.531 4.130 16.530Z", color: Color32::from_rgb(0x04, 0x00, 0x00) },
@@ -1100,6 +1111,7 @@ mod tests {
             ("media_bar_sort", 20.0, 20.0, 20, 20, OPS_MEDIA_BAR_SORT),
             ("media_handle_left", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_LEFT),
             ("media_handle_right", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_RIGHT),
+            ("media_card_add", 18.0, 18.0, 18, 18, OPS_MEDIA_CARD_ADD),
             ("ai_clipper", 16.0, 16.0, 16, 16, OPS_AI_CLIPPER),
             ("cursor_track_header_close", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_CLOSE),
             ("cursor_track_header_open", 24.0, 24.0, 24, 24, OPS_CURSOR_TRACK_HEADER_OPEN),
