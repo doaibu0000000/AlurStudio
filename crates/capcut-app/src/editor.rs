@@ -2467,6 +2467,67 @@ fn show_media_panel(
         let y2 = (y1 + 16.0).round();
         cleartype_text.paint_left_center_w(ui, Pos2::new(start_x, y1), line1, 11.0, CtWeight::Regular, muted_fg, panel_bg);
         cleartype_text.paint_left_center_w(ui, Pos2::new(start_x, y2), line2, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::DreaminaAssets {
+        let box_h = (inner.height() * 0.62).clamp(110.0, 170.0).round();
+        let dreamina_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), box_h.min(inner.height())));
+        let resp = ui.interact(dreamina_rect, egui::Id::NULL.with("ed_dreamina_sync_box"), Sense::click());
+        let box_bg = if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x36, 0x36, 0x38)
+        } else {
+            Color32::from_rgb(0x2E, 0x2E, 0x30)
+        };
+        ui.painter().rect_filled(dreamina_rect, CornerRadius::same(8), box_bg);
+        paint_dashed_rounded_rect(
+            ui.painter(),
+            dreamina_rect.shrink(0.5),
+            7.5,
+            1.0,
+            Color32::from_rgb(0x45, 0x45, 0x48),
+            1.0,
+            3.0,
+        );
+
+        let label = "Sync from Dreamina";
+        let tw = cleartype_text.measure_width(
+            ui,
+            label,
+            13.0,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            box_bg,
+        );
+        let row_w = 18.0 + 8.0 + tw;
+        let row_cy = (dreamina_rect.center().y - 10.0).round();
+        let circle_center = Pos2::new((dreamina_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
+        ui.painter().circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
+        ui.painter().image(
+            editor_icons.import_plus.id(),
+            Rect::from_center_size(circle_center, Vec2::splat(16.0)),
+            uv,
+            Color32::WHITE,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((circle_center.x + 9.0 + 8.0).round(), row_cy),
+            label,
+            13.0,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            box_bg,
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(dreamina_rect.center().x.round(), (row_cy + 22.0).round()),
+            "You can sync assets from your same account.",
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            box_bg,
+        );
+        if resp.clicked() {
+            ui_state.show_toast("Syncing assets from Dreamina...", now);
+        }
     } else {
         // Clean empty state when switching to Audio / Text / Stickers / Effects / Subprojects.
         let heading = format!(
