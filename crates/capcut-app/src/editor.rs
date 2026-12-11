@@ -911,12 +911,12 @@ fn show_main_menu_popup(
                 ("Export", "", false),
             ],
             1 => &[
-                ("Undo", "Ctrl+Z", false),
-                ("Redo", "Ctrl+Shift+Z", false),
-                ("Copy", "Ctrl+C", false),
-                ("Cut", "Ctrl+X", false),
-                ("Paste", "Ctrl+V", false),
-                ("Delete", "Del", false),
+                ("Undo", "", false),
+                ("Recovery", "", false),
+                ("Copy", "", false),
+                ("Cut", "", false),
+                ("Paste", "", false),
+                ("Delete", "", false),
             ],
             2 => &[
                 ("Default", "", false),
@@ -932,7 +932,11 @@ fn show_main_menu_popup(
             _ => &[],
         };
         if !sub_items.is_empty() {
-            let sub_w = if sub_idx == 0 { 148.0 } else { 186.0 };
+            let sub_w = match sub_idx {
+                0 => 148.0,
+                1 => 132.0,
+                _ => 186.0,
+            };
             let sub_h = 10.0 + (sub_items.len() as f32) * ROW_H;
             let sub_pos = Pos2::new(
                 (popup_rect.max.x + 1.0).round(),
@@ -950,6 +954,7 @@ fn show_main_menu_popup(
                     paint_lv_menu_surface(ui.painter(), rect, 8);
                     let mut sy = rect.min.y + 5.0;
                     for (s_idx, &(s_label, s_short, s_has_sub)) in sub_items.iter().enumerate() {
+                        let s_enabled = !(sub_idx == 1 && s_idx > 0);
                         let srow = Rect::from_min_size(
                             Pos2::new(rect.min.x + 4.0, sy),
                             Vec2::new(rect.width() - 8.0, ROW_H),
@@ -957,21 +962,26 @@ fn show_main_menu_popup(
                         let sresp = ui.interact(
                             srow,
                             egui::Id::NULL.with(("ed_mm_sub", sub_idx, s_idx)),
-                            Sense::click(),
+                            if s_enabled { Sense::click() } else { Sense::hover() },
                         );
-                        if sresp.hovered() {
+                        if sresp.hovered() && s_enabled {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             if sub_idx == 0 {
                                 ui_state.main_menu_import_open = s_has_sub;
                             }
                         }
                         let import_active = sub_idx == 0 && s_has_sub && ui_state.main_menu_import_open;
-                        let rbg = if sresp.hovered() || import_active {
+                        let rbg = if (sresp.hovered() && s_enabled) || import_active {
                             let h = Color32::from_rgb(0x48, 0x48, 0x4A);
                             ui.painter().rect_filled(srow, CornerRadius::same(4), h);
                             h
                         } else {
                             menu_bg
+                        };
+                        let label_fg = if s_enabled {
+                            rgb(EditorPalette::TEXT_PRIMARY)
+                        } else {
+                            Color32::from_rgb(0x68, 0x68, 0x6C)
                         };
                         cleartype_text.paint_left_center_w(
                             ui,
@@ -979,7 +989,7 @@ fn show_main_menu_popup(
                             s_label,
                             12.0,
                             CtWeight::Regular,
-                            rgb(EditorPalette::TEXT_PRIMARY),
+                            label_fg,
                             rbg,
                         );
                         if s_has_sub {
