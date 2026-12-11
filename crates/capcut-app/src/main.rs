@@ -8,6 +8,7 @@ mod editor_icons;
 mod header;
 mod home;
 mod icons;
+mod media_import;
 mod svg_icons;
 
 use capcut_core::theme::LayoutMetrics;

@@ -375,6 +375,82 @@ impl TimelineToolState {
     }
 }
 
+/// Kind of imported local media asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MediaAssetKind {
+    Video,
+    Photo,
+    Audio,
+}
+
+impl MediaAssetKind {
+    /// Classifies a media file by its lowercase extension (without leading dot).
+    #[must_use]
+    pub fn from_extension(ext: &str) -> Self {
+        match ext.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "tif" | "tiff" => Self::Photo,
+            "mp3" | "wav" | "aac" | "flac" | "m4a" | "ogg" | "wma" => Self::Audio,
+            _ => Self::Video,
+        }
+    }
+
+    /// CapCut Player header label when previewing a selected item from the Media bin.
+    #[must_use]
+    pub const fn preview_header_label(self) -> &'static str {
+        match self {
+            Self::Video => "Previewing — video",
+            Self::Photo => "Previewing — photo",
+            Self::Audio => "Previewing — audio",
+        }
+    }
+}
+
+/// Metadata for an imported local media item displayed in the Media bin & Player preview.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedMediaAsset {
+    pub id: u64,
+    pub path: String,
+    pub file_name: String,
+    pub kind: MediaAssetKind,
+    pub duration_secs: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+}
+
+impl ImportedMediaAsset {
+    /// Formats duration as CapCut's card badge (`MM:SS`, or `H:MM:SS` if >= 1 hour).
+    #[must_use]
+    pub fn format_card_duration(&self) -> String {
+        let total = self.duration_secs.max(0.0).round() as u64;
+        let hrs = total / 3600;
+        let mins = (total % 3600) / 60;
+        let secs = total % 60;
+        if hrs > 0 {
+            format!("{hrs}:{mins:02}:{secs:02}")
+        } else {
+            format!("{mins:02}:{secs:02}")
+        }
+    }
+
+    /// Formats a timestamp as CapCut's `HH:MM:SS:FF` player timecode.
+    #[must_use]
+    pub fn format_timecode(secs: f64, fps: f32) -> String {
+        let rate = if fps.is_finite() && fps >= 1.0 {
+            fps.round() as u64
+        } else {
+            30
+        };
+        let total_frames = (secs.max(0.0) * (rate as f64)).floor() as u64;
+        let frames = total_frames % rate;
+        let total_secs = total_frames / rate;
+        let hrs = total_secs / 3600;
+        let mins = (total_secs % 3600) / 60;
+        let s = total_secs % 60;
+        format!("{hrs:02}:{mins:02}:{s:02}:{frames:02}")
+    }
+}
+
 /// Complete domain state for an active Editor session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorWorkspaceState {
@@ -384,6 +460,11 @@ pub struct EditorWorkspaceState {
     pub expanded_groups: [bool; 6],
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
+    pub imported_media: Vec<ImportedMediaAsset>,
+    pub selected_media_id: Option<u64>,
+    pub auto_saved_time: Option<String>,
+    pub preview_time_secs: f64,
+    pub next_media_id: u64,
     pub credits_balance: u32,
     pub player_title: String,
     pub is_playing: bool,
@@ -407,6 +488,11 @@ impl EditorWorkspaceState {
             expanded_groups: [true, false, false, false, false, false],
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
+            imported_media: Vec::new(),
+            selected_media_id: None,
+            auto_saved_time: None,
+            preview_time_secs: 0.0,
+            next_media_id: 1,
             credits_balance: 500,
             player_title: "Player-Timeline 01".to_owned(),
             is_playing: false,
@@ -414,6 +500,44 @@ impl EditorWorkspaceState {
             media_details_ratio: 0.551,
             top_timeline_ratio: 0.542,
         }
+    }
+
+    /// Registers a newly imported media file, selects it for preview, and updates the auto-saved clock.
+    pub fn add_imported_media(
+        &mut self,
+        path: String,
+        file_name: String,
+        kind: MediaAssetKind,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+        saved_hms: String,
+    ) -> u64 {
+        let id = self.next_media_id;
+        self.next_media_id += 1;
+        self.imported_media.push(ImportedMediaAsset {
+            id,
+            path,
+            file_name,
+            kind,
+            duration_secs,
+            width,
+            height,
+            fps,
+        });
+        self.selected_media_id = Some(id);
+        self.preview_time_secs = 0.0;
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        id
+    }
+
+    /// Returns the currently selected imported media item (if any).
+    #[must_use]
+    pub fn selected_media(&self) -> Option<&ImportedMediaAsset> {
+        let id = self.selected_media_id?;
+        self.imported_media.iter().find(|m| m.id == id)
     }
 
     /// Resets the panel split ratios for the active layout mode back to CapCut 9.9 defaults.
@@ -632,5 +756,26 @@ mod tests {
             EditorLayoutMetrics::window_size_for_work_area(1200.0, 640.0),
             (1176.0, 616.0)
         );
+    }
+
+    #[test]
+    fn imported_media_formats_duration_and_timecode_cleanly() {
+        let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+        let id = state.add_imported_media(
+            "C:/Downloads/demo.mp4".to_owned(),
+            "demo.mp4".to_owned(),
+            MediaAssetKind::Video,
+            13.78,
+            1080,
+            1920,
+            30.0,
+            "21:12:17".to_owned(),
+        );
+        let item = state.selected_media().expect("selected media exists");
+        assert_eq!(item.id, id);
+        assert_eq!(item.format_card_duration(), "00:14");
+        assert_eq!(ImportedMediaAsset::format_timecode(item.duration_secs, item.fps), "00:00:13:23");
+        assert_eq!(item.kind.preview_header_label(), "Previewing — video");
+        assert_eq!(state.auto_saved_time.as_deref(), Some("21:12:17"));
     }
 }
