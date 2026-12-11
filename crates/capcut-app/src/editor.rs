@@ -82,8 +82,12 @@ pub struct EditorUiState {
     pub media_click_keep_selection: bool,
     pub media_textures: HashMap<u64, egui::TextureHandle>,
     pub media_filmstrips: HashMap<u64, egui::TextureHandle>,
+    pub media_trim_ranges: HashMap<u64, (f32, f32)>,
     pub player_live_texture: Option<(u64, egui::TextureHandle)>,
     pub media_import_rx: Option<mpsc::Receiver<Vec<LoadedMediaFile>>>,
+    pub media_seek_rx: Option<mpsc::Receiver<(u64, u64, egui::ColorImage)>>,
+    pub media_seek_seq: u64,
+    pub media_seek_last_at: f64,
     pub playback: Option<VideoPlaybackEngine>,
     pub audio_levels: [f32; 2],
     pub last_preview_tick: Option<f64>,
@@ -476,6 +480,45 @@ fn poll_media_imports_and_playback(
         state.is_playing = !state.is_playing;
     }
 
+    // Poll asynchronous single-frame seek decodes (for Media-card scrubbing & trim handles).
+    let mut seek_done = false;
+    let mut seek_frame: Option<(u64, u64, egui::ColorImage)> = None;
+    if let Some(ref rx) = ui_state.media_seek_rx {
+        match rx.try_recv() {
+            Ok(item) => {
+                seek_frame = Some(item);
+                seek_done = true;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                seek_done = true;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if seek_done {
+        ui_state.media_seek_rx = None;
+    }
+    if let Some((asset_id, seq, frame_img)) = seek_frame {
+        if !state.is_playing
+            && state.selected_media_id == Some(asset_id)
+            && seq == ui_state.media_seek_seq
+        {
+            match ui_state.player_live_texture {
+                Some((id, ref mut tex)) if id == asset_id => {
+                    tex.set(frame_img, egui::TextureOptions::LINEAR);
+                }
+                _ => {
+                    let tex = ui.ctx().load_texture(
+                        format!("ed_player_live_{asset_id}"),
+                        frame_img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ui_state.player_live_texture = Some((asset_id, tex));
+                }
+            }
+        }
+    }
+
     // Drive real-time ffmpeg video + Win32 waveOut audio playback.
     let now = ui.input(|i| i.time);
     let dt = ui_state
@@ -485,11 +528,18 @@ fn poll_media_imports_and_playback(
 
     if state.is_playing {
         if let Some(asset) = state.selected_media().cloned() {
+            let (in_r, out_r) = ui_state
+                .media_trim_ranges
+                .get(&asset.id)
+                .copied()
+                .unwrap_or((0.0, 1.0));
+            let in_secs = (in_r as f64) * asset.duration_secs;
+            let out_secs = (out_r as f64) * asset.duration_secs;
             if asset.kind == MediaAssetKind::Photo {
                 ui_state.playback = None;
                 state.preview_time_secs += dt;
-                if state.preview_time_secs >= asset.duration_secs {
-                    state.preview_time_secs = 0.0;
+                if state.preview_time_secs >= out_secs {
+                    state.preview_time_secs = in_secs;
                     state.is_playing = false;
                 } else {
                     ui.ctx().request_repaint();
@@ -500,8 +550,10 @@ fn poll_media_imports_and_playback(
                     .as_ref()
                     .is_none_or(|e| e.asset_id != asset.id);
                 if needs_start {
-                    if state.preview_time_secs >= (asset.duration_secs - 0.05).max(0.0) {
-                        state.preview_time_secs = 0.0;
+                    if state.preview_time_secs < in_secs
+                        || state.preview_time_secs >= (out_secs - 0.05).max(in_secs)
+                    {
+                        state.preview_time_secs = in_secs;
                     }
                     ui_state.playback = Some(VideoPlaybackEngine::start(
                         &asset,
@@ -538,10 +590,10 @@ fn poll_media_imports_and_playback(
                             }
                         }
                     }
-                    if upd.finished {
+                    if upd.finished || state.preview_time_secs >= out_secs {
                         ui_state.playback = None;
                         state.is_playing = false;
-                        state.preview_time_secs = 0.0;
+                        state.preview_time_secs = in_secs;
                         ui_state.player_live_texture = None;
                         ui_state.audio_levels = [0.0, 0.0];
                     } else {
@@ -2694,21 +2746,22 @@ fn show_media_panel(
             if ui_state.media_sort_latest_first { ord.reverse() } else { ord }
         });
 
-        // Scrollable media asset area: Grid mode (`104×58`) OR Filmstrip List mode (`full_w × 52`).
+        // Scrollable media asset area matching `LocalMediaImport2.qml` + `MediaInfoView.qml`:
+        // Grid mode (`120×80`, `r=8`, `col_gap=16`, `row_pitch=112`) OR Filmstrip List mode (`full_w × 52`, `r=4`).
         let grid_rect = Rect::from_min_max(
             Pos2::new(content_rect.min.x, all_y + 12.0),
             Pos2::new(content_rect.max.x, clipper_rect.min.y),
         );
-        let usable_w = (grid_rect.width() - 24.0).max(104.0);
-        let (card_w, thumb_h, cols, col_gap, row_gap) = if ui_state.media_list_mode {
-            (usable_w, 52.0, 1_usize, 0.0, 12.0)
+        let usable_w = (grid_rect.width() - 24.0).max(120.0);
+        let (card_w, thumb_h, thumb_radius, cols, col_gap, row_gap) = if ui_state.media_list_mode {
+            (usable_w, 52.0, 4_u8, 1_usize, 0.0, 12.0)
         } else {
-            let cw = 104.0;
-            let cg = 10.0;
+            let cw = 120.0;
+            let cg = 16.0;
             let c = (((usable_w + cg) / (cw + cg)).floor() as usize).max(1);
-            (cw, 58.0, c, cg, 10.0)
+            (cw, 80.0, 8_u8, c, cg, 14.0)
         };
-        let card_h = thumb_h + 22.0;
+        let card_h = thumb_h + 18.0;
         let rows = visible_indices.len().div_ceil(cols);
         let total_grid_h = 4.0 + (rows as f32) * (card_h + row_gap);
         let max_grid_scroll = (total_grid_h - grid_rect.height()).max(0.0);
@@ -2722,7 +2775,9 @@ fn show_media_panel(
             ui_state.media_grid_scroll_y = ui_state.media_grid_scroll_y.clamp(0.0, max_grid_scroll);
         }
 
-        let mut clicked_media_id: Option<u64> = None;
+        // Deferred seek/selection event `(asset_id, seek_secs, force_immediate_decode)`.
+        let mut seek_action: Option<(u64, f64, bool)> = None;
+        let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
             ui.set_clip_rect(grid_rect);
             if visible_indices.is_empty() {
@@ -2746,29 +2801,130 @@ fn show_media_panel(
                     .round();
                 let thumb_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, thumb_h));
                 let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
-                let hit_rect = card_rect.intersect(grid_rect);
-                if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| hit_rect.contains(p))) {
+                let keep_rect = card_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect);
+                if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| keep_rect.contains(p))) {
                     ui_state.media_click_keep_selection = true;
                 }
+
+                let is_selected = state.selected_media_id == Some(asset.id);
+                let (mut in_ratio, mut out_ratio) = ui_state
+                    .media_trim_ranges
+                    .get(&asset.id)
+                    .copied()
+                    .unwrap_or((0.0, 1.0));
+                let sel_min_x = (thumb_rect.min.x + in_ratio * thumb_rect.width()).round();
+                let sel_max_x = (thumb_rect.min.x + out_ratio * thumb_rect.width()).round();
+                let mut sel_rect = Rect::from_min_max(
+                    Pos2::new(sel_min_x, thumb_rect.min.y),
+                    Pos2::new(sel_max_x, thumb_rect.max.y),
+                );
+
+                // Priority interactive rough-cut trim handles (`ResourceInfoView.qml` L126-484).
+                let mut handle_active = false;
+                if is_selected && asset.kind != MediaAssetKind::Photo {
+                    let min_span = (10.0 / thumb_rect.width().max(1.0)).min(0.4);
+                    let left_hit = Rect::from_min_max(
+                        Pos2::new(sel_rect.min.x - 4.0, sel_rect.min.y),
+                        Pos2::new(sel_rect.min.x + 3.0, sel_rect.max.y),
+                    )
+                    .intersect(grid_rect);
+                    let right_hit = Rect::from_min_max(
+                        Pos2::new(sel_rect.max.x - 3.0, sel_rect.min.y),
+                        Pos2::new(sel_rect.max.x + 4.0, sel_rect.max.y),
+                    )
+                    .intersect(grid_rect);
+                    let l_resp = ui.interact(
+                        left_hit,
+                        egui::Id::NULL.with(("ed_media_trim_l", asset.id)),
+                        Sense::drag(),
+                    );
+                    let r_resp = ui.interact(
+                        right_hit,
+                        egui::Id::NULL.with(("ed_media_trim_r", asset.id)),
+                        Sense::drag(),
+                    );
+                    if l_resp.hovered() || l_resp.dragged() {
+                        ui.ctx()
+                            .set_cursor_image(Some(editor_icons.cursor_cut_left.clone()));
+                        handle_active = true;
+                        ui_state.media_click_keep_selection = true;
+                    } else if r_resp.hovered() || r_resp.dragged() {
+                        ui.ctx()
+                            .set_cursor_image(Some(editor_icons.cursor_cut_right.clone()));
+                        handle_active = true;
+                        ui_state.media_click_keep_selection = true;
+                    }
+                    if l_resp.dragged() || l_resp.drag_stopped() {
+                        if let Some(p) = l_resp.interact_pointer_pos() {
+                            in_ratio = ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0))
+                                .clamp(0.0, (out_ratio - min_span).max(0.0));
+                            ui_state.media_trim_ranges.insert(asset.id, (in_ratio, out_ratio));
+                            let t = (in_ratio as f64) * asset.duration_secs;
+                            seek_action = Some((asset.id, t, l_resp.drag_stopped()));
+                            if l_resp.dragged() {
+                                rough_cut_tooltip = Some((
+                                    Pos2::new(p.x, thumb_rect.min.y - 6.0),
+                                    ImportedMediaAsset::format_timecode(t, asset.fps),
+                                ));
+                            }
+                        }
+                    } else if r_resp.dragged() || r_resp.drag_stopped() {
+                        if let Some(p) = r_resp.interact_pointer_pos() {
+                            out_ratio = ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0))
+                                .clamp((in_ratio + min_span).min(1.0), 1.0);
+                            ui_state.media_trim_ranges.insert(asset.id, (in_ratio, out_ratio));
+                            let t = (out_ratio as f64) * asset.duration_secs;
+                            seek_action = Some((asset.id, t, r_resp.drag_stopped()));
+                            if r_resp.dragged() {
+                                rough_cut_tooltip = Some((
+                                    Pos2::new(p.x, thumb_rect.min.y - 6.0),
+                                    ImportedMediaAsset::format_timecode(t, asset.fps),
+                                ));
+                            }
+                        }
+                    }
+                    sel_rect = Rect::from_min_max(
+                        Pos2::new((thumb_rect.min.x + in_ratio * thumb_rect.width()).round(), thumb_rect.min.y),
+                        Pos2::new((thumb_rect.min.x + out_ratio * thumb_rect.width()).round(), thumb_rect.max.y),
+                    );
+                }
+
+                let hit_rect = card_rect.intersect(grid_rect);
                 let resp = ui.interact(
                     hit_rect,
                     egui::Id::NULL.with(("ed_media_item", asset.id)),
-                    Sense::click(),
+                    Sense::click_and_drag(),
                 );
-                if resp.hovered() {
+                if resp.hovered() && !handle_active {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                if resp.clicked() {
-                    clicked_media_id = Some(asset.id);
+                if !handle_active && (resp.clicked() || resp.dragged() || resp.drag_stopped()) {
                     ui_state.media_click_keep_selection = true;
+                    let seek_secs = if asset.kind != MediaAssetKind::Photo {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            if thumb_rect.contains(p) || resp.dragged() || resp.drag_stopped() {
+                                let ratio = ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0))
+                                    .clamp(in_ratio, out_ratio);
+                                (ratio as f64) * asset.duration_secs
+                            } else {
+                                (in_ratio as f64) * asset.duration_secs
+                            }
+                        } else {
+                            (in_ratio as f64) * asset.duration_secs
+                        }
+                    } else {
+                        0.0
+                    };
+                    seek_action = Some((asset.id, seek_secs, resp.clicked() || resp.drag_stopped()));
                 }
 
-                // Thumbnail container (`#333336` pillarbox fill matching CapCut Media grid).
-                let card_bg = Color32::from_rgb(0x33, 0x33, 0x36);
-                ui.painter().rect_filled(thumb_rect, CornerRadius::same(6), card_bg);
+                // Thumbnail container (`LVColor.Fill_Background_Level5` = `#3B3B3B`, `r=8` Grid / `r=4` List).
+                let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+                ui.painter()
+                    .rect_filled(thumb_rect, CornerRadius::same(thumb_radius), card_bg);
 
                 if ui_state.media_list_mode {
-                    // Filmstrip row mode: rounded `r=6` multi-frame contact strip (matching CapCut List view).
+                    // Filmstrip row mode: rounded multi-frame contact strip (matching CapCut List view).
                     if let Some(strip) = ui_state.media_filmstrips.get(&asset.id) {
                         let ts = strip.resolution_vec2();
                         let scale = thumb_rect.height() / ts.y.max(1.0);
@@ -2777,11 +2933,11 @@ fn show_media_panel(
                         let strip_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(u_max, 1.0));
                         egui::Image::from_texture((strip.id(), thumb_rect.size()))
                             .uv(strip_uv)
-                            .corner_radius(CornerRadius::same(6))
+                            .corner_radius(CornerRadius::same(thumb_radius))
                             .paint_at(ui, thumb_rect);
                     } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
                         egui::Image::from_texture((tex.id(), thumb_rect.size()))
-                            .corner_radius(CornerRadius::same(6))
+                            .corner_radius(CornerRadius::same(thumb_radius))
                             .paint_at(ui, thumb_rect);
                     }
                 } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
@@ -2794,7 +2950,7 @@ fn show_media_panel(
                             && (draw_sz.y >= thumb_rect.height() - 2.0);
                         if touches_edge {
                             egui::Image::from_texture((tex.id(), draw_sz))
-                                .corner_radius(CornerRadius::same(6))
+                                .corner_radius(CornerRadius::same(thumb_radius))
                                 .paint_at(ui, draw_rect);
                         } else {
                             ui.painter().image(tex.id(), draw_rect, uv, Color32::WHITE);
@@ -2812,7 +2968,7 @@ fn show_media_panel(
                     );
                 }
 
-                // Clean top-right duration label (`00:14`, matching CapCut Media card).
+                // Clean top-right duration label (`00:14`, `MediaInfoView.qml` L591-616: `rightMargin: 4, topMargin: 4`).
                 if asset.kind != MediaAssetKind::Photo {
                     let dur_str = asset.format_card_duration();
                     if ui_state.media_list_mode {
@@ -2836,18 +2992,18 @@ fn show_media_panel(
                         let dur_w = cleartype_text.measure_width(
                             ui,
                             &dur_str,
-                            9.5,
+                            10.0,
                             CtWeight::Regular,
                             Color32::from_rgb(0xE8, 0xE8, 0xEC),
                             card_bg,
                         );
                         let dur_x = (thumb_rect.max.x - dur_w - 5.0).round();
-                        let dur_y = (thumb_rect.min.y + 10.0).round();
+                        let dur_y = (thumb_rect.min.y + 10.5).round();
                         cleartype_text.paint_left_center_w(
                             ui,
                             Pos2::new(dur_x, dur_y),
                             &dur_str,
-                            9.5,
+                            10.0,
                             CtWeight::Regular,
                             Color32::from_rgb(0xE8, 0xE8, 0xEC),
                             card_bg,
@@ -2855,50 +3011,105 @@ fn show_media_panel(
                     }
                 }
 
-                // Selected cyan border + left/right white trim handles (only when selected!).
-                let is_selected = state.selected_media_id == Some(asset.id);
+                // Selected state (`ResourceInfoView.qml` L59-275, L486-506):
+                // 1) Dim trimmed regions outside `[in_ratio, out_ratio]`,
+                // 2) `#00C1CD` 2px cyan rounded border (`r=8` Grid / `r=4` List),
+                // 3) `playLine` white vertical seek bar (`z: 3`, on top of border, clipped to rounded card),
+                // 4) `L-S.svg` & `R-S.svg` (`3×18`) white pill tabs OUTSIDE the left & right cyan edges.
                 if is_selected {
+                    let trim_dim = Color32::from_rgba_unmultiplied(0, 0, 0, 130);
+                    if sel_rect.min.x > thumb_rect.min.x + 0.5 {
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(thumb_rect.min, Pos2::new(sel_rect.min.x, thumb_rect.max.y)),
+                            CornerRadius { nw: thumb_radius, sw: thumb_radius, ne: 0, se: 0 },
+                            trim_dim,
+                        );
+                    }
+                    if sel_rect.max.x < thumb_rect.max.x - 0.5 {
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(Pos2::new(sel_rect.max.x, thumb_rect.min.y), thumb_rect.max),
+                            CornerRadius { nw: 0, sw: 0, ne: thumb_radius, se: thumb_radius },
+                            trim_dim,
+                        );
+                    }
                     ui.painter().rect_stroke(
-                        thumb_rect,
-                        CornerRadius::same(6),
-                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                        sel_rect,
+                        CornerRadius::same(thumb_radius),
+                        Stroke::new(2.0, Color32::from_rgb(0x00, 0xC1, 0xCD)),
                         StrokeKind::Inside,
                     );
-                    let grip_h = 16.0;
-                    let grip_y = (thumb_rect.center().y - grip_h * 0.5).round();
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(thumb_rect.min.x, grip_y), Vec2::new(3.0, grip_h)),
-                        CornerRadius::same(1),
+
+                    // White vertical seek axle (`ResourceInfoView.qml` `playLine`, `z: 3`).
+                    if asset.kind != MediaAssetKind::Photo {
+                        let disp_time = seek_action
+                            .and_then(|(id, t, _)| (id == asset.id).then_some(t))
+                            .unwrap_or(state.preview_time_secs);
+                        let progress = (disp_time / asset.duration_secs.max(0.001)).clamp(0.0, 1.0) as f32;
+                        if progress > 0.002 && progress < 0.998 {
+                            let lx = thumb_rect.min.x + progress * thumb_rect.width();
+                            let r = thumb_radius as f32;
+                            let inset_y = if lx < thumb_rect.min.x + r {
+                                let dx = (thumb_rect.min.x + r) - lx;
+                                r - (r * r - dx * dx).max(0.0).sqrt()
+                            } else if lx > thumb_rect.max.x - r {
+                                let dx = lx - (thumb_rect.max.x - r);
+                                r - (r * r - dx * dx).max(0.0).sqrt()
+                            } else {
+                                0.0
+                            };
+                            ui.painter().vline(
+                                lx,
+                                (thumb_rect.min.y + inset_y)..=(thumb_rect.max.y - inset_y),
+                                Stroke::new(1.5, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 200)),
+                            );
+                        }
+                    }
+
+                    // Outside `3×18` `L-S.svg` & `R-S.svg` rough-cut trim handles (`leftMargin: -3, rightMargin: -3`).
+                    let handle_y = (sel_rect.center().y - 9.0).round();
+                    let left_handle_rect = Rect::from_min_size(
+                        Pos2::new((sel_rect.min.x - 3.0).round(), handle_y),
+                        Vec2::new(3.0, 18.0),
+                    );
+                    let right_handle_rect = Rect::from_min_size(
+                        Pos2::new(sel_rect.max.x.round(), handle_y),
+                        Vec2::new(3.0, 18.0),
+                    );
+                    ui.painter().image(
+                        editor_icons.media_handle_left.id(),
+                        left_handle_rect,
+                        uv,
                         Color32::WHITE,
                     );
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(thumb_rect.max.x - 3.0, grip_y), Vec2::new(3.0, grip_h)),
-                        CornerRadius::same(1),
+                    ui.painter().image(
+                        editor_icons.media_handle_right.id(),
+                        right_handle_rect,
+                        uv,
                         Color32::WHITE,
                     );
                 } else if resp.hovered() {
                     ui.painter().rect_stroke(
                         thumb_rect,
-                        CornerRadius::same(6),
+                        CornerRadius::same(thumb_radius),
                         Stroke::new(1.0, Color32::from_rgb(0x5A, 0x5A, 0x60)),
                         StrokeKind::Inside,
                     );
                 }
 
-                // Filename below thumbnail: full name in List mode, middle-elided in Grid mode.
-                let fname_fg = Color32::from_rgb(0xA4, 0xA4, 0xAA);
+                // Filename below thumbnail (`MediaInfoView.qml` L642, L808-819: `topMargin: 4, leftMargin: 4`, `OverlineRegular10`).
+                let fname_fg = Color32::from_rgb(0x9E, 0x9E, 0xA4);
                 let disp_name = elide_middle_filename(
                     ui,
                     cleartype_text,
                     &asset.file_name,
                     10.0,
-                    card_w,
+                    (card_w - 8.0).max(40.0),
                     fname_fg,
                     panel_bg,
                 );
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(cx, (thumb_rect.max.y + 10.0).round()),
+                    Pos2::new((cx + 4.0).round(), (thumb_rect.max.y + 11.0).round()),
                     &disp_name,
                     10.0,
                     CtWeight::Regular,
@@ -2907,14 +3118,56 @@ fn show_media_panel(
                 );
             }
         });
-        if let Some(id) = clicked_media_id {
-            if state.selected_media_id != Some(id) {
+        if let Some((tip_anchor, tip_text)) = rough_cut_tooltip {
+            let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
+            let tip_w = cleartype_text.measure_width(ui, &tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg) + 12.0;
+            let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), (tip_anchor.y - 20.0).round());
+            egui::Area::new(egui::Id::NULL.with("ed_media_roughcut_tip"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(tip_pos)
+                .interactable(false)
+                .show(ui.ctx(), |ui| {
+                    let (tr, _) = ui.allocate_exact_size(Vec2::new(tip_w, 20.0), Sense::hover());
+                    ui.painter().rect(
+                        tr,
+                        CornerRadius::same(4),
+                        tip_bg,
+                        Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
+                        StrokeKind::Inside,
+                    );
+                    cleartype_text.paint_center_w(ui, tr.center(), &tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg);
+                });
+        }
+        if let Some((id, seek_secs, immediate)) = seek_action {
+            let switched = state.selected_media_id != Some(id);
+            if switched {
                 state.selected_media_id = Some(id);
-                state.preview_time_secs = 0.0;
                 state.is_playing = false;
                 ui_state.playback = None;
                 ui_state.player_live_texture = None;
                 ui_state.audio_levels = [0.0, 0.0];
+            }
+            state.preview_time_secs = seek_secs;
+            if let Some(asset) = state.selected_media().cloned() {
+                if state.is_playing && asset.kind != MediaAssetKind::Photo {
+                    ui_state.playback = Some(VideoPlaybackEngine::start(
+                        &asset,
+                        state.preview_time_secs,
+                        ui.ctx().clone(),
+                    ));
+                } else if asset.kind == MediaAssetKind::Video {
+                    if immediate || (now - ui_state.media_seek_last_at) >= 0.065 {
+                        ui_state.media_seek_last_at = now;
+                        ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
+                        ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                            asset.id,
+                            ui_state.media_seek_seq,
+                            asset.path.clone(),
+                            state.preview_time_secs,
+                            ui.ctx().clone(),
+                        ));
+                    }
+                }
             }
         }
 
