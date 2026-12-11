@@ -62,25 +62,26 @@ pub struct EditorPanelRects {
     pub split_left_player: Rect,
 }
 
-/// Computes pixel-aligned docked panel rects matching CapCut `EditorLayout.qml`.
+/// Computes pixel-aligned docked panel rects matching CapCut `EditorLayout.qml`
+/// (`layout_vertical.svg`, `layout_default.svg`, `layout_media.svg`, `layout_adjustment.svg`).
 #[must_use]
 pub fn compute_panel_rects(grid: Rect, state: &EditorWorkspaceState) -> EditorPanelRects {
     let gap = EditorLayoutMetrics::PANEL_GAP;
+    let avail_h = (grid.height() - gap).max(240.0);
+    let top_h = (avail_h * state.top_timeline_ratio.clamp(0.32, 0.72))
+        .round()
+        .clamp(220.0, (avail_h - 150.0).max(220.0));
+    let top_max_y = grid.min.y + top_h;
+    let timeline_min_y = top_max_y + gap;
+
     match state.layout_mode {
-        EditorLayoutMode::PortraitPreview => {
+        EditorLayoutMode::Vertical => {
             let avail_w = (grid.width() - gap).max(300.0);
             let left_w = (avail_w * state.left_column_ratio.clamp(0.48, 0.78))
                 .round()
                 .clamp(420.0, (avail_w - 220.0).max(420.0));
             let left_max_x = grid.min.x + left_w;
             let player_min_x = left_max_x + gap;
-
-            let avail_h = (grid.height() - gap).max(240.0);
-            let top_h = (avail_h * state.top_timeline_ratio.clamp(0.32, 0.72))
-                .round()
-                .clamp(220.0, (avail_h - 150.0).max(220.0));
-            let top_max_y = grid.min.y + top_h;
-            let timeline_min_y = top_max_y + gap;
 
             let top_avail_w = (left_w - gap).max(200.0);
             let media_w = (top_avail_w * state.media_details_ratio.clamp(0.32, 0.68))
@@ -117,17 +118,20 @@ pub fn compute_panel_rects(grid: Rect, state: &EditorWorkspaceState) -> EditorPa
                 ),
             }
         }
-        EditorLayoutMode::Standard => {
-            let avail_h = (grid.height() - gap).max(240.0);
-            let top_h = (avail_h * state.top_timeline_ratio.clamp(0.32, 0.72))
-                .round()
-                .clamp(220.0, (avail_h - 150.0).max(220.0));
-            let top_max_y = grid.min.y + top_h;
-            let timeline_min_y = top_max_y + gap;
-
+        EditorLayoutMode::Default | EditorLayoutMode::Generative => {
             let avail_w = (grid.width() - 2.0 * gap).max(360.0);
-            let media_w = (avail_w * 0.31).round().max(220.0);
-            let details_w = (avail_w * 0.28).round().max(220.0);
+            let media_frac = if state.layout_mode == EditorLayoutMode::Generative {
+                0.42
+            } else {
+                0.32
+            };
+            let details_frac = if state.layout_mode == EditorLayoutMode::Generative {
+                0.24
+            } else {
+                0.28
+            };
+            let media_w = (avail_w * media_frac).round().max(220.0);
+            let details_w = (avail_w * details_frac).round().max(210.0);
             let media_max_x = grid.min.x + media_w;
             let player_min_x = media_max_x + gap;
             let details_min_x = (grid.max.x - details_w).max(player_min_x + 180.0);
@@ -158,6 +162,89 @@ pub fn compute_panel_rects(grid: Rect, state: &EditorWorkspaceState) -> EditorPa
                 split_left_player: Rect::from_min_max(
                     Pos2::new(player_max_x, grid.min.y),
                     Pos2::new(details_min_x, top_max_y),
+                ),
+            }
+        }
+        EditorLayoutMode::Media => {
+            // `layout_media.svg`: full-height Left Media; Top-Right Player | Details; Bottom-Right Timeline.
+            let avail_w = (grid.width() - gap).max(300.0);
+            let media_w = (avail_w * 0.34).round().clamp(260.0, (avail_w - 420.0).max(260.0));
+            let media_max_x = grid.min.x + media_w;
+            let right_min_x = media_max_x + gap;
+            let right_w = (grid.max.x - right_min_x - gap).max(200.0);
+            let player_w = (right_w * 0.52).round().max(180.0);
+            let player_max_x = right_min_x + player_w;
+            let details_min_x = player_max_x + gap;
+
+            EditorPanelRects {
+                media: Rect::from_min_max(grid.min, Pos2::new(media_max_x, grid.max.y)),
+                player: Rect::from_min_max(
+                    Pos2::new(right_min_x, grid.min.y),
+                    Pos2::new(player_max_x, top_max_y),
+                ),
+                details: Rect::from_min_max(
+                    Pos2::new(details_min_x, grid.min.y),
+                    Pos2::new(grid.max.x, top_max_y),
+                ),
+                timeline: Rect::from_min_max(
+                    Pos2::new(right_min_x, timeline_min_y),
+                    grid.max,
+                ),
+                split_media_details: Rect::from_min_max(
+                    Pos2::new(media_max_x, grid.min.y),
+                    Pos2::new(right_min_x, grid.max.y),
+                ),
+                split_top_timeline: Rect::from_min_max(
+                    Pos2::new(right_min_x, top_max_y),
+                    Pos2::new(grid.max.x, timeline_min_y),
+                ),
+                split_left_player: Rect::from_min_max(
+                    Pos2::new(player_max_x, grid.min.y),
+                    Pos2::new(details_min_x, top_max_y),
+                ),
+            }
+        }
+        EditorLayoutMode::Attributes => {
+            // `layout_adjustment.svg`: full-height Right Details; Top-Left Media | Player; Bottom-Left Timeline.
+            let avail_w = (grid.width() - gap).max(300.0);
+            let left_w = (avail_w * state.left_column_ratio.clamp(0.48, 0.78))
+                .round()
+                .clamp(420.0, (avail_w - 240.0).max(420.0));
+            let left_max_x = grid.min.x + left_w;
+            let details_min_x = left_max_x + gap;
+
+            let top_avail_w = (left_w - gap).max(200.0);
+            let media_w = (top_avail_w * state.media_details_ratio.clamp(0.32, 0.68))
+                .round()
+                .clamp(220.0, (top_avail_w - 200.0).max(220.0));
+            let media_max_x = grid.min.x + media_w;
+            let player_min_x = media_max_x + gap;
+
+            EditorPanelRects {
+                media: Rect::from_min_max(grid.min, Pos2::new(media_max_x, top_max_y)),
+                player: Rect::from_min_max(
+                    Pos2::new(player_min_x, grid.min.y),
+                    Pos2::new(left_max_x, top_max_y),
+                ),
+                timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, timeline_min_y),
+                    Pos2::new(left_max_x, grid.max.y),
+                ),
+                details: Rect::from_min_max(
+                    Pos2::new(details_min_x, grid.min.y),
+                    grid.max,
+                ),
+                split_media_details: Rect::from_min_max(
+                    Pos2::new(media_max_x, grid.min.y),
+                    Pos2::new(player_min_x, top_max_y),
+                ),
+                split_top_timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, top_max_y),
+                    Pos2::new(left_max_x, timeline_min_y),
+                ),
+                split_left_player: Rect::from_min_max(
+                    Pos2::new(left_max_x, grid.min.y),
+                    Pos2::new(details_min_x, grid.max.y),
                 ),
             }
         }
@@ -461,10 +548,10 @@ fn show_title_bar(
         CornerRadius::ZERO,
         Color32::from_rgb(0x38, 0x38, 0x3C),
     );
-    cursor_x -= 10.0;
+    cursor_x -= 8.0;
 
-    // 2. Cyan `Export` button (`VEShellButton_primary`: `height: 22`, `radius: 4`, `#00C1CD`).
-    let export_w = 67.0;
+    // 2. Cyan `Export` button (`VEShellButton_primary`: `66×22`, `radius: 4`, `#00C1CD`, `20×20` icon).
+    let export_w = 66.0;
     let export_rect = Rect::from_min_size(
         Pos2::new(cursor_x - export_w, (cy - 11.0).round()),
         Vec2::new(export_w, 22.0),
@@ -483,17 +570,17 @@ fn show_title_bar(
     ui.painter().image(
         editor_icons.export.id(),
         Rect::from_min_size(
-            Pos2::new((export_rect.min.x + 7.0).round(), (cy - 7.5).round()),
-            Vec2::splat(15.0),
+            Pos2::new((export_rect.min.x + 4.0).round(), (cy - 10.0).round()),
+            Vec2::splat(20.0),
         ),
         uv,
         Color32::WHITE,
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((export_rect.min.x + 25.0).round(), cy),
+        Pos2::new((export_rect.min.x + 26.0).round(), cy),
         "Export",
-        11.0,
+        11.5,
         CtWeight::SemiBold,
         Color32::WHITE,
         export_bg,
@@ -502,7 +589,7 @@ fn show_title_bar(
         ui_state.show_toast("Export requires media on the timeline", now);
     }
 
-    // 3. `Share` button (`CCReviewShareButton`: `height: 22`, `radius: 4`, `Fill_Button_Level3`).
+    // 3. `Share` button (`CCReviewShareButton`: `62×22`, `radius: 4`, `Fill_Button_Level3` `#4F4F4F`, `20×20` icon).
     let share_w = 62.0;
     let share_rect = Rect::from_min_size(
         Pos2::new(cursor_x - share_w, (cy - 11.0).round()),
@@ -512,44 +599,44 @@ fn show_title_bar(
     let share_resp = ui.interact(share_rect, egui::Id::NULL.with("ed_share_btn"), Sense::click());
     let share_bg = if share_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        rgb(EditorPalette::BUTTON_HOVER)
+        rgb(EditorPalette::TITLEBAR_PILL_HOVER)
     } else {
-        rgb(EditorPalette::BUTTON_BG)
+        rgb(EditorPalette::TITLEBAR_PILL_BG)
     };
     ui.painter().rect_filled(share_rect, CornerRadius::same(4), share_bg);
     ui.painter().image(
         editor_icons.share.id(),
         Rect::from_min_size(
-            Pos2::new((share_rect.min.x + 6.0).round(), (cy - 7.5).round()),
-            Vec2::splat(15.0),
+            Pos2::new((share_rect.min.x + 4.0).round(), (cy - 10.0).round()),
+            Vec2::splat(20.0),
         ),
         uv,
         Color32::WHITE,
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((share_rect.min.x + 23.0).round(), cy),
+        Pos2::new((share_rect.min.x + 26.0).round(), cy),
         "Share",
-        11.0,
+        11.5,
         CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
+        Color32::WHITE,
         share_bg,
     );
     if share_resp.clicked() {
         ui_state.show_toast("Share for review ready", now);
     }
 
-    // 4. `+ 500` credits pill (`CreditsIconButton`: `height: 22`, `radius: 6`, `Fill_Button_Level3`).
+    // 4. `+ 500` credits pill (`CreditsIconButton`: `49×22`, `radius: 6`, `Fill_Button_Level3` `#4F4F4F`).
     let credits_text = state.credits_balance.to_string();
     let credits_tw = cleartype_text.measure_width(
         ui,
         &credits_text,
-        11.5,
+        12.0,
         CtWeight::Medium,
         Color32::WHITE,
-        rgb(EditorPalette::BUTTON_BG),
+        rgb(EditorPalette::TITLEBAR_PILL_BG),
     );
-    let credits_w = (12.0 + 12.0 + 4.0 + credits_tw).round().max(50.0);
+    let credits_w = (12.0 + 12.0 + 3.0 + credits_tw).round().max(49.0);
     let credits_rect = Rect::from_min_size(
         Pos2::new(cursor_x - credits_w, (cy - 11.0).round()),
         Vec2::new(credits_w, 22.0),
@@ -558,25 +645,25 @@ fn show_title_bar(
     let credits_resp = ui.interact(credits_rect, egui::Id::NULL.with("ed_credits_btn"), Sense::click());
     let credits_bg = if credits_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        rgb(EditorPalette::BUTTON_HOVER)
+        rgb(EditorPalette::TITLEBAR_PILL_HOVER)
     } else {
-        rgb(EditorPalette::BUTTON_BG)
+        rgb(EditorPalette::TITLEBAR_PILL_BG)
     };
     ui.painter().rect_filled(credits_rect, CornerRadius::same(6), credits_bg);
     ui.painter().image(
         editor_icons.credits_star.id(),
         Rect::from_min_size(
-            Pos2::new((credits_rect.min.x + 6.0).round(), (cy - 5.5).round()),
-            Vec2::splat(11.0),
+            Pos2::new((credits_rect.min.x + 6.0).round(), (cy - 6.0).round()),
+            Vec2::splat(12.0),
         ),
         uv,
         Color32::WHITE,
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((credits_rect.min.x + 19.0).round(), cy),
+        Pos2::new((credits_rect.min.x + 20.0).round(), cy),
         &credits_text,
-        11.5,
+        12.0,
         CtWeight::Medium,
         Color32::WHITE,
         credits_bg,
@@ -585,7 +672,7 @@ fn show_title_bar(
         ui_state.show_toast(format!("Remaining credits: {}", state.credits_balance), now);
     }
 
-    // 5. `Pro` purple diamond badge pill (`CCProRightInfoView`: `height: 22`, `radius: 4`, `#353538`).
+    // 5. `Pro` subscribed diamond pill (`MainTitleSubscribeView.qml`: `50×22`, `radius: 6`, `#4F4F4F`, `svip_subscribed_small.svg`).
     let pro_w = 50.0;
     let pro_rect = Rect::from_min_size(
         Pos2::new(cursor_x - pro_w, (cy - 11.0).round()),
@@ -595,21 +682,15 @@ fn show_title_bar(
     let pro_resp = ui.interact(pro_rect, egui::Id::NULL.with("ed_pro_btn"), Sense::click());
     let pro_bg = if pro_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        rgb(EditorPalette::BUTTON_HOVER)
+        rgb(EditorPalette::TITLEBAR_PILL_HOVER)
     } else {
-        rgb(EditorPalette::BUTTON_BG)
+        rgb(EditorPalette::TITLEBAR_PILL_BG)
     };
-    ui.painter().rect(
-        pro_rect,
-        CornerRadius::same(4),
-        pro_bg,
-        Stroke::new(0.5, Color32::from_rgba_unmultiplied(180, 160, 255, 42)),
-        StrokeKind::Inside,
-    );
+    ui.painter().rect_filled(pro_rect, CornerRadius::same(6), pro_bg);
     ui.painter().image(
         editor_icons.pro_diamond.id(),
         Rect::from_min_size(
-            Pos2::new((pro_rect.min.x + 7.0).round(), (cy - 6.0).round()),
+            Pos2::new((pro_rect.min.x + 8.0).round(), (cy - 6.0).round()),
             Vec2::splat(12.0),
         ),
         uv,
@@ -619,9 +700,9 @@ fn show_title_bar(
         ui,
         Pos2::new((pro_rect.min.x + 22.0).round(), cy),
         "Pro",
-        11.0,
+        11.5,
         CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
+        Color32::WHITE,
         pro_bg,
     );
 
@@ -657,38 +738,50 @@ fn show_title_bar(
     }
 
     // 7. Layout switcher icon + dropdown chevron (`LayoutItem` in `MainWindowStyleTitleBar.qml`).
+    //    Flips to `layout_entry_click_btn.svg` + `layout_entry_arrow_up.svg` (`#E0E0E0`) while menu is open.
     let layout_w = 38.0;
     let layout_rect = Rect::from_min_size(
         Pos2::new(cursor_x - layout_w, (cy - 11.0).round()),
         Vec2::new(layout_w, 22.0),
     );
     let layout_resp = ui.interact(layout_rect, egui::Id::NULL.with("ed_layout_btn"), Sense::click());
-    if ui_state.layout_menu_open || layout_resp.hovered() {
+    if layout_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        let fill = if ui_state.layout_menu_open {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 26)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-        };
-        ui.painter().rect_filled(layout_rect, CornerRadius::same(4), fill);
+        if !ui_state.layout_menu_open {
+            ui.painter().rect_filled(
+                layout_rect,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            );
+        }
     }
+    let layout_icon_tex = if ui_state.layout_menu_open {
+        &editor_icons.layout_btn_active
+    } else {
+        &editor_icons.layout_btn
+    };
+    let layout_arrow_tex = if ui_state.layout_menu_open {
+        &editor_icons.layout_arrow_up
+    } else {
+        &editor_icons.layout_arrow_down
+    };
     ui.painter().image(
-        editor_icons.layout_btn.id(),
+        layout_icon_tex.id(),
         Rect::from_min_size(
-            Pos2::new((layout_rect.min.x + 2.0).round(), (cy - 10.0).round()),
-            Vec2::splat(20.0),
+            Pos2::new((layout_rect.min.x + 1.0).round(), (cy - 11.0).round()),
+            Vec2::splat(22.0),
         ),
         uv,
-        Color32::from_rgb(0xC2, 0xC2, 0xC8),
+        Color32::WHITE,
     );
     ui.painter().image(
-        editor_icons.layout_arrow_down.id(),
+        layout_arrow_tex.id(),
         Rect::from_min_size(
-            Pos2::new((layout_rect.max.x - 14.0).round(), (cy - 7.0).round()),
-            Vec2::splat(14.0),
+            Pos2::new((layout_rect.max.x - 16.0).round(), (cy - 8.0).round()),
+            Vec2::splat(16.0),
         ),
         uv,
-        Color32::from_rgb(0xA0, 0xA0, 0xA8),
+        Color32::WHITE,
     );
     if layout_resp.clicked() {
         ui_state.layout_menu_open = !ui_state.layout_menu_open;
@@ -700,7 +793,7 @@ fn show_title_bar(
         show_main_menu_popup(ui, menu_rect, state, ui_state, cleartype_text, command);
     }
     if ui_state.layout_menu_open {
-        show_layout_menu_popup(ui, layout_rect, state, ui_state, sidebar_icons, cleartype_text);
+        show_layout_menu_popup(ui, rect, layout_rect, state, ui_state, editor_icons, cleartype_text);
     }
 }
 
@@ -813,8 +906,8 @@ fn show_main_menu_popup(
                                 "Modify project settings" => ui_state.modify_dialog_open = true,
                                 "Switch layout" => {
                                     state.layout_mode = match state.layout_mode {
-                                        EditorLayoutMode::PortraitPreview => EditorLayoutMode::Standard,
-                                        EditorLayoutMode::Standard => EditorLayoutMode::PortraitPreview,
+                                        EditorLayoutMode::Vertical => EditorLayoutMode::Default,
+                                        _ => EditorLayoutMode::Vertical,
                                     };
                                 }
                                 "Exit" => ui.send_viewport_cmd(ViewportCommand::Close),
@@ -839,18 +932,26 @@ fn show_main_menu_popup(
     }
 }
 
+/// CapCut 9.9 `Layout` dropdown menu (`LVMenu.qml` + `LVCheckableMenuItem.qml`):
+/// `168×179`, `#303030`, `r=8`, `Default / Media / Generative / Attributes | ✓ Vertical / Reset current layout`.
 fn show_layout_menu_popup(
     ui: &egui::Ui,
+    titlebar_rect: Rect,
     anchor: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
-    sidebar_icons: &SidebarIconTextures,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let popup_size = Vec2::new(152.0, 66.0);
-    let popup_pos = Pos2::new((anchor.center().x - popup_size.x * 0.5).round(), anchor.max.y + 4.0);
+    let popup_size = Vec2::new(168.0, 179.0);
+    // Align the 34px text column directly underneath the left edge of the Layout icon (matches CapCut 9.9).
+    let popup_x = (anchor.min.x - 34.0)
+        .clamp(titlebar_rect.min.x + 6.0, (titlebar_rect.max.x - popup_size.x - 6.0).max(6.0))
+        .round();
+    let popup_pos = Pos2::new(popup_x, (titlebar_rect.max.y - 1.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let now = ui.input(|i| i.time);
     let mut close = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_layout_menu_popup"))
@@ -859,52 +960,116 @@ fn show_layout_menu_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
-            let menu_bg = Color32::from_rgb(0x2E, 0x2E, 0x32);
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            // Soft ambient drop shadow matching `LVMenu.qml`.
+            for (expand, dy, alpha) in [(4.0, 4.0, 34), (2.0, 2.0, 52)] {
+                ui.painter().rect_filled(
+                    rect.translate(Vec2::new(0.0, dy)).expand(expand),
+                    CornerRadius::same(8 + expand as u8),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
+                );
+            }
             ui.painter().rect(
                 rect,
                 CornerRadius::same(8),
                 menu_bg,
-                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)),
+                Stroke::new(1.0, Color32::from_rgb(0x24, 0x24, 0x24)),
                 StrokeKind::Inside,
             );
-            for (idx, mode) in EditorLayoutMode::ALL.into_iter().enumerate() {
+
+            let mut y = rect.min.y + 2.0;
+
+            let paint_option = |ui: &mut egui::Ui,
+                                ct: &mut ClearTypeTextCache,
+                                id_salt: &str,
+                                y: f32,
+                                label: &str,
+                                checked: bool| -> bool {
                 let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, rect.min.y + 5.0 + (idx as f32) * 28.0),
+                    Pos2::new(rect.min.x + 4.0, y),
                     Vec2::new(rect.width() - 8.0, 28.0),
                 );
-                let resp = ui.interact(row, egui::Id::NULL.with(("ed_lm_row", idx)), Sense::click());
+                let resp = ui.interact(row, egui::Id::NULL.with(id_salt), Sense::click());
                 let rbg = if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x3E, 0x3E, 0x44);
+                    let h = Color32::from_rgb(0x3E, 0x3E, 0x42);
                     ui.painter().rect_filled(row, CornerRadius::same(4), h);
                     h
                 } else {
                     menu_bg
                 };
-                if state.layout_mode == mode {
+                if checked {
                     ui.painter().image(
-                        sidebar_icons.projects_menu_check.id(),
+                        editor_icons.menu_check_cyan.id(),
                         Rect::from_min_size(
-                            Pos2::new(row.min.x, (row.center().y - 14.0).round()),
+                            Pos2::new(rect.min.x + 4.0, (row.center().y - 14.0).round()),
                             Vec2::splat(28.0),
                         ),
                         uv,
-                        rgb(EditorPalette::BRAND_CYAN),
+                        Color32::WHITE,
                     );
                 }
-                cleartype_text.paint_left_center_w(
+                ct.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 28.0, row.center().y.round()),
-                    mode.label(),
-                    11.5,
+                    Pos2::new(rect.min.x + 34.0, row.center().y.round()),
+                    label,
+                    12.0,
                     CtWeight::Regular,
                     rgb(EditorPalette::TEXT_PRIMARY),
                     rbg,
                 );
-                if resp.clicked() {
+                resp.clicked()
+            };
+
+            // Top 4 presets: Default, Media, Generative, Attributes.
+            for mode in EditorLayoutMode::TOP_GROUP {
+                if paint_option(
+                    ui,
+                    cleartype_text,
+                    mode.label(),
+                    y,
+                    mode.label(),
+                    state.layout_mode == mode,
+                ) {
                     state.layout_mode = mode;
+                    if mode == EditorLayoutMode::Generative {
+                        state.expanded_groups[MediaTreeGroup::Generate as usize] = true;
+                    }
                     close = true;
                 }
+                y += 28.0;
+            }
+
+            // 1px horizontal divider (`#404040` at y = top + 117px, inset 6px).
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rect.min.x + 6.0, (y + 2.0).round()),
+                    Vec2::new(rect.width() - 12.0, 1.0),
+                ),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x40, 0x40, 0x40),
+            );
+            y += 5.0;
+
+            // `Vertical` preset (checked with cyan `#00C1CD` checkmark by default).
+            if paint_option(
+                ui,
+                cleartype_text,
+                "Vertical",
+                y,
+                EditorLayoutMode::Vertical.label(),
+                state.layout_mode == EditorLayoutMode::Vertical,
+            ) {
+                state.layout_mode = EditorLayoutMode::Vertical;
+                close = true;
+            }
+            y += 28.0;
+
+            // `Reset current layout` action.
+            if paint_option(ui, cleartype_text, "Reset current layout", y, "Reset current layout", false) {
+                state.reset_current_layout();
+                ui_state.show_toast("Current layout reset", now);
+                close = true;
             }
         });
 
@@ -926,8 +1091,8 @@ fn handle_panel_splitters(
     state: &mut EditorWorkspaceState,
 ) {
     let gap = EditorLayoutMetrics::PANEL_GAP;
-    // 1. Vertical divider between Media and Details (PortraitPreview).
-    if state.layout_mode == EditorLayoutMode::PortraitPreview {
+    // 1. Vertical dividers for right-column full-height layouts (`Vertical` and `Attributes`).
+    if matches!(state.layout_mode, EditorLayoutMode::Vertical | EditorLayoutMode::Attributes) {
         let r1 = ui.interact(
             rects.split_media_details,
             egui::Id::NULL.with("ed_split_md"),
@@ -937,7 +1102,7 @@ fn handle_panel_splitters(
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if r1.dragged() {
-            let left_total = (rects.details.max.x - rects.media.min.x - gap).max(200.0);
+            let left_total = (rects.timeline.width() - gap).max(200.0);
             state.media_details_ratio =
                 (state.media_details_ratio + r1.drag_delta().x / left_total).clamp(0.32, 0.68);
         }
@@ -2811,15 +2976,35 @@ mod tests {
     }
 
     #[test]
-    fn standard_layout_places_player_between_media_and_details_above_full_timeline() {
+    fn default_media_and_attributes_layouts_match_capcut_schematics() {
         let grid = Rect::from_min_size(Pos2::new(8.0, 36.0), Vec2::new(1252.0, 606.0));
         let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
-        state.layout_mode = EditorLayoutMode::Standard;
-        let rects = compute_panel_rects(grid, &state);
 
-        assert!(rects.media.max.x < rects.player.min.x);
-        assert!(rects.player.max.x < rects.details.min.x);
-        assert!((rects.timeline.min.x - grid.min.x).abs() < 1.0);
-        assert!((rects.timeline.max.x - grid.max.x).abs() < 1.0);
+        // Default (`layout_default.svg`): Media | Player | Details over full-width Timeline.
+        state.layout_mode = EditorLayoutMode::Default;
+        let r_def = compute_panel_rects(grid, &state);
+        assert!(r_def.media.max.x < r_def.player.min.x);
+        assert!(r_def.player.max.x < r_def.details.min.x);
+        assert!((r_def.timeline.min.x - grid.min.x).abs() < 1.0);
+        assert!((r_def.timeline.max.x - grid.max.x).abs() < 1.0);
+
+        // Media (`layout_media.svg`): full-height Left Media; Player | Details top-right; Timeline bottom-right.
+        state.layout_mode = EditorLayoutMode::Media;
+        let r_med = compute_panel_rects(grid, &state);
+        assert!((r_med.media.min.y - grid.min.y).abs() < 1.0);
+        assert!((r_med.media.max.y - grid.max.y).abs() < 1.0);
+        assert!(r_med.media.max.x < r_med.timeline.min.x);
+
+        // Attributes (`layout_adjustment.svg`): full-height Right Details; Media | Player top-left; Timeline bottom-left.
+        state.layout_mode = EditorLayoutMode::Attributes;
+        let r_att = compute_panel_rects(grid, &state);
+        assert!((r_att.details.min.y - grid.min.y).abs() < 1.0);
+        assert!((r_att.details.max.y - grid.max.y).abs() < 1.0);
+        assert!(r_att.timeline.max.x < r_att.details.min.x);
+
+        // Reset restores defaults cleanly.
+        state.left_column_ratio = 0.55;
+        state.reset_current_layout();
+        assert!((state.left_column_ratio - 0.678).abs() < 1e-5);
     }
 }
