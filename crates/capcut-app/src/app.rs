@@ -130,7 +130,7 @@ impl AlurStudioApp {
         #[cfg(target_os = "windows")]
         set_main_window_chrome(
             capcut_core::APP_NAME,
-            DWMWCP_ROUND,
+            MAIN_WINDOW_CORNER_PREFERENCE,
             EDITOR_WINDOW_BORDER_COLORREF,
             0x001C_1C1C,
         );
@@ -452,9 +452,9 @@ const DWMWCP_ROUND: u32 = 2;
 const MAIN_WINDOW_CORNER_PREFERENCE: u32 = DWMWCP_DONOTROUND;
 #[cfg(target_os = "windows")]
 const MAIN_WINDOW_BORDER_COLORREF: u32 = 0x0024_2018;
-/// CapCut Desktop Editor window (`MainWindow`): neutral dark 1px edge (`#262628`, `0x0028_2626`).
+/// CapCut Desktop Editor window (`MainWindow` / `LVWindow.qml`): sharp 90° corners + 1px `#2E2E2E` (`LVColor.White0A`) border.
 #[cfg(target_os = "windows")]
-const EDITOR_WINDOW_BORDER_COLORREF: u32 = 0x0028_2626;
+const EDITOR_WINDOW_BORDER_COLORREF: u32 = 0x002E_2E2E;
 /// CapCut Desktop floating modal (`HomePageSharedRecordX`): 8px rounded corners (`DWMWCP_ROUND`)
 /// with a single crisp 1px `#2F2F2F` border (`0x002F_2F2F`) and no inner egui stroke.
 #[cfg(target_os = "windows")]

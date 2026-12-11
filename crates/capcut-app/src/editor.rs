@@ -482,11 +482,12 @@ fn show_title_bar(
         }
     }
 
-    // --- RIGHT CLUSTER: [Layout v] [Pro] [+ 500] [Share] [Export]   [-] [□] [×] ---
-    let mut cursor_x = (rect.max.x - 8.0).round();
+    // --- RIGHT CLUSTER: [Layout v] [Shortcuts] [Pro] [+ 500] [Share] [Export] | [-] [□] [×] ---
+    // `WinTitleBarButtons.qml` + `LVWindow.qml`: `32×32`, `spacing: 0`, `radius: 6`, `rightMargin: 2` (1px inside border).
+    let mut cursor_x = (rect.max.x - 2.0).round();
 
-    // 1. Windows controls (`30×30`, exact CapCut `WinTitleBarButtons.qml`).
-    let win_btn_sz = 30.0;
+    // 1. Windows controls (`32×32`, `spacing: 0`, exact CapCut `WinTitleBarButtons.qml`).
+    let win_btn_sz = 32.0;
     let win_top = (cy - win_btn_sz * 0.5).round();
     for (idx, control) in [
         WindowControlAction::Close,
@@ -500,7 +501,7 @@ fn show_title_bar(
             Pos2::new(cursor_x - win_btn_sz, win_top),
             Vec2::splat(win_btn_sz),
         );
-        cursor_x = btn_rect.min.x - if idx < 2 { 2.0 } else { 0.0 };
+        cursor_x = btn_rect.min.x;
 
         let resp = ui.interact(
             btn_rect,
@@ -512,13 +513,14 @@ fn show_title_bar(
             let fill = if is_close {
                 Color32::from_rgb(0x45, 0x0B, 0x0B)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 36)
+                Color32::from_rgba_unmultiplied(0, 0, 0, 230)
             };
             ui.painter().rect_filled(btn_rect, CornerRadius::same(6), fill);
         } else if resp.hovered() {
             let fill = if is_close {
                 Color32::from_rgb(0xAE, 0x1C, 0x1C)
             } else {
+                // `LVColor.Alpha9W` (`rgba(255,255,255,0.09)`) over `#1C1C1C` => `#303030`.
                 Color32::from_rgba_unmultiplied(255, 255, 255, 23)
             };
             ui.painter().rect_filled(btn_rect, CornerRadius::same(6), fill);
@@ -541,8 +543,8 @@ fn show_title_bar(
         }
     }
 
-    // Subtle 1×12 vertical `SplitLine` (`MainWindowStyleTitleBar.qml` L1411, L2029) between Export and Windows controls.
-    cursor_x -= 8.0;
+    // Subtle 1×12 vertical `SplitLine` (`MainWindowStyleTitleBar.qml` L1411, L2029) `16px` left of Minimize (`titleBarRightEdge` + margins).
+    cursor_x -= 16.0;
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(cursor_x, (cy - 6.0).round()), Vec2::new(1.0, 12.0)),
         CornerRadius::ZERO,
@@ -2354,24 +2356,28 @@ fn show_player_panel(
         rgb(EditorPalette::TEXT_PRIMARY),
         header_bg,
     );
+    // Player More Menu (`Player.qml` L477-501: `width: 30`, `rightMargin: 8`, `topMargin: 5`, `bottomMargin: 5`, `opacity: 0.5` when idle/empty).
     let menu_rect = Rect::from_min_size(
-        Pos2::new((header_rect.max.x - 32.0).round(), (header_rect.center().y - 12.0).round()),
-        Vec2::splat(24.0),
+        Pos2::new((header_rect.max.x - 8.0 - 30.0).round(), (header_rect.min.y + 5.0).round()),
+        Vec2::new(30.0, (header_rect.height() - 10.0).max(20.0)),
     );
     let menu_resp = ui.interact(menu_rect, egui::Id::NULL.with("ed_player_menu"), Sense::click());
-    if menu_resp.hovered() || ui_state.player_menu_open {
+    let menu_tint = if ui_state.player_menu_open || menu_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         ui.painter().rect_filled(
             menu_rect,
             CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
         );
-    }
+        Color32::from_rgb(0xE0, 0xE0, 0xE6)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 128)
+    };
     ui.painter().image(
         editor_icons.player_menu.id(),
         menu_rect,
         uv,
-        Color32::WHITE,
+        menu_tint,
     );
     if menu_resp.clicked() {
         ui_state.player_menu_open = !ui_state.player_menu_open;
