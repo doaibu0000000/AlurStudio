@@ -1269,8 +1269,8 @@ fn show_media_panel(
                 ui,
                 Pos2::new(trect.center().x.round(), (trect.max.y - 10.0).round()),
                 tab.label(),
-                10.0,
-                CtWeight::SemiBold,
+                11.0,
+                CtWeight::Regular,
                 label_fg,
                 header_bg,
             );
