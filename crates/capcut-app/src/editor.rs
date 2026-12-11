@@ -942,6 +942,7 @@ fn show_main_menu_popup(
                 0 => 128.0,
                 1 => 100.0,
                 2 => 168.0,
+                3 => 155.0,
                 _ => 164.0,
             };
             let sub_h = if sub_idx == 2 {
