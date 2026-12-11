@@ -578,9 +578,9 @@ fn show_title_bar(
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((export_rect.min.x + 26.0).round(), cy),
+        Pos2::new((export_rect.min.x + 26.0).round(), (cy - 1.0).round()),
         "Export",
-        11.5,
+        11.0,
         CtWeight::SemiBold,
         Color32::WHITE,
         export_bg,
@@ -615,10 +615,10 @@ fn show_title_bar(
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((share_rect.min.x + 26.0).round(), cy),
+        Pos2::new((share_rect.min.x + 26.0).round(), (cy - 1.0).round()),
         "Share",
-        11.5,
-        CtWeight::SemiBold,
+        11.0,
+        CtWeight::Medium,
         Color32::WHITE,
         share_bg,
     );
@@ -653,8 +653,8 @@ fn show_title_bar(
     ui.painter().image(
         editor_icons.credits_star.id(),
         Rect::from_min_size(
-            Pos2::new((credits_rect.min.x + 6.0).round(), (cy - 6.0).round()),
-            Vec2::splat(12.0),
+            Pos2::new((credits_rect.min.x + 7.0).round(), (cy - 5.0).round()),
+            Vec2::splat(10.0),
         ),
         uv,
         Color32::WHITE,
@@ -672,7 +672,7 @@ fn show_title_bar(
         ui_state.show_toast(format!("Remaining credits: {}", state.credits_balance), now);
     }
 
-    // 5. `Pro` subscribed diamond pill (`MainTitleSubscribeView.qml`: `50×22`, `radius: 6`, `#4F4F4F`, `svip_subscribed_small.svg`).
+    // 5. `Pro` subscribed pill (`MainTitleSubscribeView.qml` + `svip_text_subscribed_tag.svg`: `50×22`, `r=6`, `#4F4F4F`, `8 + 34 + 8`).
     let pro_w = 50.0;
     let pro_rect = Rect::from_min_size(
         Pos2::new(cursor_x - pro_w, (cy - 11.0).round()),
@@ -690,23 +690,14 @@ fn show_title_bar(
     ui.painter().image(
         editor_icons.pro_diamond.id(),
         Rect::from_min_size(
-            Pos2::new((pro_rect.min.x + 8.0).round(), (cy - 6.0).round()),
-            Vec2::splat(12.0),
+            Pos2::new((pro_rect.min.x + 8.0).round(), (cy - 7.0).round()),
+            Vec2::new(34.0, 14.0),
         ),
         uv,
         Color32::WHITE,
     );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((pro_rect.min.x + 22.0).round(), cy),
-        "Pro",
-        11.5,
-        CtWeight::SemiBold,
-        Color32::WHITE,
-        pro_bg,
-    );
 
-    // 6. Keyboard shortcuts icon (`ShortCutButton` in `MainWindowStyleTitleBar.qml` L1356, L2035: `btn_help.svg` 22×22).
+    // 6. Keyboard shortcuts icon (`ShortCutButton` in `MainWindowStyleTitleBar.qml` L2035: `btn_help.svg` `22×22` -> `18×14` visible).
     let sc_rect = Rect::from_min_size(
         Pos2::new(cursor_x - 22.0, (cy - 11.0).round()),
         Vec2::splat(22.0),
@@ -726,7 +717,7 @@ fn show_title_bar(
     };
     ui.painter().image(
         editor_icons.shortcut_keyboard.id(),
-        Rect::from_center_size(sc_rect.center().round(), Vec2::splat(20.0)),
+        sc_rect,
         uv,
         sc_tint,
     );
@@ -737,12 +728,12 @@ fn show_title_bar(
         ui_state.show_toast("Shortcuts: Ctrl+N New · Ctrl+W Home · Ctrl+B Split", now);
     }
 
-    // 7. Layout switcher icon + dropdown chevron (`LayoutItem` in `MainWindowStyleTitleBar.qml`).
-    //    Flips to `layout_entry_click_btn.svg` + `layout_entry_arrow_up.svg` (`#E0E0E0`) while menu is open.
-    let layout_w = 38.0;
+    // 7. Layout switcher icon + dropdown chevron (`LayoutItem` in `MainWindowStyleTitleBar.qml` L1732, L1787, L1822):
+    //    `Layout.preferredWidth: 30` (8px left of `ShortCutButton`), `layout_entry_btn.svg` `22×22` + `2px` + `arrow_down.svg` `12×7`.
+    let layout_origin_x = (cursor_x - 30.0).round();
     let layout_rect = Rect::from_min_size(
-        Pos2::new(cursor_x - layout_w, (cy - 11.0).round()),
-        Vec2::new(layout_w, 22.0),
+        Pos2::new(layout_origin_x, (cy - 11.0).round()),
+        Vec2::new(36.0, 22.0),
     );
     let layout_resp = ui.interact(layout_rect, egui::Id::NULL.with("ed_layout_btn"), Sense::click());
     if layout_resp.hovered() {
@@ -768,7 +759,7 @@ fn show_title_bar(
     ui.painter().image(
         layout_icon_tex.id(),
         Rect::from_min_size(
-            Pos2::new((layout_rect.min.x + 1.0).round(), (cy - 11.0).round()),
+            Pos2::new(layout_origin_x, (cy - 11.0).round()),
             Vec2::splat(22.0),
         ),
         uv,
@@ -777,8 +768,8 @@ fn show_title_bar(
     ui.painter().image(
         layout_arrow_tex.id(),
         Rect::from_min_size(
-            Pos2::new((layout_rect.max.x - 16.0).round(), (cy - 8.0).round()),
-            Vec2::splat(16.0),
+            Pos2::new(layout_origin_x + 24.0, (cy - 3.5).round()),
+            Vec2::new(12.0, 7.0),
         ),
         uv,
         Color32::WHITE,
