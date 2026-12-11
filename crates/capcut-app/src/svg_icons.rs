@@ -41,6 +41,8 @@ pub struct SidebarIconTextures {
     pub projects_sync_on: TextureHandle,
     pub projects_sync_off: TextureHandle,
     pub projects_empty: TextureHandle,
+    pub trash_clear_all: TextureHandle,
+    pub trash_empty: TextureHandle,
     pub header_share: TextureHandle,
     pub header_update: TextureHandle,
     pub header_feedback: TextureHandle,
@@ -239,6 +241,21 @@ impl SidebarIconTextures {
                 upload(
                     "prj_icon_empty",
                     rasterize_linear_rect(100.0, 66.0, w, h, PROJECTS_EMPTY_OPS),
+                )
+            },
+            trash_clear_all: {
+                let sz = ((out_size as f32) * (24.0 / 16.0)).round().max(24.0) as usize;
+                upload(
+                    "trash_icon_clear_all",
+                    rasterize_linear_rect(24.0, 24.0, sz, sz, TRASH_CLEAR_ALL_OPS),
+                )
+            },
+            trash_empty: {
+                let w = ((out_size as f32) * (48.0 / 16.0)).round().max(48.0) as usize;
+                let h = ((out_size as f32) * (49.0 / 16.0)).round().max(49.0) as usize;
+                upload(
+                    "trash_icon_empty",
+                    rasterize_linear_rect(48.0, 49.0, w, h, TRASH_EMPTY_OPS),
                 )
             },
             header_share: upload(
@@ -598,6 +615,42 @@ const PROJECTS_TRASH_OPS: &[DrawOp] = &[DrawOp::FillEvenOdd {
     path: "M6.66663 1.45825H5.91663V2.95825H6.66663H9.33329H10.0833V1.45825H9.33329H6.66663ZM13.169 5.65834H14H14.75V4.15834H14H2H1.25V5.65834H2H2.85377L2.86022 5.70833L3.77496 12.7976C3.90365 13.7949 4.75289 14.5416 5.75852 14.5416H10.3758C11.3932 14.5416 12.2485 13.7778 12.3631 12.7669L13.1633 5.70833L13.169 5.65834ZM5.26263 12.6056L4.37265 5.70833H11.6537L10.8726 12.5979C10.844 12.8507 10.6302 13.0416 10.3758 13.0416H5.75852C5.50711 13.0416 5.2948 12.8549 5.26263 12.6056ZM7.25 10.9453V10.1953V8.2084V7.4584H8.75V8.2084V10.1953V10.9453H7.25Z",
     color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
 }];
+
+// Exact CapCut `:/HomeScene/resources/recycle_bin_open_icon.svg` (24×24 glyph; the `#29292D`
+// rounded background rect is painted by the caller so the disabled state can dim only the glyph).
+const TRASH_CLEAR_ALL_OPS: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M16.7936 5.77687L12.2051 7.00635L11.831 5.61008L10.3821 5.99831L10.7562 7.39458L6.16846 8.62388L6.51465 9.91587L6.72856 11.3188L7.56733 16.82C7.71628 17.7969 8.55632 18.5186 9.54448 18.5186H14.4552C15.4434 18.5186 16.2834 17.7969 16.4324 16.82L17.2711 11.3188L17.4999 9.81884H15.9825H8.01719H7.50434L17.1819 7.22576L16.7936 5.77687ZM9.0502 16.5939L8.2459 11.3188H15.7538L14.9495 16.5939C14.9123 16.8381 14.7023 17.0186 14.4552 17.0186H9.54448C9.29744 17.0186 9.08743 16.8381 9.0502 16.5939Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    // `M12 14.5L12 13.5` with `stroke-linecap="square"` (extended by half the 1.5px width).
+    DrawOp::Stroke { path: "M12 15.25L12 12.75", width: 1.5, color: WHITE },
+];
+
+// Exact CapCut `:/HomeScene/resources/recycle_bin_empty_icon.svg` (48×49, `#474747`).
+const TRASH_EMPTY_OPS: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M14.5 17H26.5C26.7761 17 27 17.2239 27 17.5C27 17.7761 26.7761 18 26.5 18H14.5C14.2239 18 14 17.7761 14 17.5C14 17.2239 14.2239 17 14.5 17Z",
+        color: Color32::from_rgb(0x47, 0x47, 0x47),
+    },
+    DrawOp::FillNonZero {
+        path: "M14.5 23H22.5C22.7761 23 23 23.2239 23 23.5C23 23.7761 22.7761 24 22.5 24H14.5C14.2239 24 14 23.7761 14 23.5C14 23.2239 14.2239 23 14.5 23Z",
+        color: Color32::from_rgb(0x47, 0x47, 0x47),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M35 23V14.7747C35 14.2316 34.7792 13.7119 34.3883 13.335L28.9182 8.06028C28.5454 7.70083 28.0478 7.49997 27.5299 7.49997H11C9.89543 7.49997 9 8.3954 9 9.49997V37.5C9 38.6045 9.89543 39.5 11 39.5H25V40.5H11C9.34315 40.5 8 39.1568 8 37.5V9.49997C8 7.84312 9.34315 6.49997 11 6.49997H27.5299C28.3067 6.49997 29.0532 6.80125 29.6123 7.34044L35.0824 12.6151C35.6688 13.1806 36 13.9601 36 14.7747V23H35Z",
+        color: Color32::from_rgb(0x47, 0x47, 0x47),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M37.5 27C37.7761 27 38 26.7761 38 26.5C38 26.2239 37.7761 26 37.5 26H33.5C33.2239 26 33 26.2239 33 26.5C33 26.7761 33.2239 27 33.5 27H37.5ZM43.5 30C43.7761 30 44 29.7761 44 29.5C44 29.2239 43.7761 29 43.5 29H27.5C27.2239 29 27 29.2239 27 29.5C27 29.7761 27.2239 30 27.5 30H43.5Z",
+        color: Color32::from_rgb(0x47, 0x47, 0x47),
+    },
+    DrawOp::Stroke {
+        path: "M30 29.5H41V39C41 40.3807 39.8807 41.5 38.5 41.5H32.5C31.1193 41.5 30 40.3807 30 39V29.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0x47, 0x47, 0x47),
+    },
+];
 
 // Exact CapCut `:/HomeScene/resources/auto_upload_on.svg` (16×16 cloud with checkmark)
 const PROJECTS_SYNC_ON_OPS: &[DrawOp] = &[
@@ -1502,6 +1555,9 @@ mod tests {
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_TRASH_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(16.0, 16.0, 16, 16, PROJECTS_SYNC_ON_OPS)) > 8_000);
         assert!(alpha_sum(&rasterize_linear_rect(100.0, 66.0, 100, 66, PROJECTS_EMPTY_OPS)) > 80_000);
+        // Trash window (`RecycleBinView.qml`) clear-all + empty-state SVGs rasterize cleanly
+        assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 24, 24, TRASH_CLEAR_ALL_OPS)) > 8_000);
+        assert!(alpha_sum(&rasterize_linear_rect(48.0, 49.0, 48, 49, TRASH_EMPTY_OPS)) > 20_000);
         // Top-right header utility & window control SVGs rasterize cleanly
         assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 16, 16, HEADER_SHARE_OPS)) > 6_000);
         assert!(alpha_sum(&rasterize_linear_rect(24.0, 24.0, 16, 16, HEADER_UPDATE_OPS)) > 10_000);
