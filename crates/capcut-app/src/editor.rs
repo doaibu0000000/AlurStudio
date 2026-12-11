@@ -2391,7 +2391,7 @@ fn show_timeline_panel(
         ("tl_delete", &editor_icons.tl_delete, true, "Delete (Del)", "Select a clip to delete"),
         ("tl_marker", &editor_icons.tl_marker, true, "Add marker (M)", "Marker added at playhead"),
         ("tl_video_expand", &editor_icons.tl_video_expand, true, "Expand video", "Add a video clip to expand"),
-        ("tl_ai_smart_edit", &editor_icons.tl_ai_smart_edit, true, "AI Smart Edit", "AI Smart Edit ready"),
+        ("tl_ai_smart_edit", &editor_icons.tl_ai_smart_edit, true, "AI edit\nEdit images and videos just by\ndescribing what you want", "AI edit ready"),
     ];
     let disabled_bg = Color32::from_rgb(0x27, 0x27, 0x28);
     let disabled_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 72);
@@ -2414,7 +2414,8 @@ fn show_timeline_panel(
             }
             left_clip_painter.image(tex.id(), brect, uv, Color32::WHITE);
             if resp.hovered() && !tip.is_empty() {
-                tl_hovered_tip = Some((Pos2::new(brect.center().x, brect.max.y - 8.0), tip));
+                let ax = if tip.starts_with("AI edit\n") { brect.min.x } else { brect.center().x };
+                tl_hovered_tip = Some((Pos2::new(ax, brect.max.y - 8.0), tip));
             }
             if resp.clicked() && !toast.is_empty() {
                 ui_state.show_toast(toast, now);
@@ -2425,7 +2426,8 @@ fn show_timeline_panel(
             left_clip_painter.image(tex.id(), brect, uv, disabled_tint);
             let resp = ui.interact(hit, egui::Id::NULL.with(id), Sense::hover());
             if resp.hovered() && !tip.is_empty() {
-                tl_hovered_tip = Some((Pos2::new(brect.center().x, brect.max.y - 8.0), tip));
+                let ax = if tip.starts_with("AI edit\n") { brect.min.x } else { brect.center().x };
+                tl_hovered_tip = Some((Pos2::new(ax, brect.max.y - 8.0), tip));
             }
         }
     }
@@ -2835,7 +2837,11 @@ fn show_timeline_panel(
         }
         let elapsed = now - ui_state.tl_tip_since;
         if elapsed >= 0.50 {
-            paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
+            if let Some(body) = tip_text.strip_prefix("AI edit\n") {
+                paint_rich_feature_tooltip(ui, tip_pos, ui.ctx().content_rect(), "AI edit", body, cleartype_text);
+            } else {
+                paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
+            }
         } else {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64((0.50 - elapsed).max(0.01)));
@@ -2864,6 +2870,79 @@ fn show_timeline_panel(
 
 /// Renders CapCut 9.9's instant `LVToolTipWindow.qml` (`#141414`, `radius: 4`, `4px` horizontal / `2px` vertical
 /// padding, `#C5C5C5` `11px` Regular) directly at the hovered control point with zero delay.
+fn paint_rich_feature_tooltip(
+    ui: &egui::Ui,
+    anchor: Pos2,
+    bounds: Rect,
+    title: &str,
+    body: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let card_bg = Color32::from_rgb(0x26, 0x26, 0x28);
+    let title_fg = rgb(EditorPalette::TEXT_PRIMARY);
+    let body_fg = Color32::from_rgb(0x9C, 0x9C, 0xA4);
+    let lines: Vec<&str> = body.lines().collect();
+    let max_body_w = lines
+        .iter()
+        .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, body_fg, card_bg))
+        .fold(0.0_f32, f32::max);
+    let title_w = cleartype_text.measure_width(ui, title, 12.5, CtWeight::SemiBold, title_fg, card_bg);
+    let card_w = (max_body_w.max(title_w) + 28.0).ceil().max(186.0);
+    let card_h = 38.0 + (lines.len() as f32) * 16.0;
+    let tip_x = anchor
+        .x
+        .clamp(bounds.min.x + 4.0, (bounds.max.x - card_w - 4.0).max(bounds.min.x + 4.0))
+        .round();
+    let tip_y = (anchor.y + 13.0)
+        .clamp(bounds.min.y + 4.0, (bounds.max.y - card_h - 4.0).max(bounds.min.y + 4.0))
+        .round();
+    let tip_pos = Pos2::new(tip_x, tip_y);
+
+    egui::Area::new(egui::Id::NULL.with("ed_lv_rich_tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(tip_pos)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
+            let corner = CornerRadius::same(4);
+            let shadow = egui::Shadow {
+                offset: [0, 4],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 95),
+            };
+            ui.painter().add(shadow.as_shape(rect, corner));
+            ui.painter().rect(
+                rect,
+                corner,
+                card_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3D)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((rect.min.x + 14.0).round(), (rect.min.y + 20.0).round()),
+                title,
+                12.5,
+                CtWeight::SemiBold,
+                title_fg,
+                card_bg,
+            );
+            for (idx, line) in lines.iter().enumerate() {
+                let ly = (rect.min.y + 40.0 + (idx as f32) * 16.0).round();
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((rect.min.x + 14.0).round(), ly),
+                    line,
+                    11.0,
+                    CtWeight::Regular,
+                    body_fg,
+                    card_bg,
+                );
+            }
+        });
+}
+
 fn paint_instant_lv_tooltip(
     ui: &egui::Ui,
     anchor: Pos2,
