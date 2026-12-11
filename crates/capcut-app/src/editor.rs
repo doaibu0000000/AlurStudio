@@ -79,7 +79,8 @@ pub struct EditorUiState {
     pub media_search_open: bool,
     pub media_search_focus_req: bool,
     pub media_search_query: String,
-    pub media_click_keep_selection: bool,
+    pub media_click_deselect_requested: bool,
+    pub media_click_over_popup: bool,
     pub media_textures: HashMap<u64, egui::TextureHandle>,
     pub media_filmstrips: HashMap<u64, egui::TextureHandle>,
     pub media_trim_ranges: HashMap<u64, (f32, f32)>,
@@ -308,6 +309,41 @@ pub fn compute_panel_rects(grid: Rect, state: &EditorWorkspaceState) -> EditorPa
     }
 }
 
+/// Pure CapCut 9.9 REA classification of whether a pointer press clears the Media bin selection
+/// (`VECollectionView.qml:217`, `LocalMediaImport2.qml:1843-1857,3214`, `MainTimeLine.qml:690`,
+/// `VECreator.dll` `ResourceGlobalSelect::unselectResources` `0x2487940`).
+///
+/// - **Deselects**: blank area of the Media grid (left or right click outside cards/handles),
+///   blank gap in the Media toolbar between `[Record]` and `[Search]`, and left-click in Timeline.
+/// - **Keeps selection**: `Details` panel (`DraftInspectorProjectConfig.qml`), `Player` panel,
+///   Title Bar, Media toolbar buttons, `AI clipper` bar, Media card/handles, left tree empty space,
+///   and any floating popup/dialog (`Menu`, `Layout`, `Import`, `Sort`, `Filter`, `Modify`, `EditPilot`).
+#[allow(clippy::too_many_arguments)]
+fn classify_media_deselect_click(
+    pos: Pos2,
+    is_primary: bool,
+    is_secondary: bool,
+    media_grid_rect: Rect,
+    media_toolbar_gap: Rect,
+    timeline_rect: Rect,
+    hit_any_media_card: bool,
+    over_floating_popup: bool,
+) -> bool {
+    if over_floating_popup || (!is_primary && !is_secondary) {
+        return false;
+    }
+    if media_grid_rect.contains(pos) && !hit_any_media_card {
+        return true;
+    }
+    if is_primary && media_toolbar_gap.is_positive() && media_toolbar_gap.contains(pos) {
+        return true;
+    }
+    if is_primary && timeline_rect.contains(pos) {
+        return true;
+    }
+    false
+}
+
 /// Renders the full CapCut 9.9-matched Editor workspace inside `ui` and returns any navigation command.
 #[allow(clippy::too_many_arguments)]
 pub fn show_editor_workspace(
@@ -324,6 +360,10 @@ pub fn show_editor_workspace(
     poll_media_imports_and_playback(ui, state, ui_state);
     let full = ui.max_rect();
     ui.painter().rect_filled(full, CornerRadius::ZERO, rgb(EditorPalette::WINDOW_BG));
+
+    // Reset per-frame CapCut REA deselection tracking before rendering titlebar/popups/panels.
+    ui_state.media_click_deselect_requested = false;
+    ui_state.media_click_over_popup = ui_state.modify_dialog_open;
 
     let mut command: Option<EditorCommand> = None;
 
@@ -357,29 +397,10 @@ pub fn show_editor_workspace(
     handle_panel_splitters(ui, grid, &rects, state);
 
     // 3. Render the 4 docked panels.
-    ui_state.media_click_keep_selection = ui.input(|i| {
-        i.pointer
-            .interact_pos()
-            .is_some_and(|p| rects.player.contains(p))
-    });
     show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
     show_details_panel(ui, rects.details, state, ui_state, editor_icons, cleartype_text);
     show_timeline_panel(ui, rects.timeline, state, ui_state, editor_icons, cleartype_text);
     show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
-
-    // Clicking anywhere outside the selected media card / Player / Media toolbar deselects the clip
-    // and returns the Player to `"Player-Timeline 01"`, matching CapCut.
-    if state.selected_media_id.is_some()
-        && !ui_state.media_click_keep_selection
-        && ui.input(|i| i.pointer.primary_pressed())
-    {
-        state.selected_media_id = None;
-        state.is_playing = false;
-        state.preview_time_secs = 0.0;
-        ui_state.playback = None;
-        ui_state.player_live_texture = None;
-        ui_state.audio_levels = [0.0, 0.0];
-    }
 
     // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`).
     show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
@@ -387,6 +408,37 @@ pub fn show_editor_workspace(
     // 5. Optional Modify Project Settings modal dialog.
     if ui_state.modify_dialog_open {
         show_modify_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+    }
+
+    // CapCut 9.9 REA deselection rules (`VECreator.dll` `ResourceGlobalSelect::unselectResources`
+    // + `VECollectionView.qml:217` + `LocalMediaImport2.qml:871,1843,3214` + `MainTimeLine.qml:690`):
+    // - Clicking inside Timeline (`MainTimeLineCanvasModelImpl` / `MainTimeLineToolBarModelImpl`),
+    // - Clicking blank Media grid or the empty gap between `[Record]` and `[Search]`,
+    // - Or switching away from `Media > Import > Media` (`onVisibleChanged`)
+    // clears selection and restores `"Player-Timeline 01"`.
+    // Clicking `Details`, `Player`, Title Bar, Media toolbar buttons, `AI clipper`, or any popup
+    // preserves selection exactly like CapCut.
+    if ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| rects.timeline.contains(p))
+    }) {
+        ui_state.media_click_deselect_requested = true;
+    }
+    let media_grid_visible = state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Media
+        && !state.imported_media.is_empty();
+    if state.selected_media_id.is_some()
+        && (!media_grid_visible
+            || (ui_state.media_click_deselect_requested && !ui_state.media_click_over_popup))
+    {
+        state.selected_media_id = None;
+        state.is_playing = false;
+        state.preview_time_secs = 0.0;
+        ui_state.playback = None;
+        ui_state.player_live_texture = None;
+        ui_state.audio_levels = [0.0, 0.0];
     }
 
     // 6. Subtle non-blocking status toast (auto-fades after 2.4s).
@@ -643,7 +695,7 @@ fn show_media_import_popup(
     let pop_h = 72.0;
     let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
     if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
-        ui_state.media_click_keep_selection = true;
+        ui_state.media_click_over_popup = true;
     }
     let mut close_menu = ui.input(|i| i.key_pressed(egui::Key::Escape));
     egui::Area::new(egui::Id::NULL.with("ed_media_import_popup"))
@@ -1616,6 +1668,15 @@ fn show_main_menu_popup(
         }
     }
 
+    if ui.input(|i| {
+        i.pointer.interact_pos().is_some_and(|p| {
+            popup_rect.contains(p)
+                || submenu_rect.is_some_and(|sr| sr.contains(p))
+                || import_rect.is_some_and(|ir| ir.contains(p))
+        })
+    }) {
+        ui_state.media_click_over_popup = true;
+    }
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
             && i.pointer.interact_pos().is_some_and(|p| {
@@ -1677,6 +1738,9 @@ fn show_layout_menu_popup(
         .round();
     let popup_pos = Pos2::new(popup_x, (titlebar_rect.max.y - 1.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let now = ui.input(|i| i.time);
     let mut close = false;
@@ -1786,6 +1850,9 @@ fn show_layout_menu_popup(
             }
         });
 
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
             && i.pointer
@@ -2309,17 +2376,6 @@ fn show_media_panel(
         let left_x = (content_rect.min.x + 12.0).round();
         let btn_h = 24.0;
         let bar_cy = (top_y + btn_h * 0.5).round();
-        let toolbar_hit_band = Rect::from_min_max(
-            Pos2::new(content_rect.min.x, content_rect.min.y),
-            Pos2::new(content_rect.max.x, top_y + 30.0),
-        );
-        if ui.input(|i| {
-            i.pointer
-                .interact_pos()
-                .is_some_and(|p| toolbar_hit_band.contains(p))
-        }) {
-            ui_state.media_click_keep_selection = true;
-        }
 
         // Rightmost `Filter v` button is present in both normal & search modes.
         let filter_rect = Rect::from_min_size(
@@ -2328,6 +2384,7 @@ fn show_media_panel(
         );
         let mut imp_btn_rect = Rect::NOTHING;
         let mut sort_btn_rect = Rect::NOTHING;
+        let mut toolbar_blank_gap = Rect::NOTHING;
 
         if ui_state.media_search_open {
             // CapCut `MaterialAISearchBar` (`Search media` + right `Filter v` button).
@@ -2650,6 +2707,19 @@ fn show_media_panel(
                     ui_state.media_import_menu_open = false;
                 }
             }
+            // CapCut `LocalMediaImport2.qml:1843-1857`: explicit empty gap between `[Record]` and `[Search]`
+            // calls `cancelAllSelectedItem()` + `endPreview()` on click.
+            let gap_right = if srch_rect.min.x > rec_btn_rect.max.x + 2.0 {
+                srch_rect.min.x - 2.0
+            } else {
+                view_rect.min.x - 2.0
+            };
+            if gap_right > rec_btn_rect.max.x + 2.0 {
+                toolbar_blank_gap = Rect::from_min_max(
+                    Pos2::new(rec_btn_rect.max.x + 2.0, content_rect.min.y),
+                    Pos2::new(gap_right, top_y + btn_h + 4.0),
+                );
+            }
         }
 
         // Rightmost `Filter v` button (`28×24`, always rendered in both normal & search modes).
@@ -2704,13 +2774,6 @@ fn show_media_panel(
             Pos2::new(content_rect.min.x, (content_rect.max.y - clipper_h).max(all_y + 20.0)),
             content_rect.max,
         );
-        if ui.input(|i| {
-            i.pointer
-                .interact_pos()
-                .is_some_and(|p| clipper_rect.contains(p))
-        }) {
-            ui_state.media_click_keep_selection = true;
-        }
 
         // Filter & sort visible media indices.
         let query_lc = ui_state.media_search_query.trim().to_ascii_lowercase();
@@ -2778,6 +2841,7 @@ fn show_media_panel(
         // Deferred seek/selection event `(asset_id, seek_secs, force_immediate_decode)`.
         let mut seek_action: Option<(u64, f64, bool)> = None;
         let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
+        let mut hit_any_media_card = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
             ui.set_clip_rect(grid_rect);
             if visible_indices.is_empty() {
@@ -2803,7 +2867,7 @@ fn show_media_panel(
                 let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
                 let keep_rect = card_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect);
                 if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| keep_rect.contains(p))) {
-                    ui_state.media_click_keep_selection = true;
+                    hit_any_media_card = true;
                 }
 
                 let is_selected = state.selected_media_id == Some(asset.id);
@@ -2847,12 +2911,12 @@ fn show_media_panel(
                         ui.ctx()
                             .set_cursor_image(Some(editor_icons.cursor_cut_left.clone()));
                         handle_active = true;
-                        ui_state.media_click_keep_selection = true;
+                        hit_any_media_card = true;
                     } else if r_resp.hovered() || r_resp.dragged() {
                         ui.ctx()
                             .set_cursor_image(Some(editor_icons.cursor_cut_right.clone()));
                         handle_active = true;
-                        ui_state.media_click_keep_selection = true;
+                        hit_any_media_card = true;
                     }
                     if l_resp.dragged() || l_resp.drag_stopped() {
                         if let Some(p) = l_resp.interact_pointer_pos() {
@@ -2899,7 +2963,7 @@ fn show_media_panel(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if !handle_active && (resp.clicked() || resp.dragged() || resp.drag_stopped()) {
-                    ui_state.media_click_keep_selection = true;
+                    hit_any_media_card = true;
                     let seek_secs = if asset.kind != MediaAssetKind::Photo {
                         if let Some(p) = resp.interact_pointer_pos() {
                             if thumb_rect.contains(p) || resp.dragged() || resp.drag_stopped() {
@@ -3171,6 +3235,30 @@ fn show_media_panel(
             }
         }
 
+        // CapCut `VECollectionView.qml:217` + `LocalMediaImport2.qml:1843-1857,3214`:
+        // clicking blank Media grid space (left/right) or the toolbar blank gap deselects the clip.
+        let (is_prim, is_sec, press_pos) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.secondary_pressed(),
+                i.pointer.interact_pos(),
+            )
+        });
+        if let Some(pos) = press_pos {
+            if classify_media_deselect_click(
+                pos,
+                is_prim,
+                is_sec,
+                grid_rect,
+                toolbar_blank_gap,
+                Rect::NOTHING,
+                hit_any_media_card,
+                false,
+            ) {
+                ui_state.media_click_deselect_requested = true;
+            }
+        }
+
         // Paint the 41px `AI clipper` footer bar (`roughCutEnter`).
         let clipper_bg = rgb(EditorPalette::PANEL_HEADER_BG);
         ui.painter().rect_filled(
@@ -3301,7 +3389,7 @@ fn show_media_panel(
             );
             let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
             if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
-                ui_state.media_click_keep_selection = true;
+                ui_state.media_click_over_popup = true;
             }
             let mut close_sort = ui.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Area::new(egui::Id::NULL.with("ed_media_sort_popup"))
@@ -3408,7 +3496,7 @@ fn show_media_panel(
             );
             let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
             if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
-                ui_state.media_click_keep_selection = true;
+                ui_state.media_click_over_popup = true;
             }
             let mut close_flt = ui.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Area::new(egui::Id::NULL.with("ed_media_filter_popup"))
@@ -5420,6 +5508,9 @@ fn show_select_tool_popup(
             }
         });
 
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
             && i.pointer
@@ -5689,6 +5780,9 @@ fn show_linkage_menu_popup(
             }
         });
 
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
             && i.pointer
@@ -5782,6 +5876,9 @@ fn show_preview_axis_menu_popup(
             }
         });
 
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
             && i.pointer
@@ -6032,6 +6129,9 @@ fn show_player_menu_popup(
             }
         });
 
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
     let clicked_out = ui.input(|i| {
         i.pointer.primary_pressed()
             && i.pointer
@@ -6074,6 +6174,9 @@ fn show_editpilot_pill(
         (default_pos.y + ui_state.editpilot_offset.y).clamp(min_y, max_y).round(),
     );
     let pill_rect = Rect::from_min_size(pos, Vec2::new(pill_w, pill_h));
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pill_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
 
     // Soft ambient drop shadow behind the floating capsule.
     for (expand, dy, alpha) in [(6.0, 6.0, 34), (3.0, 3.0, 56), (1.0, 1.0, 72)] {
@@ -7107,5 +7210,46 @@ mod tests {
         assert_eq!(folded.header_divider.min.x, panel.min.x + 5.0);
         assert_eq!(folded.drop_rect.min.x, panel.min.x + 56.0);
         assert_eq!(folded.scrollbar_rect.min.x, folded.header_divider.min.x + 3.0);
+    }
+
+    #[test]
+    fn media_deselect_zones_match_capcut_rea_rules() {
+        let state = EditorWorkspaceState::new_project("1211", "C:/Projects");
+        let grid = Rect::from_min_max(Pos2::new(8.0, 36.0), Pos2::new(1260.0, 642.0));
+        let rects = compute_panel_rects(grid, &state);
+        let media_grid = Rect::from_min_max(
+            Pos2::new(rects.media.min.x + 120.0, rects.media.min.y + 92.0),
+            Pos2::new(rects.media.max.x, rects.media.max.y - 41.0),
+        );
+        let toolbar_gap = Rect::from_min_max(
+            Pos2::new(rects.media.min.x + 278.0, rects.media.min.y + 42.0),
+            Pos2::new(rects.media.min.x + 332.0, rects.media.min.y + 70.0),
+        );
+
+        // Zones that MUST deselect in CapCut 9.9 REA:
+        // 1. Empty Media grid space (left or right click).
+        let blank_media_pt = Pos2::new(media_grid.max.x - 40.0, media_grid.center().y);
+        assert!(classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+        assert!(classify_media_deselect_click(blank_media_pt, false, true, media_grid, toolbar_gap, rects.timeline, false, false));
+        // 2. Empty Media toolbar gap between [Record] and [Search].
+        assert!(classify_media_deselect_click(toolbar_gap.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+        // 3. Clicking Timeline panel (toolbar or canvas).
+        assert!(classify_media_deselect_click(rects.timeline.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+
+        // Zones that MUST KEEP selection in CapCut 9.9 REA:
+        // 1. Details panel (Project Config / Modify / blank area).
+        assert!(!classify_media_deselect_click(rects.details.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+        // 2. Player panel (preview video / Play button / transport bar).
+        assert!(!classify_media_deselect_click(rects.player.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+        // 3. Top Title Bar.
+        assert!(!classify_media_deselect_click(Pos2::new(600.0, 18.0), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+        // 4. AI clipper footer bar below Media grid.
+        let clipper_pt = Pos2::new(media_grid.center().x, rects.media.max.y - 20.0);
+        assert!(!classify_media_deselect_click(clipper_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+        // 5. Clicking on a Media card or its outside trim handles.
+        assert!(!classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, true, false));
+        // 6. Clicking an open floating popup overlapping the Media grid or Timeline.
+        assert!(!classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, true));
+        assert!(!classify_media_deselect_click(rects.timeline.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, true));
     }
 }
