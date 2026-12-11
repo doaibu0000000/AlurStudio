@@ -816,8 +816,8 @@ fn show_main_menu_popup(
     cleartype_text: &mut ClearTypeTextCache,
     command: &mut Option<EditorCommand>,
 ) {
-    const MENU_W: f32 = 176.0;
-    const ROW_H: f32 = 28.0;
+    const MENU_W: f32 = 150.0;
+    const ROW_H: f32 = 27.0;
     const ITEMS: &[(&str, bool)] = &[
         ("File", true),
         ("Edit", true),
@@ -829,7 +829,7 @@ fn show_main_menu_popup(
         ("Back to home page", false),
         ("Quit", false),
     ];
-    let menu_h = 10.0 + (ITEMS.len() as f32) * ROW_H;
+    let menu_h = 8.0 + (ITEMS.len() as f32) * ROW_H;
     let popup_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, Vec2::new(MENU_W, menu_h));
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -845,7 +845,7 @@ fn show_main_menu_popup(
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
             paint_lv_menu_surface(ui.painter(), rect, 8);
 
-            let mut y = rect.min.y + 5.0;
+            let mut y = rect.min.y + 4.0;
             for (idx, &(label, has_sub)) in ITEMS.iter().enumerate() {
                 let row = Rect::from_min_size(
                     Pos2::new(rect.min.x + 4.0, y),
@@ -869,9 +869,9 @@ fn show_main_menu_popup(
                 };
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 10.0, row.center().y.round()),
+                    Pos2::new(row.min.x + 8.0, row.center().y.round()),
                     label,
-                    12.0,
+                    11.5,
                     CtWeight::Regular,
                     rgb(EditorPalette::TEXT_PRIMARY),
                     rbg,
@@ -880,7 +880,7 @@ fn show_main_menu_popup(
                     ui.painter().image(
                         editor_icons.menu_sub_arrow.id(),
                         Rect::from_min_size(
-                            Pos2::new((row.max.x - 16.0).round(), (row.center().y - 6.0).round()),
+                            Pos2::new((row.max.x - 14.0).round(), (row.center().y - 6.0).round()),
                             Vec2::new(8.0, 12.0),
                         ),
                         uv,
@@ -933,11 +933,11 @@ fn show_main_menu_popup(
         };
         if !sub_items.is_empty() {
             let sub_w = match sub_idx {
-                0 => 148.0,
-                1 => 132.0,
-                _ => 186.0,
+                0 => 128.0,
+                1 => 100.0,
+                _ => 164.0,
             };
-            let sub_h = 10.0 + (sub_items.len() as f32) * ROW_H;
+            let sub_h = 8.0 + (sub_items.len() as f32) * ROW_H;
             let sub_pos = Pos2::new(
                 (popup_rect.max.x + 1.0).round(),
                 (popup_rect.min.y + (sub_idx as f32) * ROW_H).round(),
@@ -952,7 +952,7 @@ fn show_main_menu_popup(
                     let (rect, _) = ui.allocate_exact_size(srect.size(), Sense::hover());
                     let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                     paint_lv_menu_surface(ui.painter(), rect, 8);
-                    let mut sy = rect.min.y + 5.0;
+                    let mut sy = rect.min.y + 4.0;
                     for (s_idx, &(s_label, s_short, s_has_sub)) in sub_items.iter().enumerate() {
                         let s_enabled = !(sub_idx == 1 && s_idx > 0);
                         let srow = Rect::from_min_size(
@@ -985,9 +985,9 @@ fn show_main_menu_popup(
                         };
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(srow.min.x + 10.0, srow.center().y.round()),
+                            Pos2::new(srow.min.x + 8.0, srow.center().y.round()),
                             s_label,
-                            12.0,
+                            11.5,
                             CtWeight::Regular,
                             label_fg,
                             rbg,
@@ -996,7 +996,7 @@ fn show_main_menu_popup(
                             ui.painter().image(
                                 editor_icons.menu_sub_arrow.id(),
                                 Rect::from_min_size(
-                                    Pos2::new((srow.max.x - 16.0).round(), (srow.center().y - 6.0).round()),
+                                    Pos2::new((srow.max.x - 14.0).round(), (srow.center().y - 6.0).round()),
                                     Vec2::new(8.0, 12.0),
                                 ),
                                 uv,
