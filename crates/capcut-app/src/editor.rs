@@ -63,6 +63,7 @@ pub struct EditorUiState {
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
     pub media_tree_scroll_y: f32,
+    pub media_import_menu_open: bool,
     pub details_scroll_y: f32,
     pub editpilot_offset: Vec2,
     pub status_toast: Option<(String, f64)>,
@@ -1928,7 +1929,99 @@ fn show_media_panel(
             imp_bg,
         );
         if imp_resp.clicked() {
-            ui_state.show_toast("Media importer ready — drag files or select from disk", now);
+            ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
+        }
+        if ui_state.media_import_menu_open {
+            let pop_w = 154.0;
+            let pop_h = 72.0;
+            let pop_pos = Pos2::new(
+                (import_rect.center().x - pop_w * 0.5).round(),
+                (row_cy + 15.0).round(),
+            );
+            let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+            let mut close_menu = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            egui::Area::new(egui::Id::NULL.with("ed_media_import_popup"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pop_pos)
+                .interactable(true)
+                .show(ui.ctx(), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+                    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                    paint_lv_menu_surface(ui.painter(), rect, 6);
+                    for (idx, label) in ["From device", "From library"].into_iter().enumerate() {
+                        let row = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 6.0, rect.min.y + 8.0 + (idx as f32) * 28.0),
+                            Vec2::new(rect.width() - 12.0, 28.0),
+                        );
+                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_imp_opt", idx)), Sense::click());
+                        let rbg = if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                            h
+                        } else {
+                            menu_bg
+                        };
+                        let fg = rgb(EditorPalette::TEXT_PRIMARY);
+                        let ic_stroke = Stroke::new(1.2, Color32::from_rgb(0xD8, 0xD8, 0xDE));
+                        let ic_x = (row.min.x + 10.0).round();
+                        let ic_cy = row.center().y.round();
+                        if idx == 0 {
+                            // Monitor icon (`From device`)
+                            let scr = Rect::from_min_size(Pos2::new(ic_x, ic_cy - 6.0), Vec2::new(13.0, 9.0));
+                            ui.painter().rect_stroke(scr, CornerRadius::same(1), ic_stroke, StrokeKind::Inside);
+                            ui.painter().line_segment(
+                                [Pos2::new(ic_x + 3.0, ic_cy + 5.0), Pos2::new(ic_x + 10.0, ic_cy + 5.0)],
+                                ic_stroke,
+                            );
+                            ui.painter().line_segment(
+                                [Pos2::new(ic_x + 6.5, ic_cy + 3.0), Pos2::new(ic_x + 6.5, ic_cy + 5.0)],
+                                ic_stroke,
+                            );
+                        } else {
+                            // Folder + sparkle icon (`From library`)
+                            let fld = Rect::from_min_size(Pos2::new(ic_x, ic_cy - 4.0), Vec2::new(13.0, 9.0));
+                            ui.painter().rect_stroke(fld, CornerRadius::same(1), ic_stroke, StrokeKind::Inside);
+                            ui.painter().line_segment(
+                                [Pos2::new(ic_x + 1.0, ic_cy - 5.5), Pos2::new(ic_x + 6.0, ic_cy - 5.5)],
+                                ic_stroke,
+                            );
+                            let sx = ic_x + 9.5;
+                            let sy = ic_cy + 2.5;
+                            ui.painter().line_segment([Pos2::new(sx - 2.0, sy), Pos2::new(sx + 2.0, sy)], ic_stroke);
+                            ui.painter().line_segment([Pos2::new(sx, sy - 2.0), Pos2::new(sx, sy + 2.0)], ic_stroke);
+                        }
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new((row.min.x + 31.0).round(), ic_cy),
+                            label,
+                            11.5,
+                            CtWeight::Regular,
+                            fg,
+                            rbg,
+                        );
+                        if resp.clicked() {
+                            if idx == 0 {
+                                ui_state.show_toast("Select media files from device", now);
+                            } else {
+                                if !state.is_group_expanded(MediaTreeGroup::Library) {
+                                    state.toggle_group(MediaTreeGroup::Library);
+                                }
+                                state.selected_tree_child = MediaTreeChild::Trending;
+                            }
+                            close_menu = true;
+                        }
+                    }
+                });
+            let click_away = ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !pop_rect.contains(p) && !import_rect.contains(p))
+            });
+            if close_menu || click_away {
+                ui_state.media_import_menu_open = false;
+            }
         }
 
         // Divider row: `——— No media? Create with these tools ———`.
