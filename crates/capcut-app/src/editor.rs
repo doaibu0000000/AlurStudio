@@ -1869,7 +1869,7 @@ fn show_media_panel(
             Pos2::new(inner.max.x, (divider_top - 6.0).max(inner.min.y + 60.0)),
         );
 
-        // Large Import dropzone (`LocalMediaImport2.qml`: radius 8, clean solid `#3B3B3B`).
+        // Large Import dropzone (`LocalMediaImport2.qml`: radius 8, `#3B3B3B` fill + subtle dashed edge).
         let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
         let imp_bg = if imp_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1878,6 +1878,27 @@ fn show_media_panel(
             rgb(EditorPalette::IMPORT_BOX_BG)
         };
         ui.painter().rect_filled(import_rect, CornerRadius::same(8), imp_bg);
+        paint_dashed_rounded_rect(
+            ui.painter(),
+            import_rect.shrink(0.5),
+            7.5,
+            1.0,
+            Color32::from_rgb(0x46, 0x46, 0x49),
+            2.0,
+            2.0,
+        );
+
+        let sub_fg = rgb(EditorPalette::TEXT_MUTED);
+        let sub_single = "Drag and drop videos, photos, and audio files here";
+        let sub_single_w = cleartype_text.measure_width(
+            ui,
+            sub_single,
+            10.5,
+            CtWeight::Regular,
+            sub_fg,
+            imp_bg,
+        );
+        let fits_single_line = sub_single_w <= (import_rect.width() - 16.0);
 
         // Center lockup: cyan 18×18 circle (`+`) + 8px gap + `Import` (13px SemiBold).
         let imp_label = "Import";
@@ -1890,7 +1911,7 @@ fn show_media_panel(
             imp_bg,
         );
         let row_w = 18.0 + 8.0 + imp_tw;
-        let row_cy = (import_rect.center().y - 12.0).round();
+        let row_cy = (import_rect.center().y - if fits_single_line { 8.0 } else { 12.0 }).round();
         let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
         ui.painter()
             .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
@@ -1910,26 +1931,37 @@ fn show_media_panel(
             imp_bg,
         );
 
-        // 2-line subtitle below (`Drag and drop videos, photos, and / audio files here`).
-        let sub_fg = rgb(EditorPalette::TEXT_MUTED);
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(import_rect.center().x.round(), (row_cy + 20.0).round()),
-            "Drag and drop videos, photos, and",
-            10.5,
-            CtWeight::Regular,
-            sub_fg,
-            imp_bg,
-        );
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(import_rect.center().x.round(), (row_cy + 34.0).round()),
-            "audio files here",
-            10.5,
-            CtWeight::Regular,
-            sub_fg,
-            imp_bg,
-        );
+        // Subtitle below: single-line at CapCut's default 462px Media panel, wraps to 2 lines if narrowed.
+        if fits_single_line {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(import_rect.center().x.round(), (row_cy + 20.0).round()),
+                sub_single,
+                10.5,
+                CtWeight::Regular,
+                sub_fg,
+                imp_bg,
+            );
+        } else {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(import_rect.center().x.round(), (row_cy + 20.0).round()),
+                "Drag and drop videos, photos, and",
+                10.5,
+                CtWeight::Regular,
+                sub_fg,
+                imp_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(import_rect.center().x.round(), (row_cy + 34.0).round()),
+                "audio files here",
+                10.5,
+                CtWeight::Regular,
+                sub_fg,
+                imp_bg,
+            );
+        }
         if imp_resp.clicked() {
             ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
         }
@@ -5310,6 +5342,13 @@ mod tests {
         assert!((rects.timeline.max.x - rects.details.max.x).abs() < 1.0);
         assert!((rects.timeline.min.y - rects.media.max.y - EditorLayoutMetrics::PANEL_GAP).abs() < 1.0);
         assert!((rects.timeline.max.y - grid.max.y).abs() < 1.0);
+
+        // Exact CapCut 1268x650 initial proportions: Media 462px (shows 9 tabs through Adjus...),
+        // Details 377px, Player 401px, top panel row 325px.
+        assert_eq!(rects.media.width(), 462.0);
+        assert_eq!(rects.details.width(), 377.0);
+        assert_eq!(rects.player.width(), 401.0);
+        assert_eq!(rects.media.height(), 325.0);
     }
 
     #[test]

@@ -411,16 +411,16 @@ impl EditorWorkspaceState {
             player_title: "Player-Timeline 01".to_owned(),
             is_playing: false,
             left_column_ratio: 0.678,
-            media_details_ratio: 0.478,
-            top_timeline_ratio: 0.536,
+            media_details_ratio: 0.551,
+            top_timeline_ratio: 0.542,
         }
     }
 
     /// Resets the panel split ratios for the active layout mode back to CapCut 9.9 defaults.
     pub fn reset_current_layout(&mut self) {
         self.left_column_ratio = 0.678;
-        self.media_details_ratio = 0.478;
-        self.top_timeline_ratio = 0.536;
+        self.media_details_ratio = 0.551;
+        self.top_timeline_ratio = 0.542;
     }
 
     /// Returns whether the given left-tree group is currently expanded.
@@ -530,8 +530,8 @@ impl EditorLayoutMetrics {
     pub const TIMELINE_TOOLBAR_HEIGHT: f32 = 32.0;
     /// Player bottom control strip height (`Player.qml`: `36px`).
     pub const PLAYER_CONTROL_HEIGHT: f32 = 36.0;
-    /// Left tree sidebar width inside Media panel (`NewTabPanel.qml`: `120px` + gutter = `124px` at `1268px`).
-    pub const MEDIA_TREE_WIDTH: f32 = 124.0;
+    /// Left tree sidebar width inside Media panel (`NewTabPanel.qml`: `leftTabWidth: CAPCUT ? 120 : 96`).
+    pub const MEDIA_TREE_WIDTH: f32 = 120.0;
     /// Floating EditPilot capsule height (`CommonAgentCollapsedBubble.qml`: `pillHeight: 48`).
     pub const EDITPILOT_PILL_HEIGHT: f32 = 48.0;
 
