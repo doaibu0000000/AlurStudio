@@ -2324,7 +2324,7 @@ fn show_timeline_panel(
     }
     ui.painter().image(editor_icons.tl_add.id(), left_tb.add_btn, uv, Color32::WHITE);
     if add_resp.hovered() {
-        tl_hovered_tip = Some((Pos2::new(left_tb.add_btn.center().x, left_tb.add_btn.max.y - 8.0), "Add timeline"));
+        tl_hovered_tip = Some((Pos2::new(left_tb.add_btn.center().x, left_tb.add_btn.max.y - 8.0), "New timeline"));
     }
     if add_resp.clicked() {
         ui_state.show_toast("Main timeline active", now);
