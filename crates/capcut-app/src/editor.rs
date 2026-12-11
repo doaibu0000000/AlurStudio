@@ -64,6 +64,8 @@ pub struct EditorUiState {
     pub media_tab_scroll_x: f32,
     pub media_tree_scroll_y: f32,
     pub media_import_menu_open: bool,
+    pub favorites_filter_open: bool,
+    pub favorites_filter_commercial: bool,
     pub details_scroll_y: f32,
     pub editpilot_offset: Vec2,
     pub status_toast: Option<(String, f64)>,
@@ -2215,7 +2217,9 @@ fn show_media_panel(
         let flt_resp = ui.interact(flt_rect, egui::Id::NULL.with("ed_fav_filter"), Sense::click());
         if flt_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            ui.painter().rect_filled(flt_rect, CornerRadius::same(4), Color32::from_rgb(0x2E, 0x2E, 0x32));
+        }
+        if flt_resp.hovered() || ui_state.favorites_filter_open {
+            ui.painter().rect_filled(flt_rect, CornerRadius::same(4), Color32::from_rgb(0x3B, 0x3B, 0x3F));
         }
         ui.painter().image(
             editor_icons.filter_funnel_bars.id(),
@@ -2223,14 +2227,83 @@ fn show_media_panel(
             uv,
             Color32::WHITE,
         );
+        let flt_arrow_tex = if ui_state.favorites_filter_open {
+            editor_icons.menu_arrow_up.id()
+        } else {
+            editor_icons.menu_arrow_down.id()
+        };
         ui.painter().image(
-            editor_icons.menu_arrow_down.id(),
+            flt_arrow_tex,
             Rect::from_min_size(Pos2::new(flt_rect.max.x - 10.0, flt_rect.center().y - 2.5), Vec2::new(7.0, 5.0)),
             uv,
             Color32::from_rgb(0xB4, 0xB4, 0xBC),
         );
         if flt_resp.clicked() {
-            ui_state.show_toast("Filter favorites: All", now);
+            ui_state.favorites_filter_open = !ui_state.favorites_filter_open;
+        }
+        if ui_state.favorites_filter_open {
+            let pop_w = 116.0;
+            let pop_h = 72.0;
+            let pop_pos = Pos2::new((flt_rect.max.x - pop_w).round(), (flt_rect.max.y + 4.0).round());
+            let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+            let mut close_flt = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            egui::Area::new(egui::Id::NULL.with("ed_fav_filter_popup"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(pop_pos)
+                .interactable(true)
+                .show(ui.ctx(), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+                    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+                    paint_lv_menu_surface(ui.painter(), rect, 6);
+                    for (idx, (label, is_comm)) in [("All", false), ("Commercial", true)].into_iter().enumerate() {
+                        let row = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, rect.min.y + 8.0 + (idx as f32) * 28.0),
+                            Vec2::new(rect.width() - 8.0, 28.0),
+                        );
+                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_fav_flt_opt", idx)), Sense::click());
+                        let rbg = if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                            h
+                        } else {
+                            menu_bg
+                        };
+                        if ui_state.favorites_filter_commercial == is_comm {
+                            ui.painter().image(
+                                editor_icons.menu_check_cyan.id(),
+                                Rect::from_min_size(
+                                    Pos2::new(rect.min.x + 4.0, (row.center().y - 14.0).round()),
+                                    Vec2::splat(28.0),
+                                ),
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new((row.min.x + 30.0).round(), row.center().y.round()),
+                            label,
+                            11.5,
+                            CtWeight::Regular,
+                            rgb(EditorPalette::TEXT_PRIMARY),
+                            rbg,
+                        );
+                        if resp.clicked() {
+                            ui_state.favorites_filter_commercial = is_comm;
+                            close_flt = true;
+                        }
+                    }
+                });
+            let click_away = ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !pop_rect.contains(p) && !flt_rect.contains(p))
+            });
+            if close_flt || click_away {
+                ui_state.favorites_filter_open = false;
+            }
         }
 
         // Centered empty state: star tray icon + `"Your favorite items will appear here. Go to Library"`.
