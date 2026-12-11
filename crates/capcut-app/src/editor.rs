@@ -2412,6 +2412,61 @@ fn show_media_panel(
         if link_resp.clicked() {
             ui_state.show_toast("Right-click a timeline clip and choose Create preset", now);
         }
+    } else if state.active_media_tab == MediaMainTab::Media && state.selected_tree_child == MediaTreeChild::BrandAssets {
+        // Header row: space name on left + refresh & settings icons on right.
+        let hdr_y = (inner.min.y + 12.0).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(inner.min.x, hdr_y),
+            "doa ibu778 ruang",
+            11.5,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            panel_bg,
+        );
+        let set_rect = Rect::from_center_size(Pos2::new((inner.max.x - 10.0).round(), hdr_y), Vec2::splat(22.0));
+        let sep_x = (set_rect.min.x - 6.0).round();
+        let ref_rect = Rect::from_center_size(Pos2::new((sep_x - 16.0).round(), hdr_y), Vec2::splat(22.0));
+        ui.painter().vline(sep_x, (hdr_y - 6.0)..=(hdr_y + 6.0), Stroke::new(1.0, Color32::from_rgb(0x3B, 0x3B, 0x3F)));
+
+        let ref_resp = ui.interact(ref_rect, egui::Id::NULL.with("ed_brand_refresh"), Sense::click());
+        if ref_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(ref_rect, CornerRadius::same(4), Color32::from_rgb(0x2E, 0x2E, 0x32));
+        }
+        ui.painter().image(editor_icons.brand_refresh.id(), Rect::from_center_size(ref_rect.center(), Vec2::splat(16.0)), uv, Color32::WHITE);
+        if ref_resp.clicked() {
+            ui_state.show_toast("Brand assets synced", now);
+        }
+
+        let set_resp = ui.interact(set_rect, egui::Id::NULL.with("ed_brand_settings"), Sense::click());
+        if set_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(set_rect, CornerRadius::same(4), Color32::from_rgb(0x2E, 0x2E, 0x32));
+        }
+        ui.painter().image(editor_icons.brand_settings.id(), Rect::from_center_size(set_rect.center(), Vec2::splat(16.0)), uv, Color32::WHITE);
+        if set_resp.clicked() {
+            ui_state.show_toast("Brand kit settings ready", now);
+        }
+
+        // Centered empty state: brand tag icon + 2-line message.
+        let cy = (inner.center().y + 12.0).round();
+        ui.painter().image(
+            editor_icons.brand_assets_empty_icon.id(),
+            Rect::from_center_size(Pos2::new(inner.center().x.round(), (cy - 22.0).round()), Vec2::new(36.0, 32.0)),
+            uv,
+            Color32::WHITE,
+        );
+        let line1 = "Your brand assets will appear here. Upload media in Brand";
+        let line2 = "kit.";
+        let muted_fg = rgb(EditorPalette::TEXT_MUTED);
+        let l1_w = cleartype_text.measure_width(ui, line1, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+        let block_w = l1_w.min((inner.width() - 24.0).max(180.0));
+        let start_x = (inner.center().x - block_w * 0.5).round();
+        let y1 = (cy + 14.0).round();
+        let y2 = (y1 + 16.0).round();
+        cleartype_text.paint_left_center_w(ui, Pos2::new(start_x, y1), line1, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(start_x, y2), line2, 11.0, CtWeight::Regular, muted_fg, panel_bg);
     } else {
         // Clean empty state when switching to Audio / Text / Stickers / Effects / Subprojects.
         let heading = format!(
