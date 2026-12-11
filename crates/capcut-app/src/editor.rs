@@ -21,6 +21,7 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::icons;
 use crate::media_import::{self, LoadedMediaFile};
+use crate::media_playback::VideoPlaybackEngine;
 use crate::svg_icons::SidebarIconTextures;
 
 /// Actions returned from the Editor workspace back to `AlurStudioApp`.
@@ -70,7 +71,10 @@ pub struct EditorUiState {
     pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
     pub media_textures: HashMap<u64, egui::TextureHandle>,
+    pub player_live_texture: Option<(u64, egui::TextureHandle)>,
     pub media_import_rx: Option<mpsc::Receiver<Vec<LoadedMediaFile>>>,
+    pub playback: Option<VideoPlaybackEngine>,
+    pub audio_levels: [f32; 2],
     pub last_preview_tick: Option<f64>,
     pub favorites_filter_open: bool,
     pub favorites_filter_commercial: bool,
@@ -406,6 +410,9 @@ fn poll_media_imports_and_playback(
         state.active_media_tab = MediaMainTab::Media;
         state.selected_tree_child = MediaTreeChild::Media;
         ui_state.media_import_menu_open = false;
+        ui_state.playback = None;
+        ui_state.player_live_texture = None;
+        ui_state.audio_levels = [0.0, 0.0];
     }
 
     // Also support dragging media files straight onto the Editor window.
@@ -423,27 +430,109 @@ fn poll_media_imports_and_playback(
         ));
     }
 
-    // Advance preview timecode smoothly while playing a selected media item.
+    // Spacebar Play/Pause shortcut when not editing a text field (matches CapCut Player).
+    if !ui.ctx().egui_wants_keyboard_input()
+        && state.selected_media().is_some()
+        && ui.input(|i| i.key_pressed(egui::Key::Space))
+    {
+        state.is_playing = !state.is_playing;
+    }
+
+    // Drive real-time ffmpeg video + Win32 waveOut audio playback.
     let now = ui.input(|i| i.time);
+    let dt = ui_state
+        .last_preview_tick
+        .map_or(0.016, |prev| (now - prev).clamp(0.0, 0.25));
+    ui_state.last_preview_tick = Some(now);
+
     if state.is_playing {
         if let Some(asset) = state.selected_media().cloned() {
-            let dt = ui_state
-                .last_preview_tick
-                .map_or(0.0, |prev| (now - prev).clamp(0.0, 0.25));
-            ui_state.last_preview_tick = Some(now);
-            state.preview_time_secs += dt;
-            if state.preview_time_secs >= asset.duration_secs {
-                state.preview_time_secs = 0.0;
-                state.is_playing = false;
-                ui_state.last_preview_tick = None;
+            if asset.kind == MediaAssetKind::Photo {
+                ui_state.playback = None;
+                state.preview_time_secs += dt;
+                if state.preview_time_secs >= asset.duration_secs {
+                    state.preview_time_secs = 0.0;
+                    state.is_playing = false;
+                } else {
+                    ui.ctx().request_repaint();
+                }
             } else {
-                ui.ctx().request_repaint();
+                let needs_start = ui_state
+                    .playback
+                    .as_ref()
+                    .is_none_or(|e| e.asset_id != asset.id);
+                if needs_start {
+                    if state.preview_time_secs >= (asset.duration_secs - 0.05).max(0.0) {
+                        state.preview_time_secs = 0.0;
+                    }
+                    ui_state.playback = Some(VideoPlaybackEngine::start(
+                        &asset,
+                        state.preview_time_secs,
+                        ui.ctx().clone(),
+                    ));
+                }
+                if let Some(ref engine) = ui_state.playback {
+                    let upd = engine.poll();
+                    state.preview_time_secs =
+                        upd.current_time_secs.clamp(0.0, asset.duration_secs);
+                    // CapCut `AudioIndicatorIcon.qml`: instant attack, smooth 500ms linear decline.
+                    for ch in 0..2 {
+                        let target = upd.audio_levels[ch];
+                        if target >= ui_state.audio_levels[ch] {
+                            ui_state.audio_levels[ch] = target;
+                        } else {
+                            ui_state.audio_levels[ch] =
+                                (ui_state.audio_levels[ch] - (dt as f32) * 2.0).max(target);
+                        }
+                    }
+                    if let Some(frame_img) = upd.frame {
+                        match ui_state.player_live_texture {
+                            Some((id, ref mut tex)) if id == asset.id => {
+                                tex.set(frame_img, egui::TextureOptions::LINEAR);
+                            }
+                            _ => {
+                                let tex = ui.ctx().load_texture(
+                                    format!("ed_player_live_{}", asset.id),
+                                    frame_img,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                ui_state.player_live_texture = Some((asset.id, tex));
+                            }
+                        }
+                    }
+                    if upd.finished {
+                        ui_state.playback = None;
+                        state.is_playing = false;
+                        state.preview_time_secs = 0.0;
+                        ui_state.player_live_texture = None;
+                        ui_state.audio_levels = [0.0, 0.0];
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
         } else {
-            ui_state.last_preview_tick = None;
+            state.is_playing = false;
+            ui_state.playback = None;
         }
     } else {
-        ui_state.last_preview_tick = None;
+        if ui_state.playback.is_some() {
+            ui_state.playback = None;
+        }
+        // Smoothly decay stereo meter bars to zero when paused.
+        let mut decaying = false;
+        for ch in 0..2 {
+            if ui_state.audio_levels[ch] > 0.001 {
+                ui_state.audio_levels[ch] =
+                    (ui_state.audio_levels[ch] - (dt as f32) * 2.5).max(0.0);
+                decaying = true;
+            } else {
+                ui_state.audio_levels[ch] = 0.0;
+            }
+        }
+        if decaying {
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -2401,9 +2490,14 @@ fn show_media_panel(
             }
         });
         if let Some(id) = clicked_media_id {
-            state.selected_media_id = Some(id);
-            state.preview_time_secs = 0.0;
-            state.is_playing = false;
+            if state.selected_media_id != Some(id) {
+                state.selected_media_id = Some(id);
+                state.preview_time_secs = 0.0;
+                state.is_playing = false;
+                ui_state.playback = None;
+                ui_state.player_live_texture = None;
+                ui_state.audio_levels = [0.0, 0.0];
+            }
         }
 
         // Paint the 41px `AI clipper` footer bar (`roughCutEnter`).
@@ -4903,13 +4997,18 @@ fn show_player_panel(
         body_rect.max,
     );
 
-    // Live Preview Canvas (displays aspect-fitted video frame / photo when a media asset is selected).
+    // Live Preview Canvas (renders real-time decoded video frame when playing/paused, else cover frame).
     let canvas_rect = Rect::from_min_max(
         Pos2::new(body_rect.min.x + 8.0, body_rect.min.y + 4.0),
         Pos2::new(body_rect.max.x - 8.0, (ctrl_rect.min.y - 4.0).max(body_rect.min.y + 8.0)),
     );
     if let Some(ref asset) = selected_asset {
-        if let Some(tex) = ui_state.media_textures.get(&asset.id) {
+        let preview_tex = ui_state
+            .player_live_texture
+            .as_ref()
+            .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+            .or_else(|| ui_state.media_textures.get(&asset.id));
+        if let Some(tex) = preview_tex {
             let ts = tex.resolution_vec2();
             if ts.x > 0.0 && ts.y > 0.0 && canvas_rect.is_positive() {
                 let scale = (canvas_rect.width() / ts.x).min(canvas_rect.height() / ts.y);
@@ -4952,18 +5051,33 @@ fn show_player_panel(
         cleartype_text.measure_width(ui, tc_text, 11.0, CtWeight::Regular, tc_color, panel_bg)
     };
 
-    // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml`: 2 columns × 5 blocks, `opacity: 0.2`).
+    // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml`: 2 columns × 5 blocks;
+    // unlit `#373636`, green `#1C6F1C`, orange `#AC5702`, red `#BE0301`).
     let meter_x = (tc_x + tc_w + 10.0).round();
     let meter_top = (cy - 7.0).round();
-    let block_col = Color32::from_rgb(0x33, 0x33, 0x36);
+    let active_meter = selected_asset.is_some();
     for col_idx in 0..2 {
         let bx = meter_x + (col_idx as f32) * 7.0;
+        let level = ui_state.audio_levels[col_idx];
         for row_idx in 0..5 {
             let by = meter_top + (row_idx as f32) * 3.0;
+            let threshold = ((5 - row_idx - 1) as f32) * 0.2 + 0.1;
+            let lit = active_meter && level >= threshold;
+            let col = if !active_meter {
+                Color32::from_rgb(0x33, 0x33, 0x36)
+            } else if !lit {
+                Color32::from_rgb(0x37, 0x36, 0x36)
+            } else if row_idx == 0 {
+                Color32::from_rgb(0xBE, 0x03, 0x01)
+            } else if row_idx == 1 {
+                Color32::from_rgb(0xAC, 0x57, 0x02)
+            } else {
+                Color32::from_rgb(0x1C, 0x6F, 0x1C)
+            };
             ui.painter().rect_filled(
                 Rect::from_min_size(Pos2::new(bx, by), Vec2::new(5.0, 2.0)),
-                CornerRadius::ZERO,
-                block_col,
+                CornerRadius::same(1),
+                col,
             );
         }
     }
