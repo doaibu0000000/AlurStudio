@@ -2323,95 +2323,181 @@ fn show_timeline_panel(
         show_preview_axis_menu_popup(ui, anchor, ui_state, editor_icons, cleartype_text, now);
     }
 
-    // --- 3B. Ruler, Playhead, Empty Dropzone & Bottom Horizontal Scrollbar ---
-    let canvas_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x, tb_rect.max.y),
-        Pos2::new(rect.max.x, (rect.max.y - 12.0).max(tb_rect.max.y + 40.0)),
+    // --- 3B. Track-Header Divider, Empty Dropzone, Playhead Cursor & Bottom Scrollbar (`MainTimeLine.qml`) ---
+    let tl_canvas = compute_timeline_canvas_layout(rect, tb_rect, state.timeline.playhead_fraction);
+
+    // 1. Left `timeLineHeader` vertical divider (`foldWidth: 28`, `1px` `#141414` from ruler bottom to panel bottom).
+    ui.painter().rect_filled(
+        tl_canvas.header_divider,
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x14, 0x14, 0x14),
     );
 
-    // Dashed empty dropzone (`MainTimeLine.qml` L1250-1305: `height: 68`, `radius: 8`, aligned to playhead `x=76`).
-    let drop_left = (canvas_rect.min.x + 76.0).min(canvas_rect.center().x - 40.0).round();
-    let drop_right = (canvas_rect.max.x - 12.0).max(drop_left + 120.0).round();
-    let drop_h = 68.0_f32.min((canvas_rect.height() - 28.0).max(40.0)).round();
-    let drop_cy = (canvas_rect.min.y + canvas_rect.height() * 0.56).round();
-    let drop_rect = Rect::from_min_size(
-        Pos2::new(drop_left, (drop_cy - drop_h * 0.5).round()),
-        Vec2::new(drop_right - drop_left, drop_h),
-    );
-    ui.painter().rect_filled(
-        drop_rect,
-        CornerRadius::same(8),
-        Color32::from_rgb(0x2A, 0x2A, 0x2B),
-    );
+    // 2. Dashed empty dropzone (`MainTimeLine.qml` `timeLinePlaceHolder`: `height: 70`, `radius: 8`,
+    //    fill `#2A2A2A` (`Alpha2W_White_002`), border `dashPattern: [1, 3]` `#3A3A3A` (`Alpha10W_White_01`)).
+    let drop_fill = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+    ui.painter().rect_filled(tl_canvas.drop_rect, CornerRadius::same(8), drop_fill);
     paint_dashed_rounded_rect(
         ui.painter(),
-        drop_rect,
-        8.0,
+        tl_canvas.drop_rect.shrink(0.5),
+        7.5,
         1.0,
-        Color32::from_rgb(0x36, 0x36, 0x3A),
-        2.0,
-        4.0,
+        Color32::from_rgb(0x3A, 0x3A, 0x3A),
+        1.0,
+        3.0,
     );
-    // Filmstrip icon + `"Drag material here and start to create"` (`leftMargin: 16`, gap `8`).
-    let icon_rect = Rect::from_min_size(
-        Pos2::new((drop_rect.min.x + 16.0).round(), (drop_rect.center().y - 10.0).round()),
-        Vec2::splat(20.0),
-    );
+
+    // `placeHolderIcon.png` (`32×32`, `leftMargin: 16`, vertically centered) +
+    // `"Drag material here and start to create"` (`leftMargin: 8`, `SubtitleRegular12`, `#D4D4D4`).
     ui.painter().image(
         editor_icons.tl_placeholder_film.id(),
-        icon_rect,
+        tl_canvas.placeholder_icon,
         uv,
         Color32::WHITE,
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((icon_rect.max.x + 8.0).round(), drop_rect.center().y.round()),
+        Pos2::new(
+            (tl_canvas.placeholder_icon.max.x + 8.0).round(),
+            tl_canvas.drop_rect.center().y.round(),
+        ),
         "Drag material here and start to create",
-        11.5,
+        12.0,
         CtWeight::Regular,
-        rgb(EditorPalette::TEXT_SECONDARY),
-        Color32::from_rgb(0x2A, 0x2A, 0x2B),
+        Color32::from_rgb(0xD4, 0xD4, 0xD4),
+        drop_fill,
     );
 
-    // Playhead cursor line & capsule handle (`MainTimeLine.qml` L1800-1892).
-    let playhead_min_x = drop_left;
-    let playhead_max_x = (canvas_rect.max.x - 20.0).max(playhead_min_x + 10.0).round();
-    let playhead_x = (playhead_min_x + state.timeline.playhead_fraction * (playhead_max_x - playhead_min_x)).round();
-    let head_rect = Rect::from_min_size(
-        Pos2::new((playhead_x - 6.0).round(), (canvas_rect.min.y + 2.0).round()),
-        Vec2::splat(12.0),
+    // 3. Playhead cursor handle & vertical stem (`MainTimeLine.qml` `TimelineCursor`, `header_disable.svg` `#555555`
+    //    flush under toolbar hairline, `2px` `#3B3B3F` stem passing right over dropzone left edge and stopping above scrollbar).
+    let head_resp = ui.interact(
+        tl_canvas.playhead_head.expand(4.0),
+        egui::Id::NULL.with("ed_tl_playhead"),
+        Sense::drag(),
     );
-    let head_resp = ui.interact(head_rect.expand(4.0), egui::Id::NULL.with("ed_tl_playhead"), Sense::drag());
     if head_resp.hovered() || head_resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     if head_resp.dragged() {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-            let span = (playhead_max_x - playhead_min_x).max(1.0);
-            state.timeline.playhead_fraction = ((p.x - playhead_min_x) / span).clamp(0.0, 1.0);
+            let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
+            state.timeline.playhead_fraction = ((p.x - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
         }
     }
-    ui.painter().rect_filled(
-        Rect::from_min_max(
-            Pos2::new(playhead_x, head_rect.max.y - 1.0),
-            Pos2::new(playhead_x + 1.0, canvas_rect.max.y),
-        ),
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x52, 0x52, 0x57),
-    );
+    let (head_tint, stem_color) = if head_resp.dragged() {
+        (Color32::WHITE, Color32::WHITE)
+    } else {
+        (Color32::from_rgb(0x55, 0x55, 0x55), Color32::from_rgb(0x3B, 0x3B, 0x3F))
+    };
+    ui.painter().rect_filled(tl_canvas.playhead_stem, CornerRadius::ZERO, stem_color);
     ui.painter().image(
         editor_icons.tl_playhead.id(),
-        head_rect,
+        tl_canvas.playhead_head,
         uv,
-        Color32::from_rgb(0x7A, 0x7A, 0x80),
+        head_tint,
     );
 
-    // Bottom horizontal timeline scrollbar (`6px` rounded bar `#424246`).
-    let sb_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x + 8.0, (rect.max.y - 8.0).round()),
-        Pos2::new(rect.max.x - 8.0, (rect.max.y - 3.0).round()),
+    // 4. Bottom horizontal scrollbar (`MainTimeLine.qml` `ScrollBar.horizontal`: starts right after `timeLineHeader`
+    //    divider, `6px` tall pill `radius: 3`, `#404040` (`Transparency_White_012`), hover `#5C5C5C`).
+    let sb_resp = ui.interact(
+        tl_canvas.scrollbar_rect.expand2(Vec2::new(0.0, 2.0)),
+        egui::Id::NULL.with("ed_tl_hscroll"),
+        Sense::hover(),
     );
-    ui.painter().rect_filled(sb_rect, CornerRadius::same(2), Color32::from_rgb(0x42, 0x42, 0x46));
+    let sb_color = if sb_resp.hovered() {
+        Color32::from_rgb(0x5C, 0x5C, 0x5C)
+    } else {
+        Color32::from_rgb(0x40, 0x40, 0x40)
+    };
+    ui.painter()
+        .rect_filled(tl_canvas.scrollbar_rect, CornerRadius::same(3), sb_color);
+}
+
+/// Exact CapCut 9.9 Timeline canvas geometry (`MainTimeLine.qml`: `timeLineHeader`, `timeLinePlaceHolder`,
+/// `TimelineCursor`, and `ScrollBar.horizontal`).
+#[derive(Debug, Clone, Copy)]
+struct TimelineCanvasLayout {
+    header_divider: Rect,
+    drop_rect: Rect,
+    placeholder_icon: Rect,
+    playhead_min_x: f32,
+    playhead_max_x: f32,
+    playhead_head: Rect,
+    playhead_stem: Rect,
+    scrollbar_rect: Rect,
+}
+
+/// Computes pixel-exact Timeline canvas rects matching `MainTimeLine.qml` and REA measurements:
+/// - `timeLineHeader`: `foldWidth = 28px`, `1px` `#141414` border at `panel.min.x + 27` from `tb.max.y + 27` to `panel.max.y`
+/// - `timeLinePlaceHolder`: `left = panel.min.x + 78` (`28 + 50`), `right = panel.max.x - 6`, `height = 70`, `32×32` icon at `leftMargin: 16`
+/// - `TimelineCursor`: `14×14` handle flush at `y = tb.max.y`, `2px` stem ending `6px` above scrollbar
+/// - `ScrollBar.horizontal`: `height = 6`, `2px` above panel bottom, starting `3px` right of `header_divider`.
+fn compute_timeline_canvas_layout(
+    panel_rect: Rect,
+    tb_rect: Rect,
+    playhead_fraction: f32,
+) -> TimelineCanvasLayout {
+    const HEADER_W: f32 = 28.0; // `foldWidth = horizontalPadding * 2 (12) + itemWidth (16)`
+    const RULER_H: f32 = 27.0;  // `timelineRuler.rulerHeightSpan`
+    const TIME_LEFT_MARGIN: f32 = 50.0; // `VECContext.timelineOffset` -> `28 + 50 = 78px`
+    const END_SHADOW_W: f32 = 6.0; // `timelineEndShadow.width`
+    const SCROLLBAR_H: f32 = 6.0;
+    const SCROLLBAR_BOTTOM_MARGIN: f32 = 2.0;
+
+    let header_div_x = (panel_rect.min.x + HEADER_W - 1.0).round();
+    let header_divider = Rect::from_min_max(
+        Pos2::new(header_div_x, (tb_rect.max.y + RULER_H).round()),
+        Pos2::new(header_div_x + 1.0, panel_rect.max.y.round()),
+    );
+
+    let sb_max_y = (panel_rect.max.y - SCROLLBAR_BOTTOM_MARGIN).round();
+    let sb_min_y = sb_max_y - SCROLLBAR_H;
+    let scrollbar_rect = Rect::from_min_max(
+        Pos2::new((header_div_x + 3.0).round(), sb_min_y),
+        Pos2::new((panel_rect.max.x - END_SHADOW_W).max(header_div_x + 28.0).round(), sb_max_y),
+    );
+
+    let flicker_top = (tb_rect.max.y + RULER_H).round();
+    let flicker_bottom = (sb_min_y - 4.0).max(flicker_top + 40.0).round();
+    let drop_left = (panel_rect.min.x + HEADER_W + TIME_LEFT_MARGIN).round();
+    let drop_right = (panel_rect.max.x - END_SHADOW_W).max(drop_left + 120.0).round();
+    let drop_h = 70.0_f32.min((flicker_bottom - flicker_top - 12.0).max(40.0)).round();
+    let drop_top = ((flicker_top + flicker_bottom - drop_h) * 0.5).round();
+    let drop_rect = Rect::from_min_size(
+        Pos2::new(drop_left, drop_top),
+        Vec2::new(drop_right - drop_left, drop_h),
+    );
+
+    let placeholder_icon = Rect::from_min_size(
+        Pos2::new((drop_rect.min.x + 16.0).round(), (drop_rect.center().y - 16.0).round()),
+        Vec2::splat(32.0),
+    );
+
+    let playhead_min_x = drop_left;
+    let playhead_max_x = (drop_right - 14.0).max(playhead_min_x + 10.0).round();
+    let playhead_x = (playhead_min_x
+        + playhead_fraction.clamp(0.0, 1.0) * (playhead_max_x - playhead_min_x))
+        .round();
+    let playhead_head = Rect::from_min_size(
+        Pos2::new((playhead_x - 7.0).round(), tb_rect.max.y.round()),
+        Vec2::splat(14.0),
+    );
+    let stem_bottom = (sb_min_y - 6.0).max(playhead_head.max.y + 8.0).round();
+    let playhead_stem = Rect::from_min_max(
+        Pos2::new(playhead_x - 1.0, playhead_head.max.y),
+        Pos2::new(playhead_x + 1.0, stem_bottom),
+    );
+
+    TimelineCanvasLayout {
+        header_divider,
+        drop_rect,
+        placeholder_icon,
+        playhead_min_x,
+        playhead_max_x,
+        playhead_head,
+        playhead_stem,
+        scrollbar_rect,
+    }
 }
 
 /// Resolves the exact CapCut 9.9 REA `24×24` icon texture for each `TimelineSelectTool`.
@@ -3756,5 +3842,37 @@ mod tests {
         let wide_left = compute_timeline_left_toolbar_layout(wide_tb, wide_right.voiceover.min.x, false);
         assert!(wide_left.switch_btn.is_none());
         assert!(wide_left.item_rects[8].max.x <= wide_left.viewport.max.x);
+    }
+
+    #[test]
+    fn timeline_canvas_layout_matches_capcut_qml_and_rea() {
+        let panel = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(848.0, 274.0));
+        let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
+        let c = compute_timeline_canvas_layout(panel, tb, 0.0);
+
+        // `timeLineHeader` (`foldWidth = 28px`) 1px divider starts below 27px ruler band and reaches panel bottom.
+        assert_eq!(c.header_divider.min.x, panel.min.x + 27.0);
+        assert_eq!(c.header_divider.width(), 1.0);
+        assert_eq!(c.header_divider.min.y, tb.max.y + 27.0);
+        assert_eq!(c.header_divider.max.y, panel.max.y);
+
+        // Empty dropzone (`timeLinePlaceHolder`): `left = +78px`, `height = 70px`, `32×32` icon at `leftMargin: 16`.
+        assert_eq!(c.drop_rect.min.x, panel.min.x + 78.0);
+        assert_eq!(c.drop_rect.height(), 70.0);
+        assert_eq!(c.placeholder_icon.width(), 32.0);
+        assert_eq!(c.placeholder_icon.min.x, c.drop_rect.min.x + 16.0);
+
+        // Playhead handle (`14×14`) flush under toolbar hairline; 2px stem sits on dropzone left edge and stops above scrollbar.
+        assert_eq!(c.playhead_head.min.y, tb.max.y);
+        assert_eq!(c.playhead_head.width(), 14.0);
+        assert_eq!(c.playhead_stem.width(), 2.0);
+        assert_eq!(c.playhead_stem.center().x, c.drop_rect.min.x);
+        assert_eq!(c.playhead_stem.min.y, c.playhead_head.max.y);
+        assert!(c.playhead_stem.max.y < c.scrollbar_rect.min.y);
+
+        // Bottom horizontal scrollbar (`6px` tall pill) begins right after `header_divider` (`+3px`).
+        assert_eq!(c.scrollbar_rect.min.x, c.header_divider.min.x + 3.0);
+        assert_eq!(c.scrollbar_rect.height(), 6.0);
+        assert_eq!(c.scrollbar_rect.max.y, panel.max.y - 2.0);
     }
 }
