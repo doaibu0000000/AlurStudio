@@ -174,7 +174,7 @@ impl EditorIconTextures {
             tl_zoom_out: upload("ed_tl_zoom_out", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_OUT),
             tl_zoom_in: upload("ed_tl_zoom_in", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_IN),
             tl_playhead: upload("ed_tl_playhead", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD),
-            player_menu: upload("ed_player_menu", 28.0, 28.0, 24, 24, OPS_PLAYER_MENU),
+            player_menu: upload("ed_player_menu", 28.0, 28.0, 30, 32, OPS_PLAYER_MENU),
             player_play: upload("ed_player_play", 28.0, 28.0, 28, 28, OPS_PLAYER_PLAY),
             player_pause: upload("ed_player_pause", 28.0, 28.0, 28, 28, OPS_PLAYER_PAUSE),
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
@@ -229,10 +229,9 @@ const OPS_PRO_DIAMOND: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M19.986 3L16 3L16 10.895L17.673 10.895L17.673 7.93L19.986 7.93C21.346 7.93 22.451 6.825 22.451 5.465C22.451 4.106 21.346 3 19.986 3ZM19.671 6.567L17.673 6.567L17.673 4.364L19.671 4.364C20.279 4.364 20.773 4.858 20.773 5.465C20.773 6.072 20.279 6.567 19.671 6.567Z", color: Color32::from_rgb(0xFA, 0xFB, 0xFF) },
 ];
 
-// CapCut 9.9 REA SVG: `svip_credits_white.svg` (viewBox `0 0 8 8`)
+// CapCut 9.9 REA SVG: `svip_credits_white.svg` (viewBox `0 0 8 8` — pure crisp white star, no dark outline halo)
 const OPS_CREDITS_STAR: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M3.801 1.139C3.869 0.954 4.131 0.954 4.199 1.139L4.511 1.982C4.77 2.68 5.32 3.23 6.018 3.489L6.861 3.801C7.046 3.869 7.046 4.131 6.861 4.199L6.018 4.511C5.32 4.77 4.77 5.32 4.511 6.018L4.199 6.861C4.131 7.046 3.869 7.046 3.801 6.861L3.489 6.018C3.23 5.32 2.68 4.77 1.982 4.511L1.139 4.199C0.954 4.131 0.954 3.869 1.139 3.801L1.982 3.489C2.68 3.23 3.23 2.68 3.489 1.982L3.801 1.139Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M3.489 1.982L2.902 1.765L3.215 0.922C3.484 0.193 4.516 0.193 4.785 0.922L5.098 1.765C5.292 2.292 5.708 2.708 6.235 2.902L7.078 3.215C7.807 3.484 7.807 4.516 7.078 4.785L6.235 5.098C5.708 5.292 5.292 5.708 5.098 6.235L4.785 7.078C4.516 7.807 3.484 7.807 3.215 7.078L2.902 6.235C2.708 5.708 2.292 5.292 1.765 5.098L0.922 4.785L1.137 4.204L0.922 4.785C0.193 4.516 0.193 3.484 0.922 3.215L1.765 2.902M3.489 1.982L1.765 2.902M3.489 1.982L2.902 1.765M3.489 1.982L2.902 1.765M1.765 2.902C2.292 2.708 2.708 2.292 2.902 1.765M1.765 2.902L2.902 1.765", width: 1.250, color: rgba(0x00, 0x00, 0x00, 0x0A) },
 ];
 
 // CapCut 9.9 REA SVG: `icon_review_button.svg` (viewBox `0 0 20 20`)
@@ -614,7 +613,7 @@ mod tests {
             ("tl_zoom_out", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_OUT),
             ("tl_zoom_in", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_IN),
             ("tl_playhead", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD),
-            ("player_menu", 28.0, 28.0, 24, 24, OPS_PLAYER_MENU),
+            ("player_menu", 28.0, 28.0, 30, 32, OPS_PLAYER_MENU),
             ("player_play", 28.0, 28.0, 28, 28, OPS_PLAYER_PLAY),
             ("player_pause", 28.0, 28.0, 28, 28, OPS_PLAYER_PAUSE),
             ("quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
