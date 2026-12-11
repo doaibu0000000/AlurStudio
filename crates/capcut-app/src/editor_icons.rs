@@ -57,6 +57,8 @@ pub struct EditorIconTextures {
     pub tl_add: TextureHandle,
     pub tl_select: TextureHandle,
     pub tl_chevron: TextureHandle,
+    pub tl_split_arrow_down: TextureHandle,
+    pub tl_split_arrow_up: TextureHandle,
     pub tl_undo: TextureHandle,
     pub tl_redo: TextureHandle,
     pub tl_delete_left: TextureHandle,
@@ -154,6 +156,8 @@ impl EditorIconTextures {
             tl_add: upload("ed_tl_add", 24.0, 24.0, 20, 20, OPS_TL_ADD),
             tl_select: upload("ed_tl_select", 24.0, 24.0, 20, 20, OPS_TL_SELECT),
             tl_chevron: upload("ed_tl_chevron", 9.0, 6.0, 9, 6, OPS_TL_CHEVRON),
+            tl_split_arrow_down: upload("ed_tl_split_arrow_down", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_DOWN),
+            tl_split_arrow_up: upload("ed_tl_split_arrow_up", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_UP),
             tl_undo: upload("ed_tl_undo", 24.0, 24.0, 20, 20, OPS_TL_UNDO),
             tl_redo: upload("ed_tl_redo", 24.0, 24.0, 20, 20, OPS_TL_REDO),
             tl_delete_left: upload("ed_tl_delete_left", 24.0, 24.0, 20, 20, OPS_TL_DELETE_LEFT),
@@ -161,18 +165,18 @@ impl EditorIconTextures {
             tl_split: upload("ed_tl_split", 24.0, 24.0, 20, 20, OPS_TL_SPLIT),
             tl_delete: upload("ed_tl_delete", 24.0, 24.0, 20, 20, OPS_TL_DELETE),
             tl_marker: upload("ed_tl_marker", 24.0, 24.0, 20, 20, OPS_TL_MARKER),
-            tl_voiceover: upload("ed_tl_voiceover", 24.0, 24.0, 20, 20, OPS_TL_VOICEOVER),
-            tl_magnet_on: upload("ed_tl_magnet_on", 24.0, 24.0, 22, 22, OPS_TL_MAGNET_ON),
-            tl_magnet_off: upload("ed_tl_magnet_off", 24.0, 24.0, 22, 22, OPS_TL_MAGNET_OFF),
-            tl_snap_on: upload("ed_tl_snap_on", 24.0, 24.0, 22, 22, OPS_TL_SNAP_ON),
-            tl_snap_off: upload("ed_tl_snap_off", 24.0, 24.0, 22, 22, OPS_TL_SNAP_OFF),
-            tl_linkage_on: upload("ed_tl_linkage_on", 24.0, 24.0, 22, 22, OPS_TL_LINKAGE_ON),
-            tl_linkage_off: upload("ed_tl_linkage_off", 24.0, 24.0, 22, 22, OPS_TL_LINKAGE_OFF),
-            tl_preview_off: upload("ed_tl_preview_off", 24.0, 24.0, 22, 22, OPS_TL_PREVIEW_OFF),
-            tl_preview_on: upload("ed_tl_preview_on", 24.0, 24.0, 22, 22, OPS_TL_PREVIEW_ON),
-            tl_zoom_fit: upload("ed_tl_zoom_fit", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_FIT),
-            tl_zoom_out: upload("ed_tl_zoom_out", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_OUT),
-            tl_zoom_in: upload("ed_tl_zoom_in", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_IN),
+            tl_voiceover: upload("ed_tl_voiceover", 24.0, 24.0, 24, 24, OPS_TL_VOICEOVER),
+            tl_magnet_on: upload("ed_tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
+            tl_magnet_off: upload("ed_tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
+            tl_snap_on: upload("ed_tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),
+            tl_snap_off: upload("ed_tl_snap_off", 24.0, 24.0, 24, 24, OPS_TL_SNAP_OFF),
+            tl_linkage_on: upload("ed_tl_linkage_on", 24.0, 24.0, 24, 24, OPS_TL_LINKAGE_ON),
+            tl_linkage_off: upload("ed_tl_linkage_off", 24.0, 24.0, 24, 24, OPS_TL_LINKAGE_OFF),
+            tl_preview_off: upload("ed_tl_preview_off", 24.0, 24.0, 24, 24, OPS_TL_PREVIEW_OFF),
+            tl_preview_on: upload("ed_tl_preview_on", 24.0, 24.0, 24, 24, OPS_TL_PREVIEW_ON),
+            tl_zoom_fit: upload("ed_tl_zoom_fit", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_FIT),
+            tl_zoom_out: upload("ed_tl_zoom_out", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_OUT),
+            tl_zoom_in: upload("ed_tl_zoom_in", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_IN),
             tl_playhead: upload("ed_tl_playhead", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD),
             player_menu: upload("ed_player_menu", 28.0, 28.0, 30, 32, OPS_PLAYER_MENU),
             player_play: upload("ed_player_play", 28.0, 28.0, 28, 28, OPS_PLAYER_PLAY),
@@ -393,6 +397,18 @@ const OPS_TL_CHEVRON: &[DrawOp] = &[
     DrawOp::Stroke { path: "M1.473 1.828L4.301 4.657L7.129 1.828", width: 1.250, color: rgba(0xFF, 0xFF, 0xFF, 0xCC) },
 ];
 
+// CapCut 9.9 REA SVG: `/GeneralBizUI/resources/controls/spinbox/new_color_table_downIcon.svg`
+// (`VEAnimSwitchMenuButton.qml` `menuArrowBtn`, viewBox `0 0 12 8`, `#EBEBEB`)
+const OPS_TL_SPLIT_ARROW_DOWN: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M5.8 6C5.6 6 5.5 5.9 5.3 5.8L2.5 3.6C2.1 3.3 2.1 2.7 2.4 2.4C2.7 2 3.2 1.9 3.6 2.2L5.8 4L8 2.2C8.4 1.9 9 2 9.3 2.4C9.6 2.8 9.5 3.3 9.2 3.6L6.4 5.8C6.2 5.9 6 6 5.8 6Z", color: Color32::from_rgb(0xEB, 0xEB, 0xEB) },
+];
+
+// CapCut 9.9 REA SVG: `/GeneralBizUI/resources/controls/spinbox/new_color_table_upIcon.svg`
+// (`VEAnimSwitchMenuButton.qml` `menuArrowBtn` expanded state, viewBox `0 0 12 8`, `#EBEBEB`)
+const OPS_TL_SPLIT_ARROW_UP: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M8.6 6.3C8.4 6.3 8.2 6.2 8.1 6.1L5.8 4.3L3.6 6.1C3.2 6.4 2.7 6.3 2.4 6C2.1 5.6 2.1 5 2.5 4.7L5.3 2.5C5.6 2.2 6.1 2.2 6.4 2.5L9.2 4.7C9.5 5 9.6 5.6 9.3 6C9.1 6.2 8.9 6.3 8.6 6.3Z", color: Color32::from_rgb(0xEB, 0xEB, 0xEB) },
+];
+
 // CapCut 9.9 REA SVG: `undo.svg` (viewBox `0 0 24 24`)
 const OPS_TL_UNDO: &[DrawOp] = &[
     DrawOp::Stroke { path: "M8.947 5.456L6.852 8.017L12.741 8.017C15.175 8.017 17.148 9.926 17.148 12.281C17.148 14.635 15.175 16.544 12.741 16.544L6.852 16.544", width: 1.485, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
@@ -480,20 +496,9 @@ const OPS_TL_PREVIEW_ON: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M14.411 13.854C14.399 13.665 14.494 13.486 14.656 13.39C14.819 13.294 15.022 13.299 15.181 13.401L19.34 16.081C19.487 16.176 19.574 16.34 19.569 16.514C19.565 16.689 19.469 16.848 19.318 16.935L18.143 17.61L19.051 19.18C19.189 19.419 19.107 19.725 18.868 19.863L18.148 20.281C18.033 20.348 17.897 20.366 17.768 20.332C17.64 20.298 17.53 20.214 17.464 20.099L16.557 18.529L15.487 19.145C15.337 19.231 15.154 19.234 15.001 19.153C14.849 19.072 14.749 18.917 14.738 18.745L14.411 13.855ZM12 5.25C12.199 5.25 12.39 5.329 12.531 5.469C12.672 5.61 12.751 5.801 12.751 6L12.751 18C12.751 18.414 12.415 18.75 12.001 18.75C11.587 18.75 11.251 18.414 11.251 18L11.251 6C11.251 5.586 11.586 5.251 12 5.25ZM9.75 15.75L5 15.75C4.034 15.75 3.25 14.966 3.25 14L3.25 10C3.25 9.034 4.034 8.25 5 8.25L9.75 8.25L9.75 15.75ZM19 8.25C19.966 8.25 20.75 9.034 20.75 10L20.75 14C20.75 14.564 20.482 15.064 20.068 15.384L20.047 15.364L19.881 15.24L15.723 12.56L15.624 12.502C15.198 12.268 14.684 12.258 14.25 12.476L14.25 8.25L19 8.25Z", color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
 ];
 
-// CapCut 9.9 REA SVG: `btnZoomFitAdjust.svg` (viewBox `0 0 24 24`)
+// CapCut 9.9 REA SVG: `/TimeLine/resources/ToolBar/timeline.svg` (`quicklyAdjustZoomFit`, viewBox `0 0 24 24`, 75% white)
 const OPS_TL_ZOOM_FIT: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M3 14L9.556 14", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M17 14L19 14", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M3 6.389L18.889 6.389", width: 1.222, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M19 5.778L19 14.5", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M6.386 7L6.386 9.444", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M3.5 7L3.5 14.333", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M8.83 7L8.83 8.222", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M13.719 7L13.719 8.222", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M11.274 7L11.274 9.444", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M16.163 7L16.163 9.444", width: 1.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
-    DrawOp::Stroke { path: "M13.493 10.667C15.424 10.667 16.989 12.232 16.989 14.163C16.989 16.094 15.424 17.659 13.493 17.659C11.562 17.659 9.997 16.094 9.997 14.163C9.997 12.232 11.562 10.667 13.493 10.667Z", width: 1.000, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
-    DrawOp::Stroke { path: "M15.858 16.493L17.865 18.5", width: 1.000, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::FillNonZero { path: "M10.28 12.28C11.573 10.988 13.669 10.988 14.962 12.28C16.072 13.391 16.227 15.092 15.431 16.37L16.169 17.108C16.462 17.401 16.462 17.876 16.169 18.169C15.876 18.462 15.401 18.462 15.108 18.169L14.37 17.431C13.092 18.228 11.391 18.072 10.28 16.962C8.987 15.669 8.987 13.573 10.28 12.28ZM13.901 13.341C13.194 12.634 12.048 12.634 11.341 13.341C10.634 14.048 10.634 15.194 11.341 15.901C12.048 16.608 13.194 16.608 13.901 15.901C14.608 15.194 14.608 14.048 13.901 13.341ZM19 6.25C19.966 6.25 20.75 7.034 20.75 8L20.75 13C20.75 13.966 19.966 14.75 19 14.75L18.5 14.75C18.086 14.75 17.75 14.414 17.75 14C17.75 13.586 18.086 13.25 18.5 13.25L19 13.25C19.138 13.25 19.25 13.138 19.25 13L19.25 8C19.25 7.862 19.138 7.75 19 7.75L17.25 7.75L17.25 10C17.25 10.414 16.914 10.75 16.5 10.75C16.086 10.75 15.75 10.414 15.75 10L15.75 7.75L12.75 7.75L12.75 9C12.75 9.414 12.414 9.75 12 9.75C11.586 9.75 11.25 9.414 11.25 9L11.25 7.75L8.25 7.75L8.25 10.5C8.25 10.914 7.914 11.25 7.5 11.25C7.086 11.25 6.75 10.914 6.75 10.5L6.75 7.75L5 7.75C4.862 7.75 4.75 7.862 4.75 8L4.75 13C4.75 13.138 4.862 13.25 5 13.25L7 13.25C7.414 13.25 7.75 13.586 7.75 14C7.75 14.414 7.414 14.75 7 14.75L5 14.75C4.034 14.75 3.25 13.966 3.25 13L3.25 8C3.25 7.034 4.034 6.25 5 6.25L19 6.25Z", color: rgba(0xFF, 0xFF, 0xFF, 0xBF) },
 ];
 
 // CapCut 9.9 REA SVG: magnifying glass minus (`zoom_in.svg` in CapCut RCC = visual zoom out `-`)
@@ -593,6 +598,8 @@ mod tests {
             ("tl_add", 24.0, 24.0, 20, 20, OPS_TL_ADD),
             ("tl_select", 24.0, 24.0, 20, 20, OPS_TL_SELECT),
             ("tl_chevron", 9.0, 6.0, 9, 6, OPS_TL_CHEVRON),
+            ("tl_split_arrow_down", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_DOWN),
+            ("tl_split_arrow_up", 12.0, 8.0, 12, 8, OPS_TL_SPLIT_ARROW_UP),
             ("tl_undo", 24.0, 24.0, 20, 20, OPS_TL_UNDO),
             ("tl_redo", 24.0, 24.0, 20, 20, OPS_TL_REDO),
             ("tl_delete_left", 24.0, 24.0, 20, 20, OPS_TL_DELETE_LEFT),
@@ -600,18 +607,18 @@ mod tests {
             ("tl_split", 24.0, 24.0, 20, 20, OPS_TL_SPLIT),
             ("tl_delete", 24.0, 24.0, 20, 20, OPS_TL_DELETE),
             ("tl_marker", 24.0, 24.0, 20, 20, OPS_TL_MARKER),
-            ("tl_voiceover", 24.0, 24.0, 20, 20, OPS_TL_VOICEOVER),
-            ("tl_magnet_on", 24.0, 24.0, 22, 22, OPS_TL_MAGNET_ON),
-            ("tl_magnet_off", 24.0, 24.0, 22, 22, OPS_TL_MAGNET_OFF),
-            ("tl_snap_on", 24.0, 24.0, 22, 22, OPS_TL_SNAP_ON),
-            ("tl_snap_off", 24.0, 24.0, 22, 22, OPS_TL_SNAP_OFF),
-            ("tl_linkage_on", 24.0, 24.0, 22, 22, OPS_TL_LINKAGE_ON),
-            ("tl_linkage_off", 24.0, 24.0, 22, 22, OPS_TL_LINKAGE_OFF),
-            ("tl_preview_off", 24.0, 24.0, 22, 22, OPS_TL_PREVIEW_OFF),
-            ("tl_preview_on", 24.0, 24.0, 22, 22, OPS_TL_PREVIEW_ON),
-            ("tl_zoom_fit", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_FIT),
-            ("tl_zoom_out", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_OUT),
-            ("tl_zoom_in", 24.0, 24.0, 20, 20, OPS_TL_ZOOM_IN),
+            ("tl_voiceover", 24.0, 24.0, 24, 24, OPS_TL_VOICEOVER),
+            ("tl_magnet_on", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_ON),
+            ("tl_magnet_off", 24.0, 24.0, 24, 24, OPS_TL_MAGNET_OFF),
+            ("tl_snap_on", 24.0, 24.0, 24, 24, OPS_TL_SNAP_ON),
+            ("tl_snap_off", 24.0, 24.0, 24, 24, OPS_TL_SNAP_OFF),
+            ("tl_linkage_on", 24.0, 24.0, 24, 24, OPS_TL_LINKAGE_ON),
+            ("tl_linkage_off", 24.0, 24.0, 24, 24, OPS_TL_LINKAGE_OFF),
+            ("tl_preview_off", 24.0, 24.0, 24, 24, OPS_TL_PREVIEW_OFF),
+            ("tl_preview_on", 24.0, 24.0, 24, 24, OPS_TL_PREVIEW_ON),
+            ("tl_zoom_fit", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_FIT),
+            ("tl_zoom_out", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_OUT),
+            ("tl_zoom_in", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_IN),
             ("tl_playhead", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD),
             ("player_menu", 28.0, 28.0, 30, 32, OPS_PLAYER_MENU),
             ("player_play", 28.0, 28.0, 28, 28, OPS_PLAYER_PLAY),
