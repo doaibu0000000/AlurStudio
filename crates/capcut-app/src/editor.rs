@@ -4274,7 +4274,11 @@ fn show_modify_dialog(
                     draft.open_combo = if draft.open_combo == Some("frame_rate") { None } else { Some("frame_rate") };
                 }
                 if draft.open_combo == Some("frame_rate") {
-                    active_combo_popup = Some(("frame_rate", fr_rect, &["24.00 fps", "25.00 fps", "30.00 fps", "50.00 fps", "60.00 fps"]));
+                    active_combo_popup = Some((
+                        "frame_rate",
+                        fr_rect,
+                        &["24.00 fps", "25.00 fps", "29.97 fps", "30.00 fps", "50.00 fps", "59.94 fps", "60.00 fps"],
+                    ));
                 }
             } else {
                 let mut y = card_rect.min.y + 24.0;
@@ -4360,7 +4364,9 @@ fn show_modify_dialog(
         let total_rows_h: f32 = opts.iter().map(|&o| if o == "---" { div_h } else { row_h }).sum();
         let pop_w = if key == "aspect_ratio" { 216.0 } else { anchor.width() };
         let pop_h = 12.0 + total_rows_h;
-        let pop_y = if key == "aspect_ratio" || anchor.max.y + 3.0 + pop_h > window_rect.max.y - 16.0 {
+        let pop_y = if key == "frame_rate" {
+            (anchor.min.y - pop_h - 3.0).max(window_rect.min.y + 8.0)
+        } else if key == "aspect_ratio" || anchor.max.y + 3.0 + pop_h > window_rect.max.y - 16.0 {
             (anchor.center().y - pop_h * 0.5).clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 12.0).max(window_rect.min.y + 8.0))
         } else {
             anchor.max.y + 3.0
