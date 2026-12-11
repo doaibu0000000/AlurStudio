@@ -1172,6 +1172,61 @@ fn paint_panel_shell(
     (header_rect, body_rect)
 }
 
+/// Renders CapCut 9.9's `QUITabControlPageBtn.qml`: `8px` horizontal alpha-fade gradient adjacent to
+/// a solid `header_bg` `24px` backing (`radius: 8` on the outer corner) with a centered `24×24` pill icon.
+fn paint_tab_scroll_page_btn(
+    ui: &mut egui::Ui,
+    btn_rect: Rect,
+    is_right: bool,
+    header_bg: Color32,
+    tex: &egui::TextureHandle,
+    uv: Rect,
+    id_seed: &str,
+) -> bool {
+    let transparent = Color32::from_rgba_unmultiplied(header_bg.r(), header_bg.g(), header_bg.b(), 0);
+    let grad_rect = if is_right {
+        Rect::from_min_max(Pos2::new(btn_rect.min.x - 8.0, btn_rect.min.y), Pos2::new(btn_rect.min.x, btn_rect.max.y))
+    } else {
+        Rect::from_min_max(Pos2::new(btn_rect.max.x, btn_rect.min.y), Pos2::new(btn_rect.max.x + 8.0, btn_rect.max.y))
+    };
+    let (left_c, right_c) = if is_right {
+        (transparent, header_bg)
+    } else {
+        (header_bg, transparent)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(grad_rect.left_top(), left_c);
+    mesh.colored_vertex(grad_rect.right_top(), right_c);
+    mesh.colored_vertex(grad_rect.right_bottom(), right_c);
+    mesh.colored_vertex(grad_rect.left_bottom(), left_c);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+
+    let corner = CornerRadius {
+        nw: if is_right { 0 } else { 7 },
+        ne: if is_right { 7 } else { 0 },
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(btn_rect, corner, header_bg);
+
+    let resp = ui.interact(btn_rect, egui::Id::NULL.with(id_seed), Sense::click());
+    let tint = if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xDC, 0xDC, 0xE0)
+    };
+    ui.painter().image(
+        tex.id(),
+        Rect::from_center_size(btn_rect.center().round(), Vec2::splat(24.0)),
+        uv,
+        tint,
+    );
+    resp.clicked()
+}
+
 /// Panel 1: Top-Left Media / Material Browser (`NewTabPanel.qml` + `NewMediaInspector.qml` + `LocalMediaImport2.qml`).
 fn show_media_panel(
     ui: &mut egui::Ui,
@@ -1239,13 +1294,13 @@ fn show_media_panel(
 
     let show_left_arrow = needs_scroll && ui_state.media_tab_scroll_x > 0.5;
     let show_right_arrow = needs_scroll && ui_state.media_tab_scroll_x < max_scroll_x - 0.5;
-    let left_arrow_hit = Rect::from_min_size(
-        Pos2::new(header_rect.min.x + 3.0, (header_rect.center().y - 11.0).round()),
-        Vec2::new(16.0, 22.0),
+    let left_arrow_hit = Rect::from_min_max(
+        Pos2::new(header_rect.min.x, header_rect.min.y + 1.0),
+        Pos2::new(header_rect.min.x + 24.0, header_rect.max.y - 1.0),
     );
-    let right_arrow_hit = Rect::from_min_size(
-        Pos2::new(header_rect.max.x - 19.0, (header_rect.center().y - 11.0).round()),
-        Vec2::new(16.0, 22.0),
+    let right_arrow_hit = Rect::from_min_max(
+        Pos2::new(header_rect.max.x - 24.0, header_rect.min.y + 1.0),
+        Pos2::new(header_rect.max.x, header_rect.max.y - 1.0),
     );
 
     let tab_clip = header_rect;
@@ -1307,58 +1362,32 @@ fn show_media_panel(
         }
     });
 
-    if show_left_arrow {
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(header_rect.min.x + 2.0, header_rect.min.y + 4.0),
-                Pos2::new(left_arrow_hit.max.x + 3.0, header_rect.max.y - 4.0),
-            ),
-            CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(0x30, 0x30, 0x30, 218),
-        );
-        let left_resp = ui.interact(left_arrow_hit, egui::Id::NULL.with("ed_mtab_scroll_left"), Sense::click());
-        let tint = if left_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xDC, 0xDC, 0xE0)
-        };
-        ui.painter().image(
-            editor_icons.tab_scroll_left.id(),
-            Rect::from_center_size(left_arrow_hit.center().round(), Vec2::splat(22.0)),
+    if show_left_arrow
+        && paint_tab_scroll_page_btn(
+            ui,
+            left_arrow_hit,
+            false,
+            header_bg,
+            &editor_icons.tab_scroll_left,
             uv,
-            tint,
-        );
-        if left_resp.clicked() {
-            ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x - header_rect.width()).max(0.0);
-        }
+            "ed_mtab_scroll_left",
+        )
+    {
+        ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x - header_rect.width()).max(0.0);
     }
 
-    if show_right_arrow {
-        ui.painter().rect_filled(
-            Rect::from_min_max(
-                Pos2::new(right_arrow_hit.min.x - 3.0, header_rect.min.y + 4.0),
-                Pos2::new(header_rect.max.x - 2.0, header_rect.max.y - 4.0),
-            ),
-            CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(0x30, 0x30, 0x30, 218),
-        );
-        let right_resp = ui.interact(right_arrow_hit, egui::Id::NULL.with("ed_mtab_scroll_right"), Sense::click());
-        let tint = if right_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xDC, 0xDC, 0xE0)
-        };
-        ui.painter().image(
-            editor_icons.tab_scroll_right.id(),
-            Rect::from_center_size(right_arrow_hit.center().round(), Vec2::splat(22.0)),
+    if show_right_arrow
+        && paint_tab_scroll_page_btn(
+            ui,
+            right_arrow_hit,
+            true,
+            header_bg,
+            &editor_icons.tab_scroll_right,
             uv,
-            tint,
-        );
-        if right_resp.clicked() {
-            ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x + header_rect.width()).min(max_scroll_x);
-        }
+            "ed_mtab_scroll_right",
+        )
+    {
+        ui_state.media_tab_scroll_x = (ui_state.media_tab_scroll_x + header_rect.width()).min(max_scroll_x);
     }
 
     // --- 1B. Body Split: Left Accordion Tree (`108px`) + Right Import/AI Content ---
