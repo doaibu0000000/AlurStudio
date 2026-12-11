@@ -2878,7 +2878,7 @@ fn paint_rich_feature_tooltip(
     body: &str,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let card_bg = Color32::from_rgb(0x28, 0x28, 0x2A);
+    let card_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
     let title_fg = rgb(EditorPalette::TEXT_PRIMARY);
     let body_fg = Color32::from_rgb(0x9C, 0x9C, 0xA4);
     let lines: Vec<&str> = body.lines().collect();
@@ -2905,13 +2905,7 @@ fn paint_rich_feature_tooltip(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
             let corner = CornerRadius::same(3);
-            ui.painter().rect(
-                rect,
-                corner,
-                card_bg,
-                Stroke::new(0.75, Color32::from_rgb(0x16, 0x16, 0x18)),
-                StrokeKind::Inside,
-            );
+            ui.painter().rect_filled(rect, corner, card_bg);
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new((rect.min.x + 10.0).round(), (rect.min.y + 15.0).round()),
