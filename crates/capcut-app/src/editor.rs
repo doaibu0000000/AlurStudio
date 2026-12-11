@@ -1717,6 +1717,13 @@ fn show_media_panel(
             }
             if resp.clicked() {
                 state.toggle_group(group);
+                if state.is_group_expanded(group)
+                    && !group.children().contains(&state.selected_tree_child)
+                {
+                    if let Some(&first) = group.children().first() {
+                        state.selected_tree_child = first;
+                    }
+                }
             }
             let group_bg = if resp.hovered() {
                 Color32::from_rgb(0x39, 0x39, 0x3E)
@@ -1724,8 +1731,8 @@ fn show_media_panel(
                 rgb(EditorPalette::TREE_GROUP_BG)
             };
             ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
-            let is_import_active = group == MediaTreeGroup::Import && expanded;
-            let text_fg = if is_import_active {
+            let is_group_active = group.children().contains(&state.selected_tree_child);
+            let text_fg = if is_group_active {
                 rgb(EditorPalette::BRAND_CYAN)
             } else {
                 rgb(EditorPalette::TEXT_PRIMARY)
@@ -1735,7 +1742,7 @@ fn show_media_panel(
                 Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
                 group.label(),
                 11.0,
-                if is_import_active { CtWeight::Medium } else { CtWeight::Regular },
+                if is_group_active { CtWeight::Medium } else { CtWeight::Regular },
                 text_fg,
                 group_bg,
             );
@@ -1744,7 +1751,7 @@ fn show_media_panel(
                 ui.painter(),
                 Pos2::new(group_rect.max.x - 11.0, group_rect.center().y.round()),
                 expanded,
-                if is_import_active {
+                if is_group_active {
                     rgb(EditorPalette::BRAND_CYAN)
                 } else {
                     Color32::from_rgb(0x8E, 0x8E, 0x94)
