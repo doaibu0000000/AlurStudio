@@ -1048,7 +1048,7 @@ fn show_main_menu_popup(
                 );
                 let irect = Rect::from_min_size(
                     imp_pos,
-                    Vec2::new(132.0, 10.0 + (imp_items.len() as f32) * ROW_H),
+                    Vec2::new(96.0, 8.0 + (imp_items.len() as f32) * ROW_H),
                 );
                 import_rect = Some(irect);
                 egui::Area::new(egui::Id::NULL.with("ed_main_menu_import_sub"))
@@ -1059,7 +1059,7 @@ fn show_main_menu_popup(
                         let (rect, _) = ui.allocate_exact_size(irect.size(), Sense::hover());
                         let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                         paint_lv_menu_surface(ui.painter(), rect, 8);
-                        let mut iy = rect.min.y + 5.0;
+                        let mut iy = rect.min.y + 4.0;
                         for (i_idx, &i_label) in imp_items.iter().enumerate() {
                             let irow = Rect::from_min_size(
                                 Pos2::new(rect.min.x + 4.0, iy),
@@ -1080,9 +1080,9 @@ fn show_main_menu_popup(
                             };
                             cleartype_text.paint_left_center_w(
                                 ui,
-                                Pos2::new(irow.min.x + 10.0, irow.center().y.round()),
+                                Pos2::new(irow.min.x + 8.0, irow.center().y.round()),
                                 i_label,
-                                12.0,
+                                11.5,
                                 CtWeight::Regular,
                                 rgb(EditorPalette::TEXT_PRIMARY),
                                 rbg,
