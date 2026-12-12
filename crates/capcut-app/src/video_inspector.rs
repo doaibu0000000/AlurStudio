@@ -287,13 +287,15 @@ pub fn show_video_inspector_panel(
         return;
     };
 
-    // Estimate scrollable content height for `Transform` section (`SegmentTransformView.qml`).
-    let total_h = if state.transform_expanded {
+    // Estimate scrollable content height for `Transform` + all 17 collapsible `Video > Basic` rows.
+    let tf_h = if state.transform_expanded {
         let extra_y_scale = if tf.uniform_scale { 0.0 } else { 44.0 };
-        245.0 + extra_y_scale
+        248.0 + extra_y_scale
     } else {
-        48.0
+        36.0
     };
+    const BASIC_ROW_H: f32 = 44.0;
+    let total_h = 14.0 + tf_h + (VIDEO_BASIC_SECTIONS.len() as f32) * BASIC_ROW_H + 12.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -641,6 +643,201 @@ pub fn show_video_inspector_panel(
                     transform_changed = true;
                 }
             }
+            y += 38.0;
+        }
+
+        // --- All 17 collapsible `Video > Basic` sections below `Transform` (`VideoBasicSettingSubView.qml`) ---
+        let div_color = Color32::from_rgb(0x37, 0x37, 0x37);
+        for (idx, sec) in VIDEO_BASIC_SECTIONS.iter().enumerate() {
+            // `1px` `#373737` top divider line (`margin: 12px`).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)),
+                CornerRadius::ZERO,
+                div_color,
+            );
+
+            let row_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, BASIC_ROW_H));
+            let row_cy = row_rect.center().y.round();
+            let chk_id = egui::Id::NULL.with(("ed_vbasic_chk", idx));
+            let mut checked = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(chk_id))
+                .unwrap_or(sec.default_checked);
+
+            // Left `12×12` rounded (`r=3`) checkbox.
+            let chk_rect = Rect::from_min_size(
+                Pos2::new(left_x, (row_cy - 6.0).round()),
+                Vec2::splat(12.0),
+            );
+            let chk_hit = chk_rect.expand(4.0).intersect(scroll_rect);
+            if chk_hit.is_positive() {
+                let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with(("ed_vbasic_chk_btn", idx)), Sense::click());
+                if chk_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if chk_resp.clicked() {
+                    checked = !checked;
+                    ui.ctx().data_mut(|d| d.insert_temp(chk_id, checked));
+                }
+            }
+            if checked {
+                ui.painter().rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+                let c = chk_rect.center();
+                ui.painter().line_segment(
+                    [Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)],
+                    Stroke::new(1.4, Color32::WHITE),
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)],
+                    Stroke::new(1.4, Color32::WHITE),
+                );
+            } else {
+                ui.painter().rect_filled(
+                    chk_rect,
+                    CornerRadius::same(3),
+                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58),
+                );
+            }
+
+            // Label text (`12.0` Regular/Medium, `#EBEBEB`).
+            let mut tx = (chk_rect.max.x + 8.0).round();
+            let lbl_fg = rgb(EditorPalette::TEXT_PRIMARY);
+            let lbl_w = cleartype_text.measure_width(ui, sec.label, 11.5, CtWeight::Medium, lbl_fg, panel_bg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, row_cy),
+                sec.label,
+                11.5,
+                CtWeight::Medium,
+                lbl_fg,
+                panel_bg,
+            );
+            tx += lbl_w + 6.0;
+
+            // Optional `?` help tip circle (`Eye contact`, `Motion blur`).
+            if sec.has_help {
+                ui.painter().image(
+                    editor_icons.help_tip.id(),
+                    Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 5.0).round()), Vec2::splat(10.0)),
+                    uv,
+                    Color32::from_rgb(0x88, 0x88, 0x90),
+                );
+                tx += 15.0;
+            }
+
+            // Badge (`Pro` diamond, `Free` pill, or `Try free` pill).
+            match sec.badge {
+                BasicBadge::None => {}
+                BasicBadge::Pro => {
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(Pos2::new(tx.round(), (row_cy - 7.0).round()), Vec2::splat(14.0)),
+                        uv,
+                        Color32::WHITE,
+                    );
+                    tx += 18.0;
+                }
+                BasicBadge::Free | BasicBadge::TryFree => {
+                    let btxt = if matches!(sec.badge, BasicBadge::Free) { "Free" } else { "Try free" };
+                    let bfill = Color32::from_rgb(0x87, 0x7B, 0xF4);
+                    let bw = cleartype_text.measure_width(ui, btxt, 9.5, CtWeight::SemiBold, Color32::WHITE, bfill) + 10.0;
+                    let brect = Rect::from_min_size(
+                        Pos2::new(tx.round(), (row_cy - 7.0).round()),
+                        Vec2::new(bw.round(), 14.0),
+                    );
+                    ui.painter().rect_filled(brect, CornerRadius::same(4), bfill);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        brect.center().round(),
+                        btxt,
+                        9.5,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        bfill,
+                    );
+                    tx += brect.width() + 5.0;
+                }
+            }
+
+            // Optional collapse caret `▼` (omitted on `Eye contact`).
+            if sec.has_caret {
+                paint_small_caret(
+                    ui.painter(),
+                    Pos2::new((tx + 2.0).round(), row_cy),
+                    false,
+                    Color32::from_rgb(0x98, 0x98, 0xA0),
+                );
+            }
+
+            // Right-aligned row controls.
+            match sec.right {
+                BasicRight::None => {}
+                BasicRight::ResetAndKeyframe => {
+                    let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
+                    paint_keyframe_cluster(ui.painter(), kfr);
+                    let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
+                    let tint = if checked { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) };
+                    ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
+                }
+                BasicRight::KeyframeOnly => {
+                    let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
+                    paint_keyframe_cluster(ui.painter(), kfr);
+                }
+                BasicRight::ResetMuted => {
+                    let rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
+                    let tint = if checked { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) };
+                    ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
+                }
+                BasicRight::ApplyToAll => {
+                    let blbl = "Apply to all";
+                    let enabled = checked;
+                    let bfill = if enabled {
+                        Color32::from_rgb(0x4F, 0x4F, 0x4F)
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 10)
+                    };
+                    let bfg = if enabled {
+                        Color32::from_rgb(0xEB, 0xEB, 0xEB)
+                    } else {
+                        Color32::from_rgb(0x62, 0x62, 0x68)
+                    };
+                    let bw = cleartype_text.measure_width(ui, blbl, 10.5, CtWeight::Regular, bfg, bfill) + 14.0;
+                    let brect = Rect::from_min_size(
+                        Pos2::new((right_x - bw).round(), (row_cy - 11.0).round()),
+                        Vec2::new(bw.round(), 22.0),
+                    );
+                    ui.painter().rect_filled(brect, CornerRadius::same(4), bfill);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        brect.center().round(),
+                        blbl,
+                        10.5,
+                        CtWeight::Regular,
+                        bfg,
+                        if enabled { bfill } else { Color32::from_rgb(0x2E, 0x2E, 0x30) },
+                    );
+                }
+            }
+
+            y += BASIC_ROW_H;
+        }
+
+        // Floating right-edge overlay scrollbar when content overflows.
+        if max_scroll > 0.5 {
+            let track_h = (scroll_rect.height() - 16.0).max(20.0);
+            let ratio = (scroll_rect.height() / total_h).clamp(0.12, 0.9);
+            let thumb_h = (track_h * ratio).max(24.0);
+            let t = (*scroll_y / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = scroll_rect.min.y + 8.0 + t * (track_h - thumb_h);
+            let thumb = Rect::from_min_size(
+                Pos2::new(scroll_rect.max.x - 6.0, thumb_y),
+                Vec2::new(4.0, thumb_h),
+            );
+            ui.painter().rect_filled(
+                thumb,
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
         }
     });
 
@@ -888,5 +1085,78 @@ fn paint_keyframe_cluster(painter: &egui::Painter, rect: Rect) {
     ];
     for i in 0..4 {
         painter.line_segment([pts[i], pts[(i + 1) % 4]], d_stroke);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BasicBadge {
+    None,
+    Pro,
+    Free,
+    TryFree,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BasicRight {
+    None,
+    ResetAndKeyframe,
+    KeyframeOnly,
+    ResetMuted,
+    ApplyToAll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VideoBasicSectionSpec {
+    label: &'static str,
+    default_checked: bool,
+    has_help: bool,
+    badge: BasicBadge,
+    has_caret: bool,
+    right: BasicRight,
+}
+
+/// Exact CapCut 9.9 `Video > Basic` collapsible section stack below `Transform`.
+const VIDEO_BASIC_SECTIONS: [VideoBasicSectionSpec; 17] = [
+    VideoBasicSectionSpec { label: "Blend", default_checked: true, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ResetAndKeyframe },
+    VideoBasicSectionSpec { label: "Stabilize", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "Enhance quality", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "Reduce image noise", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "Optical flow", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::ApplyToAll },
+    VideoBasicSectionSpec { label: "AI remove", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::ResetMuted },
+    VideoBasicSectionSpec { label: "AI expand", default_checked: false, has_help: false, badge: BasicBadge::Free, has_caret: true, right: BasicRight::ResetMuted },
+    VideoBasicSectionSpec { label: "AI remix", default_checked: false, has_help: false, badge: BasicBadge::TryFree, has_caret: true, right: BasicRight::ResetMuted },
+    VideoBasicSectionSpec { label: "Eye contact", default_checked: false, has_help: true, badge: BasicBadge::Free, has_caret: false, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "Lip sync", default_checked: false, has_help: false, badge: BasicBadge::TryFree, has_caret: true, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "Relight", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::KeyframeOnly },
+    VideoBasicSectionSpec { label: "Auto reframe", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "Remove flickers", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::None },
+    VideoBasicSectionSpec { label: "AI movement", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::ResetMuted },
+    VideoBasicSectionSpec { label: "Camera tracking", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::ResetMuted },
+    VideoBasicSectionSpec { label: "Motion blur", default_checked: false, has_help: true, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::ResetMuted },
+    VideoBasicSectionSpec { label: "Canvas", default_checked: true, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ApplyToAll },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::{BasicBadge, BasicRight, VIDEO_BASIC_SECTIONS};
+
+    #[test]
+    fn video_basic_sections_match_capcut_rea_order_and_badges() {
+        assert_eq!(VIDEO_BASIC_SECTIONS.len(), 17);
+        assert_eq!(VIDEO_BASIC_SECTIONS[0].label, "Blend");
+        assert!(VIDEO_BASIC_SECTIONS[0].default_checked);
+        assert_eq!(VIDEO_BASIC_SECTIONS[0].right, BasicRight::ResetAndKeyframe);
+        assert_eq!(VIDEO_BASIC_SECTIONS[6].label, "AI expand");
+        assert_eq!(VIDEO_BASIC_SECTIONS[6].badge, BasicBadge::Free);
+        assert_eq!(VIDEO_BASIC_SECTIONS[7].label, "AI remix");
+        assert_eq!(VIDEO_BASIC_SECTIONS[7].badge, BasicBadge::TryFree);
+        assert_eq!(VIDEO_BASIC_SECTIONS[8].label, "Eye contact");
+        assert!(VIDEO_BASIC_SECTIONS[8].has_help);
+        assert!(!VIDEO_BASIC_SECTIONS[8].has_caret);
+        assert_eq!(VIDEO_BASIC_SECTIONS[15].label, "Motion blur");
+        assert!(VIDEO_BASIC_SECTIONS[15].has_help);
+        assert_eq!(VIDEO_BASIC_SECTIONS[16].label, "Canvas");
+        assert!(VIDEO_BASIC_SECTIONS[16].default_checked);
+        assert_eq!(VIDEO_BASIC_SECTIONS[16].right, BasicRight::ApplyToAll);
     }
 }
