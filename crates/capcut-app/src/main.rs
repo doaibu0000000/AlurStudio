@@ -8,6 +8,7 @@ mod editor_icons;
 mod header;
 mod home;
 mod icons;
+mod inspector_audio;
 mod media_import;
 mod media_playback;
 mod project_inspector;

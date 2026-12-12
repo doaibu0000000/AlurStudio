@@ -196,6 +196,19 @@ pub fn show_video_inspector_panel(
         }
     }
 
+    if state.video_inspector_tab == VideoInspectorTab::Audio {
+        crate::inspector_audio::render_audio_inspector_tab(
+            ui,
+            body_rect,
+            scroll_y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+        );
+        return;
+    }
+
     // --- Sub-tab segmented pill bar (`Basic | Remove BG | Mask | Retouch`) ---
     let mut content_top = body_rect.min.y + 10.0;
     if state.video_inspector_tab == VideoInspectorTab::Video {
