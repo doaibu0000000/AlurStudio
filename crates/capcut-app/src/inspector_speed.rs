@@ -18,6 +18,14 @@ const SPEED_SUB_TABS: [&str; 3] = ["Standard", "Curve", "Velocity effects"];
 const SPEED_CURVE_PRESETS: [&str; 8] = [
     "None", "Custom", "Montage", "Hero", "Bullet", "Jump cut", "Flash in", "Flash out",
 ];
+const VELOCITY_EFFECTS: [(&str, bool); 6] = [
+    ("None", false),
+    ("Flash", false),
+    ("Blur shake", true),
+    ("Fade blur", true),
+    ("Retro zoom", true),
+    ("Rainbow", true),
+];
 /// Tick anchors along the Speed slider (6 evenly-spaced vertical tick marks matching CapCut 9.9).
 const SPEED_TICKS: [f32; 6] = [0.1, 1.0, 2.0, 5.0, 10.0, 100.0];
 const DEFAULT_BASE_DURATION_S: f32 = 20.2;
@@ -164,15 +172,7 @@ pub fn render_speed_inspector_tab(
         return;
     }
     if active_sub != 0 {
-        cleartype_text.paint_center_w(
-            ui,
-            content_rect.center().round(),
-            "No velocity effects loaded",
-            11.0,
-            CtWeight::Regular,
-            Color32::from_rgb(0x7E, 0x7E, 0x84),
-            panel_bg,
-        );
+        render_velocity_effects_sub_tab(ui, content_rect, panel_bg, editor_icons, cleartype_text, uv);
         return;
     } else {
         let total_h = 212.0;
@@ -547,6 +547,229 @@ fn curve_preset_value(idx: usize, u: f32) -> f32 {
     }
 }
 
+/// Renders CapCut 9.9 `Speed > Velocity effects` collapsible section (`[✓] Velocity effects ▲ ↺`)
+/// and 6-card grid (`None`, `Flash`, `Blur shake`, `Fade blur`, `Retro zoom`, `Rainbow`).
+fn render_velocity_effects_sub_tab(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let chk_id = egui::Id::NULL.with("ed_speed_vel_chk");
+    let exp_id = egui::Id::NULL.with("ed_speed_vel_exp");
+    let sel_id = egui::Id::NULL.with("ed_speed_vel_sel");
+    let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(true);
+    let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(true);
+    let mut selected = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0);
+
+    let left_x = (rect.min.x + 12.0).round();
+    let right_x = (rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+    let hdr_cy = (rect.min.y + 22.0).round();
+
+    // 1. Header row: cyan checkbox + `Velocity effects ▲` + right `↺` reset.
+    let chk_r = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
+    let chk_hit = chk_r.expand(4.0).intersect(rect);
+    if chk_hit.is_positive() {
+        let r = ui.interact(chk_hit, egui::Id::NULL.with("ed_speed_vel_c"), Sense::click());
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            enabled = !enabled;
+            ui.ctx().data_mut(|d| d.insert_temp(chk_id, enabled));
+        }
+    }
+    if enabled {
+        ui.painter().rect_filled(chk_r, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+        let cc = chk_r.center();
+        ui.painter().line_segment([Pos2::new(cc.x - 2.6, cc.y + 0.2), Pos2::new(cc.x - 0.6, cc.y + 2.2)], Stroke::new(1.4, Color32::WHITE));
+        ui.painter().line_segment([Pos2::new(cc.x - 0.6, cc.y + 2.2), Pos2::new(cc.x + 3.0, cc.y - 1.6)], Stroke::new(1.4, Color32::WHITE));
+    } else {
+        ui.painter().rect_filled(chk_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58));
+    }
+
+    let lbl_x = (chk_r.max.x + 8.0).round();
+    let lbl_c = rgb(EditorPalette::TEXT_PRIMARY);
+    let lbl_w = cleartype_text.measure_width(ui, "Velocity effects", 11.5, CtWeight::SemiBold, lbl_c, panel_bg);
+    let fold_hit = Rect::from_min_size(Pos2::new(lbl_x, hdr_cy - 11.0), Vec2::new(lbl_w + 18.0, 22.0)).intersect(rect);
+    if fold_hit.is_positive() {
+        let r = ui.interact(fold_hit, egui::Id::NULL.with("ed_speed_vel_fold"), Sense::click());
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            expanded = !expanded;
+            ui.ctx().data_mut(|d| d.insert_temp(exp_id, expanded));
+        }
+    }
+    cleartype_text.paint_left_center_w(ui, Pos2::new(lbl_x, hdr_cy), "Velocity effects", 11.5, CtWeight::SemiBold, lbl_c, panel_bg);
+    let cx = (lbl_x + lbl_w + 8.0).round();
+    let caret_pts = if expanded {
+        vec![Pos2::new(cx, hdr_cy - 2.5), Pos2::new(cx - 3.5, hdr_cy + 2.0), Pos2::new(cx + 3.5, hdr_cy + 2.0)]
+    } else {
+        vec![Pos2::new(cx, hdr_cy + 2.5), Pos2::new(cx - 3.5, hdr_cy - 2.0), Pos2::new(cx + 3.5, hdr_cy - 2.0)]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(caret_pts, Color32::from_rgb(0xA4, 0xA4, 0xAC), Stroke::NONE));
+
+    let rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (hdr_cy - 9.0).round()), Vec2::splat(18.0));
+    let r_resp = ui.interact(rr.intersect(rect), egui::Id::NULL.with("ed_speed_vel_rst"), Sense::click());
+    if r_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if r_resp.clicked() {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(chk_id, true);
+            d.insert_temp(sel_id, 0_usize);
+        });
+    }
+    ui.painter().image(
+        editor_icons.insp_reset.id(),
+        rr,
+        uv,
+        if enabled { Color32::from_rgb(0xD4, 0xD4, 0xDA) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) },
+    );
+
+    if !expanded {
+        return;
+    }
+
+    // 2. 4-column grid of 6 cards (`None`, `Flash`, `Blur shake`, `Fade blur`, `Retro zoom`, `Rainbow`).
+    let cols = 4usize;
+    let gap_x = 12.0;
+    let gap_y = 14.0;
+    let tile_sz = ((content_w - (cols as f32 - 1.0) * gap_x) / cols as f32).floor().clamp(44.0, 62.0);
+    let row_h = tile_sz + 20.0;
+    let total_grid_w = cols as f32 * tile_sz + (cols as f32 - 1.0) * gap_x;
+    let gx0 = (left_x + ((content_w - total_grid_w) * 0.5).max(0.0)).round();
+    let gy0 = (hdr_cy + 26.0).round();
+
+    for (idx, &(label, pro)) in VELOCITY_EFFECTS.iter().enumerate() {
+        let row = idx / cols;
+        let col = idx % cols;
+        let tx = (gx0 + (col as f32) * (tile_sz + gap_x)).round();
+        let ty = (gy0 + (row as f32) * (row_h + gap_y)).round();
+        let tile = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_sz));
+        let hit = tile.union(Rect::from_min_size(Pos2::new(tx, tile.max.y), Vec2::new(tile_sz, 18.0))).intersect(rect);
+        if hit.is_positive() {
+            let r = ui.interact(hit, egui::Id::NULL.with(("ed_speed_vel_tile", idx)), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                selected = idx;
+                ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected));
+            }
+        }
+
+        let is_sel = selected == idx;
+        if idx == 0 {
+            ui.painter().rect_filled(tile, CornerRadius::same(7), Color32::from_rgb(0x34, 0x34, 0x38));
+            let cc = tile.center();
+            let rad = 10.5;
+            let st = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
+            ui.painter().circle_stroke(cc, rad, st);
+            let d = rad * std::f32::consts::FRAC_1_SQRT_2;
+            ui.painter().line_segment([Pos2::new(cc.x - d, cc.y - d), Pos2::new(cc.x + d, cc.y + d)], st);
+        } else {
+            paint_velocity_preview_tile(ui.painter(), tile, idx);
+        }
+
+        if pro {
+            ui.painter().image(
+                editor_icons.proj_vip_diamond.id(),
+                Rect::from_min_size(Pos2::new(tile.max.x - 16.0, tile.min.y + 4.0), Vec2::splat(12.0)),
+                uv,
+                Color32::WHITE,
+            );
+        }
+        if is_sel {
+            ui.painter().rect_stroke(
+                tile,
+                CornerRadius::same(7),
+                Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(tile.center().x.round(), (tile.max.y + 10.0).round()),
+            label,
+            10.5,
+            CtWeight::Regular,
+            if is_sel { Color32::from_rgb(0xE8, 0xE8, 0xEC) } else { Color32::from_rgb(0xA4, 0xA4, 0xAC) },
+            panel_bg,
+        );
+    }
+}
+
+/// Draws a clean stylized speed-motion preview card (sky + horizon road + effect tint)
+/// matching each CapCut `Velocity effects` preset without bundling third-party stock imagery.
+fn paint_velocity_preview_tile(painter: &egui::Painter, rect: Rect, idx: usize) {
+    let sky = match idx {
+        1 => Color32::from_rgb(0xB8, 0xDC, 0xF8), // Flash: bright crisp sky
+        2 => Color32::from_rgb(0x9C, 0xC6, 0xEE), // Blur shake: cool blue-cyan
+        3 => Color32::from_rgb(0x88, 0xA4, 0xC4), // Fade blur: soft muted haze
+        4 => Color32::from_rgb(0xB4, 0xAA, 0xA0), // Retro zoom: warm film tint
+        5 => Color32::from_rgb(0xC8, 0xBC, 0xD8), // Rainbow: pastel prism sky
+        _ => Color32::from_rgb(0x40, 0x40, 0x44),
+    };
+    let ground = match idx {
+        1 => Color32::from_rgb(0x88, 0x74, 0x62),
+        2 => Color32::from_rgb(0x6C, 0x6A, 0x72),
+        3 => Color32::from_rgb(0x62, 0x60, 0x64),
+        4 => Color32::from_rgb(0x78, 0x62, 0x52),
+        5 => Color32::from_rgb(0x86, 0x66, 0x74),
+        _ => Color32::from_rgb(0x32, 0x32, 0x36),
+    };
+    painter.rect_filled(rect, CornerRadius::same(7), sky);
+    let mid_y = rect.min.y + rect.height() * 0.56;
+    let bot_rect = Rect::from_min_max(Pos2::new(rect.min.x, mid_y), rect.max);
+    painter.rect_filled(bot_rect, CornerRadius { nw: 0, ne: 0, sw: 7, se: 7 }, ground);
+    // Warm horizon band.
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(rect.min.x, mid_y - 3.0), Vec2::new(rect.width(), 6.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0xE8, 0xAE, 0x68, 170),
+    );
+    // Perspective lane stripes echoing motion energy.
+    let vp = Pos2::new(rect.center().x, mid_y - 1.0);
+    let left_col = match idx {
+        5 => Color32::from_rgba_unmultiplied(0xF6, 0x64, 0x78, 180),
+        _ => Color32::from_rgba_unmultiplied(0x3C, 0xA4, 0xE8, 175),
+    };
+    let right_col = match idx {
+        5 => Color32::from_rgba_unmultiplied(0xF6, 0xC4, 0x42, 180),
+        _ => Color32::from_rgba_unmultiplied(0xE8, 0x64, 0x52, 170),
+    };
+    painter.line_segment([vp, Pos2::new(rect.min.x + rect.width() * 0.14, rect.max.y - 1.0)], Stroke::new(1.5, left_col));
+    painter.line_segment([vp, Pos2::new(rect.max.x - rect.width() * 0.14, rect.max.y - 1.0)], Stroke::new(1.5, right_col));
+    // Stylized dynamic green jacket silhouette accent centered in frame.
+    let body_c = match idx {
+        3 => Color32::from_rgba_unmultiplied(0x18, 0xB8, 0x54, 210),
+        _ => Color32::from_rgb(0x10, 0xCE, 0x4C),
+    };
+    let bx = rect.center().x + 2.0;
+    let by = rect.min.y + rect.height() * 0.40;
+    painter.rect_filled(Rect::from_center_size(Pos2::new(bx, by), Vec2::new(12.0, 17.0)), CornerRadius::same(4), body_c);
+    painter.circle_filled(Pos2::new(bx + 1.0, by - 12.0), 4.0, Color32::from_rgb(0xA8, 0x8E, 0x76));
+    painter.line_segment([Pos2::new(bx - 1.5, by + 8.0), Pos2::new(bx + 2.0, by + 20.0)], Stroke::new(3.2, Color32::from_rgb(0x1C, 0x1E, 0x24)));
+    // Subtle effect overlay wash.
+    let wash = match idx {
+        1 => Some(Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 42)),
+        2 => Some(Color32::from_rgba_unmultiplied(0x70, 0xC8, 0xFF, 28)),
+        4 => Some(Color32::from_rgba_unmultiplied(0x52, 0x3A, 0x24, 34)),
+        5 => Some(Color32::from_rgba_unmultiplied(0xE8, 0x62, 0x8C, 30)),
+        _ => None,
+    };
+    if let Some(c) = wash {
+        painter.rect_filled(rect, CornerRadius::same(7), c);
+    }
+}
+
 fn paint_stepper_box(
     ui: &mut egui::Ui,
     id_key: &str,
@@ -609,6 +832,10 @@ mod tests {
     fn speed_tab_defaults_and_tick_mapping_match_capcut() {
         assert_eq!(SPEED_SUB_TABS, ["Standard", "Curve", "Velocity effects"]);
         assert_eq!(SPEED_CURVE_PRESETS, ["None", "Custom", "Montage", "Hero", "Bullet", "Jump cut", "Flash in", "Flash out"]);
+        assert_eq!(VELOCITY_EFFECTS.len(), 6);
+        assert_eq!(VELOCITY_EFFECTS[0], ("None", false));
+        assert_eq!(VELOCITY_EFFECTS[1], ("Flash", false));
+        assert_eq!(VELOCITY_EFFECTS[5], ("Rainbow", true));
         assert!((speed_to_t(1.0) - 0.2).abs() < 0.001);
         assert!((t_to_speed(0.2) - 1.0).abs() < 0.001);
         assert!((t_to_speed(0.0) - 0.1).abs() < 0.001);
