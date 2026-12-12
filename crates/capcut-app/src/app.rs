@@ -59,6 +59,8 @@ impl AlurStudioApp {
         visuals.extreme_bg_color = rgb(Palette::BG_WINDOW);
         visuals.override_text_color = Some(rgb(Palette::TEXT_PRIMARY));
         cc.egui_ctx.set_visuals(visuals);
+        // Disable egui's global `Ctrl++`/`Ctrl+-` UI scaling so those shortcuts zoom the Timeline natively (CapCut parity).
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
         let brand_mark = load_png_texture(
             &cc.egui_ctx,
