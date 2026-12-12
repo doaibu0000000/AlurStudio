@@ -18,11 +18,13 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 
 /// Renders CapCut's Video Clip Inspector panel inside `rect` for the currently selected Timeline clip.
+#[allow(clippy::too_many_arguments)]
 pub fn show_video_inspector_panel(
     ui: &mut egui::Ui,
     rect: Rect,
     state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
+    tab_scroll_x: &mut f32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
@@ -58,45 +60,83 @@ pub fn show_video_inspector_panel(
         Color32::from_rgb(0x1C, 0x1C, 0x1E),
     );
 
-    // --- Top Inspector Tabs (`Video | Audio | Speed | Animation | Adjust | AI` + `>` overflow) ---
-    let arrow_w = 22.0;
-    let tabs_clip = Rect::from_min_max(
+    // --- Top Inspector Tabs (`Video | Audio | Speed | Animation | Adjust | AI stylize` + `<` / `>` scroll) ---
+    let tab_widths: Vec<f32> = VideoInspectorTab::ALL
+        .iter()
+        .map(|tab| {
+            cleartype_text.measure_width(
+                ui,
+                tab.label(),
+                12.0,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                header_bg,
+            )
+        })
+        .collect();
+    let tab_gap = 22.0;
+    let total_tabs_w: f32 =
+        tab_widths.iter().sum::<f32>() + tab_gap * (tab_widths.len().saturating_sub(1) as f32) + 8.0;
+    let tabs_outer = Rect::from_min_max(
         Pos2::new(header_rect.min.x + 8.0, header_rect.min.y),
-        Pos2::new((header_rect.max.x - arrow_w - 2.0).max(header_rect.min.x + 40.0), header_rect.max.y),
+        Pos2::new((header_rect.max.x - 8.0).max(header_rect.min.x + 40.0), header_rect.max.y),
+    );
+    let max_tab_scroll = (total_tabs_w - tabs_outer.width()).max(0.0);
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| header_rect.contains(p))) {
+        let delta = ui.input(|i| {
+            let s = i.smooth_scroll_delta;
+            if s.x.abs() > 0.1 { -s.x } else { -s.y }
+        });
+        if delta.abs() > 0.1 {
+            *tab_scroll_x = (*tab_scroll_x + delta).clamp(0.0, max_tab_scroll);
+        }
+    } else {
+        *tab_scroll_x = tab_scroll_x.clamp(0.0, max_tab_scroll);
+    }
+
+    let show_left_arrow = *tab_scroll_x > 0.5;
+    let show_right_arrow = max_tab_scroll > 0.5 && *tab_scroll_x < max_tab_scroll - 0.5;
+    let arrow_btn_w = 18.0;
+    let tabs_clip = Rect::from_min_max(
+        Pos2::new(
+            tabs_outer.min.x + if show_left_arrow { arrow_btn_w + 2.0 } else { 0.0 },
+            header_rect.min.y,
+        ),
+        Pos2::new(
+            (tabs_outer.max.x - if show_right_arrow { arrow_btn_w + 2.0 } else { 0.0 })
+                .max(tabs_outer.min.x + 24.0),
+            header_rect.max.y,
+        ),
     );
     let tab_cy = header_rect.center().y.round();
     ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_clip), |ui| {
         ui.set_clip_rect(tabs_clip);
-        let mut tx = tabs_clip.min.x + 4.0;
-        for tab in VideoInspectorTab::ALL {
+        let mut tx = tabs_outer.min.x + 4.0 - *tab_scroll_x;
+        for (i, tab) in VideoInspectorTab::ALL.into_iter().enumerate() {
             let active = state.video_inspector_tab == tab;
             let label = tab.label();
-            let base_fg = if active {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                rgb(EditorPalette::TEXT_SECONDARY)
-            };
-            let tw = cleartype_text.measure_width(ui, label, 12.0, CtWeight::SemiBold, base_fg, header_bg);
+            let tw = tab_widths[i];
             let trect = Rect::from_min_size(
-                Pos2::new(tx.round(), header_rect.min.y + 4.0),
-                Vec2::new((tw + 14.0).round(), header_rect.height() - 8.0),
+                Pos2::new((tx - 4.0).round(), header_rect.min.y + 4.0),
+                Vec2::new((tw + 8.0).round(), header_rect.height() - 8.0),
             );
-            let resp = ui.interact(
-                trect.intersect(tabs_clip),
-                egui::Id::NULL.with(("ed_vinsp_tab", tab as u8)),
-                Sense::click(),
-            );
+            let hit = trect.intersect(tabs_clip);
+            let resp = if hit.is_positive() {
+                ui.interact(hit, egui::Id::NULL.with(("ed_vinsp_tab", tab as u8)), Sense::click())
+            } else {
+                ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_vinsp_tab", tab as u8)), Sense::hover())
+            };
             let fg = if active {
                 rgb(EditorPalette::BRAND_CYAN)
             } else if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 rgb(EditorPalette::TEXT_PRIMARY)
             } else {
-                rgb(EditorPalette::TEXT_SECONDARY)
+                rgb(EditorPalette::TEXT_PRIMARY)
             };
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new((tx + 4.0).round(), tab_cy),
+                Pos2::new(tx.round(), tab_cy),
                 label,
                 12.0,
                 if active { CtWeight::SemiBold } else { CtWeight::Regular },
@@ -106,24 +146,55 @@ pub fn show_video_inspector_panel(
             if resp.clicked() {
                 state.video_inspector_tab = tab;
             }
-            tx += tw + 20.0;
+            tx += tw + tab_gap;
         }
     });
-    // Right overflow chevron `>` matching CapCut's inspector tab bar.
-    let ov_rect = Rect::from_min_size(
-        Pos2::new((header_rect.max.x - arrow_w).round(), (header_rect.min.y + 7.0).round()),
-        Vec2::new(18.0, 24.0),
-    );
-    ui.painter().rect_filled(ov_rect, CornerRadius::same(4), Color32::from_rgb(0x2E, 0x2E, 0x31));
-    cleartype_text.paint_center_w(
-        ui,
-        ov_rect.center().round(),
-        ">",
-        11.0,
-        CtWeight::SemiBold,
-        Color32::from_rgb(0xB8, 0xB8, 0xBE),
-        Color32::from_rgb(0x2E, 0x2E, 0x31),
-    );
+
+    // Interactive `<` / `>` scroll buttons matching CapCut 9.9 (`Media`/`Inspector` tab strip).
+    if show_left_arrow {
+        let l_rect = Rect::from_min_size(
+            Pos2::new((header_rect.min.x + 6.0).round(), (header_rect.center().y - 11.0).round()),
+            Vec2::new(arrow_btn_w, 22.0),
+        );
+        let l_resp = ui.interact(l_rect, egui::Id::NULL.with("ed_vinsp_tab_prev"), Sense::click());
+        let l_bg = if l_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x4A, 0x4A, 0x50)
+        } else {
+            Color32::from_rgb(0x3A, 0x3A, 0x3F)
+        };
+        ui.painter().rect_filled(l_rect, CornerRadius::same(4), l_bg);
+        let cx = l_rect.center().x.round();
+        let cy = l_rect.center().y.round();
+        let stroke = Stroke::new(1.3, Color32::from_rgb(0xE0, 0xE0, 0xE4));
+        ui.painter().line_segment([Pos2::new(cx + 1.5, cy - 3.5), Pos2::new(cx - 2.0, cy)], stroke);
+        ui.painter().line_segment([Pos2::new(cx - 2.0, cy), Pos2::new(cx + 1.5, cy + 3.5)], stroke);
+        if l_resp.clicked() {
+            *tab_scroll_x = (*tab_scroll_x - max_tab_scroll.max(80.0)).clamp(0.0, max_tab_scroll);
+        }
+    }
+    if show_right_arrow {
+        let r_rect = Rect::from_min_size(
+            Pos2::new((header_rect.max.x - 6.0 - arrow_btn_w).round(), (header_rect.center().y - 11.0).round()),
+            Vec2::new(arrow_btn_w, 22.0),
+        );
+        let r_resp = ui.interact(r_rect, egui::Id::NULL.with("ed_vinsp_tab_next"), Sense::click());
+        let r_bg = if r_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x4A, 0x4A, 0x50)
+        } else {
+            Color32::from_rgb(0x3A, 0x3A, 0x3F)
+        };
+        ui.painter().rect_filled(r_rect, CornerRadius::same(4), r_bg);
+        let cx = r_rect.center().x.round();
+        let cy = r_rect.center().y.round();
+        let stroke = Stroke::new(1.3, Color32::from_rgb(0xE0, 0xE0, 0xE4));
+        ui.painter().line_segment([Pos2::new(cx - 1.5, cy - 3.5), Pos2::new(cx + 2.0, cy)], stroke);
+        ui.painter().line_segment([Pos2::new(cx + 2.0, cy), Pos2::new(cx - 1.5, cy + 3.5)], stroke);
+        if r_resp.clicked() {
+            *tab_scroll_x = (*tab_scroll_x + max_tab_scroll.max(80.0)).clamp(0.0, max_tab_scroll);
+        }
+    }
 
     // --- Sub-tab segmented pill bar (`Basic | Remove BG | Mask | Retouch`) ---
     let mut content_top = body_rect.min.y + 10.0;

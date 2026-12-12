@@ -620,7 +620,7 @@ impl VideoInspectorTab {
             Self::Speed => "Speed",
             Self::Animation => "Animation",
             Self::Adjust => "Adjust",
-            Self::Ai => "AI",
+            Self::Ai => "AI stylize",
         }
     }
 }
