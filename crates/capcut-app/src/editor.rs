@@ -6589,18 +6589,94 @@ fn compute_main_track_layout(
     }
 }
 
-/// Formats a ruler label (`00:10`, `01:30`, `1:00:00`).
-fn format_ruler_label(secs: f64) -> String {
-    let total = secs.max(0.0).round() as u64;
-    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m:02}:{s:02}")
+/// CapCut 9.9 `VECTimelineRuler` (`VECreator.dll` `0x182949B8E`–`0x18294A480`, `MainTimeLine.qml` L1413–1432)
+/// visual tokens and layout geometry:
+/// - `topMargin`: `3.0` logical px (`timelinePrerenderIndicator.indicatorTotalHeightSpan`)
+/// - `longLineHeight`: `10.0` logical (`drawLine(x, 0, x, 10)` w/ 1px pen = `11.0px` painted)
+/// - `shortLineHeight`: `longLineHeight * 0.5` (`0x188326138 = 0.5`; `drawLine(x, 0, x, 5)` = `6.0px` painted)
+/// - `textOffsetX`: `4.0` (`0x18a6d4f94 = 4`), `textYSub`: `1.0` (`0x1883172f0 = 1.0`), `OverlineRegular10` (`10.0px`)
+/// - Colors on `#262626`: `longLineColor = #6D6D6D` (`Line_Level4`), `lineColor = #404040` (`Transparency_White_012`),
+///   `textColor = #6C6C6C` (`Grey1`).
+const RULER_TOP_MARGIN: f32 = 3.0;
+const RULER_LONG_TICK_H: f32 = 11.0;
+const RULER_SHORT_TICK_H: f32 = 6.0;
+const RULER_TEXT_OFFSET_X: f32 = 4.0;
+const RULER_TEXT_CENTER_Y_OFF: f32 = 5.5;
+const RULER_TEXT_SIZE: f32 = 10.0;
+const RULER_LONG_TICK_COLOR: Color32 = Color32::from_rgb(0x6D, 0x6D, 0x6D);
+const RULER_SHORT_TICK_COLOR: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
+const RULER_TEXT_COLOR: Color32 = Color32::from_rgb(0x6C, 0x6C, 0x6C);
+
+/// One CapCut `MainRulerAccuracy` tier (`VECreator.dll` `AVTimelineRulerAccuracyConfigImpl`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RulerAccuracy {
+    major_secs: f32,
+    subdivisions: u32,
+}
+
+/// Selects the CapCut 9.9 `MainRulerAccuracy` major interval and minor subdivision count for
+/// `px_per_sec` (keeps major intervals `>= 86.0` logical px so `00:10` stays on 10 subdivisions
+/// across both default `16 px/s` and zoomed-out `10.8 px/s` scales).
+fn select_ruler_accuracy(px_per_sec: f32) -> RulerAccuracy {
+    const TIERS: &[(f32, u32)] = &[
+        (1.0 / 15.0, 2), // 2f (30fps)
+        (1.0 / 10.0, 3), // 3f
+        (1.0 / 6.0, 5),  // 5f
+        (1.0 / 3.0, 10), // 10f
+        (0.5, 5),        // 15f
+        (1.0, 10),       // 1s
+        (2.0, 10),       // 2s
+        (3.0, 6),        // 3s
+        (5.0, 10),       // 5s
+        (10.0, 10),      // 10s (10 minor ticks = 1s each)
+        (30.0, 10),      // 30s
+        (60.0, 10),      // 1min
+        (120.0, 10),     // 2min
+        (180.0, 6),      // 3min
+        (300.0, 10),     // 5min
+        (600.0, 10),     // 10min
+        (1800.0, 10),    // 30min
+        (3600.0, 10),    // 1h
+    ];
+    let pps = px_per_sec.max(0.01);
+    for &(major_secs, subdivisions) in TIERS {
+        if major_secs * pps >= 86.0 {
+            return RulerAccuracy {
+                major_secs,
+                subdivisions,
+            };
+        }
+    }
+    RulerAccuracy {
+        major_secs: 7200.0,
+        subdivisions: 10,
     }
 }
 
-/// Paints CapCut's `27px` Timeline ruler (`|00:00   |00:10   |00:20 ...` + minor ticks).
+/// Formats a CapCut ruler label (`00:00`, `00:10`, `01:30`, `1:00:00`, or sub-second `10f`/`15f`,
+/// matching `VECreator.dll` `0x18265a820`–`0x18265a99f`).
+fn format_ruler_label(secs: f64, major_secs: f32) -> String {
+    let s = secs.max(0.0);
+    if major_secs < 0.99 {
+        let total_frames = (s * 30.0).round() as u64;
+        let rem_frames = total_frames % 30;
+        if rem_frames != 0 {
+            return format!("{rem_frames:02}f");
+        }
+    }
+    let total = s.round() as u64;
+    let (h, m, sec) = (total / 3600, (total % 3600) / 60, total % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
+/// Paints CapCut 9.9's `VECTimelineRuler` (`0x18294A180`–`0x18294A480` 2-pass algorithm):
+/// - Pass 1: all vertical ticks across visible span (`1px × 11px` `#6D6D6D` major every `subdivisions`,
+///   `1px × 6px` `#404040` minor in between, top-aligned at `tb_rect.max.y + 3.0`).
+/// - Pass 2: `OverlineRegular10` (`10px Regular`, `#6C6C6C`) timecode labels at `(major_x + 4.0, tick_top + 5.5)`.
 fn paint_timeline_ruler(
     ui: &mut egui::Ui,
     canvas: &TimelineCanvasLayout,
@@ -6611,51 +6687,73 @@ fn paint_timeline_ruler(
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let top = tb_rect.max.y.round();
-    let x_max = panel_rect.max.x - 6.0;
+    let tick_top = top + RULER_TOP_MARGIN;
+    let x_max = panel_rect.max.x - 4.0;
     let clip = Rect::from_min_max(
         Pos2::new(canvas.header_divider.max.x, top),
         Pos2::new(x_max, top + 27.0),
     );
-    let major = [1.0_f32, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0]
-        .into_iter()
-        .find(|s| s * px_per_sec >= 120.0)
-        .unwrap_or(1200.0);
-    let major_px = major * px_per_sec;
+    let acc = select_ruler_accuracy(px_per_sec);
+    let major_px = acc.major_secs * px_per_sec;
+    let minor_px = major_px / (acc.subdivisions as f32);
+    if minor_px <= 0.5 {
+        return;
+    }
     let panel_bg = rgb(EditorPalette::PANEL_BG);
-    let first_i = ((clip.min.x - origin_x) / major_px).floor().max(0.0) as u32;
+    let first_minor = ((clip.min.x - origin_x) / minor_px).floor().max(0.0) as u32;
+    let first_major = ((clip.min.x - origin_x) / major_px)
+        .floor()
+        .max(0.0) as u32;
+    let start_major = first_major.saturating_sub(1);
+
     ui.scope_builder(egui::UiBuilder::new().max_rect(clip), |ui| {
         ui.set_clip_rect(clip);
-        let mut i = first_i;
-        loop {
-            let x = (origin_x + (i as f32) * major_px).round();
+
+        // Pass 1 (`0x18294A2B2`): draw all major + minor ticks top-aligned at `tick_top`.
+        let mut minor_idx = first_minor;
+        let mut count = 0_u32;
+        while count < 1000 {
+            let x = (origin_x + (minor_idx as f32) * minor_px).round();
             if x > x_max {
                 break;
             }
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(x, top + 2.0), Vec2::new(1.0, 11.0)),
-                CornerRadius::ZERO,
-                Color32::from_rgb(0x5A, 0x5A, 0x5A),
-            );
-            for k in 1..5 {
-                let mx = (x + (k as f32) * major_px / 5.0).round();
-                if mx >= clip.min.x && mx <= x_max {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(mx, top + 2.0), Vec2::new(1.0, 3.0)),
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(0x42, 0x42, 0x42),
-                    );
-                }
+            if x >= clip.min.x {
+                let is_major = (minor_idx % acc.subdivisions) == 0;
+                let (h, col) = if is_major {
+                    (RULER_LONG_TICK_H, RULER_LONG_TICK_COLOR)
+                } else {
+                    (RULER_SHORT_TICK_H, RULER_SHORT_TICK_COLOR)
+                };
+                ui.painter().rect_filled(
+                    Rect::from_min_size(Pos2::new(x, tick_top), Vec2::new(1.0, h)),
+                    CornerRadius::ZERO,
+                    col,
+                );
             }
+            minor_idx += 1;
+            count += 1;
+        }
+
+        // Pass 2 (`0x18294A3A0`): draw `OverlineRegular10` timecode labels on top of ticks.
+        let mut major_idx = start_major;
+        let mut label_count = 0_u32;
+        while label_count < 1000 {
+            let text_x = (origin_x + (major_idx as f32) * major_px).round() + RULER_TEXT_OFFSET_X;
+            if text_x > x_max {
+                break;
+            }
+            let secs = f64::from(major_idx) * f64::from(acc.major_secs);
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(x + 3.0, top + 8.0),
-                &format_ruler_label(f64::from(i) * f64::from(major)),
-                9.5,
+                Pos2::new(text_x, tick_top + RULER_TEXT_CENTER_Y_OFF),
+                &format_ruler_label(secs, acc.major_secs),
+                RULER_TEXT_SIZE,
                 CtWeight::Regular,
-                Color32::from_rgb(0x8C, 0x8C, 0x8C),
+                RULER_TEXT_COLOR,
                 panel_bg,
             );
-            i += 1;
+            major_idx += 1;
+            label_count += 1;
         }
     });
 }
@@ -10009,5 +10107,45 @@ mod tests {
         assert!(ui_state.playback.is_none());
         assert_eq!(ui_state.playback_clip_id, None);
         assert!((state.timeline_playhead_secs - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn timeline_ruler_ticks_colors_and_accuracy_match_capcut_rea() {
+        // Exact CapCut 9.9 `VECTimelineRuler::paint` (`0x18294A180`) & `MainTimeLine.qml` L1413-1432 tokens.
+        assert_eq!(RULER_TOP_MARGIN, 3.0);
+        assert_eq!(RULER_LONG_TICK_H, 11.0);
+        assert_eq!(RULER_SHORT_TICK_H, 6.0);
+        assert_eq!(RULER_TEXT_OFFSET_X, 4.0);
+        assert_eq!(RULER_TEXT_SIZE, 10.0);
+        assert_eq!(RULER_LONG_TICK_COLOR, Color32::from_rgb(0x6D, 0x6D, 0x6D));
+        assert_eq!(RULER_SHORT_TICK_COLOR, Color32::from_rgb(0x40, 0x40, 0x40));
+        assert_eq!(RULER_TEXT_COLOR, Color32::from_rgb(0x6C, 0x6C, 0x6C));
+
+        // Both CapCut's screenshot scale (`10.8 px/s` -> `108px` per `00:10`) and AlurStudio's default
+        // zoom (`16.0 px/s` -> `160px` per `00:10`) pick 10s major ticks with 10 subdivisions (1s minor ticks).
+        assert_eq!(
+            select_ruler_accuracy(10.8),
+            RulerAccuracy { major_secs: 10.0, subdivisions: 10 }
+        );
+        assert_eq!(
+            select_ruler_accuracy(16.0),
+            RulerAccuracy { major_secs: 10.0, subdivisions: 10 }
+        );
+        assert_eq!(
+            select_ruler_accuracy(32.0),
+            RulerAccuracy { major_secs: 3.0, subdivisions: 6 }
+        );
+        assert_eq!(
+            select_ruler_accuracy(3.0),
+            RulerAccuracy { major_secs: 30.0, subdivisions: 10 }
+        );
+
+        // Label formatting matches `0x18265a820` (`MM:SS`, `H:MM:SS`, and sub-second `{f:02}f`).
+        assert_eq!(format_ruler_label(0.0, 10.0), "00:00");
+        assert_eq!(format_ruler_label(10.0, 10.0), "00:10");
+        assert_eq!(format_ruler_label(60.0, 10.0), "01:00");
+        assert_eq!(format_ruler_label(3665.0, 60.0), "1:01:05");
+        assert_eq!(format_ruler_label(0.5, 0.5), "15f");
+        assert_eq!(format_ruler_label(1.0, 0.5), "00:01");
     }
 }
