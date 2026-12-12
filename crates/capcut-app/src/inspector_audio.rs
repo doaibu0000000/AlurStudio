@@ -1,9 +1,9 @@
 //! CapCut 9.9-matched `Audio` inspector tab (`Basic | Voice changer`).
 //!
-//! Renders the complete scrollable `Audio > Basic` layout: `Basic` section (`Volume`,
-//! `Fade in`, `Fade out` sliders with `< ◇ >` keyframes), `Normalize loudness` with description,
-//! and the 5 collapsible rows (`Enhance voice`, `Video translator`, `Reduce noise`,
-//! `Isolate voice`, `Fill channel`).
+//! Renders the complete scrollable `Audio > Basic` layout (`Volume`, `Fade in`, `Fade out`
+//! sliders with `< ◇ >` keyframes, `Normalize loudness`, and 5 collapsible rows) and the
+//! scrollable `Audio > Voice changer` layout (`Apply to all`, search box, category pills,
+//! sticky `★ | All` bar, `Favorites` empty state, and 4-column `All` voice filter grid).
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
@@ -45,6 +45,182 @@ const AUDIO_SECTIONS: [AudioSectionSpec; 5] = [
     AudioSectionSpec { label: "Reduce noise", has_help: false, badge: AudioBadge::Pro, has_caret: false, right: AudioRight::None },
     AudioSectionSpec { label: "Isolate voice", has_help: false, badge: AudioBadge::Free, has_caret: true, right: AudioRight::None },
     AudioSectionSpec { label: "Fill channel", has_help: true, badge: AudioBadge::None, has_caret: true, right: AudioRight::ResetAndKeyframe },
+];
+
+#[derive(Clone, Copy, Debug)]
+struct VoiceFilterSpec {
+    label: &'static str,
+    pro: bool,
+    download: bool,
+}
+
+/// All 132 CapCut 9.9 `Audio > Voice changer > Voice filters` cards (33 rows × 4 columns).
+const VOICE_FILTER_CARDS: [VoiceFilterSpec; 132] = [
+    // Row 1
+    VoiceFilterSpec { label: "Original", pro: false, download: false },
+    VoiceFilterSpec { label: "Sweet", pro: true, download: false },
+    VoiceFilterSpec { label: "Fuller Voice", pro: true, download: false },
+    VoiceFilterSpec { label: "Bass Boost", pro: true, download: false },
+    // Row 2
+    VoiceFilterSpec { label: "Mic Malfunction", pro: true, download: true },
+    VoiceFilterSpec { label: "High", pro: false, download: false },
+    VoiceFilterSpec { label: "Phantom Echo", pro: false, download: true },
+    VoiceFilterSpec { label: "Vintage Film", pro: true, download: true },
+    // Row 3
+    VoiceFilterSpec { label: "Double Trouble", pro: true, download: true },
+    VoiceFilterSpec { label: "Cassette Tape", pro: true, download: true },
+    VoiceFilterSpec { label: "Street Anthem", pro: true, download: true },
+    VoiceFilterSpec { label: "Flat Bot", pro: false, download: true },
+    // Row 4
+    VoiceFilterSpec { label: "Echo Siren", pro: false, download: true },
+    VoiceFilterSpec { label: "Radiant Echo", pro: true, download: true },
+    VoiceFilterSpec { label: "Echo Plus", pro: true, download: false },
+    VoiceFilterSpec { label: "Tube TV", pro: true, download: true },
+    // Row 5
+    VoiceFilterSpec { label: "Left Ear", pro: true, download: true },
+    VoiceFilterSpec { label: "Shadow AI", pro: false, download: false },
+    VoiceFilterSpec { label: "Cyber Pulse", pro: false, download: true },
+    VoiceFilterSpec { label: "Roboto", pro: true, download: true },
+    // Row 6
+    VoiceFilterSpec { label: "Synth", pro: true, download: true },
+    VoiceFilterSpec { label: "Tweeting", pro: true, download: true },
+    VoiceFilterSpec { label: "Doomsday PA", pro: true, download: true },
+    VoiceFilterSpec { label: "Phantom Face", pro: false, download: true },
+    // Row 7
+    VoiceFilterSpec { label: "Harmony Bot", pro: false, download: true },
+    VoiceFilterSpec { label: "Flute Converter", pro: true, download: true },
+    VoiceFilterSpec { label: "Indoor Voice", pro: true, download: true },
+    VoiceFilterSpec { label: "Infinite Echoes", pro: true, download: true },
+    // Row 8
+    VoiceFilterSpec { label: "Archibald", pro: true, download: true },
+    VoiceFilterSpec { label: "Shapeshifter Bot", pro: false, download: true },
+    VoiceFilterSpec { label: "Water Siren", pro: false, download: true },
+    VoiceFilterSpec { label: "Parking Lot", pro: true, download: true },
+    // Row 9
+    VoiceFilterSpec { label: "Voice Crisper", pro: true, download: true },
+    VoiceFilterSpec { label: "Deep", pro: true, download: true },
+    VoiceFilterSpec { label: "Super Bass", pro: true, download: true },
+    VoiceFilterSpec { label: "Retro Droid", pro: false, download: true },
+    // Row 10
+    VoiceFilterSpec { label: "PA Announcer", pro: false, download: true },
+    VoiceFilterSpec { label: "Voice Focus", pro: true, download: true },
+    VoiceFilterSpec { label: "Wispy", pro: true, download: true },
+    VoiceFilterSpec { label: "Ethereal", pro: true, download: true },
+    // Row 11
+    VoiceFilterSpec { label: "Reverb", pro: true, download: true },
+    VoiceFilterSpec { label: "Fire Beast", pro: false, download: true },
+    VoiceFilterSpec { label: "Mad Gremlin", pro: false, download: true },
+    VoiceFilterSpec { label: "Echo", pro: true, download: true },
+    // Row 12
+    VoiceFilterSpec { label: "Super Reverb", pro: true, download: true },
+    VoiceFilterSpec { label: "Broken Mic", pro: true, download: true },
+    VoiceFilterSpec { label: "Teenager", pro: true, download: true },
+    VoiceFilterSpec { label: "Mystic Echo", pro: false, download: true },
+    // Row 13
+    VoiceFilterSpec { label: "Magic Chords", pro: false, download: true },
+    VoiceFilterSpec { label: "Mic Hog", pro: true, download: false },
+    VoiceFilterSpec { label: "Helium", pro: true, download: true },
+    VoiceFilterSpec { label: "Room", pro: true, download: true },
+    // Row 14
+    VoiceFilterSpec { label: "Muffler", pro: true, download: true },
+    VoiceFilterSpec { label: "Church", pro: true, download: true },
+    VoiceFilterSpec { label: "Bathroom", pro: true, download: true },
+    VoiceFilterSpec { label: "Echoey", pro: true, download: true },
+    // Row 15
+    VoiceFilterSpec { label: "Energetic", pro: true, download: true },
+    VoiceFilterSpec { label: "Cave", pro: true, download: true },
+    VoiceFilterSpec { label: "Stumble Glitch", pro: false, download: true },
+    VoiceFilterSpec { label: "Payphone", pro: false, download: true },
+    // Row 16
+    VoiceFilterSpec { label: "Vocal Enhancem...", pro: true, download: true },
+    VoiceFilterSpec { label: "Autotune", pro: true, download: true },
+    VoiceFilterSpec { label: "Deep 2", pro: true, download: true },
+    VoiceFilterSpec { label: "Starship Intercom", pro: false, download: true },
+    // Row 17
+    VoiceFilterSpec { label: "Ghost Voice", pro: false, download: true },
+    VoiceFilterSpec { label: "Echo II", pro: true, download: true },
+    VoiceFilterSpec { label: "Music Enhancer", pro: true, download: true },
+    VoiceFilterSpec { label: "High Resolution", pro: true, download: true },
+    // Row 18
+    VoiceFilterSpec { label: "Underwater", pro: true, download: true },
+    VoiceFilterSpec { label: "Cute Droid", pro: false, download: true },
+    VoiceFilterSpec { label: "Glitchy", pro: false, download: true },
+    VoiceFilterSpec { label: "Singer Focus", pro: true, download: true },
+    // Row 19
+    VoiceFilterSpec { label: "Live Music", pro: true, download: true },
+    VoiceFilterSpec { label: "Drip Vocals", pro: true, download: true },
+    VoiceFilterSpec { label: "Crystal Clear", pro: true, download: true },
+    VoiceFilterSpec { label: "Echo Titan", pro: false, download: true },
+    // Row 20
+    VoiceFilterSpec { label: "Echo Bell", pro: false, download: true },
+    VoiceFilterSpec { label: "Memories", pro: true, download: true },
+    VoiceFilterSpec { label: "3D Surround...", pro: true, download: true },
+    VoiceFilterSpec { label: "The Voice", pro: true, download: true },
+    // Row 21
+    VoiceFilterSpec { label: "Booming", pro: true, download: true },
+    VoiceFilterSpec { label: "Studio Mic", pro: false, download: true },
+    VoiceFilterSpec { label: "Bass Mic", pro: false, download: true },
+    VoiceFilterSpec { label: "Concert Hall", pro: true, download: true },
+    // Row 22
+    VoiceFilterSpec { label: "Classroom", pro: true, download: true },
+    VoiceFilterSpec { label: "Music Hall", pro: true, download: true },
+    VoiceFilterSpec { label: "Big House", pro: true, download: true },
+    VoiceFilterSpec { label: "Dark Dragon", pro: false, download: true },
+    // Row 23
+    VoiceFilterSpec { label: "Buzz Droid", pro: false, download: true },
+    VoiceFilterSpec { label: "Wide Spooky E...", pro: true, download: true },
+    VoiceFilterSpec { label: "Via Speaker", pro: true, download: true },
+    VoiceFilterSpec { label: "Sonic Destructor", pro: true, download: true },
+    // Row 24
+    VoiceFilterSpec { label: "Electro", pro: false, download: true },
+    VoiceFilterSpec { label: "Meow Speaker", pro: false, download: false },
+    VoiceFilterSpec { label: "Hamsters", pro: true, download: true },
+    VoiceFilterSpec { label: "Desert", pro: true, download: true },
+    // Row 25
+    VoiceFilterSpec { label: "Boxed in", pro: false, download: true },
+    VoiceFilterSpec { label: "Console Headset", pro: false, download: true },
+    VoiceFilterSpec { label: "In The Wind", pro: true, download: true },
+    VoiceFilterSpec { label: "Wave", pro: true, download: true },
+    // Row 26
+    VoiceFilterSpec { label: "Office", pro: true, download: true },
+    VoiceFilterSpec { label: "DJ Warp", pro: true, download: false },
+    VoiceFilterSpec { label: "Muted Beat", pro: false, download: true },
+    VoiceFilterSpec { label: "Deep&Clear", pro: false, download: true },
+    // Row 27
+    VoiceFilterSpec { label: "Hell", pro: true, download: true },
+    VoiceFilterSpec { label: "Losing Sanity", pro: true, download: false },
+    VoiceFilterSpec { label: "Birthday Party", pro: false, download: true },
+    VoiceFilterSpec { label: "Vintage Phone", pro: false, download: true },
+    // Row 28
+    VoiceFilterSpec { label: "Ice Cave", pro: true, download: true },
+    VoiceFilterSpec { label: "Tremble", pro: true, download: true },
+    VoiceFilterSpec { label: "Cat Translator", pro: true, download: true },
+    VoiceFilterSpec { label: "Psychedelic", pro: true, download: false },
+    // Row 29
+    VoiceFilterSpec { label: "Phone Convo", pro: false, download: true },
+    VoiceFilterSpec { label: "School PA", pro: false, download: true },
+    VoiceFilterSpec { label: "Right Ear", pro: true, download: true },
+    VoiceFilterSpec { label: "Guitar Delay", pro: true, download: true },
+    // Row 30
+    VoiceFilterSpec { label: "Pipa", pro: true, download: true },
+    VoiceFilterSpec { label: "Bahh", pro: true, download: true },
+    VoiceFilterSpec { label: "Alien Distorter", pro: false, download: true },
+    VoiceFilterSpec { label: "Breakroom Party", pro: false, download: true },
+    // Row 31
+    VoiceFilterSpec { label: "Alien Radio", pro: true, download: true },
+    VoiceFilterSpec { label: "Gravelly Alien", pro: true, download: true },
+    VoiceFilterSpec { label: "Broadway 1", pro: true, download: true },
+    VoiceFilterSpec { label: "Intercom", pro: true, download: false },
+    // Row 32
+    VoiceFilterSpec { label: "Drone Speaker", pro: false, download: true },
+    VoiceFilterSpec { label: "Classic FM Radio", pro: false, download: true },
+    VoiceFilterSpec { label: "Accordroid", pro: true, download: false },
+    VoiceFilterSpec { label: "Out of Signal", pro: true, download: true },
+    // Row 33
+    VoiceFilterSpec { label: "Botilda", pro: true, download: true },
+    VoiceFilterSpec { label: "Emergency", pro: false, download: true },
+    VoiceFilterSpec { label: "Empty Studio", pro: false, download: true },
+    VoiceFilterSpec { label: "Distrorted Electron", pro: true, download: true },
 ];
 
 /// Renders CapCut 9.9 `Audio` inspector body inside `body_rect`.
@@ -105,17 +281,19 @@ pub fn render_audio_inspector_tab(
         }
     }
     let sep_y = (seg_rect.max.y + 10.0).round();
-    ui.painter().rect_filled(
-        Rect::from_min_size(
-            Pos2::new(body_rect.min.x + 12.0, sep_y),
-            Vec2::new((body_rect.width() - 24.0).max(0.0), 1.0),
-        ),
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x2D, 0x2D, 0x31),
-    );
+    if active_sub == 0 {
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(body_rect.min.x + 12.0, sep_y),
+                Vec2::new((body_rect.width() - 24.0).max(0.0), 1.0),
+            ),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x2D, 0x2D, 0x31),
+        );
+    }
 
     let scroll_rect = Rect::from_min_max(
-        Pos2::new(body_rect.min.x, sep_y + 1.0),
+        Pos2::new(body_rect.min.x, if active_sub == 0 { sep_y + 1.0 } else { seg_rect.max.y + 4.0 }),
         Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(sep_y + 1.0)),
     );
 
@@ -314,7 +492,7 @@ pub fn render_audio_inspector_tab(
 }
 
 /// Renders CapCut 9.9 `Audio > Voice changer` (`Apply to all`, search box, category pills + filter,
-/// `★ | All` sub-pills, `Favorites` heading, and `No favorites yet` empty state).
+/// sticky `★ | All` sub-pills bar, `Favorites` empty state, and scrollable 4-column `All` grid).
 fn render_voice_changer_sub_tab(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -326,118 +504,341 @@ fn render_voice_changer_sub_tab(
     let left_x = (rect.min.x + 12.0).round();
     let right_x = (rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
-    let mut y = (rect.min.y + 12.0).round();
 
-    // 1. `[ ] Apply to all` checkbox row.
-    let apply_id = egui::Id::NULL.with("ed_vc_apply_all");
-    let mut apply_all = ui.ctx().data(|d| d.get_temp::<bool>(apply_id)).unwrap_or(false);
-    let c_cy = (y + 9.0).round();
-    let chk_rect = Rect::from_min_size(Pos2::new(left_x, (c_cy - 6.0).round()), Vec2::splat(12.0));
-    paint_checkbox_hit(ui, "ed_vc_apply_c", chk_rect, rect, &mut apply_all);
-    ui.ctx().data_mut(|d| d.insert_temp(apply_id, apply_all));
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((chk_rect.max.x + 8.0).round(), c_cy),
-        "Apply to all",
-        11.0,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    y += 28.0;
-
-    // 2. Search input box (`People are searching Podcast`).
-    let s_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 26.0));
-    let s_bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
-    ui.painter().rect(
-        s_rect,
-        CornerRadius::same(4),
-        s_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x38, 0x38, 0x3C)),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().image(
-        editor_icons.media_bar_search.id(),
-        Rect::from_min_size(Pos2::new((s_rect.min.x + 7.0).round(), (s_rect.center().y - 7.0).round()), Vec2::splat(14.0)),
-        uv,
-        Color32::from_rgb(0x78, 0x78, 0x7E),
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((s_rect.min.x + 26.0).round(), s_rect.center().y.round()),
-        "People are searching Podcast",
-        10.5,
-        CtWeight::Regular,
-        Color32::from_rgb(0x7E, 0x7E, 0x84),
-        s_bg,
-    );
-    y += 40.0;
-
-    // 3. `1px` `#373737` divider.
-    ui.painter().rect_filled(
-        Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 1.0)),
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x37, 0x37, 0x37),
-    );
-    y += 14.0;
-
-    // 4. Category pills (`Voice filters`, `Voice characters`, `Speech to song`) + right filter button.
+    let scroll_id = egui::Id::NULL.with("ed_vc_scroll_y");
+    let mut vc_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+    let sub_id = egui::Id::NULL.with("ed_vc_sub");
+    let active_fav = ui.ctx().data(|d| d.get_temp::<bool>(sub_id)).unwrap_or(true);
     let cat_id = egui::Id::NULL.with("ed_vc_cat");
     let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0);
-    let filter_btn = Rect::from_min_size(Pos2::new((right_x - 24.0).round(), y), Vec2::splat(24.0));
-    let f_resp = ui.interact(filter_btn, egui::Id::NULL.with("ed_vc_filter"), Sense::click());
-    let f_bg = if f_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0x46, 0x46, 0x4B)
-    } else {
-        Color32::from_rgb(0x38, 0x38, 0x3C)
-    };
-    ui.painter().rect_filled(filter_btn, CornerRadius::same(4), f_bg);
-    ui.painter().image(
-        editor_icons.filter_funnel_bars.id(),
-        Rect::from_center_size(filter_btn.center(), Vec2::splat(14.0)),
-        uv,
-        Color32::from_rgb(0xE0, 0xE0, 0xE4),
-    );
+    let sel_id = egui::Id::NULL.with("ed_vc_selected");
+    let mut selected_idx = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0);
 
-    let max_pill_x = filter_btn.min.x - 8.0;
-    let mut px = left_x;
-    for (i, &lbl) in ["Voice filters", "Voice characters", "Speech to song"].iter().enumerate() {
+    // Measure category pills wrapping so total scroll height is exact.
+    let pill_labels = ["Voice filters", "Voice characters", "Speech to song"];
+    let max_pill_x = (right_x - 24.0).round() - 8.0;
+    let mut pill_rows = 1usize;
+    let mut px_m = left_x;
+    let mut pill_widths = [0.0f32; 3];
+    for (i, &lbl) in pill_labels.iter().enumerate() {
         let tw = cleartype_text.measure_width(ui, lbl, 10.5, CtWeight::Medium, Color32::WHITE, Color32::from_rgb(0x3A, 0x3A, 0x3E));
         let pw = (tw + 22.0).round();
-        if px + pw > max_pill_x && px > left_x {
-            px = left_x;
-            y += 30.0;
+        pill_widths[i] = pw;
+        if px_m + pw > max_pill_x && px_m > left_x {
+            px_m = left_x;
+            pill_rows += 1;
         }
-        let pr = Rect::from_min_size(Pos2::new(px.round(), y), Vec2::new(pw, 24.0));
-        let resp = ui.interact(pr, egui::Id::NULL.with(("ed_vc_cat_p", i)), Sense::click());
-        if resp.hovered() {
+        px_m += pw + 6.0;
+    }
+
+    // 4-column grid geometry matching CapCut 9.9 Voice filters cards.
+    let gap = 9.0;
+    let cols = 4usize;
+    let card_w = ((content_w - (cols as f32 - 1.0) * gap) / cols as f32).floor().max(48.0);
+    let card_h = (card_w * 1.08).round().clamp(58.0, 72.0);
+    let rows = VOICE_FILTER_CARDS.len().div_ceil(cols);
+    let grid_h = if active_cat == 0 {
+        (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap + 12.0
+    } else {
+        80.0
+    };
+
+    // Heights of sections above the grid.
+    let top_before_sub = 12.0 + 28.0 + 40.0 + 14.0 + ((pill_rows as f32 - 1.0) * 30.0) + 34.0;
+    let sub_bar_h = 34.0;
+    let fav_block_h = if active_fav { 78.0 } else { 0.0 };
+    let all_hdr_h = 24.0;
+    let total_h = top_before_sub + sub_bar_h + fav_block_h + all_hdr_h + grid_h;
+    let max_scroll = (total_h - rect.height()).max(0.0);
+
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            vc_scroll_y = (vc_scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    }
+    vc_scroll_y = vc_scroll_y.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, vc_scroll_y));
+
+    let sticky_trigger = (top_before_sub - 6.0).max(0.0);
+    let is_sub_sticky = vc_scroll_y > sticky_trigger;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect);
+        let mut y = (rect.min.y + 12.0 - vc_scroll_y).round();
+
+        // 1. `[ ] Apply to all` checkbox row.
+        let apply_id = egui::Id::NULL.with("ed_vc_apply_all");
+        let mut apply_all = ui.ctx().data(|d| d.get_temp::<bool>(apply_id)).unwrap_or(false);
+        let c_cy = (y + 9.0).round();
+        let chk_rect = Rect::from_min_size(Pos2::new(left_x, (c_cy - 6.0).round()), Vec2::splat(12.0));
+        paint_checkbox_hit(ui, "ed_vc_apply_c", chk_rect, rect, &mut apply_all);
+        ui.ctx().data_mut(|d| d.insert_temp(apply_id, apply_all));
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((chk_rect.max.x + 8.0).round(), c_cy),
+            "Apply to all",
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            panel_bg,
+        );
+        y += 28.0;
+
+        // 2. Search input box (`People are searching Podcast`).
+        let s_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 26.0));
+        let s_bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
+        ui.painter().rect(
+            s_rect,
+            CornerRadius::same(4),
+            s_bg,
+            Stroke::new(1.0, Color32::from_rgb(0x38, 0x38, 0x3C)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().image(
+            editor_icons.media_bar_search.id(),
+            Rect::from_min_size(Pos2::new((s_rect.min.x + 7.0).round(), (s_rect.center().y - 7.0).round()), Vec2::splat(14.0)),
+            uv,
+            Color32::from_rgb(0x78, 0x78, 0x7E),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((s_rect.min.x + 26.0).round(), s_rect.center().y.round()),
+            "People are searching Podcast",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x7E, 0x7E, 0x84),
+            s_bg,
+        );
+        y += 40.0;
+
+        // 3. `1px` `#373737` divider.
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x37, 0x37, 0x37),
+        );
+        y += 14.0;
+
+        // 4. Category pills (`Voice filters`, `Voice characters`, `Speech to song`) + right filter button.
+        let filter_btn = Rect::from_min_size(Pos2::new((right_x - 24.0).round(), y), Vec2::splat(24.0));
+        let f_hit = filter_btn.intersect(rect);
+        let f_hovered = if f_hit.is_positive() {
+            let f_resp = ui.interact(f_hit, egui::Id::NULL.with("ed_vc_filter"), Sense::click());
+            if f_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            f_resp.hovered()
+        } else {
+            false
+        };
+        let f_bg = if f_hovered { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x38, 0x38, 0x3C) };
+        ui.painter().rect_filled(filter_btn, CornerRadius::same(4), f_bg);
+        ui.painter().image(
+            editor_icons.filter_funnel_bars.id(),
+            Rect::from_center_size(filter_btn.center(), Vec2::splat(14.0)),
+            uv,
+            Color32::from_rgb(0xE0, 0xE0, 0xE4),
+        );
+
+        let mut px = left_x;
+        for (i, &lbl) in pill_labels.iter().enumerate() {
+            let pw = pill_widths[i];
+            if px + pw > max_pill_x && px > left_x {
+                px = left_x;
+                y += 30.0;
+            }
+            let pr = Rect::from_min_size(Pos2::new(px.round(), y), Vec2::new(pw, 24.0));
+            let hit = pr.intersect(rect);
+            if hit.is_positive() && !is_sub_sticky {
+                let resp = ui.interact(hit, egui::Id::NULL.with(("ed_vc_cat_p", i)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    active_cat = i;
+                    ui.ctx().data_mut(|d| d.insert_temp(cat_id, active_cat));
+                }
+            }
+            let active = active_cat == i;
+            let bg = if active { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
+            let fg = if active { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0xB8, 0xB8, 0xBE) };
+            ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
+            cleartype_text.paint_center_w(ui, pr.center().round(), lbl, 10.5, CtWeight::Medium, fg, bg);
+            px += pw + 6.0;
+        }
+        y += 34.0;
+
+        // Reserve space for `★ | All` sub-pills bar (drawn below if sticky so it stays on top).
+        let sub_bar_y = y;
+        y += sub_bar_h;
+
+        // 5. `Favorites` heading + empty state when `★` is active.
+        if active_fav {
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, (y + 8.0).round()),
+                "Favorites",
+                11.0,
+                CtWeight::Medium,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                panel_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), (y + 42.0).round()),
+                "No favorites yet",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x7E, 0x7E, 0x84),
+                panel_bg,
+            );
+            y += fav_block_h;
+        }
+
+        // 6. `All` heading + 4-column scrollable grid.
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, (y + 8.0).round()),
+            "All",
+            11.0,
+            CtWeight::Medium,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            panel_bg,
+        );
+        y += all_hdr_h;
+
+        let grid_top_y = y;
+        let sticky_top_guard = if is_sub_sticky { rect.min.y + sub_bar_h + 2.0 } else { rect.min.y };
+        let card_clip = Rect::from_min_max(Pos2::new(rect.min.x, sticky_top_guard), rect.max);
+
+        if active_cat == 0 {
+            let total_grid_w = cols as f32 * card_w + (cols as f32 - 1.0) * gap;
+            let gx0 = (left_x + ((content_w - total_grid_w) * 0.5).max(0.0)).round();
+            for (idx, item) in VOICE_FILTER_CARDS.iter().enumerate() {
+                let row = idx / cols;
+                let col = idx % cols;
+                let cy = (grid_top_y + (row as f32) * (card_h + gap)).round();
+                if cy + card_h < rect.min.y - 8.0 || cy > rect.max.y + 8.0 {
+                    continue;
+                }
+                let cx = (gx0 + (col as f32) * (card_w + gap)).round();
+                let card = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
+                let hit = card.intersect(card_clip);
+                let hovered = if hit.is_positive() {
+                    let r = ui.interact(hit, egui::Id::NULL.with(("ed_vc_card", idx)), Sense::click());
+                    if r.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if r.clicked() {
+                        selected_idx = idx;
+                        ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected_idx));
+                    }
+                    r.hovered()
+                } else {
+                    false
+                };
+
+                let is_sel = selected_idx == idx;
+                let bg = if hovered && !is_sel {
+                    Color32::from_rgb(0x3B, 0x3B, 0x3F)
+                } else {
+                    Color32::from_rgb(0x32, 0x32, 0x35)
+                };
+                ui.painter().rect_filled(card, CornerRadius::same(7), bg);
+                if is_sel {
+                    ui.painter().rect_stroke(
+                        card,
+                        CornerRadius::same(7),
+                        Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                // Pro diamond badge (top-left).
+                if item.pro {
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(Pos2::new(card.min.x + 5.0, card.min.y + 4.0), Vec2::splat(12.0)),
+                        uv,
+                        Color32::WHITE,
+                    );
+                }
+
+                // Download icon badge (bottom-right).
+                if item.download {
+                    paint_download_badge(ui.painter(), Pos2::new(card.max.x - 10.5, card.max.y - 10.5));
+                }
+
+                // Centered 1- or 2-line label.
+                let (l1, l2) = wrap_two_lines(ui, cleartype_text, item.label, 10.0, card_w - 8.0, bg);
+                let fg = Color32::from_rgb(0xE8, 0xE8, 0xEC);
+                if let Some(second) = l2 {
+                    let cc = card.center();
+                    cleartype_text.paint_center_w(ui, Pos2::new(cc.x.round(), (cc.y - 6.0).round()), &l1, 10.0, CtWeight::Regular, fg, bg);
+                    cleartype_text.paint_center_w(ui, Pos2::new(cc.x.round(), (cc.y + 6.5).round()), &second, 10.0, CtWeight::Regular, fg, bg);
+                } else {
+                    cleartype_text.paint_center_w(ui, card.center().round(), &l1, 10.0, CtWeight::Regular, fg, bg);
+                }
+            }
+        } else {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), (grid_top_y + 32.0).round()),
+                if active_cat == 1 { "No voice characters loaded" } else { "No speech to song loaded" },
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x7E, 0x7E, 0x84),
+                panel_bg,
+            );
+        }
+
+        // Paint `★ | All` sub-pills bar (sticky at top of scroll viewport when scrolled past).
+        let bar_y = if is_sub_sticky { rect.min.y + 6.0 } else { sub_bar_y };
+        if is_sub_sticky {
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(rect.min.x, rect.min.y), Vec2::new(rect.width(), sub_bar_h + 2.0)),
+                CornerRadius::ZERO,
+                panel_bg,
+            );
+        }
+        paint_vc_sub_pills(ui, left_x, bar_y, rect, sub_id, active_fav, cleartype_text);
+
+        // Floating right-edge overlay scrollbar when content overflows.
+        if max_scroll > 0.5 {
+            let track_h = (rect.height() - 16.0).max(20.0);
+            let ratio = (rect.height() / total_h).clamp(0.08, 0.9);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (vc_scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = rect.min.y + 8.0 + t * (track_h - thumb_h);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(rect.max.x - 5.5, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
+        }
+    });
+}
+
+fn paint_vc_sub_pills(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    y: f32,
+    clip: Rect,
+    sub_id: egui::Id,
+    active_fav: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let star_r = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(34.0, 22.0));
+    let s_hit = star_r.intersect(clip);
+    if s_hit.is_positive() {
+        let s_resp = ui.interact(s_hit, egui::Id::NULL.with("ed_vc_star"), Sense::click());
+        if s_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        if resp.clicked() {
-            active_cat = i;
-            ui.ctx().data_mut(|d| d.insert_temp(cat_id, active_cat));
+        if s_resp.clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(sub_id, true));
         }
-        let active = active_cat == i;
-        let bg = if active { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
-        let fg = if active { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0xB8, 0xB8, 0xBE) };
-        ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
-        cleartype_text.paint_center_w(ui, pr.center().round(), lbl, 10.5, CtWeight::Medium, fg, bg);
-        px += pw + 6.0;
-    }
-    y += 36.0;
-
-    // 5. Sub-filter pills: `★` (active) | `All`.
-    let sub_id = egui::Id::NULL.with("ed_vc_sub");
-    let mut active_fav = ui.ctx().data(|d| d.get_temp::<bool>(sub_id)).unwrap_or(true);
-    let star_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(34.0, 22.0));
-    let s_resp = ui.interact(star_r, egui::Id::NULL.with("ed_vc_star"), Sense::click());
-    if s_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if s_resp.clicked() {
-        active_fav = true;
-        ui.ctx().data_mut(|d| d.insert_temp(sub_id, true));
     }
     let st_bg = if active_fav { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
     ui.painter().rect_filled(star_r, CornerRadius::same(11), st_bg);
@@ -457,41 +858,59 @@ fn render_voice_changer_sub_tab(
     }
     ui.painter().add(egui::Shape::mesh(star_mesh));
 
-    let all_r = Rect::from_min_size(Pos2::new(star_r.max.x + 6.0, y), Vec2::new(36.0, 22.0));
-    let a_resp = ui.interact(all_r, egui::Id::NULL.with("ed_vc_all"), Sense::click());
-    if a_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if a_resp.clicked() {
-        active_fav = false;
-        ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
+    let all_r = Rect::from_min_size(Pos2::new(star_r.max.x + 6.0, y.round()), Vec2::new(36.0, 22.0));
+    let a_hit = all_r.intersect(clip);
+    if a_hit.is_positive() {
+        let a_resp = ui.interact(a_hit, egui::Id::NULL.with("ed_vc_all"), Sense::click());
+        if a_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if a_resp.clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
+        }
     }
     let all_bg = if !active_fav { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
     let all_fg = if !active_fav { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0xB8, 0xB8, 0xBE) };
     ui.painter().rect_filled(all_r, CornerRadius::same(11), all_bg);
     cleartype_text.paint_center_w(ui, all_r.center().round(), "All", 10.5, CtWeight::Medium, all_fg, all_bg);
-    y += 36.0;
+}
 
-    // 6. Heading + empty state.
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(left_x, y + 6.0),
-        if active_fav { "Favorites" } else { "All voices" },
-        11.5,
-        CtWeight::Medium,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    let empty_y = (y + 38.0).min(rect.max.y - 16.0);
-    cleartype_text.paint_center_w(
-        ui,
-        Pos2::new(rect.center().x.round(), empty_y.round()),
-        if active_fav { "No favorites yet" } else { "No voice filters loaded" },
-        11.0,
-        CtWeight::Regular,
-        Color32::from_rgb(0x7E, 0x7E, 0x84),
-        panel_bg,
-    );
+fn paint_download_badge(painter: &egui::Painter, center: Pos2) {
+    painter.circle_filled(center, 7.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 175));
+    let stroke = Stroke::new(1.2, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+    // Vertical arrow shaft + chevron head.
+    painter.line_segment([Pos2::new(center.x, center.y - 3.6), Pos2::new(center.x, center.y + 1.4)], stroke);
+    painter.line_segment([Pos2::new(center.x - 2.3, center.y - 0.6), Pos2::new(center.x, center.y + 1.7)], stroke);
+    painter.line_segment([Pos2::new(center.x + 2.3, center.y - 0.6), Pos2::new(center.x, center.y + 1.7)], stroke);
+    // Flat bottom tray.
+    painter.line_segment([Pos2::new(center.x - 3.0, center.y + 3.4), Pos2::new(center.x + 3.0, center.y + 3.4)], stroke);
+}
+
+fn wrap_two_lines(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    text: &str,
+    size: f32,
+    max_w: f32,
+    bg: Color32,
+) -> (String, Option<String>) {
+    let fg = Color32::from_rgb(0xE8, 0xE8, 0xEC);
+    if cleartype_text.measure_width(ui, text, size, CtWeight::Regular, fg, bg) <= max_w {
+        return (text.to_string(), None);
+    }
+    if let Some(pos) = text.find(' ') {
+        let first = text[..pos].trim().to_string();
+        let rest = text[pos + 1..].trim().to_string();
+        if !first.is_empty() && !rest.is_empty() {
+            return (first, Some(rest));
+        }
+    }
+    // Single long word fallback: split near max_w.
+    if text.len() > 10 {
+        let mid = text.len().saturating_sub(2);
+        return (text[..mid].to_string(), Some(text[mid..].to_string()));
+    }
+    (text.to_string(), None)
 }
 
 fn paint_checkbox_hit(ui: &mut egui::Ui, id_key: &str, rect: Rect, clip: Rect, checked: &mut bool) {
@@ -627,5 +1046,14 @@ mod tests {
         assert_eq!(AUDIO_SECTIONS[3].badge, AudioBadge::Free);
         assert_eq!(AUDIO_SECTIONS[4].label, "Fill channel");
         assert_eq!(AUDIO_SECTIONS[4].right, AudioRight::ResetAndKeyframe);
+        assert_eq!(VOICE_FILTER_CARDS.len(), 132);
+        assert_eq!(VOICE_FILTER_CARDS[0].label, "Original");
+        assert!(!VOICE_FILTER_CARDS[0].pro && !VOICE_FILTER_CARDS[0].download);
+        assert_eq!(VOICE_FILTER_CARDS[1].label, "Sweet");
+        assert!(VOICE_FILTER_CARDS[1].pro && !VOICE_FILTER_CARDS[1].download);
+        assert_eq!(VOICE_FILTER_CARDS[4].label, "Mic Malfunction");
+        assert!(VOICE_FILTER_CARDS[4].pro && VOICE_FILTER_CARDS[4].download);
+        assert_eq!(VOICE_FILTER_CARDS[131].label, "Distrorted Electron");
+        assert!(VOICE_FILTER_CARDS[131].pro && VOICE_FILTER_CARDS[131].download);
     }
 }
