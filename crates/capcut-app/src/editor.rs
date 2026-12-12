@@ -137,6 +137,10 @@ pub struct EditorUiState {
     pub track_fold_menu_open: bool,
     pub track_fold_anchor: Pos2,
     pub timeline_scroll_x: f32,
+    /// CapCut 9.9 `MainTimeLineCanvasModelImpl` `0xaa3` (inverted so `Default` enables follow):
+    /// set `true` while the user manually scrolls during playback (`0x591`), cleared when the
+    /// playhead re-enters the viewport (`0x1826a7461`) or playback stops/restarts (`0x1826a740d`).
+    pub timeline_follow_suppressed: bool,
     /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
     pub trimming_clip: Option<(u64, bool)>,
     /// Persistent CapCut `cursor.pressed` state while holding/dragging the Timeline playhead cap, stem, or ruler.
@@ -1202,11 +1206,13 @@ fn toggle_timeline_playback(
 ) {
     if state.is_playing {
         state.is_playing = false;
+        ui_state.timeline_follow_suppressed = false;
         ui_state.stop_playback();
         ui_state.scrub_cache.set_playback_active(false);
         ctx.request_repaint();
         return;
     }
+    ui_state.timeline_follow_suppressed = false;
     ui_state.playhead_scrubbing = false;
     ui_state.playhead_scrub_last_x = None;
     ui_state.timeline_seek_dirty = false;
@@ -5965,6 +5971,7 @@ fn show_timeline_panel(
     // `Ctrl + MouseWheel` / trackpad pinch zoom & horizontal wheel scroll (`MainTimeLine.qml` L1045-1086):
     // CapCut calls `adjustAccuracyByWheel(delta > 0)` without mouse coordinates, always anchoring zoom
     // to the playhead (`MainTimeLineCanvasModelImpl::setPixelSize` `0x182706eb9–0x182706f81`).
+    let mut manual_hscroll = false;
     if !state.timeline_clips.is_empty() {
         if tl_pointer.is_some_and(|p| canvas_area.contains(p)) {
             let (ctrl_held, shift_held, scroll, zoom_delta) = ui.input(|i| {
@@ -5997,10 +6004,12 @@ fn show_timeline_panel(
             } else if scroll.x.abs() > 0.1 || (shift_held && scroll.y.abs() > 0.1) {
                 let dx = if scroll.x.abs() > 0.1 { scroll.x } else { scroll.y };
                 ui_state.timeline_scroll_x -= dx;
+                manual_hscroll = true;
             }
         }
     } else {
         ui_state.timeline_scroll_x = 0.0;
+        ui_state.timeline_follow_suppressed = false;
         ui_state.track_more_menu_open = false;
         ui_state.track_fold_menu_open = false;
     }
@@ -6011,7 +6020,24 @@ fn show_timeline_panel(
         time_left_margin,
         !state.timeline_clips.is_empty(),
     );
-    ui_state.timeline_scroll_x = ui_state.timeline_scroll_x.clamp(0.0, max_scroll_x);
+    // CapCut 9.9 playback auto-page (`VECreator.dll` `0x1826a73ec–0x1826a747c` + `vtable+0x170` `0x1826ee840`):
+    // when Timeline playback is active and the playhead leaves the visible viewport, immediately turn
+    // the page so the playhead reappears at `viewport_w / 10.0` (`10%` from the left edge).
+    let timeline_is_playing =
+        state.is_playing && state.selected_media_id.is_none() && !state.timeline_clips.is_empty();
+    let (followed_scroll_x, follow_suppressed) = compute_playback_playhead_follow_scroll(
+        timeline_is_playing,
+        manual_hscroll,
+        state.timeline_playhead_secs,
+        px_per_sec,
+        ui_state.timeline_scroll_x,
+        viewport_w,
+        time_left_margin,
+        max_scroll_x,
+        ui_state.timeline_follow_suppressed,
+    );
+    ui_state.timeline_scroll_x = followed_scroll_x;
+    ui_state.timeline_follow_suppressed = follow_suppressed;
     let origin_x = (tl_canvas.playhead_min_x - ui_state.timeline_scroll_x).round();
 
     // 1. Interactive left `timeLineHeader` vertical divider (`MainTimeLine.qml` `foldLine` + `foldLineMouseArea`):
@@ -6319,11 +6345,17 @@ fn show_timeline_panel(
         ui_state.timeline_scroll_x = (ui_state.timeline_scroll_x
             + sb_resp.drag_delta().x / travel * max_scroll_x)
             .clamp(0.0, max_scroll_x);
+        if timeline_is_playing {
+            ui_state.timeline_follow_suppressed = true;
+        }
     } else if max_scroll_x > 0.5 && sb_resp.clicked() {
         if let Some(p) = sb_resp.interact_pointer_pos() {
             let travel = (sb_track.width() - sb_thumb.width()).max(1.0);
             let frac = ((p.x - sb_track.min.x - sb_thumb.width() * 0.5) / travel).clamp(0.0, 1.0);
             ui_state.timeline_scroll_x = frac * max_scroll_x;
+            if timeline_is_playing {
+                ui_state.timeline_follow_suppressed = true;
+            }
         }
     }
     let sb_color = if sb_resp.hovered() || sb_resp.dragged() {
@@ -6682,6 +6714,47 @@ fn compute_playhead_anchored_scroll_x(
     let (_, new_max_scroll_x) =
         compute_timeline_scroll_bounds(duration_secs, new_pps, viewport_w, time_left_margin, true);
     (new_cursor_x - old_screen_offset).clamp(0.0, new_max_scroll_x)
+}
+
+/// CapCut 9.9 REA (`VECreator.dll` `0x1826ee8bb`, constant `[0x18a6d53d8] = 0x4024000000000000 = 10.0`):
+/// when playback auto-pages the zoomed Timeline, the playhead reappears at `viewport_w / 10.0`
+/// (`10%` of viewport width from the left edge).
+const TIMELINE_PLAYBACK_PAGE_INSET_DIVISOR: f32 = 10.0;
+
+/// Updates `scroll_x` (`contentX`) and `follow_suppressed` (`!0xaa3`) during Timeline playback,
+/// matching CapCut 9.9 `VECreator.dll` `0x1826a73ec–0x1826a747c` + `vtable+0x170` (`0x1826ee840`).
+#[allow(clippy::too_many_arguments)]
+fn compute_playback_playhead_follow_scroll(
+    is_playing: bool,
+    manual_scroll: bool,
+    playhead_secs: f64,
+    px_per_sec: f32,
+    scroll_x: f32,
+    viewport_w: f32,
+    time_left_margin: f32,
+    max_scroll_x: f32,
+    follow_suppressed: bool,
+) -> (f32, bool) {
+    let max_s = max_scroll_x.max(0.0);
+    let clamped_scroll = scroll_x.clamp(0.0, max_s);
+    if !is_playing {
+        return (clamped_scroll, false);
+    }
+    if manual_scroll {
+        return (clamped_scroll, true);
+    }
+    let vp = viewport_w.max(60.0);
+    let cursor_flicker_x =
+        time_left_margin.max(0.0) + (playhead_secs.max(0.0) as f32) * px_per_sec.max(0.01);
+    if cursor_flicker_x >= clamped_scroll && cursor_flicker_x <= clamped_scroll + vp {
+        (clamped_scroll, false)
+    } else if !follow_suppressed {
+        let left_inset = vp / TIMELINE_PLAYBACK_PAGE_INSET_DIVISOR;
+        let paged_scroll = (cursor_flicker_x - left_inset).clamp(0.0, max_s);
+        (paged_scroll, false)
+    } else {
+        (clamped_scroll, true)
+    }
 }
 
 /// Populated main-track geometry (`MainTimeLineTrackBase.qml` + `TimeLineTrackHeader.qml`).
@@ -10502,5 +10575,115 @@ mod tests {
                 "end playhead went off-screen at pps={next_pps}: screen_x={screen_x}"
             );
         }
+    }
+
+    #[test]
+    fn timeline_playback_auto_pages_playhead_matching_capcut_rea() {
+        // Exact CapCut 9.9 `VECreator.dll` `0x1826a73ec–0x1826a747c` + `vtable+0x170` (`0x1826ee840`,
+        // `[0x18a6d53d8] = 10.0`): while zoomed in and playing, crossing the viewport edge turns the
+        // page so the playhead reappears at `viewport_w / 10.0` (`10%` from the left edge).
+        let viewport_w = 800.0_f32;
+        let time_left_margin = 50.0_f32;
+        let header_div_x = 124.0_f32;
+        let playhead_min_x = header_div_x + time_left_margin;
+        let duration_secs = 20.2_f64;
+        let pps = 840.0_f32; // deep frame-level zoom (`media_1797073852667_2c8aec3e.png`)
+        let (_, max_scroll) =
+            compute_timeline_scroll_bounds(duration_secs, pps, viewport_w, time_left_margin, true);
+
+        // 1. Continuous playback sweep from `00:00` to `00:15` at `840 px/s`: playhead NEVER leaves
+        //    the viewport and every page turn lands exactly at `header_div_x + viewport_w / 10.0`.
+        let mut scroll_x = 0.0_f32;
+        let mut suppressed = false;
+        let mut page_turns = 0usize;
+        for step in 0..=450 {
+            let t = f64::from(step) / 30.0;
+            let prev_scroll = scroll_x;
+            let (next_scroll, next_sup) = compute_playback_playhead_follow_scroll(
+                true,
+                false,
+                t,
+                pps,
+                scroll_x,
+                viewport_w,
+                time_left_margin,
+                max_scroll,
+                suppressed,
+            );
+            scroll_x = next_scroll;
+            suppressed = next_sup;
+            let screen_x = playhead_min_x + (t as f32) * pps - scroll_x;
+            assert!(
+                screen_x >= header_div_x - 0.5 && screen_x <= header_div_x + viewport_w + 0.5,
+                "playhead disappeared at t={t:.2}s: screen_x={screen_x}"
+            );
+            if (scroll_x - prev_scroll).abs() > 1.0 {
+                page_turns += 1;
+                assert!(
+                    (screen_x - (header_div_x + viewport_w / 10.0)).abs() < 1e-2,
+                    "page turn at t={t:.2}s landed at {screen_x}, expected {}",
+                    header_div_x + viewport_w / 10.0
+                );
+            }
+        }
+        assert!(page_turns >= 10, "expected multiple CapCut page turns across 15s at 840 px/s");
+
+        // 2. Playback looping back to `00:00` when scrolled near `00:15` immediately jumps back to `0.0`.
+        let (rewound_scroll, rewound_sup) = compute_playback_playhead_follow_scroll(
+            true,
+            false,
+            0.0,
+            pps,
+            scroll_x,
+            viewport_w,
+            time_left_margin,
+            max_scroll,
+            false,
+        );
+        assert_eq!(rewound_scroll, 0.0);
+        assert!(!rewound_sup);
+
+        // 3. Manual horizontal scroll during playback suppresses follow (`0x591 -> 0xaa3 = 0`)
+        //    until playhead re-enters view (`0x1826a7461`) or playback stops (`0x1826a740d`).
+        let (manual_scroll, manual_sup) = compute_playback_playhead_follow_scroll(
+            true,
+            true,
+            10.0,
+            pps,
+            2000.0,
+            viewport_w,
+            time_left_margin,
+            max_scroll,
+            false,
+        );
+        assert_eq!(manual_scroll, 2000.0);
+        assert!(manual_sup);
+        // Next frame still off-screen while suppressed: does not fight the user's manual scroll.
+        let (held_scroll, held_sup) = compute_playback_playhead_follow_scroll(
+            true,
+            false,
+            10.1,
+            pps,
+            manual_scroll,
+            viewport_w,
+            time_left_margin,
+            max_scroll,
+            manual_sup,
+        );
+        assert_eq!(held_scroll, 2000.0);
+        assert!(held_sup);
+        // Pausing clears suppression so resuming playback immediately re-follows the playhead.
+        let (_, cleared_sup) = compute_playback_playhead_follow_scroll(
+            false,
+            false,
+            10.1,
+            pps,
+            held_scroll,
+            viewport_w,
+            time_left_margin,
+            max_scroll,
+            held_sup,
+        );
+        assert!(!cleared_sup);
     }
 }
