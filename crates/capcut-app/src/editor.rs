@@ -22,7 +22,9 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::icons;
 use crate::media_import::{self, MediaImportEvent};
-use crate::media_playback::{self, VideoPlaybackEngine};
+use crate::media_playback::{
+    self, ScrubCacheManager, SeekFrameWorker, SeekMode, VideoPlaybackEngine,
+};
 use crate::project_inspector;
 use crate::svg_icons::SidebarIconTextures;
 use crate::video_inspector;
@@ -94,9 +96,16 @@ pub struct EditorUiState {
     pub media_import_rx: Option<mpsc::Receiver<MediaImportEvent>>,
     /// Maps background `media_import` job IDs to registered `ImportedMediaAsset.id`s.
     pub media_import_jobs: HashMap<u64, u64>,
-    pub media_seek_rx: Option<mpsc::Receiver<(u64, u64, egui::ColorImage)>>,
-    pub media_seek_seq: u64,
-    pub media_seek_last_at: f64,
+    /// Streaming per-video scrub frame cache (`0ms` realtime playhead scrubbing).
+    pub scrub_cache: ScrubCacheManager,
+    /// Single persistent latest-wins seek worker (CapCut `SeekTime` + `FlushSeekCmd`).
+    pub seek_worker: SeekFrameWorker,
+    /// Last scrub-cache `(asset_id, frame_idx)` uploaded to `player_live_texture`.
+    pub last_scrub_frame_key: Option<(u64, usize)>,
+    /// Last `FastScrub` `(asset_id, frame_bucket)` submitted while cache is still warming.
+    pub last_fast_scrub_key: Option<(u64, i64)>,
+    /// Marks a direct Timeline jump so paused render swaps in the cached frame immediately.
+    pub timeline_seek_dirty: bool,
     pub playback: Option<VideoPlaybackEngine>,
     pub audio_levels: [f32; 2],
     pub last_preview_tick: Option<f64>,
@@ -146,13 +155,73 @@ impl EditorUiState {
         self.status_toast = Some((msg.into(), now));
     }
 
+    /// Immediately stops any running playback engine (killing `ffmpeg` pipes in `< 0.1ms`).
+    fn stop_playback(&mut self) {
+        if let Some(mut pb) = self.playback.take() {
+            pb.stop_nonblocking();
+        }
+        self.playback_clip_id = None;
+    }
+
+    /// Uploads a decoded frame into `player_live_texture`, reusing the GPU texture handle for the same asset.
+    fn upload_player_frame(&mut self, ctx: &egui::Context, asset_id: u64, frame_img: egui::ColorImage) {
+        match self.player_live_texture {
+            Some((id, ref mut tex)) if id == asset_id => {
+                tex.set(frame_img, egui::TextureOptions::LINEAR);
+            }
+            _ => {
+                let tex = ctx.load_texture(
+                    format!("ed_player_live_{asset_id}"),
+                    frame_img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.player_live_texture = Some((asset_id, tex));
+            }
+        }
+    }
+
+    /// Synchronously swaps in the nearest cached scrub frame for `asset_id` at `target_secs`.
+    /// Returns `true` when covered by `ScrubCacheManager` (avoiding redundant GPU uploads for the same frame).
+    fn apply_cached_scrub_frame(
+        &mut self,
+        ctx: &egui::Context,
+        asset_id: u64,
+        target_secs: f64,
+        max_delta_secs: f64,
+    ) -> bool {
+        let Some(frame_idx) = self
+            .scrub_cache
+            .lookup_nearest_index(asset_id, target_secs, max_delta_secs)
+        else {
+            return false;
+        };
+        let same_frame_loaded = self.last_scrub_frame_key == Some((asset_id, frame_idx))
+            && self
+                .player_live_texture
+                .as_ref()
+                .is_some_and(|(id, _)| *id == asset_id);
+        if same_frame_loaded {
+            return true;
+        }
+        if let Some(img) = self.scrub_cache.frame_image(asset_id, frame_idx) {
+            self.upload_player_frame(ctx, asset_id, img);
+            self.last_scrub_frame_key = Some((asset_id, frame_idx));
+            return true;
+        }
+        false
+    }
+
     /// Drops any running playback engine and cached Player frames so the Player re-decodes cleanly.
     fn reset_player_cache(&mut self) {
-        self.playback = None;
-        self.playback_clip_id = None;
+        self.stop_playback();
+        self.seek_worker.flush_and_cancel();
+        self.scrub_cache.set_playback_active(false);
         self.player_live_texture = None;
         self.player_still_req_key = None;
         self.timeline_still_key = None;
+        self.last_scrub_frame_key = None;
+        self.last_fast_scrub_key = None;
+        self.timeline_seek_dirty = false;
         self.audio_levels = [0.0, 0.0];
     }
 
@@ -647,6 +716,9 @@ pub fn show_editor_workspace(
                     .is_some()
                 {
                     ui_state.reset_player_cache();
+                    if let Some(asset) = state.media_by_id(drag_id) {
+                        ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                    }
                 }
             }
         } else {
@@ -817,6 +889,9 @@ fn poll_media_imports_and_playback(
                 state.selected_tree_child = MediaTreeChild::Media;
                 ui_state.media_import_menu_open = false;
                 ui_state.reset_player_cache();
+                if let Some(asset) = state.media_by_id(id) {
+                    ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                }
             }
             MediaImportEvent::Metadata {
                 job_id,
@@ -829,6 +904,9 @@ fn poll_media_imports_and_playback(
                     state.update_imported_media_metadata(id, duration_secs, width, height, fps);
                     if state.selected_media_id == Some(id) {
                         ui_state.player_still_req_key = None;
+                    }
+                    if let Some(asset) = state.media_by_id(id) {
+                        ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
                     }
                 }
             }
@@ -887,9 +965,9 @@ fn poll_media_imports_and_playback(
         });
         if space {
             if state.selected_media().is_some() {
-                state.is_playing = !state.is_playing;
+                toggle_media_preview_playback(state, ui_state, ui.ctx());
             } else if !state.timeline_clips.is_empty() {
-                toggle_timeline_playback(state, ui_state);
+                toggle_timeline_playback(state, ui_state, ui.ctx());
             }
         }
         let mut edited = false;
@@ -910,51 +988,28 @@ fn poll_media_imports_and_playback(
         }
     }
 
-    // Poll asynchronous single-frame seek decodes (for Media-card scrubbing & trim handles).
-    let mut seek_done = false;
-    let mut seek_frame: Option<(u64, u64, egui::ColorImage)> = None;
-    if let Some(ref rx) = ui_state.media_seek_rx {
-        match rx.try_recv() {
-            Ok(item) => {
-                seek_frame = Some(item);
-                seek_done = true;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                seek_done = true;
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-    }
-    if seek_done {
-        ui_state.media_seek_rx = None;
-    }
-    if let Some((asset_id, seq, frame_img)) = seek_frame {
-        let accept_media = state.selected_media_id == Some(asset_id);
+    // Poll coalesced single-worker seek decodes (CapCut `SeekTime` / `FlushSeekCmd`).
+    if let Some(res) = ui_state.seek_worker.poll_result() {
+        let accept_media = state.selected_media_id == Some(res.asset_id);
         let accept_timeline = state.selected_media_id.is_none()
             && state
                 .active_timeline_clip_at(state.timeline_playhead_secs)
-                .is_some_and(|(_, a)| a.id == asset_id);
-        if !state.is_playing
-            && (accept_media || accept_timeline)
-            && seq == ui_state.media_seek_seq
-        {
-            match ui_state.player_live_texture {
-                Some((id, ref mut tex)) if id == asset_id => {
-                    tex.set(frame_img, egui::TextureOptions::LINEAR);
-                }
-                _ => {
-                    let tex = ui.ctx().load_texture(
-                        format!("ed_player_live_{asset_id}"),
-                        frame_img,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    ui_state.player_live_texture = Some((asset_id, tex));
+                .is_some_and(|(_, a)| a.id == res.asset_id);
+        if !state.is_playing && (accept_media || accept_timeline) {
+            let stale_fast_after_release = !ui_state.playhead_scrubbing
+                && res.mode == SeekMode::FastScrub
+                && ui_state.timeline_still_key.is_some();
+            if !stale_fast_after_release {
+                ui_state.upload_player_frame(ui.ctx(), res.asset_id, res.image);
+                if res.mode == SeekMode::Exact {
+                    ui_state.last_scrub_frame_key = None;
                 }
             }
         }
     }
 
     // Drive real-time ffmpeg video + Win32 waveOut audio playback.
+    ui_state.scrub_cache.set_playback_active(state.is_playing);
     let now = ui.input(|i| i.time);
     let dt = ui_state
         .last_preview_tick
@@ -971,7 +1026,7 @@ fn poll_media_imports_and_playback(
             let in_secs = (in_r as f64) * asset.duration_secs;
             let out_secs = (out_r as f64) * asset.duration_secs;
             if asset.kind == MediaAssetKind::Photo {
-                ui_state.playback = None;
+                ui_state.stop_playback();
                 state.preview_time_secs += dt;
                 if state.preview_time_secs >= out_secs {
                     state.preview_time_secs = in_secs;
@@ -993,7 +1048,8 @@ fn poll_media_imports_and_playback(
                             || (e.target_h as i32 - desired_phys.1 as i32).abs() > 16
                     });
                 if needs_start {
-                    ui_state.playback_clip_id = None;
+                    ui_state.seek_worker.flush_and_cancel();
+                    ui_state.stop_playback();
                     if state.preview_time_secs < in_secs
                         || state.preview_time_secs >= (out_secs - 0.05).max(in_secs)
                     {
@@ -1006,8 +1062,7 @@ fn poll_media_imports_and_playback(
                         ui.ctx().clone(),
                     ));
                 }
-                if let Some(ref engine) = ui_state.playback {
-                    let upd = engine.poll();
+                if let Some(upd) = ui_state.playback.as_ref().map(VideoPlaybackEngine::poll) {
                     state.preview_time_secs =
                         upd.current_time_secs.clamp(0.0, asset.duration_secs);
                     // CapCut `AudioIndicatorIcon.qml`: instant attack, smooth 500ms linear decline.
@@ -1021,26 +1076,23 @@ fn poll_media_imports_and_playback(
                         }
                     }
                     if let Some(frame_img) = upd.frame {
-                        match ui_state.player_live_texture {
-                            Some((id, ref mut tex)) if id == asset.id => {
-                                tex.set(frame_img, egui::TextureOptions::LINEAR);
-                            }
-                            _ => {
-                                let tex = ui.ctx().load_texture(
-                                    format!("ed_player_live_{}", asset.id),
-                                    frame_img,
-                                    egui::TextureOptions::LINEAR,
-                                );
-                                ui_state.player_live_texture = Some((asset.id, tex));
-                            }
-                        }
+                        ui_state.upload_player_frame(ui.ctx(), asset.id, frame_img);
+                        ui_state.last_scrub_frame_key = None;
+                    } else if upd.using_bridge {
+                        let _ = ui_state.apply_cached_scrub_frame(
+                            ui.ctx(),
+                            asset.id,
+                            state.preview_time_secs,
+                            0.35,
+                        );
                     }
                     if upd.finished || state.preview_time_secs >= out_secs {
-                        ui_state.playback = None;
+                        ui_state.stop_playback();
                         state.is_playing = false;
                         state.preview_time_secs = in_secs;
                         ui_state.player_live_texture = None;
                         ui_state.player_still_req_key = None;
+                        ui_state.last_scrub_frame_key = None;
                         ui_state.audio_levels = [0.0, 0.0];
                     } else {
                         ui.ctx().request_repaint();
@@ -1051,11 +1103,11 @@ fn poll_media_imports_and_playback(
             drive_timeline_playback(ui, state, ui_state, dt);
         } else {
             state.is_playing = false;
-            ui_state.playback = None;
+            ui_state.stop_playback();
         }
     } else {
         if ui_state.playback.is_some() {
-            ui_state.playback = None;
+            ui_state.stop_playback();
         }
         // Smoothly decay stereo meter bars to zero when paused.
         let mut decaying = false;
@@ -1074,18 +1126,111 @@ fn poll_media_imports_and_playback(
     }
 }
 
-/// Toggles Timeline playback (`Player-Timeline 01`); restarts from `00:00` when parked at the end.
-fn toggle_timeline_playback(state: &mut EditorWorkspaceState, ui_state: &mut EditorUiState) {
+/// Toggles Media-bin preview playback (`FlushSeekCmd` on start, instant child-kill on pause).
+fn toggle_media_preview_playback(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+) {
     if state.is_playing {
         state.is_playing = false;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
+        ctx.request_repaint();
         return;
     }
+    let Some(asset) = state.selected_media().cloned() else {
+        return;
+    };
+    ui_state.seek_worker.flush_and_cancel();
+    state.is_playing = true;
+    ui_state.scrub_cache.set_playback_active(true);
+    if asset.kind != MediaAssetKind::Photo {
+        let (in_r, out_r) = ui_state
+            .media_trim_ranges
+            .get(&asset.id)
+            .copied()
+            .unwrap_or((0.0, 1.0));
+        let in_secs = (in_r as f64) * asset.duration_secs;
+        let out_secs = (out_r as f64) * asset.duration_secs;
+        if state.preview_time_secs < in_secs
+            || state.preview_time_secs >= (out_secs - 0.05).max(in_secs)
+        {
+            state.preview_time_secs = in_secs;
+        }
+        let desired_phys = media_playback::compute_viewport_playback_dimensions(
+            asset.width,
+            asset.height,
+            ui_state.player_target_phys_size.0,
+            ui_state.player_target_phys_size.1,
+        );
+        ui_state.stop_playback();
+        ui_state.playback = Some(VideoPlaybackEngine::start(
+            &asset,
+            state.preview_time_secs,
+            desired_phys,
+            ctx.clone(),
+        ));
+    }
+    ctx.request_repaint();
+}
+
+/// Toggles Timeline playback (`Player-Timeline 01`); flushes pending scrub seeks immediately
+/// (`FlushSeekCmd`), restarts from `00:00` when parked at the end, and starts the playback
+/// decoder on the exact press/click frame for zero-stall Play-after-scrub.
+fn toggle_timeline_playback(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+) {
+    if state.is_playing {
+        state.is_playing = false;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
+        ctx.request_repaint();
+        return;
+    }
+    ui_state.playhead_scrubbing = false;
+    ui_state.playhead_scrub_last_x = None;
+    ui_state.timeline_seek_dirty = false;
+    ui_state.seek_worker.flush_and_cancel();
     let total = state.timeline_duration_secs();
     if state.timeline_playhead_secs >= total - 0.05 {
         state.timeline_playhead_secs = 0.0;
         ui_state.reset_player_cache();
     }
     state.is_playing = total > 0.0;
+    if state.is_playing {
+        ui_state.scrub_cache.set_playback_active(true);
+        if let Some((clip, asset)) = state
+            .active_timeline_clip_at(state.timeline_playhead_secs)
+            .map(|(c, a)| (c.clone(), a.clone()))
+        {
+            if asset.kind != MediaAssetKind::Photo {
+                let desired_phys = media_playback::compute_viewport_playback_dimensions(
+                    asset.width,
+                    asset.height,
+                    ui_state.player_target_phys_size.0,
+                    ui_state.player_target_phys_size.1,
+                );
+                let src = timeline_clip_source_secs(
+                    clip.start_secs,
+                    clip.trim_in_secs,
+                    clip.trim_out_secs,
+                    state.timeline_playhead_secs,
+                );
+                ui_state.stop_playback();
+                ui_state.playback = Some(VideoPlaybackEngine::start(
+                    &asset,
+                    src,
+                    desired_phys,
+                    ctx.clone(),
+                ));
+                ui_state.playback_clip_id = Some(clip.id);
+            }
+        }
+        ctx.request_repaint();
+    }
 }
 
 /// Maps a Timeline playhead onto the active clip's source timestamp.
@@ -1106,14 +1251,13 @@ fn drive_timeline_playback(
         .map(|(c, a)| (c.clone(), a.clone()))
     else {
         state.is_playing = false;
-        ui_state.playback = None;
-        ui_state.playback_clip_id = None;
+        ui_state.stop_playback();
         return;
     };
     let muted = state.main_track.muted;
 
     if asset.kind == MediaAssetKind::Photo {
-        ui_state.playback = None;
+        ui_state.stop_playback();
         ui_state.playback_clip_id = Some(clip.id);
         state.timeline_playhead_secs += dt;
     } else {
@@ -1130,6 +1274,8 @@ fn drive_timeline_playback(
                     || (e.target_h as i32 - desired_phys.1 as i32).abs() > 16
             });
         if needs_start {
+            ui_state.seek_worker.flush_and_cancel();
+            ui_state.stop_playback();
             let src = timeline_clip_source_secs(
                 clip.start_secs,
                 clip.trim_in_secs,
@@ -1144,8 +1290,7 @@ fn drive_timeline_playback(
             ));
             ui_state.playback_clip_id = Some(clip.id);
         }
-        if let Some(ref engine) = ui_state.playback {
-            let upd = engine.poll();
+        if let Some(upd) = ui_state.playback.as_ref().map(VideoPlaybackEngine::poll) {
             state.timeline_playhead_secs =
                 clip.start_secs + (upd.current_time_secs - clip.trim_in_secs).max(0.0);
             for ch in 0..2 {
@@ -1158,25 +1303,20 @@ fn drive_timeline_playback(
                 }
             }
             if let Some(frame_img) = upd.frame {
-                match ui_state.player_live_texture {
-                    Some((id, ref mut tex)) if id == asset.id => {
-                        tex.set(frame_img, egui::TextureOptions::LINEAR);
-                    }
-                    _ => {
-                        let tex = ui.ctx().load_texture(
-                            format!("ed_player_live_{}", asset.id),
-                            frame_img,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        ui_state.player_live_texture = Some((asset.id, tex));
-                    }
-                }
+                ui_state.upload_player_frame(ui.ctx(), asset.id, frame_img);
+                ui_state.last_scrub_frame_key = None;
+            } else if upd.using_bridge {
+                let _ = ui_state.apply_cached_scrub_frame(
+                    ui.ctx(),
+                    asset.id,
+                    upd.current_time_secs,
+                    0.35,
+                );
             }
             if upd.finished || upd.current_time_secs >= clip.trim_out_secs - 0.02 {
                 // Advance onto the next main-track clip (or park at the end of the Timeline).
                 state.timeline_playhead_secs = clip.end_secs();
-                ui_state.playback = None;
-                ui_state.playback_clip_id = None;
+                ui_state.stop_playback();
             }
         }
     }
@@ -1184,8 +1324,8 @@ fn drive_timeline_playback(
     if state.timeline_playhead_secs >= total - 0.02 {
         state.timeline_playhead_secs = total;
         state.is_playing = false;
-        ui_state.playback = None;
-        ui_state.playback_clip_id = None;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
         ui_state.timeline_still_key = None;
     } else {
         ui.ctx().request_repaint();
@@ -3884,6 +4024,9 @@ fn show_media_panel(
                 .is_some()
             {
                 ui_state.reset_player_cache();
+                if let Some(asset) = state.media_by_id(id) {
+                    ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                }
                 media_action = None;
             }
         }
@@ -3901,9 +4044,12 @@ fn show_media_panel(
                     state.selected_timeline_clip_id = None;
                     state.preview_time_secs = target_secs;
                     state.is_playing = auto_play;
-                    ui_state.playback = None;
+                    ui_state.stop_playback();
+                    ui_state.seek_worker.flush_and_cancel();
+                    ui_state.scrub_cache.set_playback_active(state.is_playing);
                     ui_state.player_live_texture = None;
                     ui_state.player_still_req_key = None;
+                    ui_state.last_scrub_frame_key = None;
                     ui_state.audio_levels = [0.0, 0.0];
                     if state.is_playing
                         && ui_state.player_target_phys_size.0 > 0
@@ -3947,6 +4093,9 @@ fn show_media_panel(
                             ui_state.player_target_phys_size.1,
                         );
                         if state.is_playing && asset.kind != MediaAssetKind::Photo {
+                            ui_state.seek_worker.flush_and_cancel();
+                            ui_state.stop_playback();
+                            ui_state.scrub_cache.set_playback_active(true);
                             ui_state.playback = Some(VideoPlaybackEngine::start(
                                 &asset,
                                 state.preview_time_secs,
@@ -3955,18 +4104,24 @@ fn show_media_panel(
                             ));
                             ui.ctx().request_repaint();
                         } else if asset.kind == MediaAssetKind::Video {
-                            ui_state.media_seek_last_at = now;
-                            ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
+                            ui_state.stop_playback();
+                            ui_state.scrub_cache.set_playback_active(false);
                             ui_state.player_still_req_key =
                                 Some((asset.id, desired_phys.0, desired_phys.1));
-                            ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                            let _ = ui_state.apply_cached_scrub_frame(
+                                ui.ctx(),
                                 asset.id,
-                                ui_state.media_seek_seq,
+                                state.preview_time_secs,
+                                0.35,
+                            );
+                            ui_state.seek_worker.request(
+                                asset.id,
                                 asset.path.clone(),
                                 state.preview_time_secs,
-                                Some(desired_phys),
+                                desired_phys,
+                                SeekMode::Exact,
                                 ui.ctx().clone(),
-                            ));
+                            );
                         }
                     }
                 }
@@ -3975,31 +4130,51 @@ fn show_media_panel(
                     immediate,
                 } => {
                     state.is_playing = false;
-                    ui_state.playback = None;
+                    ui_state.stop_playback();
+                    ui_state.scrub_cache.set_playback_active(false);
                     ui_state.audio_levels = [0.0, 0.0];
                     state.preview_time_secs = target_secs;
                     if let Some(asset) = state.selected_media().cloned() {
-                        if asset.kind == MediaAssetKind::Video
-                            && (immediate || (now - ui_state.media_seek_last_at) >= 0.065)
-                        {
+                        if asset.kind == MediaAssetKind::Video {
                             let desired_phys = media_playback::compute_viewport_playback_dimensions(
                                 asset.width,
                                 asset.height,
                                 ui_state.player_target_phys_size.0,
                                 ui_state.player_target_phys_size.1,
                             );
-                            ui_state.media_seek_last_at = now;
-                            ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
                             ui_state.player_still_req_key =
                                 Some((asset.id, desired_phys.0, desired_phys.1));
-                            ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                            let hit = ui_state.apply_cached_scrub_frame(
+                                ui.ctx(),
                                 asset.id,
-                                ui_state.media_seek_seq,
-                                asset.path.clone(),
                                 state.preview_time_secs,
-                                Some(desired_phys),
-                                ui.ctx().clone(),
-                            ));
+                                0.35,
+                            );
+                            if immediate {
+                                ui_state.last_fast_scrub_key = None;
+                                ui_state.seek_worker.request(
+                                    asset.id,
+                                    asset.path.clone(),
+                                    state.preview_time_secs,
+                                    desired_phys,
+                                    SeekMode::Exact,
+                                    ui.ctx().clone(),
+                                );
+                            } else if !hit {
+                                let bucket = (state.preview_time_secs * 30.0).round() as i64;
+                                if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                                    ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                                    ui_state.seek_worker.request(
+                                        asset.id,
+                                        asset.path.clone(),
+                                        state.preview_time_secs,
+                                        desired_phys,
+                                        SeekMode::FastScrub,
+                                        ui.ctx().clone(),
+                                    );
+                                }
+                            }
+                            ui.ctx().request_repaint();
                         }
                     }
                 }
@@ -5918,8 +6093,9 @@ fn show_timeline_panel(
         || ui_state.trimming_clip.is_some()
         || dragging_media.is_some();
 
+    let was_scrubbing = ui_state.playhead_scrubbing;
     let step = resolve_playhead_scrub_step(
-        ui_state.playhead_scrubbing,
+        was_scrubbing,
         ui_state.playhead_scrub_last_x,
         any_pressed,
         any_down,
@@ -5931,15 +6107,26 @@ fn show_timeline_panel(
     );
     ui_state.playhead_scrubbing = step.scrubbing;
     ui_state.playhead_scrub_last_x = step.last_x;
+    if !was_scrubbing && step.scrubbing && state.is_playing {
+        // Grabbing the playhead cap immediately pauses playback so the playhead never runs away.
+        state.is_playing = false;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
+        ui.ctx().request_repaint();
+    }
     if let Some(sx) = step.seek_to_x {
         if show_ruler {
             if !state.timeline_clips.is_empty() {
-                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, sx);
+                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, sx, ui.ctx());
             }
         } else {
             let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
             state.timeline.playhead_fraction = ((sx - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
         }
+    } else if was_scrubbing && !step.scrubbing {
+        // Releasing the playhead settles onto ONE crisp 1:1 Lanczos-3 frame in `show_player_panel`.
+        ui_state.timeline_still_key = None;
+        ui.ctx().request_repaint();
     }
 
     // Recompute playhead geometry after any immediate press/scrub seek for zero-lag rendering.
@@ -6537,6 +6724,7 @@ fn scrub_timeline_playhead(
     origin_x: f32,
     px_per_sec: f32,
     x: f32,
+    ctx: &egui::Context,
 ) {
     let total = state.timeline_duration_secs();
     let t = (f64::from((x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
@@ -6546,8 +6734,10 @@ fn scrub_timeline_playhead(
         ui_state.reset_player_cache();
     }
     state.is_playing = false;
-    ui_state.playback = None;
-    ui_state.playback_clip_id = None;
+    ui_state.stop_playback();
+    ui_state.scrub_cache.set_playback_active(false);
+    ui_state.timeline_seek_dirty = true;
+    ctx.request_repaint();
 }
 
 /// `Delete left (Q)` / `Delete right (W)`: splits the selected clip at the playhead and removes one side
@@ -6931,7 +7121,7 @@ fn show_main_track_content(
             state.selected_timeline_clip_id = None;
             state.project_inspector_tab = ProjectInspectorTab::Project;
             if let Some(p) = blank_resp.interact_pointer_pos() {
-                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
+                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x, ui.ctx());
             }
         }
     }
@@ -8077,24 +8267,28 @@ fn show_player_panel(
     let has_timeline = !state.timeline_clips.is_empty();
 
     if let Some(ref asset) = selected_asset {
-        let preview_tex = ui_state
-            .player_live_texture
-            .as_ref()
-            .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-            .or_else(|| ui_state.media_textures.get(&asset.id));
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
             (asset.width as f32, asset.height as f32)
-        } else if let Some(tex) = preview_tex {
-            let ts = tex.resolution_vec2();
-            (ts.x, ts.y)
         } else {
-            (0.0, 0.0)
+            ui_state
+                .player_live_texture
+                .as_ref()
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .or_else(|| ui_state.media_textures.get(&asset.id))
+                .map_or((0.0, 0.0), |tex| {
+                    let ts = tex.resolution_vec2();
+                    (ts.x, ts.y)
+                })
         };
         if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
             let (frame_rect, frame_phys) =
                 compute_player_frame_rect(canvas_rect, src_w, src_h, ppp);
             ui_state.player_target_phys_size = frame_phys;
+
+            if asset.kind == MediaAssetKind::Video {
+                ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+            }
 
             // When paused on a video, automatically decode a crisp 1:1 Lanczos-3 frame at the exact
             // Player physical pixel size (eliminates double-resampling & resize blur).
@@ -8116,36 +8310,40 @@ fn show_player_panel(
                 let req_key = (asset.id, target_phys.0, target_phys.1);
                 if !live_matches && ui_state.player_still_req_key != Some(req_key) {
                     ui_state.player_still_req_key = Some(req_key);
-                    ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
-                    ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
+                    ui_state.seek_worker.request(
                         asset.id,
-                        ui_state.media_seek_seq,
                         asset.path.clone(),
                         state.preview_time_secs,
-                        Some(target_phys),
+                        target_phys,
+                        SeekMode::Exact,
                         ui.ctx().clone(),
-                    ));
+                    );
                 }
             }
 
+            let preview_tex = ui_state
+                .player_live_texture
+                .as_ref()
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .or_else(|| ui_state.media_textures.get(&asset.id));
             if let Some(tex) = preview_tex {
                 ui.painter().rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
                 ui.painter().image(tex.id(), frame_rect, uv, Color32::WHITE);
             }
         }
     } else if let Some((ref clip, ref asset)) = active_timeline {
-        let preview_tex = ui_state
-            .player_live_texture
-            .as_ref()
-            .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-            .or_else(|| ui_state.media_textures.get(&asset.id));
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
             (asset.width as f32, asset.height as f32)
-        } else if let Some(tex) = preview_tex {
-            let ts = tex.resolution_vec2();
-            (ts.x, ts.y)
         } else {
-            (0.0, 0.0)
+            ui_state
+                .player_live_texture
+                .as_ref()
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .or_else(|| ui_state.media_textures.get(&asset.id))
+                .map_or((0.0, 0.0), |tex| {
+                    let ts = tex.resolution_vec2();
+                    (ts.x, ts.y)
+                })
         };
         if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
@@ -8163,6 +8361,9 @@ fn show_player_panel(
                     clip.trim_out_secs,
                     state.timeline_playhead_secs,
                 );
+                if asset.kind == MediaAssetKind::Video {
+                    ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                }
                 if asset.kind == MediaAssetKind::Video && !state.is_playing {
                     let target_phys = media_playback::compute_viewport_playback_dimensions(
                         asset.width,
@@ -8170,22 +8371,65 @@ fn show_player_panel(
                         frame_phys.0,
                         frame_phys.1,
                     );
-                    let src_ms = (src_time * 1000.0).round() as i64;
-                    let req_key = (clip.id, target_phys.0, target_phys.1, src_ms);
-                    if ui_state.timeline_still_key != Some(req_key) {
-                        ui_state.timeline_still_key = Some(req_key);
-                        ui_state.media_seek_seq = ui_state.media_seek_seq.wrapping_add(1);
-                        ui_state.media_seek_rx = Some(media_import::decode_video_frame_at_async(
-                            asset.id,
-                            ui_state.media_seek_seq,
-                            asset.path.clone(),
-                            src_time,
-                            Some(target_phys),
-                            ui.ctx().clone(),
-                        ));
+                    if ui_state.playhead_scrubbing {
+                        // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
+                        // 0ms synchronous GPU texture swap from `ScrubCacheManager`, falling back
+                        // to ONE coalesced `FastScrub` worker only before the cache covers `src_time`.
+                        ui_state.timeline_still_key = None;
+                        ui_state.timeline_seek_dirty = false;
+                        if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, src_time, 0.35) {
+                            let bucket = (src_time * 30.0).round() as i64;
+                            if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                                ui_state.seek_worker.request(
+                                    asset.id,
+                                    asset.path.clone(),
+                                    src_time,
+                                    target_phys,
+                                    SeekMode::FastScrub,
+                                    ui.ctx().clone(),
+                                );
+                            }
+                        }
+                    } else {
+                        let src_ms = (src_time * 1000.0).round() as i64;
+                        let req_key = (clip.id, target_phys.0, target_phys.1, src_ms);
+                        if ui_state.timeline_still_key != Some(req_key) {
+                            ui_state.timeline_still_key = Some(req_key);
+                            ui_state.last_fast_scrub_key = None;
+                            // On direct ruler jumps (or when no live texture exists for this asset),
+                            // swap in the nearest cached frame synchronously before Exact Lanczos-3 arrives.
+                            let needs_instant_preview = ui_state.timeline_seek_dirty
+                                || ui_state
+                                    .player_live_texture
+                                    .as_ref()
+                                    .is_none_or(|(id, _)| *id != asset.id);
+                            if needs_instant_preview {
+                                let _ = ui_state.apply_cached_scrub_frame(
+                                    ui.ctx(),
+                                    asset.id,
+                                    src_time,
+                                    0.35,
+                                );
+                            }
+                            ui_state.timeline_seek_dirty = false;
+                            ui_state.seek_worker.request(
+                                asset.id,
+                                asset.path.clone(),
+                                src_time,
+                                target_phys,
+                                SeekMode::Exact,
+                                ui.ctx().clone(),
+                            );
+                        }
                     }
                 }
 
+                let preview_tex = ui_state
+                    .player_live_texture
+                    .as_ref()
+                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                    .or_else(|| ui_state.media_textures.get(&asset.id));
                 let draw_rect = apply_video_transform_rect(base_rect, src_w, &clip.transform);
                 if let Some(tex) = preview_tex {
                     let clip_painter = ui.painter().with_clip_rect(base_rect);
@@ -8326,9 +8570,9 @@ fn show_player_panel(
     ui.painter().image(play_tex.id(), play_rect, uv, play_tint);
     if play_resp.clicked() && active_transport {
         if selected_asset.is_some() {
-            state.is_playing = !state.is_playing;
+            toggle_media_preview_playback(state, ui_state, ui.ctx());
         } else {
-            toggle_timeline_playback(state, ui_state);
+            toggle_timeline_playback(state, ui_state, ui.ctx());
         }
     }
 }
@@ -9672,5 +9916,70 @@ mod tests {
         // Pressing on ruler away from cap immediately jumps playhead AND enters solid-white pressed state.
         let s4 = resolve_playhead_scrub_step(false, None, true, true, Some(310.0), false, false, true, false);
         assert_eq!(s4, PlayheadScrubStep { scrubbing: true, last_x: Some(310.0), seek_to_x: Some(310.0) });
+    }
+
+    #[test]
+    fn rapid_scrub_then_immediate_play_transitions_cleanly_without_stall() {
+        let mut state = EditorWorkspaceState::new_project("Scrub Test", "");
+        let mid = state.add_imported_media(
+            "nonexistent_test_clip.mp4".into(),
+            "test.mp4".into(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "12:00:00".into(),
+        );
+        let clip_id = state
+            .add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".into())
+            .expect("clip added");
+        state.selected_media_id = None;
+
+        let mut ui_state = EditorUiState::default();
+        ui_state.player_target_phys_size = (304, 540);
+        let ctx = egui::Context::default();
+
+        // Simulate rapid back-and-forth playhead scrubbing (like CapCut reference recording).
+        let origin_x = 180.0_f32;
+        let px_per_sec = 16.0_f32;
+        for target_secs in [0.5_f32, 7.1, 3.7, 5.8, 6.0, 5.1, 3.8, 4.4, 4.6] {
+            ui_state.playhead_scrubbing = true;
+            scrub_timeline_playhead(
+                &mut state,
+                &mut ui_state,
+                origin_x,
+                px_per_sec,
+                origin_x + target_secs * px_per_sec,
+                &ctx,
+            );
+            assert!(!state.is_playing);
+            assert!(ui_state.playback.is_none());
+            assert!(ui_state.timeline_seek_dirty);
+            assert!((state.timeline_playhead_secs - f64::from(target_secs)).abs() < 1e-3);
+        }
+
+        // Immediately pressing Play clears scrubbing, flushes seek queue, and starts playback at exact scrubbed time.
+        toggle_timeline_playback(&mut state, &mut ui_state, &ctx);
+        assert!(state.is_playing);
+        assert!(!ui_state.playhead_scrubbing);
+        assert!(!ui_state.timeline_seek_dirty);
+        assert_eq!(ui_state.playback_clip_id, Some(clip_id));
+        assert!(ui_state.playback.is_some());
+        assert!((state.timeline_playhead_secs - 4.6).abs() < 1e-3);
+
+        // Immediately scrubbing again mid-playback halts playback cleanly with zero stuck state.
+        scrub_timeline_playhead(
+            &mut state,
+            &mut ui_state,
+            origin_x,
+            px_per_sec,
+            origin_x + 2.0 * px_per_sec,
+            &ctx,
+        );
+        assert!(!state.is_playing);
+        assert!(ui_state.playback.is_none());
+        assert_eq!(ui_state.playback_clip_id, None);
+        assert!((state.timeline_playhead_secs - 2.0).abs() < 1e-3);
     }
 }
