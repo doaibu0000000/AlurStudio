@@ -305,17 +305,21 @@ impl EditorIconTextures {
             proj_enhance_voice: upload("ed_proj_enhance_voice", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_VOICE),
             proj_retouch: upload("ed_proj_retouch", 24.0, 24.0, 24, 24, OPS_PROJ_RETOUCH),
             proj_enhance_quality: upload("ed_proj_enhance_quality", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_QUALITY),
-            cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, OPS_CURSOR_TRACK_HEADER_CLOSE),
-            cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, OPS_CURSOR_TRACK_HEADER_OPEN),
-            cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, OPS_CURSOR_CUT_LEFT),
-            cursor_cut_right: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, OPS_CURSOR_CUT_RIGHT),
-            cursor_movable_horizontal: build_custom_cursor(25.0, 25.0, 24, 24, 12.0, 12.0, ppp, OPS_CURSOR_MOVABLE_HORIZONTAL),
+            cursor_fold_close: build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_CLOSE),
+            cursor_fold_open: build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, ppp, true, OPS_CURSOR_TRACK_HEADER_OPEN),
+            cursor_cut_left: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_LEFT),
+            cursor_cut_right: build_custom_cursor(24.0, 24.0, 24, 24, 12.0, 12.0, ppp, true, OPS_CURSOR_CUT_RIGHT),
+            // CapCut 9.9 REA `MainTimeLineCursorViewModel::setHoverCursor` (`0x1829c8d61`):
+            // `QIcon(":/TimeLine/resources/Cursor/movable_cursor.svg").pixmap(QSize(21, 21))`,
+            // rasterized via Qt SVG Tiny 1.2 (`QSvgRenderer` ignores `<filter>`, so zero drop shadow).
+            cursor_movable_horizontal: build_custom_cursor(25.0, 25.0, 21, 21, 12.0, 12.0, ppp, false, OPS_CURSOR_MOVABLE_HORIZONTAL),
         }
     }
 }
 
-/// Rasterizes a vector cursor SVG into a straight-RGBA OS `CustomCursorImage`
-/// with CapCut's `filter0_d` (`dx=-0.1, dy=1, stdDeviation=1, alpha=0.42`) drop shadow.
+/// Rasterizes a vector cursor SVG into a straight-RGBA OS `CustomCursorImage`,
+/// optionally applying CapCut's `filter0_d` (`dx=-0.1, dy=1, stdDeviation=1, alpha=0.42`) drop shadow.
+#[allow(clippy::too_many_arguments)]
 fn build_custom_cursor(
     vb_w: f32,
     vb_h: f32,
@@ -324,93 +328,109 @@ fn build_custom_cursor(
     hot_x_logical: f32,
     hot_y_logical: f32,
     ppp: f32,
+    drop_shadow: bool,
     ops: &[DrawOp],
 ) -> egui::CustomCursorImage {
     let px_w = phys(lw, ppp).min(64);
     let px_h = phys(lh, ppp).min(64);
     let img = rasterize_linear_rect(vb_w, vb_h, px_w, px_h, ops);
-    let scale = (px_w as f32 / vb_w).max(0.5);
-
-    // Separable Gaussian blur of SourceAlpha matching `filter0_d` (`stdDeviation=1`, `alpha=0.42`).
-    let alpha_buf: Vec<f32> = img.pixels().iter().map(|p| p.a() as f32 / 255.0).collect();
-    let sigma = (1.0 * scale).max(0.5);
-    let radius = (sigma * 3.0).ceil() as isize;
-    let mut kernel = Vec::with_capacity((radius * 2 + 1) as usize);
-    let mut k_sum = 0.0_f32;
-    for k in -radius..=radius {
-        let w = (-(k * k) as f32 / (2.0 * sigma * sigma)).exp();
-        kernel.push(w);
-        k_sum += w;
-    }
-    for w in &mut kernel {
-        *w /= k_sum;
-    }
-
-    let mut horiz = vec![0.0_f32; px_w * px_h];
-    for y in 0..px_h {
-        for x in 0..px_w {
-            let mut acc = 0.0_f32;
-            for (ki, &kw) in kernel.iter().enumerate() {
-                let sx = x as isize + (ki as isize - radius);
-                if sx >= 0 && sx < px_w as isize {
-                    acc += alpha_buf[y * px_w + sx as usize] * kw;
-                }
-            }
-            horiz[y * px_w + x] = acc;
-        }
-    }
-
-    let mut blurred = vec![0.0_f32; px_w * px_h];
-    for y in 0..px_h {
-        for x in 0..px_w {
-            let mut acc = 0.0_f32;
-            for (ki, &kw) in kernel.iter().enumerate() {
-                let sy = y as isize + (ki as isize - radius);
-                if sy >= 0 && sy < px_h as isize {
-                    acc += horiz[sy as usize * px_w + x] * kw;
-                }
-            }
-            blurred[y * px_w + x] = acc;
-        }
-    }
-
-    let sample_blurred = |sx: f32, sy: f32| -> f32 {
-        let x0 = sx.floor() as isize;
-        let y0 = sy.floor() as isize;
-        let fx = sx - x0 as f32;
-        let fy = sy - y0 as f32;
-        let at = |ix: isize, iy: isize| -> f32 {
-            if ix >= 0 && ix < px_w as isize && iy >= 0 && iy < px_h as isize {
-                blurred[iy as usize * px_w + ix as usize]
-            } else {
-                0.0
-            }
-        };
-        let a00 = at(x0, y0);
-        let a10 = at(x0 + 1, y0);
-        let a01 = at(x0, y0 + 1);
-        let a11 = at(x0 + 1, y0 + 1);
-        (a00 * (1.0 - fx) + a10 * fx) * (1.0 - fy) + (a01 * (1.0 - fx) + a11 * fx) * fy
-    };
-
-    let dx = -0.1 * scale;
-    let dy = 1.0 * scale;
     let mut rgba = Vec::with_capacity(px_w * px_h * 4);
-    for y in 0..px_h {
-        for x in 0..px_w {
-            let fg = img.pixels()[y * px_w + x];
+
+    if !drop_shadow {
+        for fg in img.pixels() {
             let fg_a = fg.a() as f32 / 255.0;
-            let shad_a = (sample_blurred(x as f32 - dx, y as f32 - dy) * 0.42).clamp(0.0, 1.0);
-            let out_a = (fg_a + shad_a * (1.0 - fg_a)).clamp(0.0, 1.0);
-            if out_a <= 1e-4 {
+            if fg_a <= 1e-4 {
                 rgba.extend_from_slice(&[0, 0, 0, 0]);
             } else {
-                // `shadow` is pure black `(0, 0, 0)`, so premultiplied RGB equals `fg` RGB.
-                let r = ((fg.r() as f32 / out_a).round()).clamp(0.0, 255.0) as u8;
-                let g = ((fg.g() as f32 / out_a).round()).clamp(0.0, 255.0) as u8;
-                let b = ((fg.b() as f32 / out_a).round()).clamp(0.0, 255.0) as u8;
-                let a = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-                rgba.extend_from_slice(&[r, g, b, a]);
+                let r = ((fg.r() as f32 / fg_a).round()).clamp(0.0, 255.0) as u8;
+                let g = ((fg.g() as f32 / fg_a).round()).clamp(0.0, 255.0) as u8;
+                let b = ((fg.b() as f32 / fg_a).round()).clamp(0.0, 255.0) as u8;
+                rgba.extend_from_slice(&[r, g, b, fg.a()]);
+            }
+        }
+    } else {
+        let scale = (px_w as f32 / vb_w).max(0.5);
+
+        // Separable Gaussian blur of SourceAlpha matching `filter0_d` (`stdDeviation=1`, `alpha=0.42`).
+        let alpha_buf: Vec<f32> = img.pixels().iter().map(|p| p.a() as f32 / 255.0).collect();
+        let sigma = (1.0 * scale).max(0.5);
+        let radius = (sigma * 3.0).ceil() as isize;
+        let mut kernel = Vec::with_capacity((radius * 2 + 1) as usize);
+        let mut k_sum = 0.0_f32;
+        for k in -radius..=radius {
+            let w = (-(k * k) as f32 / (2.0 * sigma * sigma)).exp();
+            kernel.push(w);
+            k_sum += w;
+        }
+        for w in &mut kernel {
+            *w /= k_sum;
+        }
+
+        let mut horiz = vec![0.0_f32; px_w * px_h];
+        for y in 0..px_h {
+            for x in 0..px_w {
+                let mut acc = 0.0_f32;
+                for (ki, &kw) in kernel.iter().enumerate() {
+                    let sx = x as isize + (ki as isize - radius);
+                    if sx >= 0 && sx < px_w as isize {
+                        acc += alpha_buf[y * px_w + sx as usize] * kw;
+                    }
+                }
+                horiz[y * px_w + x] = acc;
+            }
+        }
+
+        let mut blurred = vec![0.0_f32; px_w * px_h];
+        for y in 0..px_h {
+            for x in 0..px_w {
+                let mut acc = 0.0_f32;
+                for (ki, &kw) in kernel.iter().enumerate() {
+                    let sy = y as isize + (ki as isize - radius);
+                    if sy >= 0 && sy < px_h as isize {
+                        acc += horiz[sy as usize * px_w + x] * kw;
+                    }
+                }
+                blurred[y * px_w + x] = acc;
+            }
+        }
+
+        let sample_blurred = |sx: f32, sy: f32| -> f32 {
+            let x0 = sx.floor() as isize;
+            let y0 = sy.floor() as isize;
+            let fx = sx - x0 as f32;
+            let fy = sy - y0 as f32;
+            let at = |ix: isize, iy: isize| -> f32 {
+                if ix >= 0 && ix < px_w as isize && iy >= 0 && iy < px_h as isize {
+                    blurred[iy as usize * px_w + ix as usize]
+                } else {
+                    0.0
+                }
+            };
+            let a00 = at(x0, y0);
+            let a10 = at(x0 + 1, y0);
+            let a01 = at(x0, y0 + 1);
+            let a11 = at(x0 + 1, y0 + 1);
+            (a00 * (1.0 - fx) + a10 * fx) * (1.0 - fy) + (a01 * (1.0 - fx) + a11 * fx) * fy
+        };
+
+        let dx = -0.1 * scale;
+        let dy = 1.0 * scale;
+        for y in 0..px_h {
+            for x in 0..px_w {
+                let fg = img.pixels()[y * px_w + x];
+                let fg_a = fg.a() as f32 / 255.0;
+                let shad_a = (sample_blurred(x as f32 - dx, y as f32 - dy) * 0.42).clamp(0.0, 1.0);
+                let out_a = (fg_a + shad_a * (1.0 - fg_a)).clamp(0.0, 1.0);
+                if out_a <= 1e-4 {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                } else {
+                    // `shadow` is pure black `(0, 0, 0)`, so premultiplied RGB equals `fg` RGB.
+                    let r = ((fg.r() as f32 / out_a).round()).clamp(0.0, 255.0) as u8;
+                    let g = ((fg.g() as f32 / out_a).round()).clamp(0.0, 255.0) as u8;
+                    let b = ((fg.b() as f32 / out_a).round()).clamp(0.0, 255.0) as u8;
+                    let a = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                    rgba.extend_from_slice(&[r, g, b, a]);
+                }
             }
         }
     }
@@ -1403,13 +1423,21 @@ mod tests {
             assert!(alpha_sum > 200, "editor icon {name} rasterized empty (alpha_sum={alpha_sum})");
         }
 
-        let close_cur = build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, 1.0, OPS_CURSOR_TRACK_HEADER_CLOSE);
-        let open_cur = build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, 1.0, OPS_CURSOR_TRACK_HEADER_OPEN);
+        let close_cur = build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, 1.0, true, OPS_CURSOR_TRACK_HEADER_CLOSE);
+        let open_cur = build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, 1.0, true, OPS_CURSOR_TRACK_HEADER_OPEN);
+        let move_cur = build_custom_cursor(25.0, 25.0, 21, 21, 12.0, 12.0, 1.0, false, OPS_CURSOR_MOVABLE_HORIZONTAL);
         assert_eq!(close_cur.size, [24, 24]);
         assert_eq!(open_cur.size, [24, 24]);
         assert_eq!(close_cur.rgba.len(), 24 * 24 * 4);
         assert_eq!(open_cur.rgba.len(), 24 * 24 * 4);
         assert_eq!(close_cur.hotspot, [15, 12]);
         assert_eq!(open_cur.hotspot, [8, 12]);
+        assert_eq!(move_cur.size, [21, 21]);
+        assert_eq!(move_cur.hotspot, [10, 10]);
+        assert_eq!(move_cur.rgba.len(), 21 * 21 * 4);
+        // Zero drop shadow outside the 15x13 glyph, crisp solid black cross at center (10, 10).
+        assert_eq!(&move_cur.rgba[0..4], &[0, 0, 0, 0]);
+        let center_off = (10 * 21 + 10) * 4;
+        assert_eq!(&move_cur.rgba[center_off..center_off + 4], &[0, 0, 0, 255]);
     }
 }

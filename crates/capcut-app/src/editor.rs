@@ -5941,8 +5941,9 @@ fn show_timeline_panel(
         } else {
             None
         };
-        let playhead_hovered =
-            head_resp.hovered() || stem_resp.as_ref().is_some_and(|r| r.hovered());
+        let playhead_hovered = head_resp.hovered()
+            || stem_resp.as_ref().is_some_and(|r| r.hovered())
+            || (!scrub_blocked && (in_head || in_stem));
         let playhead_pressed = ui_state.playhead_scrubbing;
 
         if !fold_hovered && (playhead_hovered || playhead_pressed) {
