@@ -28,9 +28,13 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Maximum startup bridge window (seconds) before Lanczos-3 frame #0 arrives.
 const PLAYBACK_BRIDGE_MAX_SECS: f64 = 0.45;
 /// Maximum number of videos kept simultaneously in RAM by `ScrubCacheManager`.
-const MAX_CACHED_SCRUB_VIDEOS: usize = 4;
-/// Maximum number of scrub frames stored per video asset (`<= ~65 MB` at `420px` RGB24).
+const MAX_CACHED_SCRUB_VIDEOS: usize = 2;
+/// Maximum number of scrub frames stored per video asset.
 const MAX_SCRUB_FRAMES_PER_VIDEO: usize = 240;
+/// RAM budget per video for crisp 1:1 viewport Lanczos-3 RGB24 scrub frames (~220 MB).
+const MAX_SCRUB_CACHE_BYTES_PER_VIDEO: usize = 220 * 1024 * 1024;
+/// Minimum scrub frame count even on very large HiDPI viewports.
+const MIN_SCRUB_FRAMES_PER_VIDEO: usize = 60;
 
 fn hidden_ffmpeg() -> Command {
     let mut cmd = Command::new("ffmpeg");
@@ -93,13 +97,27 @@ pub struct ScrubCachePlan {
     pub keyframe_only: bool,
 }
 
-/// Computes an adaptive scrub-cache sampling plan:
-/// - Clips `<= 120s`: single sequential pass at up to `15 fps` (capped at `240` frames, `420px` max side).
-/// - Clips `> 120s`: keyframe-only (`-skip_frame nokey`) pass so long videos finish in ~1–2s.
-pub fn compute_scrub_cache_plan(duration_secs: f64, src_w: u32, src_h: u32) -> ScrubCachePlan {
+/// Computes an adaptive scrub-cache sampling plan locked 1:1 to the Player's physical viewport
+/// dimensions (`SetPreviewSize`, matching CapCut 9.9 unified preview sharpness across scrub & play):
+/// - Uses exact `compute_viewport_playback_dimensions(src_w, src_h, target_phys.0, target_phys.1)`
+///   with Lanczos-3 so scrubbing is pixel-identical to playback (zero blur while dragging).
+/// - Caps per-video RAM cleanly via `MAX_SCRUB_CACHE_BYTES_PER_VIDEO`.
+/// - Clips `> 120s` switch to keyframe-only (`-skip_frame nokey`) decoding.
+pub fn compute_scrub_cache_plan(
+    duration_secs: f64,
+    src_w: u32,
+    src_h: u32,
+    target_phys: (u32, u32),
+) -> ScrubCachePlan {
     let dur = duration_secs.max(0.25);
-    let (width, height) = compute_playback_dimensions(src_w, src_h, 420);
-    let max_frames = MAX_SCRUB_FRAMES_PER_VIDEO;
+    let (width, height) = if target_phys.0 >= 2 && target_phys.1 >= 2 {
+        compute_viewport_playback_dimensions(src_w, src_h, target_phys.0, target_phys.1)
+    } else {
+        compute_playback_dimensions(src_w, src_h, 960)
+    };
+    let frame_bytes = ((width as usize) * (height as usize) * 3).max(1);
+    let max_frames = (MAX_SCRUB_CACHE_BYTES_PER_VIDEO / frame_bytes)
+        .clamp(MIN_SCRUB_FRAMES_PER_VIDEO, MAX_SCRUB_FRAMES_PER_VIDEO);
     if dur > 120.0 {
         let sample_fps = (max_frames as f64 / dur).clamp(0.15, 2.0);
         ScrubCachePlan {
@@ -158,7 +176,13 @@ impl ScrubCacheEntry {
 }
 
 struct ScrubCacheSlot {
+    target_w: u32,
+    target_h: u32,
+    generation: u64,
     entry: Arc<RwLock<ScrubCacheEntry>>,
+    /// Keeps the previous resolution readable during a live window-resize cache upgrade so
+    /// scrubbing stays 60fps with zero stalls; automatically freed once `entry.complete == true`.
+    fallback: Option<(u64, Arc<RwLock<ScrubCacheEntry>>)>,
     cancel: Arc<AtomicBool>,
     child: ChildHandle,
     last_used_tick: u64,
@@ -171,12 +195,14 @@ impl ScrubCacheSlot {
     }
 }
 
-/// Manages streaming per-video in-memory scrub caches so dragging the Timeline playhead back and
-/// forth updates the Player preview synchronously at 60+ FPS with zero per-frame subprocess spawns.
+/// Manages streaming per-video in-memory 1:1 Lanczos-3 scrub caches so dragging the Timeline
+/// playhead back and forth updates the Player preview synchronously at 60+ FPS with exact
+/// playback-identical sharpness and zero per-frame subprocess spawns.
 pub struct ScrubCacheManager {
     slots: HashMap<u64, ScrubCacheSlot>,
     playback_active: Arc<AtomicBool>,
     lru_clock: u64,
+    next_gen: u64,
 }
 
 impl Default for ScrubCacheManager {
@@ -185,6 +211,7 @@ impl Default for ScrubCacheManager {
             slots: HashMap::new(),
             playback_active: Arc::new(AtomicBool::new(false)),
             lru_clock: 0,
+            next_gen: 1,
         }
     }
 }
@@ -195,8 +222,14 @@ impl ScrubCacheManager {
         self.playback_active.store(active, Ordering::Release);
     }
 
-    /// Starts streaming background decode for `asset` if not already cached/building.
-    pub fn ensure_cached(&mut self, asset: &ImportedMediaAsset, ctx: egui::Context) {
+    /// Starts streaming background 1:1 Lanczos-3 decode for `asset` at `target_phys`, or hot-upgrades
+    /// the cached resolution when the Player viewport grows/shrinks by more than `16px`.
+    pub fn ensure_cached(
+        &mut self,
+        asset: &ImportedMediaAsset,
+        target_phys: (u32, u32),
+        ctx: egui::Context,
+    ) {
         if asset.kind != MediaAssetKind::Video
             || asset.duration_secs <= 0.05
             || asset.width == 0
@@ -204,11 +237,33 @@ impl ScrubCacheManager {
         {
             return;
         }
+        let plan = compute_scrub_cache_plan(asset.duration_secs, asset.width, asset.height, target_phys);
         self.lru_clock = self.lru_clock.wrapping_add(1);
         let tick = self.lru_clock;
+
+        let mut preserved_fallback: Option<(u64, Arc<RwLock<ScrubCacheEntry>>)> = None;
         if let Some(slot) = self.slots.get_mut(&asset.id) {
             slot.last_used_tick = tick;
-            return;
+            let size_matches = (slot.target_w as i32 - plan.width as i32).abs() <= 16
+                && (slot.target_h as i32 - plan.height as i32).abs() <= 16;
+            if size_matches {
+                // Free any completed resize fallback once the upgraded cache finishes streaming.
+                if slot.fallback.is_some()
+                    && slot.entry.read().is_ok_and(|g| g.complete)
+                {
+                    slot.fallback = None;
+                }
+                return;
+            }
+            if let Some(old) = self.slots.remove(&asset.id) {
+                old.abort();
+                let old_has_frames = old.entry.read().is_ok_and(|g| !g.frames.is_empty());
+                if old_has_frames {
+                    preserved_fallback = Some((old.generation, old.entry));
+                } else {
+                    preserved_fallback = old.fallback;
+                }
+            }
         }
 
         // Evict least-recently-used video cache when exceeding `MAX_CACHED_SCRUB_VIDEOS`.
@@ -227,10 +282,11 @@ impl ScrubCacheManager {
             }
         }
 
-        let plan = compute_scrub_cache_plan(asset.duration_secs, asset.width, asset.height);
         let entry = Arc::new(RwLock::new(ScrubCacheEntry::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let child = ChildHandle::default();
+        let gen_id = self.next_gen;
+        self.next_gen = self.next_gen.wrapping_add(1);
 
         let b_entry = Arc::clone(&entry);
         let b_cancel = Arc::clone(&cancel);
@@ -245,7 +301,11 @@ impl ScrubCacheManager {
         self.slots.insert(
             asset.id,
             ScrubCacheSlot {
+                target_w: plan.width,
+                target_h: plan.height,
+                generation: gen_id,
                 entry,
+                fallback: preserved_fallback,
                 cancel,
                 child,
                 last_used_tick: tick,
@@ -253,24 +313,56 @@ impl ScrubCacheManager {
         );
     }
 
-    /// Returns the nearest cached frame index (without allocating pixels) if covered within `max_delta_secs`.
-    pub fn lookup_nearest_index(
+    /// Returns `(cache_gen, frame_idx)` for the nearest cached frame (without copying pixels) if
+    /// covered within `max_delta_secs`. Prefers the latest 1:1 resolution and falls back seamlessly
+    /// during resize upgrades.
+    pub fn lookup_nearest_key(
         &mut self,
         asset_id: u64,
         target_secs: f64,
         max_delta_secs: f64,
-    ) -> Option<usize> {
+    ) -> Option<(u64, usize)> {
         let slot = self.slots.get_mut(&asset_id)?;
         self.lru_clock = self.lru_clock.wrapping_add(1);
         slot.last_used_tick = self.lru_clock;
-        let guard = slot.entry.read().ok()?;
-        guard.nearest_index(target_secs, max_delta_secs)
+        if let Ok(guard) = slot.entry.read() {
+            if guard.complete && slot.fallback.is_some() {
+                drop(guard);
+                slot.fallback = None;
+                let guard = slot.entry.read().ok()?;
+                return guard
+                    .nearest_index(target_secs, max_delta_secs)
+                    .map(|idx| (slot.generation, idx));
+            }
+            if let Some(idx) = guard.nearest_index(target_secs, max_delta_secs) {
+                return Some((slot.generation, idx));
+            }
+        }
+        if let Some((fb_gen, ref fb_entry)) = slot.fallback {
+            if let Ok(guard) = fb_entry.read() {
+                if let Some(idx) = guard.nearest_index(target_secs, max_delta_secs) {
+                    return Some((fb_gen, idx));
+                }
+            }
+        }
+        None
     }
 
-    /// Reads the cached RGB24 frame at `frame_idx` as an `egui::ColorImage`.
-    pub fn frame_image(&self, asset_id: u64, frame_idx: usize) -> Option<egui::ColorImage> {
+    /// Reads the cached RGB24 frame at `(cache_gen, frame_idx)` as an `egui::ColorImage`.
+    pub fn frame_image(&self, asset_id: u64, cache_gen: u64, frame_idx: usize) -> Option<egui::ColorImage> {
         let slot = self.slots.get(&asset_id)?;
-        let guard = slot.entry.read().ok()?;
+        let entry = if slot.generation == cache_gen {
+            &slot.entry
+        } else if let Some((fb_gen, ref fb_entry)) = slot.fallback {
+            if fb_gen == cache_gen {
+                fb_entry
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        };
+        let guard = entry.read().ok()?;
         let f = guard.frames.get(frame_idx)?;
         Some(egui::ColorImage::from_rgb(
             [f.width as usize, f.height as usize],
@@ -285,8 +377,8 @@ impl ScrubCacheManager {
         target_secs: f64,
         max_delta_secs: f64,
     ) -> Option<(usize, egui::ColorImage)> {
-        let idx = self.lookup_nearest_index(asset_id, target_secs, max_delta_secs)?;
-        let img = self.frame_image(asset_id, idx)?;
+        let (gen_id, idx) = self.lookup_nearest_key(asset_id, target_secs, max_delta_secs)?;
+        let img = self.frame_image(asset_id, gen_id, idx)?;
         Some((idx, img))
     }
 
@@ -301,13 +393,19 @@ impl ScrubCacheManager {
                 rgb24: vec![128; 2 * 2 * 3],
             })
             .collect();
+        let gen_id = self.next_gen;
+        self.next_gen = self.next_gen.wrapping_add(1);
         self.slots.insert(
             asset_id,
             ScrubCacheSlot {
+                target_w: 2,
+                target_h: 2,
+                generation: gen_id,
                 entry: Arc::new(RwLock::new(ScrubCacheEntry {
                     frames,
                     complete: true,
                 })),
+                fallback: None,
                 cancel: Arc::new(AtomicBool::new(false)),
                 child: ChildHandle::default(),
                 last_used_tick: 1,
@@ -347,8 +445,10 @@ fn run_scrub_cache_builder(
     if plan.keyframe_only {
         cmd.args(["-skip_frame", "nokey"]);
     }
+    // Exact same Lanczos-3 + accurate_rnd + full_chroma_int scaler as `VideoPlaybackEngine`
+    // so scrubbing never softens text or drops quality relative to live playback.
     let vf = format!(
-        "fps={:.4},scale={}:{}:flags=fast_bilinear",
+        "fps={:.4},scale={}:{}:flags=lanczos+accurate_rnd+full_chroma_int",
         plan.sample_fps, plan.width, plan.height
     );
     let Ok(mut child) = cmd
@@ -672,18 +772,15 @@ fn decode_seek_frame_cancellable(
     if cancel.load(Ordering::Acquire) {
         return None;
     }
-    let (cw, ch) = match req.mode {
-        SeekMode::FastScrub => compute_playback_dimensions(req.target_phys.0, req.target_phys.1, 480),
-        SeekMode::Exact => (
-            (req.target_phys.0.min(1920) & !1).max(2),
-            (req.target_phys.1.min(1920) & !1).max(2),
-        ),
-    };
+    // Both FastScrub and Exact decode at 1:1 physical viewport pixels with Lanczos-3 so text
+    // stays razor-sharp even while dragging before the streaming scrub cache finishes.
+    let cw = (req.target_phys.0.min(1920) & !1).max(2);
+    let ch = (req.target_phys.1.min(1920) & !1).max(2);
+    let vf = format!("scale={cw}:{ch}:flags=lanczos+accurate_rnd+full_chroma_int");
     let seek = format!("{:.3}", req.time_secs.max(0.0));
     let mut cmd = hidden_ffmpeg();
     match req.mode {
         SeekMode::FastScrub => {
-            let vf = format!("scale={cw}:{ch}:flags=fast_bilinear");
             cmd.args([
                 "-v",
                 "error",
@@ -711,7 +808,6 @@ fn decode_seek_frame_cancellable(
             ]);
         }
         SeekMode::Exact => {
-            let vf = format!("scale={cw}:{ch}:flags=lanczos+accurate_rnd+full_chroma_int");
             cmd.args([
                 "-v",
                 "error",
@@ -1500,17 +1596,24 @@ mod tests {
     }
 
     #[test]
-    fn scrub_cache_plan_adapts_fps_and_keyframe_mode() {
-        // 20s 1080p vertical video (CapCut reference recording `1212_jamb_kid_1080p.mp4`)
-        let short = compute_scrub_cache_plan(20.2, 1080, 1920);
-        assert_eq!((short.width, short.height), (236, 420));
-        assert!(!short.keyframe_only);
-        assert!(short.sample_fps >= 11.0 && short.sample_fps <= 15.0);
-        assert_eq!(short.max_frames, MAX_SCRUB_FRAMES_PER_VIDEO);
+    fn scrub_cache_plan_matches_viewport_1to1_and_ram_budget() {
+        // 20s 1080p vertical video in a maximized 1080p Player viewport (`480×854` physical px):
+        // locks 1:1 to exact playback resolution (zero scrub blur) while honoring 220 MB RAM cap.
+        let hi = compute_scrub_cache_plan(20.2, 1080, 1920, (480, 854));
+        assert_eq!((hi.width, hi.height), (480, 854));
+        assert!(!hi.keyframe_only);
+        assert!(hi.max_frames >= 160 && hi.max_frames <= MAX_SCRUB_FRAMES_PER_VIDEO);
+        assert!(hi.sample_fps >= 8.0 && hi.sample_fps <= 15.0);
+        assert!((hi.width as usize) * (hi.height as usize) * 3 * hi.max_frames <= MAX_SCRUB_CACHE_BYTES_PER_VIDEO);
+
+        // Standard compact window (`304×540`) fits full 240 frames (~11.9 fps).
+        let compact = compute_scrub_cache_plan(20.2, 1080, 1920, (304, 540));
+        assert_eq!((compact.width, compact.height), (304, 540));
+        assert_eq!(compact.max_frames, MAX_SCRUB_FRAMES_PER_VIDEO);
 
         // Long 10-minute video switches to keyframe-only fast sampling
-        let long = compute_scrub_cache_plan(600.0, 1920, 1080);
-        assert_eq!((long.width, long.height), (420, 236));
+        let long = compute_scrub_cache_plan(600.0, 1920, 1080, (720, 406));
+        assert_eq!((long.width, long.height), (720, 406));
         assert!(long.keyframe_only);
         assert!(long.sample_fps >= 0.3 && long.sample_fps <= 0.5);
     }
@@ -1520,12 +1623,12 @@ mod tests {
         let mut mgr = ScrubCacheManager::default();
         mgr.insert_test_frames(7, &[0.0, 0.1, 0.2, 0.3, 0.4, 0.5]);
 
-        assert_eq!(mgr.lookup_nearest_index(7, 0.0, 0.2), Some(0));
-        assert_eq!(mgr.lookup_nearest_index(7, 0.24, 0.2), Some(2));
-        assert_eq!(mgr.lookup_nearest_index(7, 0.26, 0.2), Some(3));
-        assert_eq!(mgr.lookup_nearest_index(7, 0.55, 0.2), Some(5));
+        assert_eq!(mgr.lookup_nearest_key(7, 0.0, 0.2).map(|(_, i)| i), Some(0));
+        assert_eq!(mgr.lookup_nearest_key(7, 0.24, 0.2).map(|(_, i)| i), Some(2));
+        assert_eq!(mgr.lookup_nearest_key(7, 0.26, 0.2).map(|(_, i)| i), Some(3));
+        assert_eq!(mgr.lookup_nearest_key(7, 0.55, 0.2).map(|(_, i)| i), Some(5));
         // Beyond tolerance returns None so FastScrub fallback triggers while cache is still streaming.
-        assert_eq!(mgr.lookup_nearest_index(7, 5.0, 0.35), None);
+        assert_eq!(mgr.lookup_nearest_key(7, 5.0, 0.35), None);
         assert!(mgr.lookup_nearest(7, 0.31, 0.2).is_some());
     }
 

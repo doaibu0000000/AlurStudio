@@ -91,6 +91,8 @@ pub struct EditorUiState {
     pub media_trim_ranges: HashMap<u64, (f32, f32)>,
     pub player_live_texture: Option<(u64, egui::TextureHandle)>,
     pub player_target_phys_size: (u32, u32),
+    /// Physical pixel bounds of the Player canvas (`canvas_rect * ppp`), updated every frame even when empty.
+    pub player_canvas_phys_size: (u32, u32),
     pub player_still_req_key: Option<(u64, u32, u32)>,
     pub media_import_tx: Option<mpsc::Sender<MediaImportEvent>>,
     pub media_import_rx: Option<mpsc::Receiver<MediaImportEvent>>,
@@ -100,8 +102,8 @@ pub struct EditorUiState {
     pub scrub_cache: ScrubCacheManager,
     /// Single persistent latest-wins seek worker (CapCut `SeekTime` + `FlushSeekCmd`).
     pub seek_worker: SeekFrameWorker,
-    /// Last scrub-cache `(asset_id, frame_idx)` uploaded to `player_live_texture`.
-    pub last_scrub_frame_key: Option<(u64, usize)>,
+    /// Last scrub-cache `(asset_id, cache_gen, frame_idx)` uploaded to `player_live_texture`.
+    pub last_scrub_frame_key: Option<(u64, u64, usize)>,
     /// Last `FastScrub` `(asset_id, frame_bucket)` submitted while cache is still warming.
     pub last_fast_scrub_key: Option<(u64, i64)>,
     /// Marks a direct Timeline jump so paused render swaps in the cached frame immediately.
@@ -180,6 +182,21 @@ impl EditorUiState {
         }
     }
 
+    /// Ensures `asset` has a 1:1 physical-pixel Lanczos-3 scrub cache matching the Player canvas.
+    fn ensure_asset_scrub_cache(&mut self, asset: &ImportedMediaAsset, ctx: egui::Context) {
+        let target_phys = if self.player_canvas_phys_size.0 >= 2 && self.player_canvas_phys_size.1 >= 2 {
+            media_playback::compute_viewport_playback_dimensions(
+                asset.width,
+                asset.height,
+                self.player_canvas_phys_size.0,
+                self.player_canvas_phys_size.1,
+            )
+        } else {
+            self.player_target_phys_size
+        };
+        self.scrub_cache.ensure_cached(asset, target_phys, ctx);
+    }
+
     /// Synchronously swaps in the nearest cached scrub frame for `asset_id` at `target_secs`.
     /// Returns `true` when covered by `ScrubCacheManager` (avoiding redundant GPU uploads for the same frame).
     fn apply_cached_scrub_frame(
@@ -189,13 +206,13 @@ impl EditorUiState {
         target_secs: f64,
         max_delta_secs: f64,
     ) -> bool {
-        let Some(frame_idx) = self
+        let Some((cache_gen, frame_idx)) = self
             .scrub_cache
-            .lookup_nearest_index(asset_id, target_secs, max_delta_secs)
+            .lookup_nearest_key(asset_id, target_secs, max_delta_secs)
         else {
             return false;
         };
-        let same_frame_loaded = self.last_scrub_frame_key == Some((asset_id, frame_idx))
+        let same_frame_loaded = self.last_scrub_frame_key == Some((asset_id, cache_gen, frame_idx))
             && self
                 .player_live_texture
                 .as_ref()
@@ -203,9 +220,9 @@ impl EditorUiState {
         if same_frame_loaded {
             return true;
         }
-        if let Some(img) = self.scrub_cache.frame_image(asset_id, frame_idx) {
+        if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
             self.upload_player_frame(ctx, asset_id, img);
-            self.last_scrub_frame_key = Some((asset_id, frame_idx));
+            self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
             return true;
         }
         false
@@ -717,7 +734,7 @@ pub fn show_editor_workspace(
                 {
                     ui_state.reset_player_cache();
                     if let Some(asset) = state.media_by_id(drag_id) {
-                        ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
                     }
                 }
             }
@@ -890,7 +907,7 @@ fn poll_media_imports_and_playback(
                 ui_state.media_import_menu_open = false;
                 ui_state.reset_player_cache();
                 if let Some(asset) = state.media_by_id(id) {
-                    ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                    ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
                 }
             }
             MediaImportEvent::Metadata {
@@ -906,7 +923,7 @@ fn poll_media_imports_and_playback(
                         ui_state.player_still_req_key = None;
                     }
                     if let Some(asset) = state.media_by_id(id) {
-                        ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
                     }
                 }
             }
@@ -4025,7 +4042,7 @@ fn show_media_panel(
             {
                 ui_state.reset_player_cache();
                 if let Some(asset) = state.media_by_id(id) {
-                    ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                    ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
                 }
                 media_action = None;
             }
@@ -8259,6 +8276,13 @@ fn show_player_panel(
         Pos2::new(body_rect.min.x + 8.0, body_rect.min.y + 1.0),
         Pos2::new(body_rect.max.x - 8.0, (ctrl_rect.min.y - 8.0).max(body_rect.min.y + 8.0)),
     );
+    if canvas_rect.is_positive() {
+        let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+        ui_state.player_canvas_phys_size = (
+            ((canvas_rect.width() * ppp).floor() as u32).max(2),
+            ((canvas_rect.height() * ppp).floor() as u32).max(2),
+        );
+    }
     let active_timeline = selected_asset.is_none().then(|| {
         state
             .active_timeline_clip_at(state.timeline_playhead_secs)
@@ -8287,7 +8311,9 @@ fn show_player_panel(
             ui_state.player_target_phys_size = frame_phys;
 
             if asset.kind == MediaAssetKind::Video {
-                ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                ui_state
+                    .scrub_cache
+                    .ensure_cached(asset, frame_phys, ui.ctx().clone());
             }
 
             // When paused on a video, automatically decode a crisp 1:1 Lanczos-3 frame at the exact
@@ -8362,7 +8388,9 @@ fn show_player_panel(
                     state.timeline_playhead_secs,
                 );
                 if asset.kind == MediaAssetKind::Video {
-                    ui_state.scrub_cache.ensure_cached(asset, ui.ctx().clone());
+                    ui_state
+                        .scrub_cache
+                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
                 }
                 if asset.kind == MediaAssetKind::Video && !state.is_playing {
                     let target_phys = media_playback::compute_viewport_playback_dimensions(
