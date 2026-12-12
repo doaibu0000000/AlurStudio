@@ -439,6 +439,17 @@ const VOICE_CHARACTER_CARDS: [VoiceFilterSpec; 136] = [
     VoiceFilterSpec { label: "Uncle Nonchalant", pro: false, download: false },
 ];
 
+/// All 6 CapCut 9.9 `Audio > Voice changer > Speech to song` cards.
+/// Empty `label` renders the `∅` (None) circle-slash icon.
+const SPEECH_TO_SONG_CARDS: [VoiceFilterSpec; 6] = [
+    VoiceFilterSpec { label: "", pro: false, download: false },
+    VoiceFilterSpec { label: "R&B", pro: true, download: false },
+    VoiceFilterSpec { label: "Jazz", pro: true, download: false },
+    VoiceFilterSpec { label: "Hip-Hop", pro: true, download: false },
+    VoiceFilterSpec { label: "Reggae", pro: true, download: false },
+    VoiceFilterSpec { label: "Folk", pro: false, download: false },
+];
+
 /// Renders CapCut 9.9 `Audio` inspector body inside `body_rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_audio_inspector_tab(
@@ -732,8 +743,14 @@ fn render_voice_changer_sub_tab(
     let active_cards: Option<&[VoiceFilterSpec]> = match active_cat {
         0 => Some(&VOICE_FILTER_CARDS),
         1 => Some(&VOICE_CHARACTER_CARDS),
+        2 => Some(&SPEECH_TO_SONG_CARDS),
         _ => None,
     };
+    let has_sub_bar = active_cat != 2;
+    let filter_open_id = egui::Id::NULL.with("ed_vc_filter_open");
+    let mut filter_open = ui.ctx().data(|d| d.get_temp::<bool>(filter_open_id)).unwrap_or(false);
+    let filter_mode_id = egui::Id::NULL.with("ed_vc_filter_mode");
+    let mut filter_mode = ui.ctx().data(|d| d.get_temp::<usize>(filter_mode_id)).unwrap_or(0);
 
     // Measure category pills wrapping so total scroll height is exact.
     let pill_labels = ["Voice filters", "Voice characters", "Speech to song"];
@@ -766,9 +783,9 @@ fn render_voice_changer_sub_tab(
 
     // Heights of sections above the grid.
     let top_before_sub = 12.0 + 28.0 + 40.0 + 14.0 + ((pill_rows as f32 - 1.0) * 30.0) + 34.0;
-    let sub_bar_h = 34.0;
-    let fav_block_h = if active_fav { 78.0 } else { 0.0 };
-    let all_hdr_h = 24.0;
+    let sub_bar_h = if has_sub_bar { 34.0 } else { 0.0 };
+    let fav_block_h = if has_sub_bar && active_fav { 78.0 } else { 0.0 };
+    let all_hdr_h = if has_sub_bar { 24.0 } else { 4.0 };
     let total_h = top_before_sub + sub_bar_h + fav_block_h + all_hdr_h + grid_h;
     let max_scroll = (total_h - rect.height()).max(0.0);
 
@@ -782,7 +799,8 @@ fn render_voice_changer_sub_tab(
     ui.ctx().data_mut(|d| d.insert_temp(scroll_id, vc_scroll_y));
 
     let sticky_trigger = (top_before_sub - 6.0).max(0.0);
-    let is_sub_sticky = vc_scroll_y > sticky_trigger;
+    let is_sub_sticky = has_sub_bar && vc_scroll_y > sticky_trigger;
+    let mut filter_btn_rect = Rect::NOTHING;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect);
@@ -843,17 +861,22 @@ fn render_voice_changer_sub_tab(
 
         // 4. Category pills (`Voice filters`, `Voice characters`, `Speech to song`) + right filter button.
         let filter_btn = Rect::from_min_size(Pos2::new((right_x - 24.0).round(), y), Vec2::splat(24.0));
+        filter_btn_rect = filter_btn;
         let f_hit = filter_btn.intersect(rect);
         let f_hovered = if f_hit.is_positive() {
             let f_resp = ui.interact(f_hit, egui::Id::NULL.with("ed_vc_filter"), Sense::click());
             if f_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
+            if f_resp.clicked() {
+                filter_open = !filter_open;
+                ui.ctx().data_mut(|d| d.insert_temp(filter_open_id, filter_open));
+            }
             f_resp.hovered()
         } else {
             false
         };
-        let f_bg = if f_hovered { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x38, 0x38, 0x3C) };
+        let f_bg = if f_hovered || filter_open { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x38, 0x38, 0x3C) };
         ui.painter().rect_filled(filter_btn, CornerRadius::same(4), f_bg);
         ui.painter().image(
             editor_icons.filter_funnel_bars.id(),
@@ -901,7 +924,7 @@ fn render_voice_changer_sub_tab(
         y += sub_bar_h;
 
         // 5. `Favorites` heading + empty state when `★` is active.
-        if active_fav {
+        if has_sub_bar && active_fav {
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, (y + 8.0).round()),
@@ -924,15 +947,17 @@ fn render_voice_changer_sub_tab(
         }
 
         // 6. `All` heading + 4-column scrollable grid.
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(left_x, (y + 8.0).round()),
-            "All",
-            11.0,
-            CtWeight::Medium,
-            rgb(EditorPalette::TEXT_PRIMARY),
-            panel_bg,
-        );
+        if has_sub_bar {
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, (y + 8.0).round()),
+                "All",
+                11.0,
+                CtWeight::Medium,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                panel_bg,
+            );
+        }
         y += all_hdr_h;
 
         let grid_top_y = y;
@@ -997,15 +1022,27 @@ fn render_voice_changer_sub_tab(
                     paint_download_badge(ui.painter(), Pos2::new(card.max.x - 10.5, card.max.y - 10.5));
                 }
 
-                // Centered 1- or 2-line label.
-                let (l1, l2) = wrap_two_lines(ui, cleartype_text, item.label, 10.0, card_w - 8.0, bg);
-                let fg = Color32::from_rgb(0xE8, 0xE8, 0xEC);
-                if let Some(second) = l2 {
+                // Centered `∅` none icon (Speech to song) or 1-/2-line label.
+                if item.label.is_empty() {
                     let cc = card.center();
-                    cleartype_text.paint_center_w(ui, Pos2::new(cc.x.round(), (cc.y - 6.0).round()), &l1, 10.0, CtWeight::Regular, fg, bg);
-                    cleartype_text.paint_center_w(ui, Pos2::new(cc.x.round(), (cc.y + 6.5).round()), &second, 10.0, CtWeight::Regular, fg, bg);
+                    let r = 10.5;
+                    let stroke = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
+                    ui.painter().circle_stroke(cc, r, stroke);
+                    let d = r * std::f32::consts::FRAC_1_SQRT_2;
+                    ui.painter().line_segment(
+                        [Pos2::new(cc.x - d, cc.y - d), Pos2::new(cc.x + d, cc.y + d)],
+                        stroke,
+                    );
                 } else {
-                    cleartype_text.paint_center_w(ui, card.center().round(), &l1, 10.0, CtWeight::Regular, fg, bg);
+                    let (l1, l2) = wrap_two_lines(ui, cleartype_text, item.label, 10.0, card_w - 8.0, bg);
+                    let fg = Color32::from_rgb(0xE8, 0xE8, 0xEC);
+                    if let Some(second) = l2 {
+                        let cc = card.center();
+                        cleartype_text.paint_center_w(ui, Pos2::new(cc.x.round(), (cc.y - 6.0).round()), &l1, 10.0, CtWeight::Regular, fg, bg);
+                        cleartype_text.paint_center_w(ui, Pos2::new(cc.x.round(), (cc.y + 6.5).round()), &second, 10.0, CtWeight::Regular, fg, bg);
+                    } else {
+                        cleartype_text.paint_center_w(ui, card.center().round(), &l1, 10.0, CtWeight::Regular, fg, bg);
+                    }
                 }
             }
         } else {
@@ -1021,15 +1058,17 @@ fn render_voice_changer_sub_tab(
         }
 
         // Paint `★ | All` sub-pills bar (sticky at top of scroll viewport when scrolled past).
-        let bar_y = if is_sub_sticky { rect.min.y + 6.0 } else { sub_bar_y };
-        if is_sub_sticky {
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(rect.min.x, rect.min.y), Vec2::new(rect.width(), sub_bar_h + 2.0)),
-                CornerRadius::ZERO,
-                panel_bg,
-            );
+        if has_sub_bar {
+            let bar_y = if is_sub_sticky { rect.min.y + 6.0 } else { sub_bar_y };
+            if is_sub_sticky {
+                ui.painter().rect_filled(
+                    Rect::from_min_size(Pos2::new(rect.min.x, rect.min.y), Vec2::new(rect.width(), sub_bar_h + 2.0)),
+                    CornerRadius::ZERO,
+                    panel_bg,
+                );
+            }
+            paint_vc_sub_pills(ui, left_x, bar_y, rect, sub_id, active_fav, cleartype_text);
         }
-        paint_vc_sub_pills(ui, left_x, bar_y, rect, sub_id, active_fav, cleartype_text);
 
         // Floating right-edge overlay scrollbar when content overflows.
         if max_scroll > 0.5 {
@@ -1045,6 +1084,75 @@ fn render_voice_changer_sub_tab(
             );
         }
     });
+
+    // Floating filter dropdown popup (`All` / `Commercial`) anchored below the funnel button.
+    if filter_open && filter_btn_rect.is_positive() {
+        let popup_w = 114.0;
+        let popup_h = 68.0;
+        let popup_pos = Pos2::new(
+            (filter_btn_rect.max.x - popup_w).round(),
+            (filter_btn_rect.max.y + 4.0).round(),
+        );
+        let popup_rect = Rect::from_min_size(popup_pos, Vec2::new(popup_w, popup_h));
+        let _ = egui::Area::new(egui::Id::NULL.with("ed_vc_filter_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(popup_pos)
+            .show(ui.ctx(), |ui| {
+                let p_bg = Color32::from_rgb(0x28, 0x28, 0x2B);
+                ui.painter().rect(
+                    popup_rect,
+                    CornerRadius::same(7),
+                    p_bg,
+                    Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E)),
+                    egui::StrokeKind::Inside,
+                );
+                for (oi, &olbl) in ["All", "Commercial"].iter().enumerate() {
+                    let row = Rect::from_min_size(
+                        Pos2::new(popup_rect.min.x + 4.0, popup_rect.min.y + 6.0 + (oi as f32) * 28.0),
+                        Vec2::new(popup_w - 8.0, 28.0),
+                    );
+                    let r = ui.interact(row, egui::Id::NULL.with(("ed_vc_filt_opt", oi)), Sense::click());
+                    let r_bg = if r.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let fill = Color32::from_rgb(0x35, 0x35, 0x39);
+                        ui.painter().rect_filled(row, CornerRadius::same(4), fill);
+                        fill
+                    } else {
+                        p_bg
+                    };
+                    if filter_mode == oi {
+                        let ck = Pos2::new(row.min.x + 13.0, row.center().y);
+                        let c = rgb(EditorPalette::BRAND_CYAN);
+                        ui.painter().line_segment([Pos2::new(ck.x - 3.5, ck.y + 0.2), Pos2::new(ck.x - 0.8, ck.y + 2.8)], Stroke::new(1.5, c));
+                        ui.painter().line_segment([Pos2::new(ck.x - 0.8, ck.y + 2.8), Pos2::new(ck.x + 3.8, ck.y - 2.6)], Stroke::new(1.5, c));
+                    }
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(row.min.x + 28.0, row.center().y.round()),
+                        olbl,
+                        11.0,
+                        CtWeight::Medium,
+                        rgb(EditorPalette::TEXT_PRIMARY),
+                        r_bg,
+                    );
+                    if r.clicked() {
+                        filter_mode = oi;
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(filter_mode_id, filter_mode);
+                            d.insert_temp(filter_open_id, false);
+                        });
+                    }
+                }
+            });
+        // Close popup when clicking outside both the popup and the filter button.
+        let clicked_outside = ui.input(|i| {
+            i.pointer.primary_clicked()
+                && i.pointer.interact_pos().is_some_and(|p| !popup_rect.contains(p) && !filter_btn_rect.contains(p))
+        });
+        if clicked_outside {
+            ui.ctx().data_mut(|d| d.insert_temp(filter_open_id, false));
+        }
+    }
 }
 
 fn paint_vc_sub_pills(
@@ -1292,5 +1400,11 @@ mod tests {
         assert!(VOICE_CHARACTER_CARDS[1].pro && !VOICE_CHARACTER_CARDS[1].download);
         assert_eq!(VOICE_CHARACTER_CARDS[135].label, "Uncle Nonchalant");
         assert!(!VOICE_CHARACTER_CARDS[135].pro && !VOICE_CHARACTER_CARDS[135].download);
+        assert_eq!(SPEECH_TO_SONG_CARDS.len(), 6);
+        assert!(SPEECH_TO_SONG_CARDS[0].label.is_empty());
+        assert_eq!(SPEECH_TO_SONG_CARDS[1].label, "R&B");
+        assert!(SPEECH_TO_SONG_CARDS[1].pro);
+        assert_eq!(SPEECH_TO_SONG_CARDS[5].label, "Folk");
+        assert!(!SPEECH_TO_SONG_CARDS[5].pro);
     }
 }
