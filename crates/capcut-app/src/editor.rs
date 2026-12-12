@@ -118,6 +118,7 @@ pub struct EditorUiState {
     /// Last requested paused Timeline still decode `(clip_id, phys_w, phys_h, src_ms)`.
     pub timeline_still_key: Option<(u64, u32, u32, i64)>,
     pub video_inspector_scroll_y: f32,
+    pub video_inspector_tab_scroll_x: f32,
     pub project_inspector_scroll_y: f32,
     pub track_more_menu_open: bool,
     pub track_more_submenu: Option<usize>,
@@ -581,6 +582,7 @@ pub fn show_editor_workspace(
             rects.details,
             state,
             &mut ui_state.video_inspector_scroll_y,
+            &mut ui_state.video_inspector_tab_scroll_x,
             editor_icons,
             cleartype_text,
         );
