@@ -155,15 +155,7 @@ pub fn render_adjust_inspector_tab(
     } else if active_sub == 3 {
         render_adjust_color_wheel_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
     } else if active_sub != 0 {
-        cleartype_text.paint_center_w(
-            ui,
-            scroll_rect.center().round(),
-            "Adjust mask controls ready",
-            11.0,
-            CtWeight::Regular,
-            Color32::from_rgb(0x7E, 0x7E, 0x84),
-            panel_bg,
-        );
+        render_adjust_mask_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
     } else {
         let lut_exp_id = egui::Id::NULL.with("ed_adj_lut_exp");
         let lut_chk_id = egui::Id::NULL.with("ed_adj_lut_chk");
@@ -379,8 +371,11 @@ pub fn render_adjust_inspector_tab(
         });
     }
 
-    // 6. Fixed bottom footer: `Save as preset` (cyan) + `Apply to all` (gray).
+    // 6. Fixed bottom footer: `Save as preset` (cyan) + `Apply to all` (gray) — hidden on `Mask`.
     ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    if active_sub == 4 {
+        return;
+    }
     let apply_w = 78.0;
     let save_w = 94.0;
     let btn_h = 24.0;
@@ -1111,6 +1106,203 @@ fn paint_color_wheel_disc(painter: &egui::Painter, center: Pos2, radius: f32) {
     }
 }
 
+const ADJUST_MASK_TILES: [&str; 7] = [
+    "Split", "Filmstrip", "Circle", "Rectangle", "Text", "Brush", "Pen",
+];
+
+/// Renders CapCut 9.9 `Adjust > Mask` (`[✓] Mask ◆ ▲`, `+ Add mask` pill, and scrollable
+/// 4-column grid of 7 dimmed mask tiles: `Split`, `Filmstrip`, `Circle`, `Rectangle`, `Text`, `Brush`, `Pen`).
+fn render_adjust_mask_sub_tab(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let chk_id = egui::Id::NULL.with("ed_adj_mask_chk");
+    let exp_id = egui::Id::NULL.with("ed_adj_mask_exp");
+    let scroll_id = egui::Id::NULL.with("ed_adj_mask_scroll_y");
+    let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(true);
+    let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(true);
+    let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+
+    let left_x = (rect.min.x + 12.0).round();
+    let right_x = (rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+    let cols = 4usize;
+    let gap_x = 12.0;
+    let gap_y = 14.0;
+    let tile_sz = ((content_w - (cols as f32 - 1.0) * gap_x) / cols as f32).floor().clamp(44.0, 58.0);
+    let row_h = tile_sz + 20.0;
+    let total_h = if expanded { 12.0 + 34.0 + 40.0 + 2.0 * row_h + gap_y + 12.0 } else { 44.0 };
+    let max_scroll = (total_h - rect.height()).max(0.0);
+
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            scroll_y = (scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    }
+    scroll_y = scroll_y.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect);
+        let mut y = (rect.min.y + 12.0 - scroll_y).round();
+
+        // 1. `[✓] Mask ◆ ▲` header.
+        let h_cy = (y + 11.0).round();
+        let chk_r = Rect::from_min_size(Pos2::new(left_x, (h_cy - 6.0).round()), Vec2::splat(12.0));
+        paint_checkbox_hit(ui, "ed_adj_mask_c", chk_r, rect, &mut enabled);
+        ui.ctx().data_mut(|d| d.insert_temp(chk_id, enabled));
+
+        let mut tx = (chk_r.max.x + 8.0).round();
+        let lw = cleartype_text.measure_width(ui, "Mask", 11.5, CtWeight::SemiBold, text_primary, panel_bg);
+        let fold_hit = Rect::from_min_size(Pos2::new(tx, h_cy - 11.0), Vec2::new(lw + 38.0, 22.0)).intersect(rect);
+        if fold_hit.is_positive() {
+            let r = ui.interact(fold_hit, egui::Id::NULL.with("ed_adj_mask_fold"), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                expanded = !expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(exp_id, expanded));
+            }
+        }
+        cleartype_text.paint_left_center_w(ui, Pos2::new(tx, h_cy), "Mask", 11.5, CtWeight::SemiBold, text_primary, panel_bg);
+        tx += lw + 6.0;
+        ui.painter().image(
+            editor_icons.proj_vip_diamond.id(),
+            Rect::from_min_size(Pos2::new(tx.round(), (h_cy - 6.5).round()), Vec2::splat(13.0)),
+            uv,
+            Color32::WHITE,
+        );
+        paint_caret(ui.painter(), Pos2::new((tx + 20.0).round(), h_cy), expanded, Color32::from_rgb(0xA4, 0xA4, 0xAC));
+        y += 34.0;
+
+        if !expanded {
+            return;
+        }
+
+        // 2. `+ Add mask` pill button.
+        let add_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(98.0, 28.0));
+        let add_hit = add_r.intersect(rect);
+        let add_hovered = if add_hit.is_positive() {
+            let r = ui.interact(add_hit, egui::Id::NULL.with("ed_adj_mask_add"), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            r.hovered()
+        } else {
+            false
+        };
+        let add_bg = if add_hovered { Color32::from_rgb(0x46, 0x46, 0x4C) } else { Color32::from_rgb(0x36, 0x36, 0x3A) };
+        ui.painter().rect_filled(add_r, CornerRadius::same(14), add_bg);
+        let pc = Pos2::new(add_r.min.x + 17.0, add_r.center().y);
+        ui.painter().line_segment([Pos2::new(pc.x - 4.0, pc.y), Pos2::new(pc.x + 4.0, pc.y)], Stroke::new(1.5, text_primary));
+        ui.painter().line_segment([Pos2::new(pc.x, pc.y - 4.0), Pos2::new(pc.x, pc.y + 4.0)], Stroke::new(1.5, text_primary));
+        cleartype_text.paint_left_center_w(ui, Pos2::new(add_r.min.x + 30.0, add_r.center().y.round()), "Add mask", 11.0, CtWeight::Medium, text_primary, add_bg);
+        y += 42.0;
+
+        // 3. 7 dimmed mask tiles (`Split`, `Filmstrip`, `Circle`, `Rectangle`, `Text`, `Brush`, `Pen`).
+        let dim_ic = Color32::from_rgb(0x48, 0x48, 0x4E);
+        let tile_bg = Color32::from_rgb(0x28, 0x28, 0x2B);
+        for (idx, &label) in ADJUST_MASK_TILES.iter().enumerate() {
+            let row = idx / cols;
+            let col = idx % cols;
+            let tx = (left_x + col as f32 * (tile_sz + gap_x)).round();
+            let ty = (y + row as f32 * (row_h + gap_y)).round();
+            let tile = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_sz));
+            ui.painter().rect_filled(tile, CornerRadius::same(8), tile_bg);
+
+            let ir = tile.shrink(11.0);
+            let st = Stroke::new(1.5, dim_ic);
+            match idx {
+                0 => {
+                    // Split
+                    ui.painter().rect_stroke(ir, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    ui.painter().hline(ir.min.x..=ir.max.x, ir.center().y, st);
+                }
+                1 => {
+                    // Filmstrip
+                    ui.painter().rect_stroke(ir, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    ui.painter().hline(ir.min.x..=ir.max.x, ir.min.y + ir.height() * 0.28, st);
+                    ui.painter().hline(ir.min.x..=ir.max.x, ir.max.y - ir.height() * 0.28, st);
+                }
+                2 => {
+                    // Circle
+                    ui.painter().rect_stroke(ir, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    ui.painter().circle_stroke(ir.center(), ir.width() * 0.31, st);
+                }
+                3 => {
+                    // Rectangle
+                    ui.painter().rect_stroke(ir, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(ir.shrink(5.5), CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                }
+                4 => {
+                    // Text (`T`)
+                    let w = ir.width() * 0.80;
+                    let tx0 = ir.center().x - w * 0.5;
+                    let tx1 = ir.center().x + w * 0.5;
+                    let ty0 = ir.min.y + 3.0;
+                    ui.painter().line_segment([Pos2::new(tx0, ty0), Pos2::new(tx1, ty0)], Stroke::new(3.0, dim_ic));
+                    ui.painter().line_segment([Pos2::new(ir.center().x, ty0), Pos2::new(ir.center().x, ir.max.y - 2.0)], Stroke::new(3.0, dim_ic));
+                }
+                5 => {
+                    // Brush
+                    ui.painter().rect_stroke(ir, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    ui.painter().line_segment([Pos2::new(ir.min.x + 6.0, ir.max.y - 6.0), Pos2::new(ir.max.x - 6.0, ir.min.y + 6.0)], Stroke::new(2.0, dim_ic));
+                    ui.painter().circle_filled(Pos2::new(ir.min.x + 8.0, ir.max.y - 8.0), 3.0, dim_ic);
+                }
+                _ => {
+                    // Pen nib
+                    ui.painter().rect_stroke(ir, CornerRadius::same(1), st, egui::StrokeKind::Inside);
+                    let cc = ir.center();
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![Pos2::new(cc.x - 5.0, cc.y + 5.0), Pos2::new(cc.x + 5.0, cc.y - 5.0), Pos2::new(cc.x + 7.0, cc.y - 1.0)],
+                        dim_ic,
+                        Stroke::NONE,
+                    ));
+                }
+            }
+
+            // Dimmed download icon badge at bottom-right.
+            let dc = Pos2::new(tile.max.x - 9.0, tile.max.y - 9.0);
+            let dst = Stroke::new(1.1, Color32::from_rgb(0x46, 0x46, 0x4C));
+            ui.painter().line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 1.0)], dst);
+            ui.painter().line_segment([Pos2::new(dc.x - 2.2, dc.y - 0.8), Pos2::new(dc.x, dc.y + 1.4)], dst);
+            ui.painter().line_segment([Pos2::new(dc.x + 2.2, dc.y - 0.8), Pos2::new(dc.x, dc.y + 1.4)], dst);
+            ui.painter().line_segment([Pos2::new(dc.x - 2.8, dc.y + 3.0), Pos2::new(dc.x + 2.8, dc.y + 3.0)], dst);
+
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(tile.center().x.round(), (tile.max.y + 10.0).round()),
+                label,
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x48, 0x48, 0x4E),
+                panel_bg,
+            );
+        }
+
+        // Floating right-edge overlay scrollbar when content overflows.
+        if max_scroll > 0.5 {
+            let track_h = (rect.height() - 16.0).max(20.0);
+            let ratio = (rect.height() / total_h).clamp(0.18, 0.9);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = rect.min.y + 8.0 + t * (track_h - thumb_h);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(rect.max.x - 5.5, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
+        }
+    });
+}
+
 fn paint_sub_heading(
     ui: &mut egui::Ui,
     title: &str,
@@ -1288,5 +1480,6 @@ mod tests {
         assert_eq!(CURVE_CHANNELS[0].0, "Luma");
         assert_eq!(CURVE_CHANNELS[3].0, "Blue (B)");
         assert_eq!(COLOR_WHEEL_NAMES, ["Shadows", "Middle grey", "Tint", "Offset"]);
+        assert_eq!(ADJUST_MASK_TILES, ["Split", "Filmstrip", "Circle", "Rectangle", "Text", "Brush", "Pen"]);
     }
 }
