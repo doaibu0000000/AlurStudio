@@ -2,8 +2,9 @@
 //!
 //! Renders the segmented sub-tab bar (`In`, `Out`, `Combo`), search box
 //! (`People are searching Rock Vertically`), `1px` `#373737` divider, horizontally scrollable
-//! category pill strip (`★`, `Trending`, `Basic`, `Light`, `Glitch`, `Mask`), and the
-//! centered favorites empty state icon + `"No favorites yet"`.
+//! category pill strip (`★`, `Trending`, `Basic`, `Light`, `Glitch`, `Mask`), the `★`
+//! Favorites empty state (or favorited items), and the full scrollable 162-card
+//! `Animation > In > Trending` 4-column grid.
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
@@ -17,6 +18,224 @@ use crate::editor_icons::EditorIconTextures;
 const ANIM_SUB_TABS: [&str; 3] = ["In", "Out", "Combo"];
 const ANIM_CAT_PILLS: [&str; 5] = ["Trending", "Basic", "Light", "Glitch", "Mask"];
 
+#[derive(Clone, Copy, Debug)]
+struct AnimCardSpec {
+    label: &'static str,
+    pro: bool,
+    download: bool,
+    /// Visual style seed for crisp non-stock procedural preview artwork:
+    /// 0 = None (`∅`), 1 = alpine blue/red, 2 = dark dramatic, 3 = bright/white,
+    /// 4 = purple/neon, 5 = warm/gold/fire, 6 = teal/ice/cyan, 7 = red/holiday.
+    tone: u8,
+}
+
+/// All 162 CapCut 9.9 `Animation > In > Trending` cards (40 full rows + 2 cards).
+const ANIM_IN_TRENDING_CARDS: [AnimCardSpec; 162] = [
+    // Row 1
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Sticky Note", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Unfold & Fill", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Shake 3", pro: true, download: true, tone: 1 },
+    // Row 2
+    AnimCardSpec { label: "Tri-Di... Brush", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Fade In", pro: false, download: false, tone: 1 },
+    AnimCardSpec { label: "Mini Zoom", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Flame...rcery", pro: true, download: true, tone: 5 },
+    // Row 3
+    AnimCardSpec { label: "Dust Settles", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Swing...Right", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Tetris Tears", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Snow Dash", pro: true, download: true, tone: 2 },
+    // Row 4
+    AnimCardSpec { label: "Micro...unnel", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Halftone Emo", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Color...lpool", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Jittery Stamp", pro: true, download: true, tone: 1 },
+    // Row 5
+    AnimCardSpec { label: "Quart...lding", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Liqui...wwipe", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Mono...torm", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Milk Splash", pro: true, download: true, tone: 3 },
+    // Row 6
+    AnimCardSpec { label: "Fan Blades", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Zoom 1", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Frame...udder", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Zoom In", pro: false, download: true, tone: 2 },
+    // Row 7
+    AnimCardSpec { label: "Xmas...mony", pro: false, download: true, tone: 7 },
+    AnimCardSpec { label: "Click Open", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "3D Arcade", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Skew...ngle", pro: true, download: true, tone: 1 },
+    // Row 8
+    AnimCardSpec { label: "Fire Fall", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Zoom Out", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Robo... Cam", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Dual-f...e Flip", pro: true, download: true, tone: 2 },
+    // Row 9
+    AnimCardSpec { label: "Shove & Slam", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Negat...ution", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Whum...ener", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Retro ...e-in 2", pro: false, download: true, tone: 5 },
+    // Row 10
+    AnimCardSpec { label: "Bubble Lens", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Slow Wave", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Stage Lights", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Grain...pears", pro: true, download: true, tone: 1 },
+    // Row 11
+    AnimCardSpec { label: "Zoom 2", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Retro Fade-in", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Retro...space", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Page ...urled", pro: true, download: true, tone: 2 },
+    // Row 12
+    AnimCardSpec { label: "Flash In", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Rotat...ening", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Cross Open", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Spinn...ousel", pro: true, download: true, tone: 1 },
+    // Row 13
+    AnimCardSpec { label: "Refocusing", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Plus Boom", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Real Clapper", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Bonfire Split", pro: true, download: true, tone: 1 },
+    // Row 14
+    AnimCardSpec { label: "White Buzz", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Unfold", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Unfol...ankie", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Black Hole", pro: true, download: true, tone: 3 },
+    // Row 15
+    AnimCardSpec { label: "Skele...ldown", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Holid...ard 2", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Star Magic", pro: false, download: true, tone: 4 },
+    AnimCardSpec { label: "Backlight", pro: true, download: true, tone: 2 },
+    // Row 16
+    AnimCardSpec { label: "Rotar...ander", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Countdown 1", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Rock ...cally", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Screen Wipe", pro: true, download: true, tone: 2 },
+    // Row 17
+    AnimCardSpec { label: "Glitt...eveal", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Splash In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Ripple", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Digital Dive", pro: true, download: true, tone: 5 },
+    // Row 18
+    AnimCardSpec { label: "Focus", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Cloni...Shots", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Trave...azine", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Puzzle", pro: true, download: true, tone: 2 },
+    // Row 19
+    AnimCardSpec { label: "Party Flashes", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Snapshots", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Smoke", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Blur Glitche", pro: true, download: true, tone: 2 },
+    // Row 20
+    AnimCardSpec { label: "Kira Magic", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Magic...ube 3", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Bigb...hock", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Pulsi...Zooms", pro: true, download: true, tone: 1 },
+    // Row 21
+    AnimCardSpec { label: "Dropl...eveal", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "TV On", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Foreg... Zoom", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Search Page", pro: true, download: true, tone: 3 },
+    // Row 22
+    AnimCardSpec { label: "Heart ...ticles", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Flashy Focus", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Slide Right", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Dotted In", pro: true, download: true, tone: 2 },
+    // Row 23
+    AnimCardSpec { label: "Line Wiper", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "3D TV Zoom", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Energy Boom", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Fairy...Unzip", pro: false, download: true, tone: 5 },
+    // Row 24
+    AnimCardSpec { label: "Wisping In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Energ...ipple", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Icy Sequin", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Slide Left", pro: false, download: true, tone: 2 },
+    // Row 25
+    AnimCardSpec { label: "Splas...beams", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Airpl...ode 2", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Gameb...Intro", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Inkdrop Wash", pro: false, download: true, tone: 2 },
+    // Row 26
+    AnimCardSpec { label: "Light...ieces", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Spinn...phere", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Twink...roids", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Irregu...Slices", pro: true, download: true, tone: 5 },
+    // Row 27
+    AnimCardSpec { label: "Frosty Reveal", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Cyber Boom", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Gathe...teors", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Creep...tains", pro: true, download: true, tone: 6 },
+    // Row 28
+    AnimCardSpec { label: "Giftpa...r Tear", pro: true, download: true, tone: 7 },
+    AnimCardSpec { label: "Frost Power 2", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Tile Assembly", pro: false, download: true, tone: 3 },
+    AnimCardSpec { label: "3D Spin", pro: true, download: true, tone: 1 },
+    // Row 29
+    AnimCardSpec { label: "Anime Punch", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Gold...moke", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Golde...flies", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Twist...unnel", pro: true, download: true, tone: 3 },
+    // Row 30
+    AnimCardSpec { label: "Dust Fuzz", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Blinking In", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Irides... Slime", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Eyes Open", pro: true, download: true, tone: 2 },
+    // Row 31
+    AnimCardSpec { label: "Unfro...ipple", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Laser Katana", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Drago...under", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Pump...atch", pro: true, download: true, tone: 5 },
+    // Row 32
+    AnimCardSpec { label: "Crunch Open", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Frost Spikes", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Spoo...Zoom", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Hallo... Land", pro: true, download: true, tone: 5 },
+    // Row 33
+    AnimCardSpec { label: "White Strobe", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Dot Portal", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Bright Stains", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Eroding In", pro: false, download: true, tone: 2 },
+    // Row 34
+    AnimCardSpec { label: "Fairy Dust", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Envelope", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Waterdrop", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Mirror...ithole", pro: true, download: true, tone: 2 },
+    // Row 35
+    AnimCardSpec { label: "Fast Carousel", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Smoky...ctric", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Spark...rance", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Colla...ppear", pro: true, download: true, tone: 4 },
+    // Row 36
+    AnimCardSpec { label: "Stagelight In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Flip Up", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Stand Zoom", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Turbulence III", pro: true, download: true, tone: 1 },
+    // Row 37
+    AnimCardSpec { label: "Chris...onder", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Skyroc... Trail", pro: true, download: true, tone: 7 },
+    AnimCardSpec { label: "Super...ounce", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Maple Leaf", pro: true, download: true, tone: 2 },
+    // Row 38
+    AnimCardSpec { label: "Color Flow", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Glaring Fling", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Red Lens", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Newspaper In", pro: true, download: true, tone: 5 },
+    // Row 39
+    AnimCardSpec { label: "Wind...erge", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Till 2026", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "TV On", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Dream...Twirl", pro: true, download: true, tone: 2 },
+    // Row 40
+    AnimCardSpec { label: "BigBang Eye", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Alien Portal", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Caro...Zoom", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Zombie Park", pro: true, download: true, tone: 6 },
+    // Row 41
+    AnimCardSpec { label: "Christ...rprise", pro: true, download: true, tone: 7 },
+    AnimCardSpec { label: "Venom...lat 2", pro: true, download: true, tone: 2 },
+];
+
 /// Renders CapCut 9.9 `Animation` inspector body inside `body_rect`.
 pub fn render_animation_inspector_tab(
     ui: &mut egui::Ui,
@@ -29,10 +248,16 @@ pub fn render_animation_inspector_tab(
     let sub_id = egui::Id::NULL.with("ed_anim_sub_tab");
     let cat_id = egui::Id::NULL.with("ed_anim_cat_idx");
     let pill_scroll_id = egui::Id::NULL.with("ed_anim_pill_scroll_x");
+    let grid_scroll_id = egui::Id::NULL.with("ed_anim_grid_scroll_y");
+    let sel_id = egui::Id::NULL.with("ed_anim_selected_idx");
+    let fav_id = egui::Id::NULL.with("ed_anim_favorites");
 
     let mut active_sub = ui.ctx().data(|d| d.get_temp::<usize>(sub_id)).unwrap_or(0);
     let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0); // 0 = ★
     let mut pill_scroll_x = ui.ctx().data(|d| d.get_temp::<f32>(pill_scroll_id)).unwrap_or(0.0);
+    let mut grid_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(grid_scroll_id)).unwrap_or(0.0);
+    let mut selected_idx = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0);
+    let mut favorites = ui.ctx().data(|d| d.get_temp::<Vec<usize>>(fav_id)).unwrap_or_default();
 
     let left_x = (body_rect.min.x + 12.0).round();
     let right_x = (body_rect.max.x - 12.0).round();
@@ -77,9 +302,13 @@ pub fn render_animation_inspector_tab(
             fg,
             cbg,
         );
-        if resp.clicked() {
+        if resp.clicked() && active_sub != i {
             active_sub = i;
-            ui.ctx().data_mut(|d| d.insert_temp(sub_id, active_sub));
+            grid_scroll_y = 0.0;
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(sub_id, active_sub);
+                d.insert_temp(grid_scroll_id, 0.0_f32);
+            });
         }
     }
 
@@ -124,7 +353,7 @@ pub fn render_animation_inspector_tab(
 
     // 4. Horizontally scrollable category pill strip (`★`, `Trending`, `Basic`, `Light`, `Glitch`, `Mask`).
     let strip_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 26.0));
-    let mut total_pills_w = 34.0 + 8.0; // star pill + gap
+    let mut total_pills_w = 34.0 + 8.0;
     let mut widths = [0.0f32; 5];
     for (i, &lbl) in ANIM_CAT_PILLS.iter().enumerate() {
         let tw = cleartype_text.measure_width(ui, lbl, 10.5, CtWeight::Medium, Color32::WHITE, Color32::from_rgb(0x3A, 0x3A, 0x3E));
@@ -145,7 +374,6 @@ pub fn render_animation_inspector_tab(
         ui.set_clip_rect(strip_rect);
         let mut px = (strip_rect.min.x - pill_scroll_x).round();
 
-        // Star pill (`0`).
         let star_r = Rect::from_min_size(Pos2::new(px, strip_rect.min.y + 1.0), Vec2::new(34.0, 24.0));
         let s_hit = star_r.intersect(strip_rect);
         if s_hit.is_positive() {
@@ -153,9 +381,13 @@ pub fn render_animation_inspector_tab(
             if r.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if r.clicked() {
+            if r.clicked() && active_cat != 0 {
                 active_cat = 0;
-                ui.ctx().data_mut(|d| d.insert_temp(cat_id, active_cat));
+                grid_scroll_y = 0.0;
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(cat_id, active_cat);
+                    d.insert_temp(grid_scroll_id, 0.0_f32);
+                });
             }
         }
         let s_active = active_cat == 0;
@@ -178,9 +410,13 @@ pub fn render_animation_inspector_tab(
                 if r.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                if r.clicked() {
+                if r.clicked() && active_cat != i + 1 {
                     active_cat = i + 1;
-                    ui.ctx().data_mut(|d| d.insert_temp(cat_id, active_cat));
+                    grid_scroll_y = 0.0;
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(cat_id, active_cat);
+                        d.insert_temp(grid_scroll_id, 0.0_f32);
+                    });
                 }
             }
             let active = active_cat == i + 1;
@@ -192,20 +428,22 @@ pub fn render_animation_inspector_tab(
         }
     });
 
-    // 5. Centered empty state (`★` box icon + `"No favorites yet"`).
-    let empty_top = strip_rect.max.y + 12.0;
-    let empty_cy = (empty_top + 46.0).min(body_rect.max.y - 40.0);
-    let cx = body_rect.center().x.round();
-    if active_cat == 0 {
+    // 5. Scrollable body area below category pills.
+    let grid_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x, strip_rect.max.y + 8.0),
+        Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(strip_rect.max.y + 8.0)),
+    );
+
+    if active_cat == 0 && favorites.is_empty() {
+        let empty_cy = (grid_rect.min.y + 48.0).min(grid_rect.max.y - 34.0);
+        let cx = body_rect.center().x.round();
         let icon_c = Color32::from_rgb(0x5E, 0x5E, 0x62);
         let box_r = Rect::from_center_size(Pos2::new(cx, empty_cy - 10.0), Vec2::new(26.0, 20.0));
         ui.painter().rect_stroke(box_r, CornerRadius::same(4), Stroke::new(1.5, icon_c), egui::StrokeKind::Inside);
-        // Subtle top folder flap bar.
         ui.painter().line_segment(
             [Pos2::new(box_r.min.x + 1.0, box_r.min.y + 6.0), Pos2::new(box_r.max.x - 1.0, box_r.min.y + 6.0)],
             Stroke::new(1.3, icon_c),
         );
-        // Tiny centered star inside the box.
         paint_filled_star(ui.painter(), Pos2::new(cx, box_r.min.y + 13.0), 3.4, 1.5, icon_c);
         cleartype_text.paint_center_w(
             ui,
@@ -216,17 +454,207 @@ pub fn render_animation_inspector_tab(
             Color32::from_rgb(0x88, 0x88, 0x90),
             panel_bg,
         );
+        return;
+    }
+
+    let indices: Vec<usize> = if active_cat == 0 {
+        favorites.clone()
+    } else if active_sub == 0 && active_cat == 1 {
+        (0..ANIM_IN_TRENDING_CARDS.len()).collect()
     } else {
+        Vec::new()
+    };
+
+    if indices.is_empty() {
         cleartype_text.paint_center_w(
             ui,
-            Pos2::new(cx, empty_cy.round()),
+            Pos2::new(body_rect.center().x.round(), (grid_rect.min.y + 42.0).round()),
             "No animations loaded",
             11.0,
             CtWeight::Regular,
             Color32::from_rgb(0x7E, 0x7E, 0x84),
             panel_bg,
         );
+        return;
     }
+
+    let cols = 4usize;
+    let gap_x = 10.0;
+    let gap_y = 10.0;
+    let tile_sz = ((content_w - (cols as f32 - 1.0) * gap_x) / cols as f32).floor().clamp(44.0, 62.0);
+    let row_h = tile_sz + 18.0;
+    let rows = indices.len().div_ceil(cols);
+    let total_h = 4.0 + (rows as f32) * row_h + (rows.saturating_sub(1) as f32) * gap_y + 14.0;
+    let max_scroll = (total_h - grid_rect.height()).max(0.0);
+
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| grid_rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            grid_scroll_y = (grid_scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    }
+    grid_scroll_y = grid_scroll_y.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(grid_scroll_id, grid_scroll_y));
+
+    let total_grid_w = cols as f32 * tile_sz + (cols as f32 - 1.0) * gap_x;
+    let gx0 = (left_x + ((content_w - total_grid_w) * 0.5).max(0.0)).round();
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+        ui.set_clip_rect(grid_rect);
+        for (pos_i, &card_idx) in indices.iter().enumerate() {
+            let item = &ANIM_IN_TRENDING_CARDS[card_idx];
+            let row = pos_i / cols;
+            let col = pos_i % cols;
+            let tx = (gx0 + (col as f32) * (tile_sz + gap_x)).round();
+            let ty = (grid_rect.min.y + 4.0 - grid_scroll_y + (row as f32) * (row_h + gap_y)).round();
+            if ty + row_h < grid_rect.min.y - 8.0 || ty > grid_rect.max.y + 8.0 {
+                continue;
+            }
+            let tile = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_sz));
+
+            // Star button hitbox (bottom-right, left of download if present).
+            let star_cx = if item.download { tile.max.x - 26.5 } else { tile.max.x - 10.5 };
+            let star_cy = tile.max.y - 10.5;
+            let star_btn = Rect::from_center_size(Pos2::new(star_cx, star_cy), Vec2::splat(14.0));
+            let mut star_clicked = false;
+            if item.tone != 0 {
+                let sh = star_btn.intersect(grid_rect);
+                if sh.is_positive() {
+                    let sr = ui.interact(sh, egui::Id::NULL.with(("ed_anim_fav", card_idx)), Sense::click());
+                    if sr.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if sr.clicked() {
+                        star_clicked = true;
+                        if let Some(p) = favorites.iter().position(|&x| x == card_idx) {
+                            favorites.remove(p);
+                        } else {
+                            favorites.push(card_idx);
+                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(fav_id, favorites.clone()));
+                    }
+                }
+            }
+
+            let tile_hit = tile.intersect(grid_rect);
+            if !star_clicked && tile_hit.is_positive() {
+                let tr = ui.interact(tile_hit, egui::Id::NULL.with(("ed_anim_tile", card_idx)), Sense::click());
+                if tr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if tr.clicked() {
+                    selected_idx = card_idx;
+                    ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected_idx));
+                }
+            }
+
+            if item.tone == 0 {
+                ui.painter().rect_filled(tile, CornerRadius::same(7), Color32::from_rgb(0x34, 0x34, 0x38));
+                let cc = tile.center();
+                let rad = 10.5;
+                let st = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
+                ui.painter().circle_stroke(cc, rad, st);
+                let d = rad * std::f32::consts::FRAC_1_SQRT_2;
+                ui.painter().line_segment([Pos2::new(cc.x - d, cc.y - d), Pos2::new(cc.x + d, cc.y + d)], st);
+            } else {
+                paint_anim_preview_tile(ui.painter(), tile, item.tone, card_idx);
+                if item.pro {
+                    ui.painter().image(
+                        editor_icons.proj_vip_diamond.id(),
+                        Rect::from_min_size(Pos2::new(tile.min.x + 4.0, tile.min.y + 4.0), Vec2::splat(12.0)),
+                        uv,
+                        Color32::WHITE,
+                    );
+                }
+                // Favorite star badge.
+                let is_fav = favorites.contains(&card_idx);
+                ui.painter().circle_filled(Pos2::new(star_cx, star_cy), 6.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 170));
+                if is_fav {
+                    paint_filled_star(ui.painter(), Pos2::new(star_cx, star_cy), 4.0, 1.8, Color32::from_rgb(0xF6, 0xCC, 0x2A));
+                } else {
+                    paint_star_outline(ui.painter(), Pos2::new(star_cx, star_cy), 3.8, 1.7, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+                }
+                // Download badge.
+                if item.download {
+                    paint_download_badge(ui.painter(), Pos2::new(tile.max.x - 10.5, star_cy));
+                }
+            }
+
+            if selected_idx == card_idx && item.tone != 0 {
+                ui.painter().rect_stroke(
+                    tile,
+                    CornerRadius::same(7),
+                    Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                    egui::StrokeKind::Inside,
+                );
+            } else if selected_idx == card_idx && item.tone == 0 {
+                ui.painter().rect_stroke(
+                    tile,
+                    CornerRadius::same(7),
+                    Stroke::new(1.2, Color32::from_rgb(0x60, 0x60, 0x66)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(tile.center().x.round(), (tile.max.y + 9.0).round()),
+                item.label,
+                9.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0xA8, 0xA8, 0xB0),
+                panel_bg,
+            );
+        }
+
+        // Floating right-edge overlay scrollbar when content overflows.
+        if max_scroll > 0.5 {
+            let track_h = (grid_rect.height() - 16.0).max(20.0);
+            let ratio = (grid_rect.height() / total_h).clamp(0.08, 0.9);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (grid_scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = grid_rect.min.y + 8.0 + t * (track_h - thumb_h);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(grid_rect.max.x - 5.5, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
+        }
+    });
+}
+
+fn paint_anim_preview_tile(painter: &egui::Painter, rect: Rect, tone: u8, seed: usize) {
+    let (bg, accent, glow) = match tone {
+        1 => (Color32::from_rgb(0x36, 0x4A, 0x62), Color32::from_rgb(0x98, 0xB2, 0xCC), Color32::from_rgb(0xC2, 0x2A, 0x2A)),
+        2 => (Color32::from_rgb(0x10, 0x12, 0x16), Color32::from_rgb(0x4E, 0x56, 0x64), Color32::from_rgb(0x7A, 0x86, 0x98)),
+        3 => (Color32::from_rgb(0xE8, 0xEA, 0xEE), Color32::from_rgb(0x8E, 0x96, 0xA4), Color32::from_rgb(0x38, 0x42, 0x52)),
+        4 => (Color32::from_rgb(0x4E, 0x36, 0x68), Color32::from_rgb(0x88, 0x72, 0xE6), Color32::from_rgb(0xC8, 0x96, 0xF8)),
+        5 => (Color32::from_rgb(0x28, 0x1A, 0x14), Color32::from_rgb(0xE8, 0x8A, 0x2A), Color32::from_rgb(0xF8, 0xC8, 0x58)),
+        6 => (Color32::from_rgb(0x18, 0x34, 0x48), Color32::from_rgb(0x48, 0x9A, 0xCC), Color32::from_rgb(0x88, 0xD8, 0xF4)),
+        _ => (Color32::from_rgb(0x52, 0x16, 0x16), Color32::from_rgb(0xC8, 0x32, 0x2E), Color32::from_rgb(0xF2, 0xC4, 0x48)),
+    };
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    let cc = rect.center();
+    let dx = ((seed % 5) as f32 - 2.0) * 2.0;
+    painter.circle_filled(
+        Pos2::new(cc.x + dx, cc.y - 3.0),
+        rect.width() * 0.28,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110),
+    );
+    painter.circle_filled(
+        Pos2::new(cc.x + dx * 0.5, cc.y - 2.0),
+        rect.width() * 0.13,
+        Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 165),
+    );
+}
+
+fn paint_download_badge(painter: &egui::Painter, center: Pos2) {
+    painter.circle_filled(center, 6.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 175));
+    let stroke = Stroke::new(1.15, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+    painter.line_segment([Pos2::new(center.x, center.y - 3.2), Pos2::new(center.x, center.y + 1.2)], stroke);
+    painter.line_segment([Pos2::new(center.x - 2.1, center.y - 0.6), Pos2::new(center.x, center.y + 1.5)], stroke);
+    painter.line_segment([Pos2::new(center.x + 2.1, center.y - 0.6), Pos2::new(center.x, center.y + 1.5)], stroke);
+    painter.line_segment([Pos2::new(center.x - 2.6, center.y + 3.0), Pos2::new(center.x + 2.6, center.y + 3.0)], stroke);
 }
 
 /// Draws a crisp concave 5-point filled star using a triangle-fan `egui::Mesh`.
@@ -244,6 +672,17 @@ fn paint_filled_star(painter: &egui::Painter, center: Pos2, outer_r: f32, inner_
     painter.add(egui::Shape::mesh(mesh));
 }
 
+fn paint_star_outline(painter: &egui::Painter, center: Pos2, outer_r: f32, inner_r: f32, color: Color32) {
+    let mut pts = Vec::with_capacity(11);
+    for k in 0..=10 {
+        let idx = k % 10;
+        let ang = -std::f32::consts::FRAC_PI_2 + (idx as f32) * std::f32::consts::PI / 5.0;
+        let rad = if idx % 2 == 0 { outer_r } else { inner_r };
+        pts.push(Pos2::new(center.x + ang.cos() * rad, center.y + ang.sin() * rad));
+    }
+    painter.add(egui::Shape::line(pts, Stroke::new(1.0, color)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,5 +691,12 @@ mod tests {
     fn animation_tab_sections_match_capcut_screenshots() {
         assert_eq!(ANIM_SUB_TABS, ["In", "Out", "Combo"]);
         assert_eq!(ANIM_CAT_PILLS, ["Trending", "Basic", "Light", "Glitch", "Mask"]);
+        assert_eq!(ANIM_IN_TRENDING_CARDS.len(), 162);
+        assert_eq!(ANIM_IN_TRENDING_CARDS[0].label, "None");
+        assert_eq!(ANIM_IN_TRENDING_CARDS[1].label, "Sticky Note");
+        assert_eq!(ANIM_IN_TRENDING_CARDS[5].label, "Fade In");
+        assert!(!ANIM_IN_TRENDING_CARDS[5].pro && !ANIM_IN_TRENDING_CARDS[5].download);
+        assert_eq!(ANIM_IN_TRENDING_CARDS[161].label, "Venom...lat 2");
+        assert!(ANIM_IN_TRENDING_CARDS[161].pro && ANIM_IN_TRENDING_CARDS[161].download);
     }
 }
