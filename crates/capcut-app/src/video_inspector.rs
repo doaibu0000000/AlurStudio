@@ -306,6 +306,21 @@ pub fn show_video_inspector_panel(
         return;
     }
 
+    if state.video_inspector_tab == VideoInspectorTab::Video
+        && state.video_sub_tab == VideoBasicSubTab::Retouch
+    {
+        crate::video_retouch::render_retouch_sub_tab(
+            ui,
+            Rect::from_min_max(scroll_rect.min, body_rect.max),
+            scroll_y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+        );
+        return;
+    }
+
     if state.video_inspector_tab != VideoInspectorTab::Video
         || state.video_sub_tab != VideoBasicSubTab::Basic
     {
