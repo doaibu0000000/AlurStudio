@@ -9,7 +9,7 @@
 //!
 //! Uses `ffmpeg` raw RGBA/RGB24 pipes and Win32 `winmm.dll` (`waveOut*`), requiring zero new Cargo crates.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -1120,20 +1120,136 @@ pub fn compute_viewport_playback_dimensions(
     (w.max(2), h.max(2))
 }
 
-/// Scales a little-endian 16-bit PCM buffer in-place by `gain` (`0.0` = mute, `1.0` = `0.0dB`,
-/// `10.0` = `+20.0dB`) with hard saturation into `i16::MIN..=i16::MAX` (zero wraparound distortion).
-pub fn apply_pcm16_gain(bytes: &mut [u8], gain: f32) {
-    if (gain - 1.0).abs() < 1e-4 {
-        return;
+/// CapCut 9.9 master output peak limiter matched to `audioeffect.dll` (`ae_climiter.cpp` / `ClimiterV2`:
+/// `lookahead_time_ms` + `setHardlimit`): stereo-linked `5.0 ms` lookahead brickwall peak limiter
+/// with `10 ms` per-sample gain smoothing, `0.9 ms` lookahead attack, `85 ms` distortion-free release,
+/// and `-1.0 dBFS` ceiling + smooth `tanh` soft-knee safety ceiling so boosting clips to `+20.0 dB`
+/// (`10.0×` gain) stays loud and clean with zero harsh square-wave clipping ("gember") or zipper clicks.
+pub struct AudioMasterLimiter {
+    delay_line: Vec<(f32, f32)>,
+    delay_pos: usize,
+    peak_window: VecDeque<(u64, f32)>,
+    sample_index: u64,
+    smoothed_gain: f32,
+    limiter_gain: f32,
+    gain_slew_alpha: f32,
+    attack_alpha: f32,
+    release_alpha: f32,
+}
+
+impl AudioMasterLimiter {
+    /// Target peak ceiling (`-1.0 dBFS` ≈ `0.8913`) preserving `1.0 dBTP` headroom for Windows
+    /// audio mixing and laptop speaker amplifiers.
+    pub const CEILING: f32 = 0.891_25;
+    /// Absolute soft-knee safety ceiling (`-0.4 dBFS` ≈ `0.955`) preventing digital `i16::MAX` clipping.
+    pub const HARD_MAX: f32 = 0.955;
+
+    pub fn new(sample_rate: u32, initial_gain: f32) -> Self {
+        let sr = sample_rate.max(8_000) as f32;
+        // 5.0 ms lookahead (`220` stereo frames @ 44.1 kHz).
+        let lookahead_frames = ((sr * 0.005).round() as usize).max(16);
+        let alpha_from_ms = |ms: f32| -> f32 {
+            1.0 - (-1.0_f32 / ((ms * 0.001) * sr).max(1.0)).exp()
+        };
+        Self {
+            delay_line: vec![(0.0, 0.0); lookahead_frames],
+            delay_pos: 0,
+            peak_window: VecDeque::with_capacity(lookahead_frames + 2),
+            sample_index: 0,
+            smoothed_gain: initial_gain.max(0.0),
+            limiter_gain: 1.0,
+            gain_slew_alpha: alpha_from_ms(10.0),
+            attack_alpha: alpha_from_ms(0.9),
+            release_alpha: alpha_from_ms(85.0),
+        }
     }
-    if gain <= 1e-5 {
-        bytes.fill(0);
-        return;
+
+    #[inline]
+    fn soft_clip_ceiling(x: f32) -> f32 {
+        let ax = x.abs();
+        if ax <= Self::CEILING {
+            x
+        } else {
+            let knee = Self::HARD_MAX - Self::CEILING;
+            let excess = (ax - Self::CEILING) / knee;
+            x.signum() * (Self::CEILING + knee * excess.tanh())
+        }
     }
-    for sample in bytes.chunks_exact_mut(2) {
-        let s = i16::from_le_bytes([sample[0], sample[1]]) as f32;
-        let scaled = (s * gain).round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-        sample.copy_from_slice(&scaled.to_le_bytes());
+
+    /// Processes an interleaved little-endian 16-bit stereo PCM buffer in-place with smooth gain
+    /// ramping toward `target_gain` (`0.0` = mute, `1.0` = `0.0 dB`, `10.0` = `+20.0 dB`) followed
+    /// by stereo-linked lookahead brickwall peak limiting.
+    pub fn process_stereo_pcm16(&mut self, bytes: &mut [u8], target_gain: f32) {
+        let target_gain = target_gain.max(0.0);
+        let lookahead = self.delay_line.len();
+        let lookahead_u64 = lookahead as u64;
+
+        for frame in bytes.chunks_exact_mut(4) {
+            let in_l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
+            let in_r = i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0;
+
+            // Smooth per-sample volume ramp (`10 ms`) eliminates clicks/zipper noise while dragging.
+            self.smoothed_gain += (target_gain - self.smoothed_gain) * self.gain_slew_alpha;
+            if self.smoothed_gain < 1e-6 && target_gain <= 1e-6 {
+                self.smoothed_gain = 0.0;
+            }
+            let scaled_l = in_l * self.smoothed_gain;
+            let scaled_r = in_r * self.smoothed_gain;
+
+            // Push incoming stereo peak into O(1) monotonic sliding-window max covering `[idx - L ..= idx]`.
+            let peak = scaled_l.abs().max(scaled_r.abs());
+            let idx = self.sample_index;
+            self.sample_index = self.sample_index.wrapping_add(1);
+            while let Some(&(_, back_peak)) = self.peak_window.back() {
+                if back_peak <= peak {
+                    self.peak_window.pop_back();
+                } else {
+                    break;
+                }
+            }
+            self.peak_window.push_back((idx, peak));
+            while let Some(&(front_idx, _)) = self.peak_window.front() {
+                if idx.wrapping_sub(front_idx) > lookahead_u64 {
+                    self.peak_window.pop_front();
+                } else {
+                    break;
+                }
+            }
+            let window_peak = self.peak_window.front().map_or(0.0, |&(_, p)| p);
+            let desired_lim = if window_peak > Self::CEILING {
+                Self::CEILING / window_peak
+            } else {
+                1.0
+            };
+
+            // Fast lookahead attack (`0.9 ms`) attenuates before the transient exits the `5.0 ms`
+            // delay line; smooth `85 ms` release avoids low-frequency bass/vocal ripple ("gember").
+            let coeff = if desired_lim < self.limiter_gain {
+                self.attack_alpha
+            } else {
+                self.release_alpha
+            };
+            self.limiter_gain += (desired_lim - self.limiter_gain) * coeff;
+
+            // Emit the `5.0 ms`-delayed stereo sample through the limiter gain + safety soft-knee.
+            let (delayed_l, delayed_r) = self.delay_line[self.delay_pos];
+            self.delay_line[self.delay_pos] = (scaled_l, scaled_r);
+            self.delay_pos += 1;
+            if self.delay_pos >= lookahead {
+                self.delay_pos = 0;
+            }
+
+            let out_l = Self::soft_clip_ceiling(delayed_l * self.limiter_gain);
+            let out_r = Self::soft_clip_ceiling(delayed_r * self.limiter_gain);
+            let s_l = (out_l * 32767.0)
+                .round()
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            let s_r = (out_r * 32767.0)
+                .round()
+                .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            frame[0..2].copy_from_slice(&s_l.to_le_bytes());
+            frame[2..4].copy_from_slice(&s_r.to_le_bytes());
+        }
     }
 }
 
@@ -1443,6 +1559,8 @@ fn run_audio_playback_loop(
     let mut total_bytes_queued = 0_u64;
     let mut read_tmp = vec![0u8; CHUNK_BYTES];
     let mut synced_initial = mark_eof; // Audio-only starts at 0; video+audio aligns to `started_at`.
+    let initial_gain = f32::from_bits(audio_gain_bits.load(Ordering::Relaxed));
+    let mut limiter = AudioMasterLimiter::new(SAMPLE_RATE, initial_gain);
 
     while !stop.load(Ordering::Acquire) {
         let mut filled = 0_usize;
@@ -1506,9 +1624,10 @@ fn run_audio_playback_loop(
             break;
         }
 
-        // Apply real-time Timeline clip volume gain before both `waveOut` speaker output and VU metering.
+        // Apply real-time Timeline clip volume gain + CapCut `ClimiterV2`-style 5ms lookahead peak
+        // limiter before both `waveOut` speaker output and VU metering (zero hard-clipping "gember").
         let gain = f32::from_bits(audio_gain_bits.load(Ordering::Relaxed));
-        apply_pcm16_gain(&mut read_tmp[..valid_len], gain);
+        limiter.process_stereo_pcm16(&mut read_tmp[..valid_len], gain);
 
         // SAFETY: Slot is marked `WHDR_DONE`, so Windows is no longer reading its buffer.
         unsafe {
@@ -1628,18 +1747,70 @@ mod tests {
         assert!(l > 0.95);
         assert_eq!(r, 0.0);
 
-        // Verify live PCM gain scaling: mute zeros buffer, 0.5 halves samples, 10x saturates cleanly.
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&10_000_i16.to_le_bytes());
-        buf.extend_from_slice(&(-10_000_i16).to_le_bytes());
-        apply_pcm16_gain(&mut buf, 0.5);
-        assert_eq!(i16::from_le_bytes([buf[0], buf[1]]), 5_000);
-        assert_eq!(i16::from_le_bytes([buf[2], buf[3]]), -5_000);
-        apply_pcm16_gain(&mut buf, 10.0);
-        assert_eq!(i16::from_le_bytes([buf[0], buf[1]]), i16::MAX);
-        assert_eq!(i16::from_le_bytes([buf[2], buf[3]]), i16::MIN);
-        apply_pcm16_gain(&mut buf, 0.0);
-        assert!(buf.iter().all(|&b| b == 0));
+        // Verify CapCut `ClimiterV2`-style 5ms lookahead limiter:
+        // 1. At `0.0 dB` (`gain = 1.0`) moderate audio passes transparently without clipping.
+        // 2. At `+20.0 dB` (`gain = 10.0`) a 440 Hz sine wave stays clean & loud (`> 27_000`) with
+        //    ZERO samples hitting hard digital `i16::MAX` / `i16::MIN` clipping (no "gember").
+        // 3. Muting (`gain = 0.0`) ramps smoothly to exact silence.
+        let sample_rate = 44_100_u32;
+        let frames = 2_205_usize; // 50 ms
+        let make_sine = |amp: f32| -> Vec<u8> {
+            let mut buf = Vec::with_capacity(frames * 4);
+            for i in 0..frames {
+                let t = (i as f32) / (sample_rate as f32);
+                let s = ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * amp * 32767.0).round() as i16;
+                buf.extend_from_slice(&s.to_le_bytes());
+                buf.extend_from_slice(&s.to_le_bytes());
+            }
+            buf
+        };
+
+        let mut limiter = AudioMasterLimiter::new(sample_rate, 1.0);
+        let mut unity = make_sine(0.5);
+        limiter.process_stereo_pcm16(&mut unity, 1.0);
+        let unity_peak = unity
+            .chunks_exact(2)
+            .skip(600)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(unity_peak >= 16_000 && unity_peak <= 16_600);
+
+        let mut boosted = make_sine(0.5);
+        limiter.process_stereo_pcm16(&mut boosted, 10.0);
+        // Process a second 50ms chunk at steady +20 dB so the 10ms gain slew has settled.
+        let mut boosted2 = make_sine(0.5);
+        limiter.process_stereo_pcm16(&mut boosted2, 10.0);
+        let max_boosted = boosted2
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        let hard_clipped = boosted2
+            .chunks_exact(2)
+            .filter(|c| {
+                let s = i16::from_le_bytes([c[0], c[1]]);
+                s == i16::MAX || s == i16::MIN
+            })
+            .count();
+        assert_eq!(hard_clipped, 0, "lookahead limiter must prevent hard digital clipping");
+        assert!(
+            max_boosted >= 27_000 && max_boosted <= 31_500,
+            "unexpected limited peak: {max_boosted}"
+        );
+
+        // Smooth decay to silence when muted (`gain = 0.0`).
+        let mut muted = make_sine(0.5);
+        limiter.process_stereo_pcm16(&mut muted, 0.0);
+        let mut muted2 = make_sine(0.5);
+        limiter.process_stereo_pcm16(&mut muted2, 0.0);
+        let tail_peak = muted2
+            .chunks_exact(2)
+            .skip((frames - 200) * 2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(u16::MAX);
+        assert!(tail_peak <= 20, "muted tail should decay cleanly to silence, got {tail_peak}");
     }
 
     #[test]

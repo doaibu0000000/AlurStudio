@@ -7780,9 +7780,54 @@ fn format_volume_db_tip(volume_db: f32) -> String {
     }
 }
 
+/// Exact CapCut 9.9 `SoundWaveRenderer` colors (`VECreator.dll` + pixel-sampled live CapCut):
+/// background `#004D52`, normal bar teal `#00777E`, peak warning amber-orange `#F08A34`, and
+/// over-limit clipping red `#EA3223`.
+const WAVE_STRIP_BG: Color32 = Color32::from_rgb(0x00, 0x4D, 0x52);
+const WAVE_BAR_TEAL: Color32 = Color32::from_rgb(0x00, 0x77, 0x7E);
+const WAVE_BAR_WARN_ORANGE: Color32 = Color32::from_rgb(0xF0, 0x8A, 0x34);
+const WAVE_BAR_CLIP_RED: Color32 = Color32::from_rgb(0xEA, 0x32, 0x23);
+
+/// CapCut 9.9 `SoundWaveRenderer` (`VECreator.dll` `0x181eba29f–0x181eba39a`, `.data` `0x18f57fde0..0x18f57fdf4`:
+/// `max_db = +2.0`, `warn_db = -2.0`, `ref_db = -6.0`, `min_db = -50.0`, `gamma = 2.0`):
+/// computes `(teal_px, orange_px, red_px)` stacked from the bottom of a waveform strip of height `strip_h`
+/// for a scaled linear peak `amp = raw_peak * volume_linear_gain`.
+fn compute_waveform_bar_zones(amp: f32, strip_h: f32) -> (f32, f32, f32) {
+    let h = strip_h.floor();
+    if amp <= 1e-4 || h < 1.0 {
+        return (0.0, 0.0, 0.0);
+    }
+    const MIN_DB: f32 = -50.0;
+    const REF_DB: f32 = -6.0;
+    const MAX_DB: f32 = 2.0;
+    const REF_SPAN: f32 = REF_DB - MIN_DB; // 44.0
+    const MAX_SPAN: f32 = MAX_DB - MIN_DB; // 52.0
+    const TEAL_FRAC: f32 = REF_SPAN / MAX_SPAN; // 44 / 52 ≈ 0.84615
+
+    let db = (20.0 * amp.log10()).clamp(MIN_DB, MAX_DB);
+    if db <= MIN_DB + 1e-4 {
+        return (0.0, 0.0, 0.0);
+    }
+    let norm = ((db - MIN_DB) / REF_SPAN).max(0.0);
+    let ratio = (norm * norm * TEAL_FRAC).clamp(0.0, 1.0);
+    let total_px = (ratio * h).round().clamp(1.0, h);
+    if h < 4.0 {
+        return (total_px, 0.0, 0.0);
+    }
+    // On CapCut's default `16px` strip: `14px` teal (`#00777E`), `1px` orange (`#F08A34`), `1px` red (`#EA3223`).
+    let red_band = (h / 16.0).round().max(1.0);
+    let teal_cap = (h * TEAL_FRAC).round().clamp(1.0, (h - red_band - 1.0).max(1.0));
+    let orange_cap = (h - red_band).max(teal_cap);
+
+    let teal_px = total_px.min(teal_cap);
+    let orange_px = (total_px - teal_px).clamp(0.0, (orange_cap - teal_cap).max(0.0));
+    let red_px = (total_px - teal_px - orange_px).max(0.0);
+    (teal_px, orange_px, red_px)
+}
+
 /// Paints one Timeline video clip block (`MainTimeLineSegmentVideo.qml`): `#13595E` `17px` title bar
-/// with filename + `HH:MM:SS:FF` timecode pills, tiled filmstrip, `#004F55` audio waveform strip,
-/// and the interactive `SegmentKeyFrameAudioLine` (`opacity: 0.3` idle / `1.0` hover or drag).
+/// with filename + `HH:MM:SS:FF` timecode pills, tiled filmstrip, `#004D52` audio waveform strip
+/// with `#00777E` / `#F08A34` / `#EA3223` peak-colored bars, and `SegmentKeyFrameAudioLine`.
 #[allow(clippy::too_many_arguments)]
 fn paint_timeline_clip(
     ui: &mut egui::Ui,
@@ -7801,7 +7846,7 @@ fn paint_timeline_clip(
     let strip_h = (rect.height() - HEAD_H - wave_h).max(0.0);
     let head_bg = Color32::from_rgb(0x13, 0x59, 0x5E);
     let pill_bg = Color32::from_rgb(0x21, 0x6E, 0x74);
-    let wave_bg = Color32::from_rgb(0x00, 0x4F, 0x55);
+    let wave_bg = WAVE_STRIP_BG;
     let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEAD_H));
     let strip = Rect::from_min_size(Pos2::new(rect.min.x, head.max.y), Vec2::new(rect.width(), strip_h));
     let wave = Rect::from_min_max(Pos2::new(rect.min.x, strip.max.y), rect.max);
@@ -7902,8 +7947,9 @@ fn paint_timeline_clip(
         }
     }
 
-    // Real PCM peak waveform bars scaled dynamically by `clip.volume_linear_gain()` + horizontal
-    // `SegmentKeyFrameAudioLine` (`MainTimeLineSegmentVideo.qml` L1587-1619).
+    // Real PCM peak waveform bars scaled dynamically by `clip.volume_linear_gain()` using CapCut 9.9
+    // `SoundWaveRenderer` dBFS curve + `#00777E` (teal) / `#F08A34` (amber-orange) / `#EA3223` (clip red)
+    // peak zones (`VECreator.dll` `0x181eba29f–0x181eba39a`), plus `SegmentKeyFrameAudioLine`.
     if wave.height() > 2.0 {
         let vis_wave = wave.intersect(ui.clip_rect());
         if vis_wave.is_positive() {
@@ -7911,26 +7957,68 @@ fn paint_timeline_clip(
             let gain = clip.volume_linear_gain();
             if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
                 let bar_alpha = if track_muted { 77 } else { 255 };
-                let bar_col = Color32::from_rgba_unmultiplied(0x39, 0xA2, 0xA8, bar_alpha);
-                let max_h = (wave.height() - 2.0).max(1.0);
+                let teal_col = Color32::from_rgba_unmultiplied(
+                    WAVE_BAR_TEAL.r(),
+                    WAVE_BAR_TEAL.g(),
+                    WAVE_BAR_TEAL.b(),
+                    bar_alpha,
+                );
+                let warn_col = Color32::from_rgba_unmultiplied(
+                    WAVE_BAR_WARN_ORANGE.r(),
+                    WAVE_BAR_WARN_ORANGE.g(),
+                    WAVE_BAR_WARN_ORANGE.b(),
+                    bar_alpha,
+                );
+                let clip_col = Color32::from_rgba_unmultiplied(
+                    WAVE_BAR_CLIP_RED.r(),
+                    WAVE_BAR_CLIP_RED.g(),
+                    WAVE_BAR_CLIP_RED.b(),
+                    bar_alpha,
+                );
+                let strip_h = wave.height().floor().max(1.0);
+                let base_y = wave.max.y.round();
                 let start_step = (((vis_wave.min.x - wave.min.x - 1.0) / 2.0).floor().max(0.0)) as u32;
                 let mut dx = 1.0 + (start_step as f32) * 2.0;
                 let dx_end = (vis_wave.max.x - wave.min.x).min(wave.width() - 1.0);
                 while dx < dx_end {
-                    let t = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
-                    let frac = (t / dur_src).clamp(0.0, 0.9999);
-                    let pi = ((frac * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
-                    let h = if gain <= 1e-4 {
-                        0.0
-                    } else {
-                        (peaks[pi] * gain * max_h).clamp(1.0, max_h).round()
-                    };
-                    if h >= 1.0 {
-                        let x = (wave.min.x + dx).round();
+                    let t0 = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
+                    let t1 = clip.trim_in_secs + f64::from((dx + 2.0) / px_per_sec.max(0.01));
+                    let f0 = (t0 / dur_src).clamp(0.0, 0.9999);
+                    let f1 = (t1 / dur_src).clamp(f0, 0.9999);
+                    let pi0 = ((f0 * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
+                    let pi1 = ((f1 * peaks.len() as f64).floor() as usize).clamp(pi0, peaks.len() - 1);
+                    let mut raw_peak = peaks[pi0];
+                    for &p in &peaks[(pi0 + 1)..=pi1] {
+                        if p > raw_peak {
+                            raw_peak = p;
+                        }
+                    }
+                    let (teal_h, orange_h, red_h) = compute_waveform_bar_zones(raw_peak * gain, strip_h);
+                    let x = (wave.min.x + dx).round();
+                    if teal_h >= 1.0 {
+                        let y_top = base_y - teal_h;
                         wpainter.rect_filled(
-                            Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
+                            Rect::from_min_max(Pos2::new(x, y_top), Pos2::new(x + 1.0, base_y)),
                             CornerRadius::ZERO,
-                            bar_col,
+                            teal_col,
+                        );
+                    }
+                    if orange_h >= 1.0 {
+                        let y_bot = base_y - teal_h;
+                        let y_top = y_bot - orange_h;
+                        wpainter.rect_filled(
+                            Rect::from_min_max(Pos2::new(x, y_top), Pos2::new(x + 1.0, y_bot)),
+                            CornerRadius::ZERO,
+                            warn_col,
+                        );
+                    }
+                    if red_h >= 1.0 {
+                        let y_bot = base_y - teal_h - orange_h;
+                        let y_top = y_bot - red_h;
+                        wpainter.rect_filled(
+                            Rect::from_min_max(Pos2::new(x, y_top), Pos2::new(x + 1.0, y_bot)),
+                            CornerRadius::ZERO,
+                            clip_col,
                         );
                     }
                     dx += 2.0;
@@ -10949,5 +11037,20 @@ mod tests {
         assert_eq!(clip.volume_linear_gain(), 0.0);
         clip.volume_db = 20.0;
         assert!((clip.volume_linear_gain() - 10.0).abs() < 1e-4);
+
+        // CapCut `SoundWaveRenderer` (`VECreator.dll` `0x181eba29f–0x181eba39a`, `0x18f57fde0..0x18f57fdf4`)
+        // exact stacked bar colors (`#00777E` teal / `#F08A34` amber-orange / `#EA3223` red) on `16px` strip:
+        assert_eq!(WAVE_STRIP_BG, Color32::from_rgb(0x00, 0x4D, 0x52));
+        assert_eq!(WAVE_BAR_TEAL, Color32::from_rgb(0x00, 0x77, 0x7E));
+        assert_eq!(WAVE_BAR_WARN_ORANGE, Color32::from_rgb(0xF0, 0x8A, 0x34));
+        assert_eq!(WAVE_BAR_CLIP_RED, Color32::from_rgb(0xEA, 0x32, 0x23));
+        // Silence -> (0, 0, 0)
+        assert_eq!(compute_waveform_bar_zones(0.0, 16.0), (0.0, 0.0, 0.0));
+        // `-6 dBFS` (`0.50`) -> all teal (`14px`, zero orange/red)
+        assert_eq!(compute_waveform_bar_zones(0.50, 16.0), (14.0, 0.0, 0.0));
+        // `-3 dBFS` (`0.71`) -> `14px` teal + `1px` orange warning tip (zero red)
+        assert_eq!(compute_waveform_bar_zones(0.71, 16.0), (14.0, 1.0, 0.0));
+        // Overdriven `+20 dB` (`amp >= 1.0`) -> `14px` teal + `1px` orange + `1px` red clip cap!
+        assert_eq!(compute_waveform_bar_zones(2.5, 16.0), (14.0, 1.0, 1.0));
     }
 }
