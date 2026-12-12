@@ -267,7 +267,7 @@ fn ingest_media_paths_staged(
             let ctx_b = ctx.clone();
             let path_b = path;
             std::thread::spawn(move || {
-                let peaks = extract_audio_waveform_peaks(&path_b, 96);
+                let peaks = extract_audio_waveform_peaks(&path_b, 1024);
                 if !peaks.is_empty() {
                     let _ = tx_b.send(MediaImportEvent::Waveform { job_id, peaks });
                     ctx_b.request_repaint();
@@ -1022,7 +1022,9 @@ fn decode_video_frame_at(
     None
 }
 
-/// Extracts normalized mono PCM peak buckets (`0.0..=1.0`) for Timeline clip audio waveforms.
+/// Extracts true full-scale mono PCM peak buckets (`0.0..=1.0`, unnormalized dBFS amplitude)
+/// for Timeline clip audio waveforms so CapCut-style `-6 dBFS` orange and `-2 dBFS` red clipping
+/// tips trigger strictly from real signal levels and silent intros remain flat.
 fn extract_audio_waveform_peaks(path: &Path, buckets: usize) -> Vec<f32> {
     if buckets == 0 {
         return Vec::new();
@@ -1030,7 +1032,7 @@ fn extract_audio_waveform_peaks(path: &Path, buckets: usize) -> Vec<f32> {
     let out = match hidden_command("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args(["-vn", "-ac", "1", "-ar", "2000", "-f", "s16le", "pipe:1"])
+        .args(["-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1"])
         .output()
     {
         Ok(o) if o.status.success() && o.stdout.len() >= 4 => o,
@@ -1040,30 +1042,22 @@ fn extract_audio_waveform_peaks(path: &Path, buckets: usize) -> Vec<f32> {
     if sample_count == 0 {
         return Vec::new();
     }
-    let mut peaks = vec![0.0_f32; buckets];
-    let mut max_peak = 0.0_f32;
+    let count = buckets.min(sample_count);
+    let mut peaks = vec![0.0_f32; count];
     for (b, slot) in peaks.iter_mut().enumerate() {
-        let s0 = (b * sample_count) / buckets;
-        let s1 = (((b + 1) * sample_count) / buckets)
+        let s0 = (b * sample_count) / count;
+        let s1 = (((b + 1) * sample_count) / count)
             .max(s0 + 1)
             .min(sample_count);
         let mut p = 0.0_f32;
         for i in s0..s1 {
             let v = i16::from_le_bytes([out.stdout[i * 2], out.stdout[i * 2 + 1]]);
-            let mag = (v as f32 / 32768.0).abs();
+            let mag = (v as f32 / 32768.0).abs().min(1.0);
             if mag > p {
                 p = mag;
             }
         }
         *slot = p;
-        if p > max_peak {
-            max_peak = p;
-        }
-    }
-    if max_peak > 1e-4 {
-        for p in &mut peaks {
-            *p = (*p / max_peak).clamp(0.08, 1.0);
-        }
     }
     peaks
 }
