@@ -7,9 +7,9 @@ use std::sync::mpsc;
 
 use capcut_core::APP_NAME;
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState, ImportedMediaAsset,
-    MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup, TimelineSelectTool,
-    VideoTransform,
+    AudioWaveformSize, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState,
+    ImportedMediaAsset, MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup,
+    ProjectInspectorTab, TimelineSelectTool, TrackHeightMode, VideoTransform,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{
@@ -23,6 +23,7 @@ use crate::editor_icons::EditorIconTextures;
 use crate::icons;
 use crate::media_import::{self, LoadedMediaFile};
 use crate::media_playback::{self, VideoPlaybackEngine};
+use crate::project_inspector;
 use crate::svg_icons::SidebarIconTextures;
 use crate::video_inspector;
 
@@ -114,6 +115,15 @@ pub struct EditorUiState {
     /// Last requested paused Timeline still decode `(clip_id, phys_w, phys_h, src_ms)`.
     pub timeline_still_key: Option<(u64, u32, u32, i64)>,
     pub video_inspector_scroll_y: f32,
+    pub project_inspector_scroll_y: f32,
+    pub track_more_menu_open: bool,
+    pub track_more_submenu: Option<usize>,
+    pub track_more_anchor: Pos2,
+    pub track_fold_menu_open: bool,
+    pub track_fold_anchor: Pos2,
+    pub timeline_scroll_x: f32,
+    /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
+    pub trimming_clip: Option<(u64, bool)>,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -510,6 +520,7 @@ pub fn show_editor_workspace(
     is_maximized: bool,
 ) -> Option<EditorCommand> {
     editor_icons.ensure_scale(ui.ctx());
+    ui.ctx().set_cursor_image(None);
     poll_media_imports_and_playback(ui, state, ui_state);
     let full = ui.max_rect();
     ui.painter().rect_filled(full, CornerRadius::ZERO, rgb(EditorPalette::WINDOW_BG));
@@ -565,6 +576,23 @@ pub fn show_editor_workspace(
             editor_icons,
             cleartype_text,
         );
+    } else if !state.timeline_clips.is_empty() {
+        // `FunctionAssistantIndependentView.qml`: `Project | Details` tabs once Timeline has clips.
+        let mut proj_toast = None;
+        if let Some(body_rect) = project_inspector::show_project_inspector_panel(
+            ui,
+            rects.details,
+            state,
+            &mut ui_state.project_inspector_scroll_y,
+            editor_icons,
+            cleartype_text,
+            &mut proj_toast,
+        ) {
+            show_details_body(ui, body_rect, state, ui_state, editor_icons, cleartype_text);
+        }
+        if let Some(msg) = proj_toast {
+            ui_state.show_toast(msg, ui.input(|i| i.time));
+        }
     } else {
         show_details_panel(ui, rects.details, state, ui_state, editor_icons, cleartype_text);
     }
@@ -3447,7 +3475,7 @@ fn show_media_panel(
                             add_btn_hovered = true;
                             hit_any_media_card = true;
                             add_btn_tooltip =
-                                Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.min.y - 4.0));
+                                Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.max.y + 4.0));
                         }
                         if add_resp.clicked() {
                             add_btn_clicked = true;
@@ -3792,7 +3820,7 @@ fn show_media_panel(
             let tip_w =
                 cleartype_text.measure_width(ui, tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg)
                     + 12.0;
-            let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), (tip_anchor.y - 22.0).round());
+            let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), tip_anchor.y.round());
             egui::Area::new(egui::Id::NULL.with("ed_media_add_btn_tip"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(tip_pos)
@@ -4946,8 +4974,6 @@ fn show_details_panel(
 ) {
     let (header_rect, body_rect) =
         paint_panel_shell(ui.painter(), rect, EditorLayoutMetrics::PANEL_HEADER_HEIGHT);
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let r = EditorLayoutMetrics::PANEL_RADIUS;
 
     // Header tab: cyan `"Details"` (`VESettingPanelMainTabControl.qml`: `SubtitleSemibold12`, `Brand_Primary_Default`).
     cleartype_text.paint_left_center_w(
@@ -4959,6 +4985,22 @@ fn show_details_panel(
         rgb(EditorPalette::BRAND_CYAN),
         rgb(EditorPalette::PANEL_HEADER_BG),
     );
+
+    show_details_body(ui, body_rect, state, ui_state, editor_icons, cleartype_text);
+}
+
+/// Shared scrollable project metadata body + `Modify` footer (`ProjectConfigView.qml`),
+/// used by both the empty-timeline `Details` panel and the `Project | Details` inspector tab.
+fn show_details_body(
+    ui: &mut egui::Ui,
+    body_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let r = EditorLayoutMetrics::PANEL_RADIUS;
 
     // Bottom footer (`ProjectConfigView.qml`: `controlItem.height: 36`, `Fill_Background_Level4`, bottom `r=8`).
     let footer_h = EditorLayoutMetrics::DETAILS_FOOTER_HEIGHT;
@@ -5575,6 +5617,7 @@ fn show_timeline_panel(
     .clicked()
     {
         state.timeline.zoom_fit();
+        ui_state.timeline_scroll_x = 0.0;
     }
 
     // 9. Zoom out (`-`, `zoom_in.svg`, 24×24).
@@ -5646,11 +5689,55 @@ fn show_timeline_panel(
         ui_state.timeline_header_folded,
         has_track_content,
     );
-    let px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
+    let mut px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
+    let visible_timeline_w = (rect.max.x - 6.0 - tl_canvas.playhead_min_x).max(60.0);
+
+    // `Ctrl + MouseWheel` zoom & horizontal wheel scroll (`MainTimeLine.qml` L1045-1085).
+    if !state.timeline_clips.is_empty() {
+        if let Some(p) = tl_pointer.filter(|p| canvas_area.contains(*p)) {
+            let (ctrl_held, shift_held, scroll, zoom_delta) = ui.input(|i| {
+                (
+                    i.modifiers.ctrl || i.modifiers.command,
+                    i.modifiers.shift,
+                    i.smooth_scroll_delta,
+                    i.zoom_delta(),
+                )
+            });
+            let is_zoom = (zoom_delta - 1.0).abs() > 1e-4 || (ctrl_held && scroll.y.abs() > 0.1);
+            if is_zoom {
+                let dz = if (zoom_delta - 1.0).abs() > 1e-4 {
+                    zoom_delta.ln() * 0.18
+                } else {
+                    (scroll.y / 120.0).clamp(-1.5, 1.5) * 0.045
+                };
+                let old_origin_x = tl_canvas.playhead_min_x - ui_state.timeline_scroll_x;
+                let anchor_t = ((p.x - old_origin_x) / px_per_sec.max(0.01)).max(0.0);
+                state.timeline.zoom_level = (state.timeline.zoom_level + dz).clamp(0.0, 1.0);
+                px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
+                ui_state.timeline_scroll_x =
+                    (anchor_t * px_per_sec - (p.x - tl_canvas.playhead_min_x)).max(0.0);
+            } else if scroll.x.abs() > 0.1 || (shift_held && scroll.y.abs() > 0.1) {
+                let dx = if scroll.x.abs() > 0.1 { scroll.x } else { scroll.y };
+                ui_state.timeline_scroll_x -= dx;
+            }
+        }
+    } else {
+        ui_state.timeline_scroll_x = 0.0;
+        ui_state.track_more_menu_open = false;
+        ui_state.track_fold_menu_open = false;
+    }
+    let content_timeline_w = (state.timeline_duration_secs() as f32) * px_per_sec + 240.0;
+    let max_scroll_x = if state.timeline_clips.is_empty() {
+        0.0
+    } else {
+        (content_timeline_w - visible_timeline_w).max(0.0)
+    };
+    ui_state.timeline_scroll_x = ui_state.timeline_scroll_x.clamp(0.0, max_scroll_x);
+    let origin_x = (tl_canvas.playhead_min_x - ui_state.timeline_scroll_x).round();
 
     // 1. Interactive left `timeLineHeader` vertical divider (`MainTimeLine.qml` `foldLine` + `foldLineMouseArea`):
     //    idle `#141414`, hover `#686868` (`Alpha30W_White_03`), instant `#141414` `"Hide panel"` / `"Expand panel"`
-    //    `LVToolTip`, and click/drag toggle between unfolded (`28px`) and folded (`6px`).
+    //    `LVToolTip`, and click/drag toggle between unfolded (`124px` populated / `28px` empty) and folded (`28px` populated / `6px` empty).
     let fold_hit = tl_canvas.header_divider.expand2(Vec2::new(4.0, 0.0));
     let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_tl_fold_line"), Sense::click_and_drag());
     let fold_hovered = fold_resp.hovered() || fold_resp.dragged();
@@ -5661,8 +5748,6 @@ fn show_timeline_panel(
             &editor_icons.cursor_fold_close
         };
         ui.ctx().set_cursor_image(Some(cursor.clone()));
-    } else {
-        ui.ctx().set_cursor_image(None);
     }
     if fold_resp.drag_started() {
         ui_state.fold_line_drag_start_x = ui.input(|i| i.pointer.interact_pos().map(|p| p.x));
@@ -5675,9 +5760,11 @@ fn show_timeline_panel(
             let dx = cur_x - start_x;
             if !ui_state.timeline_header_folded && dx < -6.0 {
                 ui_state.timeline_header_folded = true;
+                ui_state.track_more_menu_open = false;
                 ui_state.fold_line_drag_start_x = None;
             } else if ui_state.timeline_header_folded && dx > 6.0 {
                 ui_state.timeline_header_folded = false;
+                ui_state.track_fold_menu_open = false;
                 ui_state.fold_line_drag_start_x = None;
             }
         }
@@ -5687,6 +5774,8 @@ fn show_timeline_panel(
     }
     if fold_resp.clicked() {
         ui_state.timeline_header_folded = !ui_state.timeline_header_folded;
+        ui_state.track_more_menu_open = false;
+        ui_state.track_fold_menu_open = false;
     }
     let fold_color = if fold_hovered {
         Color32::from_rgb(0x68, 0x68, 0x68)
@@ -5700,60 +5789,63 @@ fn show_timeline_panel(
     //    fill `#2A2A2A` (`Alpha2W_White_002`), border `dashPattern: [1, 3]` `#3A3A3A` (`Alpha10W_White_01`)).
     //    Hidden as soon as media is dragged over the Timeline or clips exist.
     if !has_track_content {
-    let drop_fill = Color32::from_rgb(0x2A, 0x2A, 0x2A);
-    ui.painter().rect_filled(tl_canvas.drop_rect, CornerRadius::same(8), drop_fill);
-    paint_dashed_rounded_rect(
-        ui.painter(),
-        tl_canvas.drop_rect.shrink(0.5),
-        7.5,
-        1.0,
-        Color32::from_rgb(0x3A, 0x3A, 0x3A),
-        1.0,
-        3.0,
-    );
+        let drop_fill = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+        ui.painter().rect_filled(tl_canvas.drop_rect, CornerRadius::same(8), drop_fill);
+        paint_dashed_rounded_rect(
+            ui.painter(),
+            tl_canvas.drop_rect.shrink(0.5),
+            7.5,
+            1.0,
+            Color32::from_rgb(0x3A, 0x3A, 0x3A),
+            1.0,
+            3.0,
+        );
 
-    // `placeHolderIcon.png` (`32×32`, `leftMargin: 16`, vertically centered) +
-    // `"Drag material here and start to create"` (`leftMargin: 8`, `SubtitleRegular12`, `#D4D4D4`).
-    ui.painter().image(
-        editor_icons.tl_placeholder_film.id(),
-        tl_canvas.placeholder_icon,
-        uv,
-        Color32::WHITE,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(
-            (tl_canvas.placeholder_icon.max.x + 8.0).round(),
-            tl_canvas.drop_rect.center().y.round(),
-        ),
-        "Drag material here and start to create",
-        12.0,
-        CtWeight::Regular,
-        Color32::from_rgb(0xD4, 0xD4, 0xD4),
-        drop_fill,
-    );
+        // `placeHolderIcon.png` (`32×32`, `leftMargin: 16`, vertically centered) +
+        // `"Drag material here and start to create"` (`leftMargin: 8`, `SubtitleRegular12`, `#D4D4D4`).
+        ui.painter().image(
+            editor_icons.tl_placeholder_film.id(),
+            tl_canvas.placeholder_icon,
+            uv,
+            Color32::WHITE,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(
+                (tl_canvas.placeholder_icon.max.x + 8.0).round(),
+                tl_canvas.drop_rect.center().y.round(),
+            ),
+            "Drag material here and start to create",
+            12.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0xD4, 0xD4, 0xD4),
+            drop_fill,
+        );
     }
 
     // 2b. Ruler + main track content (`TimelineRuler`, `TimeLineTrackHeader.qml`, `MainTimeLineSegmentVideo.qml`).
+    let mut ruler_pressed = false;
     if show_ruler {
-        paint_timeline_ruler(ui, &tl_canvas, rect, tb_rect, px_per_sec, cleartype_text);
+        paint_timeline_ruler(ui, &tl_canvas, rect, tb_rect, origin_x, px_per_sec, cleartype_text);
         // Click / drag on the ruler scrubs the Timeline playhead.
         let ruler_rect = Rect::from_min_max(
-            Pos2::new(tl_canvas.playhead_min_x - 6.0, tb_rect.max.y),
+            Pos2::new(tl_canvas.header_divider.max.x + 1.0, tb_rect.max.y),
             Pos2::new(rect.max.x - 6.0, tb_rect.max.y + 27.0),
         );
         let ruler_resp = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
+        ruler_pressed = ruler_resp.dragged() || ruler_resp.is_pointer_button_down_on();
         if (ruler_resp.clicked() || ruler_resp.dragged()) && !state.timeline_clips.is_empty() {
             if let Some(p) = ruler_resp.interact_pointer_pos() {
-                scrub_timeline_playhead(state, ui_state, &tl_canvas, px_per_sec, p.x);
+                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
             }
         }
     }
-    if has_track_content {
+    let (over_any_clip, track_header_tip) = if has_track_content {
         show_main_track_content(
             ui,
             rect,
             &tl_canvas,
+            origin_x,
             px_per_sec,
             state,
             ui_state,
@@ -5761,74 +5853,141 @@ fn show_timeline_panel(
             cleartype_text,
             dragging_media.filter(|_| dragging_over_timeline),
             tl_pointer,
-        );
-    }
+        )
+    } else {
+        (false, None)
+    };
 
-    // 3. Playhead cursor handle & vertical stem (`MainTimeLine.qml` `TimelineCursor`, `header_disable.svg` `#555555`
-    //    flush under toolbar hairline, `2px` `#3B3B3F` stem passing right over dropzone left edge and stopping above scrollbar).
-    //    Once material exists (or is dragged in) the cursor turns white and tracks `timeline_playhead_secs`.
-    let (playhead_head, playhead_stem) = if show_ruler {
-        let x = (tl_canvas.playhead_min_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
+    // 3. Playhead cursor handle & full-stem hover/drag (`MainTimeLine.qml` `TimelineCursor`, L734-737 & L1889-2003):
+    //    hovering the cap OR vertical stem outside clip bodies shows CapCut's `movable_cursor.svg` (`←|→`),
+    //    and dragging/pressing renders the solid-white `header_normal_pressed.svg` cap.
+    let (playhead_head, playhead_stem, playhead_visible) = if show_ruler {
+        let x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
+        let vis = x >= tl_canvas.header_divider.max.x && x <= rect.max.x - 4.0;
         (
             Rect::from_min_size(Pos2::new(x - 7.0, tl_canvas.playhead_head.min.y), Vec2::splat(14.0)),
             Rect::from_min_max(
                 Pos2::new(x - 0.5, tl_canvas.playhead_stem.min.y),
                 Pos2::new(x + 0.5, tl_canvas.playhead_stem.max.y),
             ),
+            vis,
         )
     } else {
-        (tl_canvas.playhead_head, tl_canvas.playhead_stem)
+        (tl_canvas.playhead_head, tl_canvas.playhead_stem, true)
     };
-    let head_resp = ui.interact(
-        playhead_head.expand(4.0),
-        egui::Id::NULL.with("ed_tl_playhead"),
-        Sense::drag(),
-    );
-    if head_resp.hovered() || head_resp.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-    }
-    if head_resp.dragged() {
-        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+    if playhead_visible {
+        let head_resp = ui.interact(
+            playhead_head.expand(4.0),
+            egui::Id::NULL.with("ed_tl_playhead"),
+            Sense::click_and_drag(),
+        );
+        let stem_resp = if show_ruler && !over_any_clip && ui_state.trimming_clip.is_none() {
+            let stem_hit = Rect::from_min_max(
+                Pos2::new(playhead_stem.center().x - 7.0, playhead_head.max.y),
+                Pos2::new(playhead_stem.center().x + 7.0, playhead_stem.max.y),
+            );
+            Some(ui.interact(
+                stem_hit,
+                egui::Id::NULL.with("ed_tl_playhead_stem"),
+                Sense::drag(),
+            ))
+        } else {
+            None
+        };
+        let playhead_hovered =
+            head_resp.hovered() || stem_resp.as_ref().is_some_and(|r| r.hovered());
+        let playhead_dragging =
+            head_resp.dragged() || stem_resp.as_ref().is_some_and(|r| r.dragged());
+        let playhead_pressed = playhead_dragging
+            || head_resp.is_pointer_button_down_on()
+            || stem_resp.as_ref().is_some_and(|r| r.is_pointer_button_down_on())
+            || ruler_pressed;
+
+        if !fold_hovered && (playhead_hovered || playhead_dragging) {
             if show_ruler {
-                if !state.timeline_clips.is_empty() {
-                    scrub_timeline_playhead(state, ui_state, &tl_canvas, px_per_sec, p.x);
-                }
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_movable_horizontal.clone()));
             } else {
-                let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
-                state.timeline.playhead_fraction = ((p.x - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         }
+        if playhead_dragging {
+            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                if show_ruler {
+                    if !state.timeline_clips.is_empty() {
+                        scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
+                    }
+                } else {
+                    let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
+                    state.timeline.playhead_fraction =
+                        ((p.x - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
+                }
+            }
+        }
+        let (head_tint, stem_color) = if playhead_dragging || show_ruler {
+            (Color32::WHITE, Color32::WHITE)
+        } else {
+            (Color32::from_rgb(0x55, 0x55, 0x55), Color32::from_rgb(0x3B, 0x3B, 0x3F))
+        };
+        let head_tex = if show_ruler && playhead_pressed {
+            &editor_icons.tl_playhead_pressed
+        } else {
+            &editor_icons.tl_playhead
+        };
+        ui.painter().rect_filled(playhead_stem, CornerRadius::ZERO, stem_color);
+        ui.painter().image(head_tex.id(), playhead_head, uv, head_tint);
     }
-    let (head_tint, stem_color) = if head_resp.dragged() || show_ruler {
-        (Color32::WHITE, Color32::WHITE)
-    } else {
-        (Color32::from_rgb(0x55, 0x55, 0x55), Color32::from_rgb(0x3B, 0x3B, 0x3F))
-    };
-    ui.painter().rect_filled(playhead_stem, CornerRadius::ZERO, stem_color);
-    ui.painter().image(
-        editor_icons.tl_playhead.id(),
-        playhead_head,
-        uv,
-        head_tint,
-    );
 
     // 4. Bottom horizontal scrollbar (`MainTimeLine.qml` `ScrollBar.horizontal`: starts right after `timeLineHeader`
     //    divider, `6px` tall pill `radius: 3`, `#404040` (`Transparency_White_012`), hover `#5C5C5C`).
+    //    Interactive draggable thumb whenever timeline content exceeds the visible width.
+    let sb_track = tl_canvas.scrollbar_rect;
+    let sb_thumb = if max_scroll_x > 0.5 {
+        let ratio = (visible_timeline_w / content_timeline_w.max(1.0)).clamp(0.08, 1.0);
+        let thumb_w = (sb_track.width() * ratio).max(36.0).min(sb_track.width()).round();
+        let travel = (sb_track.width() - thumb_w).max(1.0);
+        let frac = (ui_state.timeline_scroll_x / max_scroll_x).clamp(0.0, 1.0);
+        Rect::from_min_size(
+            Pos2::new((sb_track.min.x + frac * travel).round(), sb_track.min.y),
+            Vec2::new(thumb_w, sb_track.height()),
+        )
+    } else {
+        sb_track
+    };
     let sb_resp = ui.interact(
-        tl_canvas.scrollbar_rect.expand2(Vec2::new(0.0, 2.0)),
+        sb_track.expand2(Vec2::new(0.0, 3.0)),
         egui::Id::NULL.with("ed_tl_hscroll"),
-        Sense::hover(),
+        if max_scroll_x > 0.5 { Sense::click_and_drag() } else { Sense::hover() },
     );
-    let sb_color = if sb_resp.hovered() {
+    if max_scroll_x > 0.5 && sb_resp.dragged() {
+        let travel = (sb_track.width() - sb_thumb.width()).max(1.0);
+        ui_state.timeline_scroll_x = (ui_state.timeline_scroll_x
+            + sb_resp.drag_delta().x / travel * max_scroll_x)
+            .clamp(0.0, max_scroll_x);
+    } else if max_scroll_x > 0.5 && sb_resp.clicked() {
+        if let Some(p) = sb_resp.interact_pointer_pos() {
+            let travel = (sb_track.width() - sb_thumb.width()).max(1.0);
+            let frac = ((p.x - sb_track.min.x - sb_thumb.width() * 0.5) / travel).clamp(0.0, 1.0);
+            ui_state.timeline_scroll_x = frac * max_scroll_x;
+        }
+    }
+    let sb_color = if sb_resp.hovered() || sb_resp.dragged() {
         Color32::from_rgb(0x5C, 0x5C, 0x5C)
     } else {
         Color32::from_rgb(0x40, 0x40, 0x40)
     };
-    ui.painter()
-        .rect_filled(tl_canvas.scrollbar_rect, CornerRadius::same(3), sb_color);
+    ui.painter().rect_filled(sb_thumb, CornerRadius::same(3), sb_color);
+
+    // Track header context menus (`TimeLineTrackHeader.qml`: expanded `...` & folded `...`).
+    if ui_state.track_more_menu_open {
+        show_track_more_menu_popup(ui, state, ui_state, editor_icons, cleartype_text);
+    }
+    if ui_state.track_fold_menu_open {
+        show_track_fold_menu_popup(ui, state, ui_state, cleartype_text);
+    }
 
     // Instant `LVToolTip` (`LVToolTipWindow.qml`: `needDelayShow: false`, `#141414`, `r=4`, `4×2` padding,
-    // `#C5C5C5` `11px` Regular) floating cleanly over `foldLine` when hovered.
+    // `#C5C5C5` `11px` Regular) floating cleanly over toolbar buttons, track header icons, and `foldLine`.
     if let Some((tip_pos, tip_text)) = split_hovered_tip.or(tl_hovered_tip) {
         if ui_state.tl_tip_text.as_deref() != Some(tip_text) {
             ui_state.tl_tip_text = Some(tip_text.to_owned());
@@ -5847,7 +6006,9 @@ fn show_timeline_panel(
         }
     } else {
         ui_state.tl_tip_text = None;
-        if fold_hovered {
+        if let Some((tip_pos, tip_text)) = track_header_tip {
+            paint_instant_lv_tooltip(ui, tip_pos, ui.ctx().content_rect(), tip_text, cleartype_text);
+        } else if fold_hovered {
             let tip_text = if ui_state.timeline_header_folded {
                 "Expand panel"
             } else {
@@ -6044,13 +6205,12 @@ fn compute_timeline_canvas_layout_ex(
     header_folded: bool,
     header_expanded: bool,
 ) -> TimelineCanvasLayout {
-    let header_w: f32 = if header_folded {
-        6.0
-    } else if header_expanded {
-        124.0
-    } else {
-        28.0
-    }; // `foldWidth = 28`, populated = `124`, collapsed slim edge = `6`
+    let header_w: f32 = match (header_expanded, header_folded) {
+        (true, false) => 124.0, // Populated expanded (`TimeLineTrackHeader.qml`: 5 icons)
+        (true, true) => 28.0,   // Populated folded (`MainTimeLine.qml`: `foldWidth = 28`, centered `...`)
+        (false, false) => 28.0, // Empty unfolded (`foldWidth = 28`)
+        (false, true) => 6.0,   // Empty folded slim edge
+    };
     const RULER_H: f32 = 27.0;  // `timelineRuler.rulerHeightSpan`
     const TIME_LEFT_MARGIN: f32 = 50.0; // `VECContext.timelineOffset` -> `28 + 50 = 78px`
     const END_SHADOW_W: f32 = 6.0; // `timelineEndShadow.width`
@@ -6130,21 +6290,30 @@ struct MainTrackLayout {
     cover: Rect,
 }
 
-fn compute_main_track_layout(panel_rect: Rect, canvas: &TimelineCanvasLayout) -> MainTrackLayout {
-    const CLIP_H: f32 = 74.0;
+fn compute_main_track_layout(
+    panel_rect: Rect,
+    canvas: &TimelineCanvasLayout,
+    clip_h: f32,
+    scroll_x: f32,
+) -> MainTrackLayout {
+    let min_top = (canvas.header_divider.min.y + 6.0).round();
+    let max_bot = (canvas.scrollbar_rect.min.y - 6.0).max(min_top + 36.0).round();
+    let avail_h = (max_bot - min_top).max(36.0);
+    let h = clip_h.min(avail_h).round();
     let cy = canvas.drop_rect.center().y.round();
-    let top = (cy - CLIP_H * 0.5).round();
+    let top = (cy - h * 0.5).clamp(min_top, (max_bot - h).max(min_top)).round();
     let lane = Rect::from_min_max(
         Pos2::new(panel_rect.min.x, top),
-        Pos2::new(panel_rect.max.x, top + CLIP_H),
+        Pos2::new(panel_rect.max.x, top + h),
     );
+    let lane_cy = lane.center().y.round();
     let mut header_icons = [Rect::NOTHING; 5];
     for (i, r) in header_icons.iter_mut().enumerate() {
         let cx = panel_rect.min.x + 15.0 + 24.0 * (i as f32);
-        *r = Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(16.0));
+        *r = Rect::from_center_size(Pos2::new(cx, lane_cy), Vec2::splat(16.0));
     }
     let cover = Rect::from_min_size(
-        Pos2::new(canvas.playhead_min_x - 8.0 - 38.0, cy - 19.0),
+        Pos2::new((canvas.playhead_min_x - scroll_x - 8.0 - 38.0).round(), lane_cy - 19.0),
         Vec2::splat(38.0),
     );
     MainTrackLayout {
@@ -6171,11 +6340,11 @@ fn paint_timeline_ruler(
     canvas: &TimelineCanvasLayout,
     panel_rect: Rect,
     tb_rect: Rect,
+    origin_x: f32,
     px_per_sec: f32,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let top = tb_rect.max.y.round();
-    let x0 = canvas.playhead_min_x;
     let x_max = panel_rect.max.x - 6.0;
     let clip = Rect::from_min_max(
         Pos2::new(canvas.header_divider.max.x, top),
@@ -6187,11 +6356,12 @@ fn paint_timeline_ruler(
         .unwrap_or(1200.0);
     let major_px = major * px_per_sec;
     let panel_bg = rgb(EditorPalette::PANEL_BG);
+    let first_i = ((clip.min.x - origin_x) / major_px).floor().max(0.0) as u32;
     ui.scope_builder(egui::UiBuilder::new().max_rect(clip), |ui| {
         ui.set_clip_rect(clip);
-        let mut i = 0_u32;
+        let mut i = first_i;
         loop {
-            let x = (x0 + (i as f32) * major_px).round();
+            let x = (origin_x + (i as f32) * major_px).round();
             if x > x_max {
                 break;
             }
@@ -6202,11 +6372,13 @@ fn paint_timeline_ruler(
             );
             for k in 1..5 {
                 let mx = (x + (k as f32) * major_px / 5.0).round();
-                ui.painter().rect_filled(
-                    Rect::from_min_size(Pos2::new(mx, top + 2.0), Vec2::new(1.0, 3.0)),
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(0x42, 0x42, 0x42),
-                );
+                if mx >= clip.min.x && mx <= x_max {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(Pos2::new(mx, top + 2.0), Vec2::new(1.0, 3.0)),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(0x42, 0x42, 0x42),
+                    );
+                }
             }
             cleartype_text.paint_left_center_w(
                 ui,
@@ -6226,12 +6398,12 @@ fn paint_timeline_ruler(
 fn scrub_timeline_playhead(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
-    canvas: &TimelineCanvasLayout,
+    origin_x: f32,
     px_per_sec: f32,
     x: f32,
 ) {
     let total = state.timeline_duration_secs();
-    let t = (f64::from((x - canvas.playhead_min_x) / px_per_sec.max(0.01))).clamp(0.0, total);
+    let t = (f64::from((x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
     state.timeline_playhead_secs = t;
     if state.selected_media_id.is_some() {
         state.selected_media_id = None;
@@ -6284,13 +6456,16 @@ fn apply_video_transform_rect(base: Rect, src_w: f32, tf: &VideoTransform) -> Re
     Rect::from_center_size(center, Vec2::new(base.width() * sx, base.height() * sy))
 }
 
-/// Renders the populated main track: expanded header icons, `Cover` tile, placed video clips
-/// (`17px` title bar + `42px` filmstrip + `15px` waveform), and the drag-over drop slot / ghost clip.
+/// Renders the populated main track: expanded (`124px`) or folded (`28px`) header icons, `Cover` tile,
+/// placed video clips (`17px` title bar + adaptive filmstrip + configurable waveform strip, hover fade
+/// handles, left/right `6px` edge trim), blank-canvas click-to-deselect+seek, and drag-over ghost clip.
+/// Returns `(over_any_clip, hovered_header_tooltip)`.
 #[allow(clippy::too_many_arguments)]
 fn show_main_track_content(
     ui: &mut egui::Ui,
     panel_rect: Rect,
     canvas: &TimelineCanvasLayout,
+    origin_x: f32,
     px_per_sec: f32,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -6298,18 +6473,19 @@ fn show_main_track_content(
     cleartype_text: &mut ClearTypeTextCache,
     drag_media: Option<u64>,
     pointer: Option<Pos2>,
-) {
+) -> (bool, Option<(Pos2, &'static str)>) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let now = ui.input(|i| i.time);
-    let layout = compute_main_track_layout(panel_rect, canvas);
-    let panel_bg = rgb(EditorPalette::PANEL_BG);
+    let clip_h = state.main_track.height_mode.clip_height_px();
+    let layout = compute_main_track_layout(panel_rect, canvas, clip_h, ui_state.timeline_scroll_x);
     let has_clips = !state.timeline_clips.is_empty();
     let canvas_clip = Rect::from_min_max(
-        Pos2::new(canvas.header_divider.max.x + 4.0, canvas.header_divider.min.y),
+        Pos2::new(canvas.header_divider.max.x + 1.0, canvas.header_divider.min.y),
         Pos2::new(panel_rect.max.x - 6.0, canvas.scrollbar_rect.min.y - 2.0),
     );
+    let mut header_tip: Option<(Pos2, &'static str)> = None;
 
-    // Blank canvas click deselects the Timeline clip (restores `Details`); evaluated after clip/cover hits.
+    // Blank canvas click deselects the Timeline clip (`Project | Details`) AND jumps playhead to clicked X.
     let blank_resp = ui.interact(canvas_clip, egui::Id::NULL.with("ed_tl_canvas_blank"), Sense::click());
 
     // Subtle main-track row band.
@@ -6319,8 +6495,30 @@ fn show_main_track_content(
         Color32::from_rgba_unmultiplied(255, 255, 255, 4),
     );
 
-    // Track header icons (`TimeLineTrackHeader.qml`).
+    // Track header icons (`TimeLineTrackHeader.qml` L123-245):
+    // - Expanded (`124px`): `video | lock | hide | mute | more (...)` + right-click track settings menu.
+    // - Folded (`28px` populated): single centered `...` (`th_more`) opening Lock/Hide/Mute menu.
     if !ui_state.timeline_header_folded {
+        if has_clips {
+            let header_lane = Rect::from_min_max(
+                Pos2::new(panel_rect.min.x, layout.lane.min.y),
+                Pos2::new(canvas.header_divider.min.x, layout.lane.max.y),
+            );
+            let hlane_resp = ui.interact(
+                header_lane,
+                egui::Id::NULL.with("ed_th_lane_ctx"),
+                Sense::click(),
+            );
+            if hlane_resp.secondary_clicked() {
+                let anchor = hlane_resp
+                    .interact_pointer_pos()
+                    .unwrap_or_else(|| Pos2::new(layout.header_icons[4].min.x, layout.header_icons[4].max.y + 4.0));
+                ui_state.track_more_anchor = anchor;
+                ui_state.track_more_menu_open = true;
+                ui_state.track_more_submenu = None;
+                ui_state.track_fold_menu_open = false;
+            }
+        }
         let icons: [(Option<&egui::TextureHandle>, u8); 5] = if has_clips {
             [
                 (Some(&editor_icons.th_video), 0),
@@ -6360,26 +6558,61 @@ fn show_main_track_content(
                         CornerRadius::same(3),
                         Color32::from_rgba_unmultiplied(255, 255, 255, 18),
                     );
+                    if !ui_state.track_more_menu_open {
+                        let tip = match code {
+                            1 => if state.main_track.locked { "Unlock track" } else { "Lock track" },
+                            2 => if state.main_track.hidden { "Show track" } else { "Hide track" },
+                            3 => if state.main_track.muted { "Unmute track" } else { "Mute track" },
+                            _ => "Track settings",
+                        };
+                        header_tip = Some((Pos2::new(r.center().x, r.max.y), tip));
+                    }
                 }
                 if resp.clicked() {
                     match code {
                         1 => state.main_track.locked = !state.main_track.locked,
                         2 => state.main_track.hidden = !state.main_track.hidden,
                         3 => state.main_track.muted = !state.main_track.muted,
-                        _ => ui_state.show_toast("Track options", now),
+                        _ => {
+                            ui_state.track_more_menu_open = !ui_state.track_more_menu_open;
+                            ui_state.track_more_submenu = None;
+                            ui_state.track_more_anchor = Pos2::new(r.min.x.round(), (r.max.y + 6.0).round());
+                            ui_state.track_fold_menu_open = false;
+                        }
                     }
                 }
             }
             ui.painter().image(tex.id(), r, uv, Color32::WHITE);
         }
+    } else if has_clips {
+        // Folded populated header (`28px`, `TimeLineTrackHeader.qml` L123-148): centered `...` icon.
+        let r = Rect::from_center_size(
+            Pos2::new((panel_rect.min.x + 14.0).round(), layout.lane.center().y.round()),
+            Vec2::splat(16.0),
+        );
+        let hit = r.expand(3.0);
+        let resp = ui.interact(hit, egui::Id::NULL.with("ed_th_fold_more"), Sense::click());
+        if resp.hovered() || ui_state.track_fold_menu_open {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().rect_filled(
+                hit,
+                CornerRadius::same(3),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            );
+        }
+        ui.painter().image(editor_icons.th_more.id(), r, uv, Color32::WHITE);
+        if resp.clicked() {
+            ui_state.track_fold_menu_open = !ui_state.track_fold_menu_open;
+            ui_state.track_fold_anchor = Pos2::new((panel_rect.min.x + 10.0).round(), (hit.max.y + 4.0).round());
+            ui_state.track_more_menu_open = false;
+        }
     }
 
     // `Cover` tile (`38×38`, `#3B3B3B`, `r=4`, dashed `#FFFFFF1A`, `btncoverEdit.svg` + `"Cover"`).
     let mut cover_clicked = false;
-    let cover_hit = layout.cover.intersect(Rect::from_min_max(
-        Pos2::new(canvas.header_divider.max.x, panel_rect.min.y),
-        panel_rect.max,
-    ));
+    let cover_hit = layout.cover.intersect(canvas_clip);
     if cover_hit.is_positive() {
         let cresp = ui.interact(cover_hit, egui::Id::NULL.with("ed_tl_cover"), Sense::click());
         let cover_bg = if cresp.hovered() && has_clips {
@@ -6388,62 +6621,129 @@ fn show_main_track_content(
         } else {
             Color32::from_rgb(0x3B, 0x3B, 0x3B)
         };
-        ui.painter().rect_filled(layout.cover, CornerRadius::same(4), cover_bg);
-        paint_dashed_rounded_rect(
-            ui.painter(),
-            layout.cover.shrink(0.5),
-            3.5,
-            1.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 26),
-            2.0,
-            2.0,
-        );
-        ui.painter().image(
-            editor_icons.th_cover_edit.id(),
-            Rect::from_center_size(
-                Pos2::new(layout.cover.center().x.round(), layout.cover.min.y + 12.0),
-                Vec2::splat(14.0),
-            ),
-            uv,
-            Color32::WHITE,
-        );
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(layout.cover.center().x.round(), layout.cover.min.y + 27.0),
-            "Cover",
-            10.0,
-            CtWeight::Regular,
-            Color32::from_rgb(0xD4, 0xD4, 0xD4),
-            cover_bg,
-        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
+            ui.set_clip_rect(canvas_clip);
+            ui.painter().rect_filled(layout.cover, CornerRadius::same(4), cover_bg);
+            paint_dashed_rounded_rect(
+                ui.painter(),
+                layout.cover.shrink(0.5),
+                3.5,
+                1.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                2.0,
+                2.0,
+            );
+            ui.painter().image(
+                editor_icons.th_cover_edit.id(),
+                Rect::from_center_size(
+                    Pos2::new(layout.cover.center().x.round(), layout.cover.min.y + 12.0),
+                    Vec2::splat(14.0),
+                ),
+                uv,
+                Color32::WHITE,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(layout.cover.center().x.round(), layout.cover.min.y + 27.0),
+                "Cover",
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xD4, 0xD4, 0xD4),
+                cover_bg,
+            );
+        });
         if cresp.clicked() && has_clips {
             cover_clicked = true;
             ui_state.show_toast("Cover editor ready", now);
         }
     }
 
-    // Placed clips (`MainTimeLineSegmentVideo.qml`).
+    // Placed clips (`MainTimeLineSegmentVideo.qml`): filmstrip + waveform + hover fade handles + edge trim.
     let clips = state.timeline_clips.clone();
     let mut clicked_clip: Option<u64> = None;
+    let mut over_any_clip = ui_state.trimming_clip.is_some();
+    let mut trim_delta: Option<(u64, bool, f64, bool, bool)> = None;
+    let waveform_size = state.main_track.waveform_size;
+
     for clip in &clips {
         let Some(asset) = state.media_by_id(clip.media_id).cloned() else {
             continue;
         };
-        let x0 = (canvas.playhead_min_x + (clip.start_secs as f32) * px_per_sec).round();
+        let x0 = (origin_x + (clip.start_secs as f32) * px_per_sec).round();
         let w = ((clip.duration_secs() as f32) * px_per_sec).round().max(4.0);
-        let clip_rect = Rect::from_min_size(Pos2::new(x0, layout.lane.min.y), Vec2::new(w, 74.0));
+        let clip_rect = Rect::from_min_size(Pos2::new(x0, layout.lane.min.y), Vec2::new(w, layout.lane.height()));
         let vis = clip_rect.intersect(canvas_clip);
         if !vis.is_positive() {
             continue;
         }
+        let pointer_in_clip = pointer.is_some_and(|p| vis.contains(p));
+        if pointer_in_clip {
+            over_any_clip = true;
+        }
+
         let resp = ui.interact(vis, egui::Id::NULL.with(("ed_tl_clip", clip.id)), Sense::click());
         if resp.clicked() && !state.main_track.locked {
             clicked_clip = Some(clip.id);
         }
+
+        // Left / right `6px` clip edge trim handles (`MainTimeLineSegmentVideo.qml`: `cursor_cut_left`/`right`).
+        let mut edge_hovered = false;
+        if !state.main_track.locked && clip_rect.width() >= 14.0 {
+            for is_left in [true, false] {
+                let edge_rect = if is_left {
+                    Rect::from_min_size(clip_rect.min, Vec2::new(6.0, clip_rect.height()))
+                } else {
+                    Rect::from_min_size(
+                        Pos2::new(clip_rect.max.x - 6.0, clip_rect.min.y),
+                        Vec2::new(6.0, clip_rect.height()),
+                    )
+                };
+                let edge_vis = edge_rect.intersect(canvas_clip);
+                if !edge_vis.is_positive() {
+                    continue;
+                }
+                let eresp = ui.interact(
+                    edge_vis,
+                    egui::Id::NULL.with(("ed_tl_clip_trim", clip.id, is_left)),
+                    Sense::drag(),
+                );
+                if eresp.hovered() || eresp.dragged() {
+                    edge_hovered = true;
+                    over_any_clip = true;
+                    let cur = if is_left {
+                        &editor_icons.cursor_cut_left
+                    } else {
+                        &editor_icons.cursor_cut_right
+                    };
+                    ui.ctx().set_cursor_image(Some(cur.clone()));
+                }
+                if eresp.drag_started() || eresp.dragged() || eresp.drag_stopped() {
+                    let dx_secs = f64::from(eresp.drag_delta().x / px_per_sec.max(0.01));
+                    trim_delta = Some((
+                        clip.id,
+                        is_left,
+                        dx_secs,
+                        eresp.drag_started(),
+                        eresp.drag_stopped(),
+                    ));
+                }
+            }
+        }
+
         let selected = state.selected_timeline_clip_id == Some(clip.id);
+        let clip_hovered = pointer_in_clip || edge_hovered || ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id);
         ui.scope_builder(egui::UiBuilder::new().max_rect(vis), |ui| {
             ui.set_clip_rect(vis);
-            paint_timeline_clip(ui, clip_rect, clip, &asset, px_per_sec, ui_state, cleartype_text);
+            paint_timeline_clip(
+                ui,
+                clip_rect,
+                clip,
+                &asset,
+                px_per_sec,
+                waveform_size,
+                ui_state,
+                cleartype_text,
+            );
             if state.main_track.hidden || state.main_track.locked {
                 ui.painter().rect_filled(
                     clip_rect,
@@ -6459,12 +6759,43 @@ fn show_main_track_content(
                     StrokeKind::Inside,
                 );
             }
+            // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L402-436:
+            // `8×8` white ring + `4×4` dark core at bottom-left/right above waveform edge).
+            if clip_hovered && !state.main_track.locked && clip_rect.width() >= 24.0 {
+                let wave_h = waveform_size.waveform_height_px(clip_rect.height(), 17.0);
+                let anchor_y = (clip_rect.max.y - wave_h.max(12.0)).clamp(clip_rect.min.y + 20.0, clip_rect.max.y - 6.0).round();
+                for ax in [clip_rect.min.x + 5.0, clip_rect.max.x - 5.0] {
+                    let center = Pos2::new(ax.round(), anchor_y);
+                    ui.painter().circle_filled(center, 4.0, Color32::WHITE);
+                    ui.painter().circle_filled(center, 2.0, Color32::from_rgb(0x14, 0x14, 0x14));
+                }
+            }
         });
     }
+
+    if let Some((cid, is_left, dx_secs, started, stopped)) = trim_delta {
+        if started {
+            state.timeline_undo_stack.push(state.timeline_clips.clone());
+            state.timeline_redo_stack.clear();
+            state.selected_timeline_clip_id = Some(cid);
+            ui_state.trimming_clip = Some((cid, is_left));
+        }
+        if dx_secs.abs() > 1e-4 && state.trim_timeline_clip(cid, is_left, dx_secs) {
+            ui_state.reset_player_cache();
+        }
+        if stopped {
+            ui_state.trimming_clip = None;
+        }
+    }
+
     if let Some(id) = clicked_clip {
         state.selected_timeline_clip_id = Some(id);
-    } else if blank_resp.clicked() && !cover_clicked {
+    } else if blank_resp.clicked() && !cover_clicked && !over_any_clip {
         state.selected_timeline_clip_id = None;
+        state.project_inspector_tab = ProjectInspectorTab::Project;
+        if let Some(p) = blank_resp.interact_pointer_pos() {
+            scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
+        }
     }
 
     // Drag-over feedback: gray drop slot at the append position + teal ghost clip following the cursor.
@@ -6477,7 +6808,7 @@ fn show_main_track_content(
                 .unwrap_or((0.0, 1.0));
             let dur = (f64::from(out_r - in_r) * asset.duration_secs).max(0.1);
             let w = ((dur as f32) * px_per_sec).round().max(8.0);
-            let slot_x = (canvas.playhead_min_x + (state.timeline_duration_secs() as f32) * px_per_sec).round();
+            let slot_x = (origin_x + (state.timeline_duration_secs() as f32) * px_per_sec).round();
             let slot = Rect::from_min_size(
                 Pos2::new(slot_x, (layout.lane.center().y - 24.0).round()),
                 Vec2::new(w, 48.0),
@@ -6518,104 +6849,388 @@ fn show_main_track_content(
             });
         }
     }
-    let _ = panel_bg;
+    (over_any_clip, header_tip)
 }
 
 /// Paints one Timeline video clip block (`MainTimeLineSegmentVideo.qml`): `#13595E` `17px` title bar
-/// (`filename  00:14`), `42px` tiled filmstrip, and `15px` `#004F55` audio waveform strip.
+/// with filename + `HH:MM:SS:FF` timecode pills, tiled filmstrip, and `#004F55` audio waveform strip.
+#[allow(clippy::too_many_arguments)]
 fn paint_timeline_clip(
     ui: &mut egui::Ui,
     rect: Rect,
     clip: &capcut_core::editor::TimelineClip,
     asset: &ImportedMediaAsset,
     px_per_sec: f32,
+    waveform_size: AudioWaveformSize,
     ui_state: &EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     const HEAD_H: f32 = 17.0;
-    const STRIP_H: f32 = 42.0;
+    let wave_h = waveform_size.waveform_height_px(rect.height(), HEAD_H);
+    let strip_h = (rect.height() - HEAD_H - wave_h).max(0.0);
     let head_bg = Color32::from_rgb(0x13, 0x59, 0x5E);
+    let pill_bg = Color32::from_rgb(0x21, 0x6E, 0x74);
     let wave_bg = Color32::from_rgb(0x00, 0x4F, 0x55);
     let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEAD_H));
-    let strip = Rect::from_min_size(Pos2::new(rect.min.x, head.max.y), Vec2::new(rect.width(), STRIP_H));
+    let strip = Rect::from_min_size(Pos2::new(rect.min.x, head.max.y), Vec2::new(rect.width(), strip_h));
     let wave = Rect::from_min_max(Pos2::new(rect.min.x, strip.max.y), rect.max);
 
     ui.painter().rect_filled(head, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, head_bg);
-    ui.painter().rect_filled(strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
+    if strip_h > 0.5 {
+        ui.painter().rect_filled(strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
+    }
     ui.painter().rect_filled(wave, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, wave_bg);
 
-    // Title: `filename  MM:SS`.
-    let dur_total = clip.duration_secs().round() as u64;
-    let title = format!("{}  {:02}:{:02}", asset.file_name, dur_total / 60, dur_total % 60);
+    // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut 9.9 (`frame_048.png`).
+    let fg = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+    let tc = ImportedMediaAsset::format_timecode(clip.duration_secs(), asset.fps);
+    let name_w = cleartype_text.measure_width(ui, &asset.file_name, 10.0, CtWeight::Regular, fg, pill_bg);
+    let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
+    let pill_y = (head.min.y + 2.0).round();
+    let pill_h = 13.0;
+    let name_pill = Rect::from_min_size(
+        Pos2::new((rect.min.x + 3.0).round(), pill_y),
+        Vec2::new((name_w + 6.0).round(), pill_h),
+    );
+    ui.painter().rect_filled(name_pill, CornerRadius::same(2), pill_bg);
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(rect.min.x + 6.0, head.center().y.round()),
-        &title,
+        Pos2::new(name_pill.min.x + 3.0, name_pill.center().y.round()),
+        &asset.file_name,
         10.0,
         CtWeight::Regular,
-        Color32::from_rgb(0xF0, 0xF0, 0xF0),
-        head_bg,
+        fg,
+        pill_bg,
     );
+    let tc_x = (name_pill.max.x + 4.0).round();
+    if tc_x + 24.0 < rect.max.x {
+        let tc_pill = Rect::from_min_size(
+            Pos2::new(tc_x, pill_y),
+            Vec2::new((tc_w + 6.0).round(), pill_h),
+        );
+        ui.painter().rect_filled(tc_pill, CornerRadius::same(2), pill_bg);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tc_pill.min.x + 3.0, tc_pill.center().y.round()),
+            &tc,
+            10.0,
+            CtWeight::Regular,
+            fg,
+            pill_bg,
+        );
+    }
 
-    // Filmstrip tiles sampled at their timeline position.
+    // Filmstrip tiles sampled at their timeline position (hidden when waveform occupies 100%).
     let dur_src = asset.duration_secs.max(0.1);
-    let painter = ui.painter().with_clip_rect(strip.intersect(ui.clip_rect()));
-    if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
-        let ts = tex.resolution_vec2();
-        let tiles = 8.0_f32;
-        let tile_w = (STRIP_H * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
-        let mut k = 0.0_f32;
-        while strip.min.x + k * tile_w < strip.max.x {
-            let x = (strip.min.x + k * tile_w).round();
-            let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
-            let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
-            let idx = (frac * tiles).floor();
-            let tile_uv = Rect::from_min_max(
-                Pos2::new(idx / tiles, 0.0),
-                Pos2::new((idx + 1.0) / tiles, 1.0),
-            );
-            painter.image(
-                tex.id(),
-                Rect::from_min_size(Pos2::new(x, strip.min.y), Vec2::new(tile_w.ceil(), STRIP_H)),
-                tile_uv,
-                Color32::WHITE,
-            );
-            k += 1.0;
-        }
-    } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
-        let ts = tex.resolution_vec2();
-        let tile_w = (STRIP_H * ts.x / ts.y.max(1.0)).max(8.0);
-        let mut x = strip.min.x;
-        while x < strip.max.x {
-            painter.image(
-                tex.id(),
-                Rect::from_min_size(Pos2::new(x.round(), strip.min.y), Vec2::new(tile_w.ceil(), STRIP_H)),
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-            x += tile_w;
+    if strip_h > 1.0 {
+        let painter = ui.painter().with_clip_rect(strip.intersect(ui.clip_rect()));
+        if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
+            let ts = tex.resolution_vec2();
+            let tiles = 8.0_f32;
+            let tile_w = (strip_h * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
+            let mut k = 0.0_f32;
+            while strip.min.x + k * tile_w < strip.max.x {
+                let x = (strip.min.x + k * tile_w).round();
+                let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
+                let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
+                let idx = (frac * tiles).floor();
+                let tile_uv = Rect::from_min_max(
+                    Pos2::new(idx / tiles, 0.0),
+                    Pos2::new((idx + 1.0) / tiles, 1.0),
+                );
+                painter.image(
+                    tex.id(),
+                    Rect::from_min_size(Pos2::new(x, strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                    tile_uv,
+                    Color32::WHITE,
+                );
+                k += 1.0;
+            }
+        } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
+            let ts = tex.resolution_vec2();
+            let tile_w = (strip_h * ts.x / ts.y.max(1.0)).max(8.0);
+            let mut x = strip.min.x;
+            while x < strip.max.x {
+                painter.image(
+                    tex.id(),
+                    Rect::from_min_size(Pos2::new(x.round(), strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                x += tile_w;
+            }
         }
     }
 
     // Real PCM peak waveform bars.
-    if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
-        let wpainter = ui.painter().with_clip_rect(wave.intersect(ui.clip_rect()));
-        let bar_col = Color32::from_rgb(0x39, 0xA2, 0xA8);
-        let max_h = (wave.height() - 2.0).max(1.0);
-        let mut dx = 1.0_f32;
-        while dx < wave.width() - 1.0 {
-            let t = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
-            let frac = (t / dur_src).clamp(0.0, 0.9999);
-            let pi = ((frac * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
-            let h = (peaks[pi] * max_h).max(1.0).round();
-            let x = (wave.min.x + dx).round();
-            wpainter.rect_filled(
-                Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
-                CornerRadius::ZERO,
-                bar_col,
-            );
-            dx += 2.0;
+    if wave.height() > 2.0 {
+        if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
+            let wpainter = ui.painter().with_clip_rect(wave.intersect(ui.clip_rect()));
+            let bar_col = Color32::from_rgb(0x39, 0xA2, 0xA8);
+            let max_h = (wave.height() - 2.0).max(1.0);
+            let mut dx = 1.0_f32;
+            while dx < wave.width() - 1.0 {
+                let t = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
+                let frac = (t / dur_src).clamp(0.0, 0.9999);
+                let pi = ((frac * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
+                let h = (peaks[pi] * max_h).max(1.0).round();
+                let x = (wave.min.x + dx).round();
+                wpainter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
+                    CornerRadius::ZERO,
+                    bar_col,
+                );
+                dx += 2.0;
+            }
         }
+    }
+}
+
+/// CapCut 9.9 expanded track header `...` (`Track settings`) popup (`TimeLineTrackHeader.qml`):
+/// `Track height >` (`Short` / `Default` / `Tall`) & `Audio waveform size >` (`30%` / `60%` / `100%`).
+fn show_track_more_menu_popup(
+    ui: &egui::Ui,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let bounds = ui.ctx().content_rect();
+    let popup_size = Vec2::new(148.0, 62.0);
+    let popup_pos = Pos2::new(
+        ui_state.track_more_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - popup_size.x - 4.0).max(4.0)).round(),
+        ui_state.track_more_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - popup_size.y - 4.0).max(4.0)).round(),
+    );
+    let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    let hover_bg = Color32::from_rgb(0x48, 0x48, 0x4A);
+    let mut close = false;
+    let mut sub_rect: Option<Rect> = None;
+
+    egui::Area::new(egui::Id::NULL.with("ed_tl_track_more_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
+            paint_lv_menu_surface(ui.painter(), rect, 8);
+            for (idx, label) in ["Track height", "Audio waveform size"].into_iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 27.0),
+                    Vec2::new(rect.width() - 8.0, 27.0),
+                );
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_more_row", idx)), Sense::click());
+                let active = resp.hovered() || ui_state.track_more_submenu == Some(idx);
+                if resp.hovered() || resp.clicked() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui_state.track_more_submenu = Some(idx);
+                }
+                let rbg = if active {
+                    ui.painter().rect_filled(row, CornerRadius::same(4), hover_bg);
+                    hover_bg
+                } else {
+                    menu_bg
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((row.min.x + 8.0).round(), row.center().y.round()),
+                    label,
+                    11.5,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                ui.painter().image(
+                    editor_icons.menu_sub_arrow.id(),
+                    Rect::from_center_size(Pos2::new((row.max.x - 10.0).round(), row.center().y.round()), Vec2::new(6.0, 10.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+        });
+
+    if let Some(sub_idx) = ui_state.track_more_submenu {
+        let sub_size = Vec2::new(102.0, 89.0);
+        let raw_y = popup_rect.min.y + (sub_idx as f32) * 27.0;
+        let sub_pos = Pos2::new(
+            (popup_rect.max.x + 6.0).min(bounds.max.x - sub_size.x - 4.0).round(),
+            raw_y.clamp(bounds.min.y + 4.0, (bounds.max.y - sub_size.y - 4.0).max(4.0)).round(),
+        );
+        let srect = Rect::from_min_size(sub_pos, sub_size);
+        sub_rect = Some(srect);
+
+        egui::Area::new(egui::Id::NULL.with("ed_tl_track_more_sub"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(sub_pos)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(sub_size, Sense::hover());
+                paint_lv_menu_surface(ui.painter(), rect, 8);
+                if sub_idx == 0 {
+                    for (i, mode) in TrackHeightMode::ALL.into_iter().enumerate() {
+                        let row = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (i as f32) * 27.0),
+                            Vec2::new(rect.width() - 8.0, 27.0),
+                        );
+                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_height_opt", i)), Sense::click());
+                        let rbg = if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), hover_bg);
+                            hover_bg
+                        } else {
+                            menu_bg
+                        };
+                        if state.main_track.height_mode == mode {
+                            ui.painter().image(
+                                editor_icons.menu_check_cyan.id(),
+                                Rect::from_center_size(Pos2::new(row.min.x + 13.0, row.center().y.round()), Vec2::splat(16.0)),
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new((row.min.x + 26.0).round(), row.center().y.round()),
+                            mode.label(),
+                            11.5,
+                            CtWeight::Regular,
+                            rgb(EditorPalette::TEXT_PRIMARY),
+                            rbg,
+                        );
+                        if resp.clicked() {
+                            state.main_track.height_mode = mode;
+                            close = true;
+                        }
+                    }
+                } else {
+                    for (i, sz) in AudioWaveformSize::ALL.into_iter().enumerate() {
+                        let row = Rect::from_min_size(
+                            Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (i as f32) * 27.0),
+                            Vec2::new(rect.width() - 8.0, 27.0),
+                        );
+                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_wave_opt", i)), Sense::click());
+                        let rbg = if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), hover_bg);
+                            hover_bg
+                        } else {
+                            menu_bg
+                        };
+                        if state.main_track.waveform_size == sz {
+                            ui.painter().image(
+                                editor_icons.menu_check_cyan.id(),
+                                Rect::from_center_size(Pos2::new(row.min.x + 13.0, row.center().y.round()), Vec2::splat(16.0)),
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new((row.min.x + 26.0).round(), row.center().y.round()),
+                            sz.label(),
+                            11.5,
+                            CtWeight::Regular,
+                            rgb(EditorPalette::TEXT_PRIMARY),
+                            rbg,
+                        );
+                        if resp.clicked() {
+                            state.main_track.waveform_size = sz;
+                            close = true;
+                        }
+                    }
+                }
+            });
+    }
+
+    let in_any = |p: Pos2| popup_rect.contains(p) || sub_rect.is_some_and(|r| r.contains(p));
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(in_any)) {
+        ui_state.media_click_over_popup = true;
+    }
+    let clicked_out = ui.input(|i| {
+        (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+            && i.pointer.interact_pos().is_some_and(|p| !in_any(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.track_more_menu_open = false;
+        ui_state.track_more_submenu = None;
+    }
+}
+
+/// CapCut 9.9 folded populated track header `...` popup (`TimeLineTrackHeader.qml` L123-148):
+/// `Lock track`, `Hide track`, `Mute track` (`frame_036.png`).
+fn show_track_fold_menu_popup(
+    ui: &egui::Ui,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let bounds = ui.ctx().content_rect();
+    let popup_size = Vec2::new(176.0, 89.0);
+    let popup_pos = Pos2::new(
+        ui_state.track_fold_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - popup_size.x - 4.0).max(4.0)).round(),
+        ui_state.track_fold_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - popup_size.y - 4.0).max(4.0)).round(),
+    );
+    let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    let hover_bg = Color32::from_rgb(0x48, 0x48, 0x4A);
+    let mut close = false;
+
+    let labels = [
+        if state.main_track.locked { "Unlock track" } else { "Lock track" },
+        if state.main_track.hidden { "Show track" } else { "Hide track" },
+        if state.main_track.muted { "Unmute track" } else { "Mute track" },
+    ];
+
+    egui::Area::new(egui::Id::NULL.with("ed_tl_track_fold_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
+            paint_lv_menu_surface(ui.painter(), rect, 8);
+            for (idx, label) in labels.into_iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 27.0),
+                    Vec2::new(rect.width() - 8.0, 27.0),
+                );
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_fold_row", idx)), Sense::click());
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), hover_bg);
+                    hover_bg
+                } else {
+                    menu_bg
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((row.min.x + 12.0).round(), row.center().y.round()),
+                    label,
+                    11.5,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                if resp.clicked() {
+                    match idx {
+                        0 => state.main_track.locked = !state.main_track.locked,
+                        1 => state.main_track.hidden = !state.main_track.hidden,
+                        _ => state.main_track.muted = !state.main_track.muted,
+                    }
+                    close = true;
+                }
+            }
+        });
+
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| popup_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
+    let clicked_out = ui.input(|i| {
+        (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+            && i.pointer.interact_pos().is_some_and(|p| !popup_rect.contains(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.track_fold_menu_open = false;
     }
 }
 
@@ -8846,16 +9461,31 @@ mod tests {
         assert_eq!((13.77_f32 * px_per_sec).round(), 220.0);
 
         // 2. Populated/drag-over `timeLineHeader` expands to `124px` (`header_divider` at `panel.min.x + 123`),
-        //    `Cover` is `38×38` at `rightMargin: 8` left of `00:00`, and main track lane is `74px` tall.
+        //    folds cleanly to `28px` (`panel.min.x + 27`, `MainTimeLine.qml` `foldWidth`), `Cover` is `38×38`
+        //    at `rightMargin: 8` left of `00:00`, and track height modes produce `50` / `74` / `102px` lanes.
         let panel = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(848.0, 274.0));
         let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
         let exp = compute_timeline_canvas_layout_ex(panel, tb, 0.0, false, true);
         assert_eq!(exp.header_divider.min.x, panel.min.x + 123.0);
         assert_eq!(exp.playhead_min_x, panel.min.x + 174.0);
-        let main = compute_main_track_layout(panel, &exp);
+        let folded_pop = compute_timeline_canvas_layout_ex(panel, tb, 0.0, true, true);
+        assert_eq!(folded_pop.header_divider.min.x, panel.min.x + 27.0);
+        assert_eq!(folded_pop.playhead_min_x, panel.min.x + 78.0);
+        let main = compute_main_track_layout(panel, &exp, TrackHeightMode::Default.clip_height_px(), 0.0);
         assert_eq!(main.lane.height(), 74.0);
         assert_eq!(main.cover.size(), Vec2::splat(38.0));
         assert_eq!(main.cover.max.x, exp.playhead_min_x - 8.0);
+        assert_eq!(
+            compute_main_track_layout(panel, &exp, TrackHeightMode::Short.clip_height_px(), 0.0).lane.height(),
+            50.0
+        );
+        assert_eq!(
+            compute_main_track_layout(panel, &exp, TrackHeightMode::Tall.clip_height_px(), 0.0).lane.height(),
+            102.0
+        );
+        assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, 17.0), 15.0);
+        assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, 17.0), 34.0);
+        assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 17.0), 57.0);
 
         // 3. Drag-out threshold works for both primary and right-button drags on unselected cards,
         //    and allows scrubbing inside a selected card before triggering drag-out past card edges.

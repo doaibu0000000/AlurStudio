@@ -507,12 +507,87 @@ impl TimelineClip {
     }
 }
 
-/// Toggle states for the main Timeline track header (`TimeLineTrackHeader.qml`).
+/// Vertical height preset for the main Timeline track (`Track height`: Short / Default / Tall).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TrackHeightMode {
+    Short,
+    #[default]
+    Default,
+    Tall,
+}
+
+impl TrackHeightMode {
+    pub const ALL: [Self; 3] = [Self::Short, Self::Default, Self::Tall];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Short => "Short",
+            Self::Default => "Default",
+            Self::Tall => "Tall",
+        }
+    }
+
+    /// Clip height in logical pixels matching CapCut 9.9 (`Short` = 50, `Default` = 74, `Tall` = 102).
+    #[must_use]
+    pub const fn clip_height_px(self) -> f32 {
+        match self {
+            Self::Short => 50.0,
+            Self::Default => 74.0,
+            Self::Tall => 102.0,
+        }
+    }
+}
+
+/// Audio waveform strip height ratio inside video clips (`Audio waveform size`: 30% / 60% / 100%).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AudioWaveformSize {
+    #[default]
+    Pct30,
+    Pct60,
+    Pct100,
+}
+
+impl AudioWaveformSize {
+    pub const ALL: [Self; 3] = [Self::Pct30, Self::Pct60, Self::Pct100];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pct30 => "30%",
+            Self::Pct60 => "60%",
+            Self::Pct100 => "100%",
+        }
+    }
+
+    /// Computes waveform band height inside the clip body below the `17px` title header.
+    #[must_use]
+    pub fn waveform_height_px(self, clip_h: f32, header_h: f32) -> f32 {
+        let body = (clip_h - header_h).max(8.0);
+        match self {
+            Self::Pct30 => (body * 0.265).round().clamp(10.0, body),
+            Self::Pct60 => (body * 0.60).round().clamp(14.0, body),
+            Self::Pct100 => body,
+        }
+    }
+}
+
+/// Active tab in Panel 2 when Timeline has clips and no clip is selected (`Project | Details`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProjectInspectorTab {
+    #[default]
+    Project,
+    Details,
+}
+
+/// Toggle states and display presets for the main Timeline track header (`TimeLineTrackHeader.qml`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MainTrackHeaderState {
     pub locked: bool,
     pub hidden: bool,
     pub muted: bool,
+    pub height_mode: TrackHeightMode,
+    pub waveform_size: AudioWaveformSize,
 }
 
 /// Top-level tabs in the Video Clip Inspector (`DraftInspectorVideo.qml`).
@@ -592,6 +667,8 @@ pub struct EditorWorkspaceState {
     pub main_track: MainTrackHeaderState,
     pub video_inspector_tab: VideoInspectorTab,
     pub video_sub_tab: VideoBasicSubTab,
+    pub project_inspector_tab: ProjectInspectorTab,
+    pub global_edits: [bool; 6],
     pub transform_expanded: bool,
     pub timeline_undo_stack: Vec<Vec<TimelineClip>>,
     pub timeline_redo_stack: Vec<Vec<TimelineClip>>,
@@ -630,6 +707,8 @@ impl EditorWorkspaceState {
             main_track: MainTrackHeaderState::default(),
             video_inspector_tab: VideoInspectorTab::Video,
             video_sub_tab: VideoBasicSubTab::Basic,
+            project_inspector_tab: ProjectInspectorTab::Project,
+            global_edits: [false; 6],
             transform_expanded: true,
             timeline_undo_stack: Vec::new(),
             timeline_redo_stack: Vec::new(),
@@ -842,6 +921,54 @@ impl EditorWorkspaceState {
         };
         self.timeline_clips.insert(idx + 1, right);
         self.selected_timeline_clip_id = Some(right_id);
+        true
+    }
+
+    /// Trims a Timeline clip's left or right edge within its source media bounds and compacts
+    /// subsequent clips when `main_track_magnet` is enabled.
+    pub fn trim_timeline_clip(&mut self, clip_id: u64, is_left: bool, delta_secs: f64) -> bool {
+        if self.main_track.locked || delta_secs.abs() < 1e-4 {
+            return false;
+        }
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        let media_id = self.timeline_clips[idx].media_id;
+        let max_src = self
+            .media_by_id(media_id)
+            .map_or(self.timeline_clips[idx].trim_out_secs, |a| a.duration_secs.max(0.1));
+        let clip = &mut self.timeline_clips[idx];
+        const MIN_DUR: f64 = 0.2;
+        if is_left {
+            let new_in = (clip.trim_in_secs + delta_secs)
+                .clamp(0.0, (clip.trim_out_secs - MIN_DUR).max(0.0));
+            if (new_in - clip.trim_in_secs).abs() < 1e-4 {
+                return false;
+            }
+            let shift = new_in - clip.trim_in_secs;
+            clip.trim_in_secs = new_in;
+            if !self.timeline.main_track_magnet {
+                clip.start_secs = (clip.start_secs + shift).max(0.0);
+            }
+        } else {
+            let new_out = (clip.trim_out_secs + delta_secs)
+                .clamp((clip.trim_in_secs + MIN_DUR).min(max_src), max_src);
+            if (new_out - clip.trim_out_secs).abs() < 1e-4 {
+                return false;
+            }
+            clip.trim_out_secs = new_out;
+        }
+        if self.timeline.main_track_magnet {
+            let mut cursor = 0.0;
+            for c in &mut self.timeline_clips {
+                c.start_secs = cursor;
+                cursor = c.end_secs();
+            }
+        }
+        let total = self.timeline_duration_secs();
+        if self.timeline_playhead_secs > total {
+            self.timeline_playhead_secs = total;
+        }
         true
     }
 
@@ -1158,5 +1285,16 @@ mod tests {
         assert_eq!(state.timeline_clips.len(), 2);
         assert!(state.redo_timeline());
         assert_eq!(state.timeline_clips.len(), 1);
+
+        // Track height / waveform presets & edge trimming clamp cleanly within source bounds.
+        assert_eq!(TrackHeightMode::Short.clip_height_px(), 50.0);
+        assert_eq!(TrackHeightMode::Default.clip_height_px(), 74.0);
+        assert_eq!(TrackHeightMode::Tall.clip_height_px(), 102.0);
+        assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, 17.0), 15.0);
+        assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 17.0), 57.0);
+        let rem_id = state.timeline_clips[0].id;
+        let orig_dur = state.timeline_clips[0].duration_secs();
+        assert!(state.trim_timeline_clip(rem_id, false, -2.0));
+        assert!((state.timeline_clips[0].duration_secs() - (orig_dur - 2.0)).abs() < 1e-4);
     }
 }
