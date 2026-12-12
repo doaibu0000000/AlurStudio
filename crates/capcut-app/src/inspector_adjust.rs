@@ -152,15 +152,13 @@ pub fn render_adjust_inspector_tab(
         render_adjust_hsl_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
     } else if active_sub == 2 {
         render_adjust_curves_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
+    } else if active_sub == 3 {
+        render_adjust_color_wheel_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
     } else if active_sub != 0 {
-        let msg = match active_sub {
-            3 => "Color wheel controls ready",
-            _ => "Adjust mask controls ready",
-        };
         cleartype_text.paint_center_w(
             ui,
             scroll_rect.center().round(),
-            msg,
+            "Adjust mask controls ready",
             11.0,
             CtWeight::Regular,
             Color32::from_rgb(0x7E, 0x7E, 0x84),
@@ -772,6 +770,347 @@ fn render_adjust_curves_sub_tab(
     });
 }
 
+const COLOR_WHEEL_NAMES: [&str; 4] = ["Shadows", "Middle grey", "Tint", "Offset"];
+
+/// Renders CapCut 9.9 `Adjust > Color wheel` (`[✓] Color wheel ◆ ▲ ↺`, `Primary ▼` dropdown,
+/// `Intensity` slider default 100, and scrollable 2×2 grid of `Shadows`, `Middle grey`, `Tint`, `Offset`).
+fn render_adjust_color_wheel_sub_tab(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let chk_id = egui::Id::NULL.with("ed_adj_cw_chk");
+    let exp_id = egui::Id::NULL.with("ed_adj_cw_exp");
+    let scroll_id = egui::Id::NULL.with("ed_adj_cw_scroll_y");
+    let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(true);
+    let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(true);
+    let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+
+    let left_x = (rect.min.x + 12.0).round();
+    let right_x = (rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(140.0);
+    let col_w = ((content_w - 16.0) * 0.5).floor().max(64.0);
+    let wheel_r = (col_w * 0.42).clamp(32.0, 52.0);
+    let wheel_row_h = 24.0 + wheel_r * 2.0 + 36.0;
+    let total_h = if expanded { 12.0 + 32.0 + 34.0 + 42.0 + 2.0 * wheel_row_h + 18.0 } else { 44.0 };
+    let max_scroll = (total_h - rect.height()).max(0.0);
+
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            scroll_y = (scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    }
+    scroll_y = scroll_y.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect);
+        let mut y = (rect.min.y + 12.0 - scroll_y).round();
+
+        // 1. `[✓] Color wheel ◆ ▲ ↺` header row.
+        let h_cy = (y + 11.0).round();
+        let chk_r = Rect::from_min_size(Pos2::new(left_x, (h_cy - 6.0).round()), Vec2::splat(12.0));
+        paint_checkbox_hit(ui, "ed_adj_cw_c", chk_r, rect, &mut enabled);
+        ui.ctx().data_mut(|d| d.insert_temp(chk_id, enabled));
+
+        let mut tx = (chk_r.max.x + 8.0).round();
+        let lw = cleartype_text.measure_width(ui, "Color wheel", 11.5, CtWeight::SemiBold, text_primary, panel_bg);
+        let fold_hit = Rect::from_min_size(Pos2::new(tx, h_cy - 11.0), Vec2::new(lw + 38.0, 22.0)).intersect(rect);
+        if fold_hit.is_positive() {
+            let r = ui.interact(fold_hit, egui::Id::NULL.with("ed_adj_cw_fold"), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                expanded = !expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(exp_id, expanded));
+            }
+        }
+        cleartype_text.paint_left_center_w(ui, Pos2::new(tx, h_cy), "Color wheel", 11.5, CtWeight::SemiBold, text_primary, panel_bg);
+        tx += lw + 6.0;
+        ui.painter().image(
+            editor_icons.proj_vip_diamond.id(),
+            Rect::from_min_size(Pos2::new(tx.round(), (h_cy - 6.5).round()), Vec2::splat(13.0)),
+            uv,
+            Color32::WHITE,
+        );
+        paint_caret(ui.painter(), Pos2::new((tx + 20.0).round(), h_cy), expanded, Color32::from_rgb(0xA4, 0xA4, 0xAC));
+
+        let all_rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (h_cy - 9.0).round()), Vec2::splat(18.0));
+        let all_rh = all_rr.intersect(rect);
+        if all_rh.is_positive() {
+            let r = ui.interact(all_rh, egui::Id::NULL.with("ed_adj_cw_rst_all"), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::NULL.with("ed_adj_cw_int"), 100.0_f32);
+                    for wi in 0..4 {
+                        d.insert_temp(egui::Id::NULL.with(("ed_adj_cw_pt", wi)), Vec2::ZERO);
+                    }
+                });
+            }
+        }
+        ui.painter().image(
+            editor_icons.insp_reset.id(),
+            all_rr,
+            uv,
+            if enabled { Color32::from_rgb(0xD4, 0xD4, 0xDA) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) },
+        );
+        y += 32.0;
+
+        if !expanded {
+            return;
+        }
+
+        // 2. `Primary ▼` dropdown.
+        let dd_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 24.0));
+        let dd_bg = Color32::from_rgb(0x2E, 0x2E, 0x31);
+        ui.painter().rect_filled(dd_r, CornerRadius::same(4), dd_bg);
+        cleartype_text.paint_left_center_w(ui, Pos2::new(dd_r.min.x + 10.0, dd_r.center().y.round()), "Primary", 11.0, CtWeight::Regular, text_primary, dd_bg);
+        paint_chevron_down(ui.painter(), Pos2::new(dd_r.max.x - 10.0, dd_r.center().y), Color32::from_rgb(0xC0, 0xC0, 0xC6));
+        y += 34.0;
+
+        // 3. `Intensity` slider (default 100, white filled left segment).
+        let int_id = egui::Id::NULL.with("ed_adj_cw_int");
+        let mut int_val = ui.ctx().data(|d| d.get_temp::<f32>(int_id)).unwrap_or(100.0);
+        let fg = if enabled { Color32::from_rgb(0xE0, 0xE0, 0xE6) } else { Color32::from_rgb(0x68, 0x68, 0x6E) };
+        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, y + 6.0), "Intensity", 11.0, CtWeight::Regular, fg, panel_bg);
+        let sy = y + 24.0;
+        let kf_w = 34.0;
+        let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (sy - 11.0).round()), Vec2::new(kf_w, 22.0));
+        paint_keyframe_cluster(ui.painter(), kfr);
+        let box_w = 58.0;
+        let box_rect = Rect::from_min_size(Pos2::new((kfr.min.x - 8.0 - box_w).round(), (sy - 10.0).round()), Vec2::new(box_w, 20.0));
+        let tmin = left_x + 4.0;
+        let tmax = (box_rect.min.x - 14.0).max(tmin + 30.0);
+        let sl_hit = Rect::from_min_max(Pos2::new(tmin - 4.0, sy - 8.0), Pos2::new(tmax + 4.0, sy + 8.0)).intersect(rect);
+        if enabled && sl_hit.is_positive() {
+            let r = ui.interact(sl_hit, egui::Id::NULL.with("ed_adj_cw_int_sl"), Sense::click_and_drag());
+            if r.hovered() || r.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.dragged()) {
+                int_val = (((p.x - tmin) / (tmax - tmin)).clamp(0.0, 1.0) * 100.0).round();
+                ui.ctx().data_mut(|d| d.insert_temp(int_id, int_val));
+            }
+        }
+        let kx = tmin + (int_val / 100.0).clamp(0.0, 1.0) * (tmax - tmin);
+        ui.painter().hline(tmin..=tmax, sy, Stroke::new(2.0, Color32::from_rgb(0x46, 0x46, 0x4A)));
+        ui.painter().hline(tmin..=kx, sy, Stroke::new(2.0, if enabled { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0x68, 0x68, 0x6E) }));
+        ui.painter().rect_filled(Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(7.0, 11.5)), CornerRadius::same(3), if enabled { Color32::from_rgb(0xF4, 0xF4, 0xF8) } else { Color32::from_rgb(0x6A, 0x6A, 0x70) });
+        let box_bg = Color32::from_rgb(0x2E, 0x2E, 0x31);
+        ui.painter().rect_filled(box_rect, CornerRadius::same(4), box_bg);
+        cleartype_text.paint_center_w(ui, Pos2::new(box_rect.min.x + 22.0, box_rect.center().y.round()), &format!("{int_val:.0}"), 10.5, CtWeight::Regular, fg, box_bg);
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(box_rect.max.x - 14.0, box_rect.min.y), Vec2::new(14.0, box_rect.height())),
+            CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 },
+            Color32::from_rgb(0x36, 0x36, 0x3A),
+        );
+        let ax = box_rect.max.x - 7.0;
+        let ay = box_rect.center().y;
+        let sc = Color32::from_rgb(0xA0, 0xA0, 0xA6);
+        ui.painter().line_segment([Pos2::new(ax - 2.0, ay - 2.0), Pos2::new(ax, ay - 4.0)], Stroke::new(1.1, sc));
+        ui.painter().line_segment([Pos2::new(ax, ay - 4.0), Pos2::new(ax + 2.0, ay - 2.0)], Stroke::new(1.1, sc));
+        ui.painter().line_segment([Pos2::new(ax - 2.0, ay + 2.0), Pos2::new(ax, ay + 4.0)], Stroke::new(1.1, sc));
+        ui.painter().line_segment([Pos2::new(ax, ay + 4.0), Pos2::new(ax + 2.0, ay + 2.0)], Stroke::new(1.1, sc));
+        y += 44.0;
+
+        // 4. 2×2 grid of circular color wheels (`Shadows`, `Middle grey`, `Tint`, `Offset`).
+        for (wi, &name) in COLOR_WHEEL_NAMES.iter().enumerate() {
+            let row = wi / 2;
+            let col = wi % 2;
+            let cell_x = left_x + col as f32 * (col_w + 16.0);
+            let cell_y = y + row as f32 * wheel_row_h;
+            let cx = (cell_x + col_w * 0.5).round();
+
+            let pt_id = egui::Id::NULL.with(("ed_adj_cw_pt", wi));
+            let mut offset = ui.ctx().data(|d| d.get_temp::<Vec2>(pt_id)).unwrap_or(Vec2::ZERO);
+
+            // Title + small reset `↺`.
+            cleartype_text.paint_center_w(ui, Pos2::new(cx - 4.0, cell_y + 9.0), name, 10.5, CtWeight::Regular, Color32::from_rgb(0xD4, 0xD4, 0xDA), panel_bg);
+            let rr = Rect::from_center_size(Pos2::new(cell_x + col_w - 10.0, cell_y + 9.0), Vec2::splat(16.0));
+            let rh = rr.intersect(rect);
+            if rh.is_positive() {
+                let r = ui.interact(rh, egui::Id::NULL.with(("ed_adj_cw_rst", wi)), Sense::click());
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if r.clicked() {
+                    offset = Vec2::ZERO;
+                    ui.ctx().data_mut(|d| d.insert_temp(pt_id, offset));
+                }
+            }
+            ui.painter().image(editor_icons.insp_reset.id(), rr, uv, Color32::from_rgb(0xB4, 0xB4, 0xBC));
+
+            // Wheel disc.
+            let wc = Pos2::new(cx - 3.0, cell_y + 22.0 + wheel_r);
+            paint_color_wheel_disc(ui.painter(), wc, wheel_r);
+
+            // Draggable white dot inside the wheel.
+            let w_hit = Rect::from_center_size(wc, Vec2::splat(wheel_r * 2.0)).intersect(rect);
+            if enabled && w_hit.is_positive() {
+                let r = ui.interact(w_hit, egui::Id::NULL.with(("ed_adj_cw_drag", wi)), Sense::click_and_drag());
+                if r.hovered() || r.dragged() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked() || r.dragged()) {
+                    let mut v = (p - wc) / (wheel_r * 0.82);
+                    let len = v.length();
+                    if len > 1.0 {
+                        v /= len;
+                    }
+                    offset = v;
+                    ui.ctx().data_mut(|d| d.insert_temp(pt_id, offset));
+                }
+            }
+            let dot_p = wc + offset * (wheel_r * 0.82);
+            ui.painter().circle_filled(dot_p, 4.0, Color32::WHITE);
+            ui.painter().circle_stroke(dot_p, 4.0, Stroke::new(1.0, Color32::from_rgb(0x18, 0x18, 0x1A)));
+
+            // RGB readout pill below the wheel.
+            let rgb_r = Rect::from_min_size(Pos2::new(cell_x, wc.y + wheel_r + 10.0), Vec2::new(col_w, 19.0));
+            let rgb_bg = Color32::from_rgb(0x23, 0x23, 0x26);
+            ui.painter().rect_filled(rgb_r, CornerRadius::same(3), rgb_bg);
+            let third = rgb_r.width() / 3.0;
+            let r_val = offset.x * 0.5;
+            let g_val = -offset.y * 0.5;
+            let b_val = (-offset.x * 0.35 + offset.y * 0.35).clamp(-1.0, 1.0);
+            let bar_cols = [
+                (Color32::from_rgb(0xF0, 0x14, 0x14), r_val),
+                (Color32::from_rgb(0x18, 0xE8, 0x18), g_val),
+                (Color32::from_rgb(0x14, 0x38, 0xF8), b_val),
+            ];
+            for (bi, &(bc, val)) in bar_cols.iter().enumerate() {
+                let bx = rgb_r.min.x + bi as f32 * third;
+                ui.painter().rect_filled(
+                    Rect::from_min_size(Pos2::new(bx + 6.0, rgb_r.min.y - 3.5), Vec2::new((third - 12.0).max(8.0), 3.5)),
+                    CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 },
+                    bc,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new((bx + third * 0.5).round(), rgb_r.center().y.round()),
+                    &format!("{val:.2}"),
+                    10.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xE0, 0xE0, 0xE6),
+                    rgb_bg,
+                );
+            }
+        }
+
+        // Floating right-edge overlay scrollbar.
+        if max_scroll > 0.5 {
+            let track_h = (rect.height() - 16.0).max(20.0);
+            let ratio = (rect.height() / total_h).clamp(0.14, 0.9);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = rect.min.y + 8.0 + t * (track_h - thumb_h);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(rect.max.x - 5.5, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
+        }
+    });
+}
+
+fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> Color32 {
+    let h = ((h_deg % 360.0) + 360.0) % 360.0;
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0) % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match (h / 60.0) as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    Color32::from_rgb(((r + m) * 255.0) as u8, ((g + m) * 255.0) as u8, ((b + m) * 255.0) as u8)
+}
+
+fn paint_color_wheel_disc(painter: &egui::Painter, center: Pos2, radius: f32) {
+    let segs = 48usize;
+    let inner_r = radius * 0.84;
+    let dark_center = Color32::from_rgb(0x18, 0x16, 0x18);
+    // Dark circular disc base + soft hue glow fading toward center.
+    painter.circle_filled(center, radius, Color32::from_rgb(0x10, 0x10, 0x12));
+    let mut inner_mesh = egui::Mesh::default();
+    inner_mesh.colored_vertex(center, dark_center);
+    for i in 0..segs {
+        let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let hue = (ang.to_degrees() + 90.0) % 360.0;
+        let c = hsv_to_rgb(hue, 0.85, 0.42);
+        inner_mesh.colored_vertex(Pos2::new(center.x + ang.cos() * inner_r, center.y + ang.sin() * inner_r), c);
+    }
+    for i in 0..segs as u32 {
+        inner_mesh.add_triangle(0, 1 + i, 1 + (i + 1) % segs as u32);
+    }
+    painter.add(egui::Shape::mesh(inner_mesh));
+
+    // Crisp outer rainbow hue ring.
+    let mut ring_mesh = egui::Mesh::default();
+    for i in 0..segs {
+        let ang = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let hue = (ang.to_degrees() + 90.0) % 360.0;
+        let col_o = hsv_to_rgb(hue, 0.86, 0.94);
+        let col_i = hsv_to_rgb(hue, 0.82, 0.72);
+        ring_mesh.colored_vertex(Pos2::new(center.x + ang.cos() * inner_r, center.y + ang.sin() * inner_r), col_i);
+        ring_mesh.colored_vertex(Pos2::new(center.x + ang.cos() * radius, center.y + ang.sin() * radius), col_o);
+    }
+    for i in 0..segs as u32 {
+        let n = (i + 1) % segs as u32;
+        let i0 = i * 2;
+        let n0 = n * 2;
+        ring_mesh.add_triangle(i0, i0 + 1, n0 + 1);
+        ring_mesh.add_triangle(i0, n0 + 1, n0);
+    }
+    painter.add(egui::Shape::mesh(ring_mesh));
+    painter.circle_stroke(center, radius, Stroke::new(1.2, Color32::from_rgb(0x0E, 0x0E, 0x10)));
+
+    // Small side triangles (`◀` left, `▶` right).
+    let tc = Color32::from_rgb(0xE8, 0xE8, 0xEC);
+    let lx = center.x - radius - 5.0;
+    painter.add(egui::Shape::convex_polygon(
+        vec![Pos2::new(lx - 3.0, center.y), Pos2::new(lx + 1.0, center.y - 3.2), Pos2::new(lx + 1.0, center.y + 3.2)],
+        tc,
+        Stroke::NONE,
+    ));
+    let rx = center.x + radius + 5.0;
+    painter.add(egui::Shape::convex_polygon(
+        vec![Pos2::new(rx + 3.0, center.y), Pos2::new(rx - 1.0, center.y - 3.2), Pos2::new(rx - 1.0, center.y + 3.2)],
+        tc,
+        Stroke::NONE,
+    ));
+
+    // Curved vertical lightness arc on the right edge.
+    let arc_r = radius + 8.0;
+    let arc_segs = 14usize;
+    for s in 0..arc_segs {
+        let t0 = s as f32 / arc_segs as f32;
+        let t1 = (s + 1) as f32 / arc_segs as f32;
+        let a0 = -0.82 + t0 * 1.64;
+        let a1 = -0.82 + t1 * 1.64;
+        let shade = (165.0 * (1.0 - t0) + 42.0 * t0) as u8;
+        painter.line_segment(
+            [
+                Pos2::new(center.x + a0.cos() * arc_r, center.y + a0.sin() * arc_r),
+                Pos2::new(center.x + a1.cos() * arc_r, center.y + a1.sin() * arc_r),
+            ],
+            Stroke::new(3.8, Color32::from_rgb(shade, shade, shade.saturating_add(6))),
+        );
+    }
+}
+
 fn paint_sub_heading(
     ui: &mut egui::Ui,
     title: &str,
@@ -948,5 +1287,6 @@ mod tests {
         assert_eq!(CURVE_CHANNELS.len(), 4);
         assert_eq!(CURVE_CHANNELS[0].0, "Luma");
         assert_eq!(CURVE_CHANNELS[3].0, "Blue (B)");
+        assert_eq!(COLOR_WHEEL_NAMES, ["Shadows", "Middle grey", "Tint", "Offset"]);
     }
 }
