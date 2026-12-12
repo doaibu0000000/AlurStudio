@@ -154,7 +154,10 @@ pub fn render_retouch_sub_tab(
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
 ) {
-    let footer_h = 36.0;
+    let top_sel_id = egui::Id::NULL.with("ed_vret_top_pill");
+    let top_sel_initial = ui.ctx().data(|d| d.get_temp::<usize>(top_sel_id)).unwrap_or(0);
+    let show_save_footer = !matches!(top_sel_initial, 3 | 4);
+    let footer_h = if show_save_footer { 36.0 } else { 0.0 };
     let scroll_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, (rect.max.y - footer_h).max(rect.min.y)));
     let footer_rect = Rect::from_min_max(Pos2::new(rect.min.x, scroll_rect.max.y), rect.max);
 
@@ -162,9 +165,11 @@ pub fn render_retouch_sub_tab(
     let right_x = (scroll_rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
 
-    let top_sel_id = egui::Id::NULL.with("ed_vret_top_pill");
-    let top_sel_initial = ui.ctx().data(|d| d.get_temp::<usize>(top_sel_id)).unwrap_or(0);
-    let total_h = if top_sel_initial == 1 { 760.0 } else { 1600.0 };
+    let total_h = match top_sel_initial {
+        1 => 760.0,
+        3 | 4 => 220.0,
+        _ => 1600.0,
+    };
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -217,6 +222,49 @@ pub fn render_retouch_sub_tab(
                     Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
                 );
             }
+            return;
+        }
+
+        if matches!(top_sel, 3 | 4) {
+            // --- `Retouch > Face presets` / `Body presets` empty state (`No presets`) ---
+            let empty_top = y;
+            let empty_h = (scroll_rect.max.y - empty_top).max(120.0);
+            let center = Pos2::new(scroll_rect.center().x, empty_top + empty_h * 0.44);
+            let icon_c = Color32::from_rgb(0x52, 0x52, 0x56);
+            let stroke = Stroke::new(2.4, icon_c);
+
+            // Person head circle.
+            let head_c = Pos2::new(center.x, center.y - 12.0);
+            ui.painter().circle_stroke(head_c, 9.5, stroke);
+            // Left shoulder arc (rounded curve below head).
+            let arc_pts = [
+                Pos2::new(center.x - 16.0, center.y + 14.0),
+                Pos2::new(center.x - 15.0, center.y + 8.0),
+                Pos2::new(center.x - 10.5, center.y + 3.5),
+                Pos2::new(center.x - 3.0, center.y + 3.0),
+            ];
+            for w in arc_pts.windows(2) {
+                ui.painter().line_segment([w[0], w[1]], stroke);
+            }
+            // Two short horizontal list lines on the right side of the shoulder.
+            ui.painter().line_segment(
+                [Pos2::new(center.x + 4.0, center.y + 5.5), Pos2::new(center.x + 12.0, center.y + 5.5)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [Pos2::new(center.x + 4.0, center.y + 12.0), Pos2::new(center.x + 16.0, center.y + 12.0)],
+                stroke,
+            );
+
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(center.x.round(), (center.y + 36.0).round()),
+                "No presets",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x70, 0x70, 0x75),
+                panel_bg,
+            );
             return;
         }
 
@@ -346,18 +394,20 @@ pub fn render_retouch_sub_tab(
         }
     });
 
-    // Fixed bottom footer: `Save as preset` (muted when unchanged).
-    ui.painter().rect_filled(footer_rect, CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, panel_bg);
-    let save_lbl = "Save as preset";
-    let save_bg = Color32::from_rgb(0x32, 0x32, 0x35);
-    let save_fg = Color32::from_rgb(0x64, 0x64, 0x6A);
-    let sw = cleartype_text.measure_width(ui, save_lbl, 11.0, CtWeight::Regular, save_fg, save_bg) + 18.0;
-    let sr = Rect::from_min_size(
-        Pos2::new((footer_rect.max.x - 12.0 - sw).round(), (footer_rect.center().y - 11.0).round()),
-        Vec2::new(sw.round(), 22.0),
-    );
-    ui.painter().rect_filled(sr, CornerRadius::same(4), save_bg);
-    cleartype_text.paint_center_w(ui, sr.center().round(), save_lbl, 11.0, CtWeight::Regular, save_fg, save_bg);
+    // Fixed bottom footer: `Save as preset` (hidden on `Face presets` / `Body presets`).
+    if show_save_footer {
+        ui.painter().rect_filled(footer_rect, CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, panel_bg);
+        let save_lbl = "Save as preset";
+        let save_bg = Color32::from_rgb(0x32, 0x32, 0x35);
+        let save_fg = Color32::from_rgb(0x64, 0x64, 0x6A);
+        let sw = cleartype_text.measure_width(ui, save_lbl, 11.0, CtWeight::Regular, save_fg, save_bg) + 18.0;
+        let sr = Rect::from_min_size(
+            Pos2::new((footer_rect.max.x - 12.0 - sw).round(), (footer_rect.center().y - 11.0).round()),
+            Vec2::new(sw.round(), 22.0),
+        );
+        ui.painter().rect_filled(sr, CornerRadius::same(4), save_bg);
+        cleartype_text.paint_center_w(ui, sr.center().round(), save_lbl, 11.0, CtWeight::Regular, save_fg, save_bg);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
