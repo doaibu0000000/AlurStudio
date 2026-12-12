@@ -10,6 +10,7 @@ mod home;
 mod icons;
 mod media_import;
 mod media_playback;
+mod project_inspector;
 mod svg_icons;
 mod video_inspector;
 
