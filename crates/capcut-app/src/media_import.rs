@@ -622,7 +622,7 @@ fn extract_shell_thumbnail(path: &Path, cache_only: bool) -> Option<egui::ColorI
             start: u32,
             c_lines: u32,
             lpv_bits: *mut c_void,
-            lpbmi: *mut BitmapInfoHeader,
+            lpbmi: *mut c_void,
             usage: u32,
         ) -> i32;
         fn DeleteObject(ho: isize) -> i32;
@@ -721,7 +721,7 @@ fn extract_shell_thumbnail(path: &Path, cache_only: bool) -> Option<egui::ColorI
                         0,
                         h as u32,
                         bgra.as_mut_ptr().cast(),
-                        &mut bmi,
+                        (&mut bmi as *mut BitmapInfoHeader).cast(),
                         DIB_RGB_COLORS,
                     );
                     DeleteDC(hdc);

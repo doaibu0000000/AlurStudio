@@ -138,9 +138,6 @@ pub struct EditorUiState {
 pub struct MediaDragCandidate {
     pub media_id: u64,
     pub press_pos: Pos2,
-    pub card_rect: Rect,
-    pub was_selected: bool,
-    pub secondary: bool,
 }
 
 impl EditorUiState {
@@ -476,16 +473,10 @@ fn resolve_media_card_interaction(
         });
     }
 
-    if dragged || drag_stopped {
-        let p = pointer_pos?;
-        let ratio =
-            ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0)).clamp(in_ratio, out_ratio);
-        return Some(MediaCardClickOutcome::ScrubSelected {
-            target_secs: (ratio as f64) * duration_secs.max(0.0),
-            immediate: drag_stopped,
-        });
-    }
-
+    // In CapCut 9.9 (`VEDataItem.qml` + `ResourceInfoView.qml`), dragging the card body starts
+    // Drag-and-Drop (`Qt.CopyAction`) even on an already-selected card; rough-cut scrubbing happens
+    // only on the left/right outside trim handles (`leftSliderArea` / `rightSliderArea`).
+    let _ = (dragged, drag_stopped);
     None
 }
 
@@ -578,7 +569,7 @@ pub fn show_editor_workspace(
     handle_panel_splitters(ui, grid, &rects, state);
 
     // CapCut `VEDataItem.qml` drag-out: promote a pending Media card press into a drag once the
-    // pointer moves `>= 6px` (or leaves a selected card that is being scrubbed).
+    // pointer moves `>= 6px` (for both unselected and already-selected cards).
     update_media_drag_state(ui, ui_state);
 
     // 3. Render the 4 docked panels.
@@ -616,7 +607,12 @@ pub fn show_editor_workspace(
     show_timeline_panel(ui, rects.timeline, state, ui_state, editor_icons, cleartype_text);
     show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
 
-    // Media drag-out feedback + drop onto the Timeline (`MainTimeLineFollowSegments.qml`).
+    // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`).
+    show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
+
+    // Media drag-out feedback + drop onto the Timeline (`VEDataItem.qml` `Qt.CopyAction` +
+    // `MainTimeLineFollowSegments.qml`). Placed after all panels/overlays so nothing overrides
+    // the native `DragCopyCursor` (`arrow + 9×9 [+]`) or paints above the floating drag cover.
     if let Some(drag_id) = ui_state.dragging_media_id {
         let timeline_drop = Rect::from_min_max(
             Pos2::new(
@@ -652,11 +648,13 @@ pub fn show_editor_workspace(
                 }
             }
         } else {
-            ui.ctx().set_cursor_icon(if over_timeline || over_media {
-                CursorIcon::Copy
+            if over_timeline || over_media {
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
             } else {
-                CursorIcon::NoDrop
-            });
+                ui.ctx().set_cursor_image(None);
+                ui.ctx().set_cursor_icon(CursorIcon::NoDrop);
+            }
             if let Some(p) = pointer {
                 if !over_timeline {
                     paint_media_drag_preview(ui, p, drag_id, ui_state);
@@ -665,9 +663,6 @@ pub fn show_editor_workspace(
             ui.ctx().request_repaint();
         }
     }
-
-    // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`).
-    show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
 
     // 5. Optional Modify Project Settings modal dialog.
     if ui_state.modify_dialog_open {
@@ -728,26 +723,29 @@ fn update_media_drag_state(ui: &egui::Ui, ui_state: &mut EditorUiState) {
     }
 }
 
-/// Pure drag-start rule: unselected card or right-button press starts after `6px` movement; a selected
-/// (scrubbing) card starts only once the pointer leaves the card bounds.
+/// Pure drag-start rule (`VEDataItem.qml` `LongPressMouseArea` + Qt DnD drag distance):
+/// starts Drag-and-Drop after `6px` movement on any card (unselected or already-selected).
 fn should_start_media_drag(c: &MediaDragCandidate, pointer: Pos2) -> bool {
-    if c.was_selected && !c.secondary {
-        !c.card_rect.expand(4.0).contains(pointer)
-    } else {
-        pointer.distance(c.press_pos) >= 6.0
-    }
+    pointer.distance(c.press_pos) >= 6.0
 }
 
-/// Floating `72×72` drag cover (`r=8`, `2px #00C1CD` border, center-cropped thumbnail) following the cursor.
+/// Exact CapCut 9.9 `grabDragger` floating drag cover rect (`70×70`, arrow tip at `+15,+51` so
+/// the `9×9` `[+]` copy badge sits cleanly `1px` below the bottom cyan border).
+fn compute_media_drag_preview_rect(pointer: Pos2) -> Rect {
+    const SIZE: f32 = 70.0;
+    let pos = Pos2::new((pointer.x - 15.0).round(), (pointer.y - 51.0).round());
+    Rect::from_min_size(pos, Vec2::splat(SIZE))
+}
+
+/// Floating `70×70` drag cover (`r=8`, `2px #00C1CD` border, center-cropped thumbnail) following the cursor.
 fn paint_media_drag_preview(ui: &egui::Ui, pointer: Pos2, media_id: u64, ui_state: &EditorUiState) {
-    const SIZE: f32 = 72.0;
-    let pos = Pos2::new((pointer.x - 16.0).round(), (pointer.y - 54.0).round());
+    let target = compute_media_drag_preview_rect(pointer);
     egui::Area::new(egui::Id::NULL.with("ed_media_drag_preview"))
         .order(egui::Order::Tooltip)
-        .fixed_pos(pos)
+        .fixed_pos(target.min)
         .interactable(false)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(SIZE), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(target.size(), Sense::hover());
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0x3B, 0x3B, 0x3B));
             if let Some(tex) = ui_state.media_textures.get(&media_id) {
@@ -3391,6 +3389,8 @@ fn show_media_panel(
                 }
 
                 let is_selected = state.selected_media_id == Some(asset.id);
+                let is_dragging_this = ui_state.dragging_media_id == Some(asset.id);
+                let show_selected_chrome = is_selected && !is_dragging_this;
                 let (mut in_ratio, mut out_ratio) = ui_state
                     .media_trim_ranges
                     .get(&asset.id)
@@ -3406,7 +3406,7 @@ fn show_media_panel(
                 // Priority interactive rough-cut trim handles (`ResourceInfoView.qml` L126-484).
                 let mut handle_active = false;
                 let mut handle_dragging = false;
-                if is_selected && asset.kind != MediaAssetKind::Photo {
+                if show_selected_chrome && asset.kind != MediaAssetKind::Photo {
                     let min_span = (10.0 / thumb_rect.width().max(1.0)).min(0.4);
                     let left_hit = Rect::from_min_max(
                         Pos2::new(sel_rect.min.x - 4.0, sel_rect.min.y),
@@ -3488,14 +3488,14 @@ fn show_media_panel(
                 }
 
                 // Priority hover `+` button (`ResourceInfoView.qml` L546-594 `importBtn`, `18×18` cyan circle).
-                let add_btn_rect = compute_media_add_btn_rect(thumb_rect, sel_rect, is_selected);
+                // CapCut keeps `Qt.ArrowCursor` (`CursorIcon::Default`) over both the card body and `importBtnArea`
+                // (`MediaInfoView.qml` L751/L830/L879 & `ResourceInfoView.qml` L586).
+                let add_btn_rect = compute_media_add_btn_rect(thumb_rect, sel_rect, show_selected_chrome);
+                let thumb_hit = thumb_rect.intersect(grid_rect);
                 let pointer_over_thumb = !handle_active
                     && !handle_dragging
-                    && ui.input(|i| {
-                        i.pointer
-                            .hover_pos()
-                            .is_some_and(|p| thumb_rect.intersect(grid_rect).contains(p))
-                    });
+                    && !dragging_media
+                    && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| thumb_hit.contains(p)));
                 let mut add_btn_hovered = false;
                 let mut add_btn_clicked = false;
                 if pointer_over_thumb {
@@ -3507,7 +3507,6 @@ fn show_media_panel(
                             Sense::click(),
                         );
                         if add_resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             add_btn_hovered = true;
                             hit_any_media_card = true;
                             add_btn_tooltip =
@@ -3527,11 +3526,9 @@ fn show_media_panel(
                     egui::Id::NULL.with(("ed_media_item", asset.id)),
                     Sense::click_and_drag(),
                 );
-                let card_hovered = (resp.hovered() || add_btn_hovered) && !handle_active && !dragging_media;
-                if card_hovered {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                // Record a potential drag-out press (left or right button) on the card body.
+                let card_hovered =
+                    (pointer_over_thumb || add_btn_hovered) && !handle_active && !dragging_media;
+                // Record a potential drag-out press (left or right button) on the card thumbnail (`VEDataItem.qml`).
                 if !handle_active && !add_btn_hovered && !dragging_media {
                     let (prim, sec, press) = ui.input(|i| {
                         (
@@ -3540,13 +3537,10 @@ fn show_media_panel(
                             i.pointer.interact_pos(),
                         )
                     });
-                    if let Some(p) = press.filter(|p| (prim || sec) && hit_rect.contains(*p)) {
+                    if let Some(p) = press.filter(|p| (prim || sec) && thumb_hit.contains(*p)) {
                         drag_candidate = Some(MediaDragCandidate {
                             media_id: asset.id,
                             press_pos: p,
-                            card_rect: hit_rect,
-                            was_selected: is_selected,
-                            secondary: sec && !prim,
                         });
                     }
                 }
@@ -3693,7 +3687,8 @@ fn show_media_panel(
                 // 2) `#00C1CD` 2px cyan rounded border (`r=8` Grid / `r=4` List),
                 // 3) `playLine` white vertical seek bar (`z: 3`, on top of border, clipped to rounded card),
                 // 4) `L-S.svg` & `R-S.svg` (`3×18`) white pill tabs OUTSIDE the left & right cyan edges.
-                if is_selected {
+                // Hidden on the underlying card while that asset is actively being dragged (`grabDragger`).
+                if show_selected_chrome {
                     let trim_dim = Color32::from_rgba_unmultiplied(0, 0, 0, 130);
                     if sel_rect.min.x > thumb_rect.min.x + 0.5 {
                         ui.painter().rect_filled(
@@ -9628,31 +9623,17 @@ mod tests {
         assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, 17.0), 34.0);
         assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 17.0), 57.0);
 
-        // 3. Drag-out threshold works for both primary and right-button drags on unselected cards,
-        //    and allows scrubbing inside a selected card before triggering drag-out past card edges.
-        let card = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(120.0, 98.0));
-        let unsel_prim = MediaDragCandidate {
+        // 3. Drag-out threshold (`VEDataItem.qml` `LongPressMouseArea` + Qt DnD) starts after `6px`
+        //    movement for both unselected and already-selected cards (even inside card bounds),
+        //    and places the `70×70` floating cover so the `[+]` badge clears the bottom cyan edge by 1px.
+        let candidate = MediaDragCandidate {
             media_id: 1,
             press_pos: Pos2::new(150.0, 140.0),
-            card_rect: card,
-            was_selected: false,
-            secondary: false,
         };
-        assert!(!should_start_media_drag(&unsel_prim, Pos2::new(153.0, 140.0)));
-        assert!(should_start_media_drag(&unsel_prim, Pos2::new(157.0, 140.0)));
-        let sel_sec = MediaDragCandidate {
-            was_selected: true,
-            secondary: true,
-            ..unsel_prim
-        };
-        assert!(should_start_media_drag(&sel_sec, Pos2::new(157.0, 140.0)));
-        let sel_prim = MediaDragCandidate {
-            was_selected: true,
-            secondary: false,
-            ..unsel_prim
-        };
-        assert!(!should_start_media_drag(&sel_prim, Pos2::new(200.0, 140.0)));
-        assert!(should_start_media_drag(&sel_prim, Pos2::new(150.0, 220.0)));
+        assert!(!should_start_media_drag(&candidate, Pos2::new(153.0, 140.0)));
+        assert!(should_start_media_drag(&candidate, Pos2::new(157.0, 140.0)));
+        let preview = compute_media_drag_preview_rect(Pos2::new(64.0, 119.0));
+        assert_eq!(preview, Rect::from_min_size(Pos2::new(49.0, 68.0), Vec2::splat(70.0)));
 
         // 4. `apply_video_transform_rect` maps scale & position accurately around viewport center.
         let base = Rect::from_min_size(Pos2::new(900.0, 100.0), Vec2::new(288.0, 540.0));

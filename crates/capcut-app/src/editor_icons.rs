@@ -149,6 +149,7 @@ pub struct EditorIconTextures {
     pub cursor_cut_left: egui::CustomCursorImage,
     pub cursor_cut_right: egui::CustomCursorImage,
     pub cursor_movable_horizontal: egui::CustomCursorImage,
+    pub cursor_drag_copy: egui::CustomCursorImage,
 }
 
 fn scale_key(ppp: f32) -> u32 {
@@ -313,6 +314,10 @@ impl EditorIconTextures {
             // `QIcon(":/TimeLine/resources/Cursor/movable_cursor.svg").pixmap(QSize(21, 21))`,
             // rasterized via Qt SVG Tiny 1.2 (`QSvgRenderer` ignores `<filter>`, so zero drop shadow).
             cursor_movable_horizontal: build_custom_cursor(25.0, 25.0, 21, 21, 12.0, 12.0, ppp, false, OPS_CURSOR_MOVABLE_HORIZONTAL),
+            // CapCut 9.9 / Qt `DragCopyCursor` (`VEDataItem.qml` `Drag.supportedActions: Qt.CopyAction`):
+            // native Windows `IDC_ARROW` + crisp `9×9` white-filled black-bordered `[+]` copy badge
+            // (because `winit` maps `CursorIcon::Copy` to plain `IDC_ARROW` on Windows).
+            cursor_drag_copy: build_drag_copy_cursor(ppp),
         }
     }
 }
@@ -444,6 +449,218 @@ fn build_custom_cursor(
         rgba: Arc::from(rgba),
         size: [px_w as u16, px_h as u16],
         hotspot: [hot_x, hot_y],
+    }
+}
+
+/// Stamps the crisp Qt/Windows `DragCopyCursor` `[+]` square badge into an RGBA cursor buffer
+/// at `(bx, by)` with exact 1px-scaled black outer frame, white interior, and centered black `+`.
+fn stamp_drag_copy_plus_badge(rgba: &mut [u8], w: usize, h: usize, arrow_max_x: usize, arrow_max_y: usize) {
+    let unit = (h as f32 / 32.0).max(1.0);
+    let border = unit.round().max(1.0) as usize;
+    let pad = border;
+    let arm = (2.0 * unit).round().max(2.0) as usize;
+    let thick = border;
+    let box_sz = 2 * border + 2 * pad + 2 * arm + thick; // 9 at 32×32, 18 at 64×64
+    if box_sz > w || box_sz > h {
+        return;
+    }
+    let gap = border; // 1px transparent row between arrow bottom (y=18) and badge top (y=20)
+    let bx = arrow_max_x.min(w - box_sz);
+    let by = (arrow_max_y + 1 + gap).min(h - box_sz);
+    let plus_min = border + pad;
+    let plus_max = box_sz - border - pad;
+    let bar_min = plus_min + arm;
+    let bar_max = bar_min + thick;
+
+    for ly in 0..box_sz {
+        for lx in 0..box_sz {
+            let is_border = lx < border || lx >= box_sz - border || ly < border || ly >= box_sz - border;
+            let in_h_bar = lx >= plus_min && lx < plus_max && ly >= bar_min && ly < bar_max;
+            let in_v_bar = ly >= plus_min && ly < plus_max && lx >= bar_min && lx < bar_max;
+            let px = if is_border || in_h_bar || in_v_bar {
+                [0x00, 0x00, 0x00, 0xFF]
+            } else {
+                [0xFF, 0xFF, 0xFF, 0xFF]
+            };
+            let off = ((by + ly) * w + (bx + lx)) * 4;
+            rgba[off..off + 4].copy_from_slice(&px);
+        }
+    }
+}
+
+/// Builds the CapCut 9.9 / Qt `DragCopyCursor`: native Windows `IDC_ARROW` with the exact
+/// `9×9` `[+]` copy badge directly beneath the arrow stem (falls back to pure-Rust vector).
+fn build_drag_copy_cursor(ppp: f32) -> egui::CustomCursorImage {
+    #[cfg(target_os = "windows")]
+    if let Some(native) = build_windows_drag_copy_cursor() {
+        return native;
+    }
+    build_custom_cursor(32.0, 32.0, 32, 32, 0.0, 0.0, ppp, false, OPS_CURSOR_DRAG_COPY)
+}
+
+#[cfg(target_os = "windows")]
+fn build_windows_drag_copy_cursor() -> Option<egui::CustomCursorImage> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct IconInfo {
+        f_icon: i32,
+        x_hotspot: u32,
+        y_hotspot: u32,
+        hbm_mask: isize,
+        hbm_color: isize,
+    }
+
+    #[repr(C)]
+    struct Bitmap {
+        bm_type: i32,
+        bm_width: i32,
+        bm_height: i32,
+        bm_width_bytes: i32,
+        bm_planes: u16,
+        bm_bits_pixel: u16,
+        bm_bits: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct BitmapInfoHeader {
+        bi_size: u32,
+        bi_width: i32,
+        bi_height: i32,
+        bi_planes: u16,
+        bi_bit_count: u16,
+        bi_compression: u32,
+        bi_size_image: u32,
+        bi_x_pels_per_meter: i32,
+        bi_y_pels_per_meter: i32,
+        bi_clr_used: u32,
+        bi_clr_important: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn LoadImageW(
+            hinst: isize,
+            name: *const u16,
+            img_type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> isize;
+        fn GetIconInfo(hicon: isize, piconinfo: *mut IconInfo) -> i32;
+        fn GetDC(hwnd: isize) -> isize;
+        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn GetObjectW(h: isize, c: i32, pv: *mut c_void) -> i32;
+        fn GetDIBits(
+            hdc: isize,
+            hbm: isize,
+            start: u32,
+            c_lines: u32,
+            lpv_bits: *mut c_void,
+            lpbmi: *mut c_void,
+            usage: u32,
+        ) -> i32;
+        fn DeleteObject(ho: isize) -> i32;
+    }
+
+    const IDC_ARROW: usize = 32512;
+    const IMAGE_CURSOR: u32 = 2;
+    const LR_SHARED: u32 = 0x8000;
+
+    unsafe {
+        let hcur = LoadImageW(0, IDC_ARROW as *const u16, IMAGE_CURSOR, 0, 0, LR_SHARED);
+        if hcur == 0 {
+            return None;
+        }
+        let mut ii = IconInfo {
+            f_icon: 0,
+            x_hotspot: 0,
+            y_hotspot: 0,
+            hbm_mask: 0,
+            hbm_color: 0,
+        };
+        if GetIconInfo(hcur, &mut ii) == 0 {
+            return None;
+        }
+        let mut result = None;
+        if ii.hbm_color != 0 {
+            let mut bm = std::mem::zeroed::<Bitmap>();
+            if GetObjectW(
+                ii.hbm_color,
+                std::mem::size_of::<Bitmap>() as i32,
+                (&mut bm as *mut Bitmap).cast(),
+            ) > 0
+                && bm.bm_width >= 16
+                && bm.bm_height >= 16
+                && bm.bm_width <= 64
+                && bm.bm_height <= 64
+            {
+                let w = bm.bm_width as usize;
+                let h = bm.bm_height as usize;
+                let mut bmi = BitmapInfoHeader {
+                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: bm.bm_width,
+                    bi_height: -bm.bm_height,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: 0,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                };
+                let mut rgba = vec![0u8; w * h * 4];
+                let hdc = GetDC(0);
+                if hdc != 0 {
+                    let lines = GetDIBits(
+                        hdc,
+                        ii.hbm_color,
+                        0,
+                        h as u32,
+                        rgba.as_mut_ptr().cast(),
+                        (&mut bmi as *mut BitmapInfoHeader).cast(),
+                        0,
+                    );
+                    ReleaseDC(0, hdc);
+                    if lines > 0 {
+                        let mut max_x = 0usize;
+                        let mut max_y = 0usize;
+                        for y in 0..h {
+                            for x in 0..w {
+                                let o = (y * w + x) * 4;
+                                rgba.swap(o, o + 2); // BGRA -> RGBA
+                                if rgba[o + 3] >= 40 {
+                                    max_x = max_x.max(x);
+                                    max_y = max_y.max(y);
+                                }
+                            }
+                        }
+                        if max_x > 0 && max_y > 0 {
+                            stamp_drag_copy_plus_badge(&mut rgba, w, h, max_x, max_y);
+                            let hx = (ii.x_hotspot as usize).min(w - 1) as u16;
+                            let hy = (ii.y_hotspot as usize).min(h - 1) as u16;
+                            result = Some(egui::CustomCursorImage {
+                                rgba: Arc::from(rgba),
+                                size: [w as u16, h as u16],
+                                hotspot: [hx, hy],
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if ii.hbm_color != 0 {
+            DeleteObject(ii.hbm_color);
+        }
+        if ii.hbm_mask != 0 {
+            DeleteObject(ii.hbm_mask);
+        }
+        result
     }
 }
 
@@ -1233,6 +1450,15 @@ const OPS_CURSOR_MOVABLE_HORIZONTAL: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M19.932 12.59L16.612 9.367L16.612 11.621L13.592 11.621L13.592 5.661L13.573 5.661L13.573 5.641L11.632 5.641L11.632 11.641L8.572 11.641L8.572 9.361L5.252 12.612L8.572 15.836L8.572 13.582L11.632 13.582L11.632 19.582L11.652 19.582L13.573 19.582L13.592 19.582L13.592 13.582L16.612 13.582L16.612 15.841L19.932 12.59Z", color: Color32::from_rgb(0x00, 0x00, 0x00) },
 ];
 
+// Fallback vector `DragCopyCursor` (`32×32`, standard arrow + exact `9×9` `[+]` square at `(11..20, 20..29)`).
+const OPS_CURSOR_DRAG_COPY: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M0 0L0 16.5L4 12.8L6.8 18.5L9.5 17.2L6.8 11.8L11.8 11.8Z", color: Color32::from_rgb(0x00, 0x00, 0x00) },
+    DrawOp::FillNonZero { path: "M1 2.2L1 14.3L4.2 11.4L7.1 17.2L8.3 16.6L5.5 10.9L9.8 10.9Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+    DrawOp::FillNonZero { path: "M11 20L20 20L20 29L11 29Z", color: Color32::from_rgb(0x00, 0x00, 0x00) },
+    DrawOp::FillNonZero { path: "M12 21L19 21L19 28L12 28Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
+    DrawOp::FillNonZero { path: "M15 22L16 22L16 27L15 27ZM13 24L18 24L18 25L13 25Z", color: Color32::from_rgb(0x00, 0x00, 0x00) },
+];
+
 // CapCut 9.9 REA SVG: `FunctionPanel\resources\function_assistant\AI-generated.svg` (`16×16`)
 const OPS_PROJ_ANALYZE_STAR: &[DrawOp] = &[
     DrawOp::FillMultiLinearGradient { path: "M7.556 1.642C7.625 1.457 7.801 1.334 7.998 1.334C8.196 1.334 8.372 1.457 8.441 1.642L9.135 3.516C9.709 5.067 10.931 6.29 12.482 6.864L14.356 7.557C14.542 7.625 14.665 7.802 14.665 8C14.665 8.198 14.542 8.375 14.356 8.443L12.482 9.136C10.931 9.71 9.709 10.933 9.135 12.484L8.441 14.358C8.372 14.543 8.196 14.666 7.999 14.666C7.801 14.666 7.625 14.543 7.556 14.358L6.862 12.484C6.288 10.933 5.066 9.71 3.515 9.136L1.64 8.443C1.454 8.375 1.331 8.198 1.331 8C1.331 7.802 1.454 7.625 1.64 7.557L3.514 6.864C5.065 6.29 6.287 5.067 6.861 3.516L7.555 1.642ZM12.844 0.775C12.868 0.71 12.93 0.667 12.999 0.667C13.068 0.667 13.13 0.71 13.154 0.775L13.396 1.43C13.597 1.973 14.026 2.401 14.568 2.602L15.224 2.845C15.289 2.869 15.332 2.931 15.332 3C15.332 3.069 15.289 3.131 15.224 3.155L14.568 3.398C14.025 3.598 13.598 4.027 13.397 4.57L13.153 5.225C13.129 5.29 13.067 5.333 12.998 5.333C12.929 5.333 12.867 5.29 12.843 5.225L12.601 4.57C12.4 4.027 11.972 3.599 11.429 3.398L10.773 3.155C10.708 3.131 10.665 3.069 10.665 3C10.665 2.931 10.708 2.869 10.773 2.845L11.429 2.602C11.972 2.402 12.399 1.973 12.601 1.43L12.844 0.775Z", x0: 1.332, y0: 0.667, x1: 15.332, y1: 0.667, stops: &[(0.0000, [0x57, 0xD5, 0xFF, 0xFF]), (0.2500, [0x34, 0xDB, 0xF8, 0xFF]), (0.5000, [0x00, 0xE1, 0xEC, 0xFF]), (0.7500, [0x00, 0xE5, 0xDB, 0xFF]), (1.0000, [0x18, 0xE9, 0xC7, 0xFF])] },
@@ -1408,6 +1634,7 @@ mod tests {
             ("cursor_cut_right", 24.0, 24.0, 24, 24, OPS_CURSOR_CUT_RIGHT),
             ("tl_playhead_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_PRESSED),
             ("cursor_movable_horizontal", 25.0, 25.0, 24, 24, OPS_CURSOR_MOVABLE_HORIZONTAL),
+            ("cursor_drag_copy", 32.0, 32.0, 32, 32, OPS_CURSOR_DRAG_COPY),
             ("proj_analyze_star", 16.0, 16.0, 16, 16, OPS_PROJ_ANALYZE_STAR),
             ("proj_vip_diamond", 14.0, 14.0, 14, 14, OPS_PROJ_VIP_DIAMOND),
             ("proj_auto_adjust", 24.0, 24.0, 24, 24, OPS_PROJ_AUTO_ADJUST),
@@ -1439,5 +1666,27 @@ mod tests {
         assert_eq!(&move_cur.rgba[0..4], &[0, 0, 0, 0]);
         let center_off = (10 * 21 + 10) * 4;
         assert_eq!(&move_cur.rgba[center_off..center_off + 4], &[0, 0, 0, 255]);
+
+        // CapCut 9.9 / Qt `DragCopyCursor`: native Windows arrow (or fallback) + exact `9×9` `[+]` badge.
+        let copy_cur = build_drag_copy_cursor(1.0);
+        let cw = copy_cur.size[0] as usize;
+        let ch = copy_cur.size[1] as usize;
+        assert!(cw >= 32 && ch >= 32);
+        assert_eq!(copy_cur.rgba.len(), cw * ch * 4);
+        assert_eq!(copy_cur.hotspot, [0, 0]);
+        // Verify stamped `[+]` badge directly at 32×32 (`x=11..=19, y=20..=28`).
+        let mut badge_buf = vec![0u8; 32 * 32 * 4];
+        stamp_drag_copy_plus_badge(&mut badge_buf, 32, 32, 11, 18);
+        let px_at = |x: usize, y: usize| &badge_buf[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4];
+        assert_eq!(px_at(11, 19), &[0, 0, 0, 0]); // 1px transparent gap above badge
+        assert_eq!(px_at(11, 20), &[0, 0, 0, 255]); // top-left black frame
+        assert_eq!(px_at(12, 21), &[255, 255, 255, 255]); // white interior corner
+        assert_eq!(px_at(15, 24), &[0, 0, 0, 255]); // center of `+`
+        assert_eq!(px_at(13, 24), &[0, 0, 0, 255]); // left arm of `+`
+        assert_eq!(px_at(17, 24), &[0, 0, 0, 255]); // right arm of `+`
+        assert_eq!(px_at(15, 22), &[0, 0, 0, 255]); // top arm of `+`
+        assert_eq!(px_at(15, 26), &[0, 0, 0, 255]); // bottom arm of `+`
+        assert_eq!(px_at(12, 24), &[255, 255, 255, 255]); // 1px white margin left of `+`
+        assert_eq!(px_at(19, 28), &[0, 0, 0, 255]); // bottom-right black frame
     }
 }
