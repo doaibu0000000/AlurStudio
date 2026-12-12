@@ -265,6 +265,180 @@ const VOICE_FILTER_CARDS: [VoiceFilterSpec; 165] = [
     VoiceFilterSpec { label: "Commuting", pro: true, download: true },
 ];
 
+/// All 136 CapCut 9.9 `Audio > Voice changer > Voice characters` cards (34 rows × 4 columns).
+const VOICE_CHARACTER_CARDS: [VoiceFilterSpec; 136] = [
+    // Row 1
+    VoiceFilterSpec { label: "Original", pro: false, download: false },
+    VoiceFilterSpec { label: "GingerBread", pro: true, download: false },
+    VoiceFilterSpec { label: "Grandma Rong", pro: true, download: false },
+    VoiceFilterSpec { label: "Yingzi", pro: true, download: false },
+    // Row 2
+    VoiceFilterSpec { label: "Granny", pro: true, download: false },
+    VoiceFilterSpec { label: "Dark Ruler", pro: false, download: false },
+    VoiceFilterSpec { label: "Villain Whisper", pro: false, download: false },
+    VoiceFilterSpec { label: "Simon", pro: true, download: false },
+    // Row 3
+    VoiceFilterSpec { label: "Ambitious Guy", pro: true, download: false },
+    VoiceFilterSpec { label: "Tube TV", pro: true, download: true },
+    VoiceFilterSpec { label: "Robot", pro: true, download: true },
+    VoiceFilterSpec { label: "Smart Assistant", pro: false, download: false },
+    // Row 4
+    VoiceFilterSpec { label: "Grandpa Ancient", pro: false, download: false },
+    VoiceFilterSpec { label: "Daniel", pro: true, download: false },
+    VoiceFilterSpec { label: "Verse", pro: true, download: false },
+    VoiceFilterSpec { label: "Narrative Male", pro: true, download: false },
+    // Row 5
+    VoiceFilterSpec { label: "Valley Girl", pro: true, download: false },
+    VoiceFilterSpec { label: "Mellow Pilot", pro: false, download: false },
+    VoiceFilterSpec { label: "Roba", pro: false, download: false },
+    VoiceFilterSpec { label: "Trickster", pro: true, download: false },
+    // Row 6
+    VoiceFilterSpec { label: "Flirty Female", pro: true, download: false },
+    VoiceFilterSpec { label: "Kiddo", pro: true, download: false },
+    VoiceFilterSpec { label: "Radio Announcer", pro: true, download: true },
+    VoiceFilterSpec { label: "Spark Host", pro: false, download: false },
+    // Row 7
+    VoiceFilterSpec { label: "Graceful Scholar", pro: false, download: false },
+    VoiceFilterSpec { label: "Auditorium", pro: true, download: true },
+    VoiceFilterSpec { label: "1950s Announcer", pro: true, download: true },
+    VoiceFilterSpec { label: "Giant", pro: true, download: true },
+    // Row 8
+    VoiceFilterSpec { label: "Elf", pro: true, download: true },
+    VoiceFilterSpec { label: "Manny Mouse", pro: false, download: false },
+    VoiceFilterSpec { label: "Country Vlogger", pro: false, download: false },
+    VoiceFilterSpec { label: "Gravelly Alien", pro: true, download: true },
+    // Row 9
+    VoiceFilterSpec { label: "Market Broadcast", pro: true, download: true },
+    VoiceFilterSpec { label: "Female Sales", pro: true, download: false },
+    VoiceFilterSpec { label: "Serious Critic", pro: true, download: false },
+    VoiceFilterSpec { label: "TV Ad", pro: false, download: false },
+    // Row 10
+    VoiceFilterSpec { label: "Happy Kid", pro: false, download: false },
+    VoiceFilterSpec { label: "Boxing Announcer", pro: true, download: true },
+    VoiceFilterSpec { label: "Lingling", pro: true, download: false },
+    VoiceFilterSpec { label: "TV Ad", pro: true, download: false },
+    // Row 11
+    VoiceFilterSpec { label: "Chipmunk", pro: true, download: true },
+    VoiceFilterSpec { label: "Fussy Male", pro: false, download: false },
+    VoiceFilterSpec { label: "Sassy Comedian", pro: false, download: false },
+    VoiceFilterSpec { label: "Crayon Xiaoni", pro: true, download: false },
+    // Row 12
+    VoiceFilterSpec { label: "Old Hollywood", pro: true, download: true },
+    VoiceFilterSpec { label: "Space Robot", pro: true, download: true },
+    VoiceFilterSpec { label: "Tiny Teena", pro: true, download: false },
+    VoiceFilterSpec { label: "Soft Allure", pro: false, download: false },
+    // Row 13
+    VoiceFilterSpec { label: "Bestie", pro: false, download: false },
+    VoiceFilterSpec { label: "Yonrou", pro: true, download: false },
+    VoiceFilterSpec { label: "Mermaid", pro: true, download: true },
+    VoiceFilterSpec { label: "Postive Guy", pro: true, download: false },
+    // Row 14
+    VoiceFilterSpec { label: "American Male", pro: true, download: false },
+    VoiceFilterSpec { label: "Graceful Empress", pro: false, download: false },
+    VoiceFilterSpec { label: "Cozy Nana", pro: false, download: false },
+    VoiceFilterSpec { label: "Distorted", pro: true, download: true },
+    // Row 15
+    VoiceFilterSpec { label: "Commentary Male", pro: true, download: false },
+    VoiceFilterSpec { label: "John", pro: true, download: false },
+    VoiceFilterSpec { label: "Energetic Female", pro: true, download: false },
+    VoiceFilterSpec { label: "Ethereal Voice", pro: false, download: false },
+    // Row 16
+    VoiceFilterSpec { label: "Naive Girl", pro: true, download: false },
+    VoiceFilterSpec { label: "Minion", pro: true, download: false },
+    VoiceFilterSpec { label: "Caring Female", pro: true, download: false },
+    VoiceFilterSpec { label: "eSport Comment...", pro: false, download: false },
+    // Row 17
+    VoiceFilterSpec { label: "Smart Boy", pro: true, download: false },
+    VoiceFilterSpec { label: "Peaceful Female", pro: true, download: false },
+    VoiceFilterSpec { label: "Sportscaster", pro: true, download: false },
+    VoiceFilterSpec { label: "Freckled Lass", pro: false, download: false },
+    // Row 18
+    VoiceFilterSpec { label: "Excited Female", pro: true, download: false },
+    VoiceFilterSpec { label: "ASMR", pro: true, download: false },
+    VoiceFilterSpec { label: "Dainty", pro: false, download: false },
+    VoiceFilterSpec { label: "Sweet Toddler", pro: false, download: false },
+    // Row 19
+    VoiceFilterSpec { label: "Elfy", pro: true, download: false },
+    VoiceFilterSpec { label: "Flirty Male", pro: true, download: false },
+    VoiceFilterSpec { label: "Bianca", pro: true, download: false },
+    VoiceFilterSpec { label: "Santa", pro: true, download: false },
+    // Row 20
+    VoiceFilterSpec { label: "Queen", pro: false, download: false },
+    VoiceFilterSpec { label: "Baby Squirrel", pro: false, download: false },
+    VoiceFilterSpec { label: "Comedy Gil", pro: true, download: false },
+    VoiceFilterSpec { label: "Playful", pro: true, download: false },
+    // Row 21
+    VoiceFilterSpec { label: "Werewolf", pro: true, download: false },
+    VoiceFilterSpec { label: "Noble Chief", pro: false, download: false },
+    VoiceFilterSpec { label: "Sports Anchor", pro: true, download: false },
+    VoiceFilterSpec { label: "Tech Blogger", pro: true, download: false },
+    // Row 22
+    VoiceFilterSpec { label: "Buddha", pro: true, download: false },
+    VoiceFilterSpec { label: "Cabin Guide", pro: false, download: false },
+    VoiceFilterSpec { label: "Jessie", pro: false, download: false },
+    VoiceFilterSpec { label: "Vibrant Baritone", pro: true, download: false },
+    // Row 23
+    VoiceFilterSpec { label: "Boman H", pro: true, download: false },
+    VoiceFilterSpec { label: "Grim Rock", pro: true, download: false },
+    VoiceFilterSpec { label: "Wukong", pro: true, download: false },
+    VoiceFilterSpec { label: "Noble Leader", pro: false, download: false },
+    // Row 24
+    VoiceFilterSpec { label: "Kamile", pro: true, download: false },
+    VoiceFilterSpec { label: "Cunning Minister", pro: false, download: false },
+    VoiceFilterSpec { label: "Dramatic Storyteller", pro: false, download: false },
+    VoiceFilterSpec { label: "Gnome", pro: true, download: false },
+    // Row 25
+    VoiceFilterSpec { label: "Mad Penguin", pro: true, download: false },
+    VoiceFilterSpec { label: "Drag", pro: true, download: false },
+    VoiceFilterSpec { label: "Timid Nerd", pro: false, download: false },
+    VoiceFilterSpec { label: "Grumpy Rascal", pro: false, download: false },
+    // Row 26
+    VoiceFilterSpec { label: "Leo", pro: true, download: false },
+    VoiceFilterSpec { label: "Police officer", pro: true, download: false },
+    VoiceFilterSpec { label: "Thriller Narrator", pro: false, download: false },
+    VoiceFilterSpec { label: "Witch", pro: false, download: false },
+    // Row 27
+    VoiceFilterSpec { label: "Frosty", pro: true, download: false },
+    VoiceFilterSpec { label: "David", pro: true, download: false },
+    VoiceFilterSpec { label: "Nail Tech", pro: false, download: false },
+    VoiceFilterSpec { label: "Gordon Goose", pro: false, download: false },
+    // Row 28
+    VoiceFilterSpec { label: "Golden Monkey", pro: true, download: false },
+    VoiceFilterSpec { label: "Daiyu", pro: true, download: false },
+    VoiceFilterSpec { label: "Little Maruko", pro: true, download: false },
+    VoiceFilterSpec { label: "Stoic Elite", pro: false, download: false },
+    // Row 29
+    VoiceFilterSpec { label: "Mr. Emo", pro: true, download: false },
+    VoiceFilterSpec { label: "Bibble", pro: false, download: false },
+    VoiceFilterSpec { label: "Lois", pro: false, download: false },
+    VoiceFilterSpec { label: "Excited Male", pro: true, download: false },
+    // Row 30
+    VoiceFilterSpec { label: "Anime Youth", pro: true, download: false },
+    VoiceFilterSpec { label: "Dramarama", pro: false, download: false },
+    VoiceFilterSpec { label: "Bold Warrior", pro: false, download: false },
+    VoiceFilterSpec { label: "Rick", pro: true, download: false },
+    // Row 31
+    VoiceFilterSpec { label: "Pam", pro: true, download: false },
+    VoiceFilterSpec { label: "Silky Diva", pro: false, download: false },
+    VoiceFilterSpec { label: "Creepy Podcast", pro: false, download: false },
+    VoiceFilterSpec { label: "Roar", pro: true, download: false },
+    // Row 32
+    VoiceFilterSpec { label: "Bouncer", pro: true, download: false },
+    VoiceFilterSpec { label: "Pierce G", pro: false, download: false },
+    VoiceFilterSpec { label: "Dark Lord", pro: false, download: false },
+    VoiceFilterSpec { label: "Mumble", pro: true, download: false },
+    // Row 33
+    VoiceFilterSpec { label: "Yaya", pro: true, download: false },
+    VoiceFilterSpec { label: "Cool Thinker", pro: false, download: false },
+    VoiceFilterSpec { label: "Ms. Gu", pro: false, download: false },
+    VoiceFilterSpec { label: "Spill the Tea", pro: false, download: false },
+    // Row 34
+    VoiceFilterSpec { label: "Sorrow", pro: true, download: false },
+    VoiceFilterSpec { label: "Chill Girl", pro: true, download: false },
+    VoiceFilterSpec { label: "Psychic", pro: false, download: false },
+    VoiceFilterSpec { label: "Uncle Nonchalant", pro: false, download: false },
+];
+
 /// Renders CapCut 9.9 `Audio` inspector body inside `body_rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_audio_inspector_tab(
@@ -553,8 +727,13 @@ fn render_voice_changer_sub_tab(
     let active_fav = ui.ctx().data(|d| d.get_temp::<bool>(sub_id)).unwrap_or(true);
     let cat_id = egui::Id::NULL.with("ed_vc_cat");
     let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0);
-    let sel_id = egui::Id::NULL.with("ed_vc_selected");
+    let sel_id = egui::Id::NULL.with(("ed_vc_selected", active_cat));
     let mut selected_idx = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0);
+    let active_cards: Option<&[VoiceFilterSpec]> = match active_cat {
+        0 => Some(&VOICE_FILTER_CARDS),
+        1 => Some(&VOICE_CHARACTER_CARDS),
+        _ => None,
+    };
 
     // Measure category pills wrapping so total scroll height is exact.
     let pill_labels = ["Voice filters", "Voice characters", "Speech to song"];
@@ -578,8 +757,8 @@ fn render_voice_changer_sub_tab(
     let cols = 4usize;
     let card_w = ((content_w - (cols as f32 - 1.0) * gap) / cols as f32).floor().max(48.0);
     let card_h = (card_w * 1.08).round().clamp(58.0, 72.0);
-    let rows = VOICE_FILTER_CARDS.len().div_ceil(cols);
-    let grid_h = if active_cat == 0 {
+    let grid_h = if let Some(cards) = active_cards {
+        let rows = cards.len().div_ceil(cols);
         (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap + 12.0
     } else {
         80.0
@@ -698,8 +877,14 @@ fn render_voice_changer_sub_tab(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if resp.clicked() {
-                    active_cat = i;
-                    ui.ctx().data_mut(|d| d.insert_temp(cat_id, active_cat));
+                    if active_cat != i {
+                        active_cat = i;
+                        vc_scroll_y = 0.0;
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(cat_id, active_cat);
+                            d.insert_temp(scroll_id, 0.0_f32);
+                        });
+                    }
                 }
             }
             let active = active_cat == i;
@@ -754,10 +939,10 @@ fn render_voice_changer_sub_tab(
         let sticky_top_guard = if is_sub_sticky { rect.min.y + sub_bar_h + 2.0 } else { rect.min.y };
         let card_clip = Rect::from_min_max(Pos2::new(rect.min.x, sticky_top_guard), rect.max);
 
-        if active_cat == 0 {
+        if let Some(cards) = active_cards {
             let total_grid_w = cols as f32 * card_w + (cols as f32 - 1.0) * gap;
             let gx0 = (left_x + ((content_w - total_grid_w) * 0.5).max(0.0)).round();
-            for (idx, item) in VOICE_FILTER_CARDS.iter().enumerate() {
+            for (idx, item) in cards.iter().enumerate() {
                 let row = idx / cols;
                 let col = idx % cols;
                 let cy = (grid_top_y + (row as f32) * (card_h + gap)).round();
@@ -1100,5 +1285,12 @@ mod tests {
         assert_eq!(VOICE_FILTER_CARDS[132].label, "B&W TV");
         assert_eq!(VOICE_FILTER_CARDS[164].label, "Commuting");
         assert!(VOICE_FILTER_CARDS[164].pro && VOICE_FILTER_CARDS[164].download);
+        assert_eq!(VOICE_CHARACTER_CARDS.len(), 136);
+        assert_eq!(VOICE_CHARACTER_CARDS[0].label, "Original");
+        assert!(!VOICE_CHARACTER_CARDS[0].pro && !VOICE_CHARACTER_CARDS[0].download);
+        assert_eq!(VOICE_CHARACTER_CARDS[1].label, "GingerBread");
+        assert!(VOICE_CHARACTER_CARDS[1].pro && !VOICE_CHARACTER_CARDS[1].download);
+        assert_eq!(VOICE_CHARACTER_CARDS[135].label, "Uncle Nonchalant");
+        assert!(!VOICE_CHARACTER_CARDS[135].pro && !VOICE_CHARACTER_CARDS[135].download);
     }
 }
