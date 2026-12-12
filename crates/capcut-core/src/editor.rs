@@ -749,10 +749,34 @@ impl EditorWorkspaceState {
             fps,
         });
         self.selected_media_id = Some(id);
+        self.selected_timeline_clip_id = None;
         self.preview_time_secs = 0.0;
         self.is_playing = false;
         self.auto_saved_time = Some(saved_hms);
         id
+    }
+
+    /// Refines an already-imported media asset's metadata in-place once background probing completes.
+    pub fn update_imported_media_metadata(
+        &mut self,
+        id: u64,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+    ) {
+        if let Some(asset) = self.imported_media.iter_mut().find(|m| m.id == id) {
+            if duration_secs.is_finite() && duration_secs > 0.0 {
+                asset.duration_secs = duration_secs;
+            }
+            if width > 0 && height > 0 {
+                asset.width = width;
+                asset.height = height;
+            }
+            if fps.is_finite() && fps >= 1.0 {
+                asset.fps = fps;
+            }
+        }
     }
 
     /// Returns the currently selected imported media item (if any).

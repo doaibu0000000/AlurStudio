@@ -21,7 +21,7 @@ use crate::app::{BRAND_FONT_FAMILY, rgb};
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::icons;
-use crate::media_import::{self, LoadedMediaFile};
+use crate::media_import::{self, MediaImportEvent};
 use crate::media_playback::{self, VideoPlaybackEngine};
 use crate::project_inspector;
 use crate::svg_icons::SidebarIconTextures;
@@ -90,7 +90,10 @@ pub struct EditorUiState {
     pub player_live_texture: Option<(u64, egui::TextureHandle)>,
     pub player_target_phys_size: (u32, u32),
     pub player_still_req_key: Option<(u64, u32, u32)>,
-    pub media_import_rx: Option<mpsc::Receiver<Vec<LoadedMediaFile>>>,
+    pub media_import_tx: Option<mpsc::Sender<MediaImportEvent>>,
+    pub media_import_rx: Option<mpsc::Receiver<MediaImportEvent>>,
+    /// Maps background `media_import` job IDs to registered `ImportedMediaAsset.id`s.
+    pub media_import_jobs: HashMap<u64, u64>,
     pub media_seek_rx: Option<mpsc::Receiver<(u64, u64, egui::ColorImage)>>,
     pub media_seek_seq: u64,
     pub media_seek_last_at: f64,
@@ -153,6 +156,17 @@ impl EditorUiState {
         self.player_still_req_key = None;
         self.timeline_still_key = None;
         self.audio_levels = [0.0, 0.0];
+    }
+
+    /// Returns a sender into the persistent realtime media-import event channel.
+    fn media_import_sender(&mut self) -> mpsc::Sender<MediaImportEvent> {
+        if let Some(ref tx) = self.media_import_tx {
+            return tx.clone();
+        }
+        let (tx, rx) = mpsc::channel();
+        self.media_import_tx = Some(tx.clone());
+        self.media_import_rx = Some(rx);
+        tx
     }
 }
 
@@ -769,65 +783,84 @@ fn poll_media_imports_and_playback(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
 ) {
-    let mut rx_done = false;
-    let mut loaded_batch: Option<Vec<LoadedMediaFile>> = None;
+    let mut events = Vec::new();
     if let Some(ref rx) = ui_state.media_import_rx {
-        match rx.try_recv() {
-            Ok(items) => {
-                loaded_batch = Some(items);
-                rx_done = true;
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                rx_done = true;
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
         }
     }
-    if rx_done {
-        ui_state.media_import_rx = None;
-    }
 
-    if let Some(items) = loaded_batch {
-        for item in items {
-            let id = state.add_imported_media(
-                item.path,
-                item.file_name,
-                item.kind,
-                item.duration_secs,
-                item.width,
-                item.height,
-                item.fps,
-                item.saved_hms,
-            );
-            if let Some(img) = item.preview_image {
-                let tex = ui.ctx().load_texture(
-                    format!("ed_media_thumb_{id}"),
-                    img,
-                    egui::TextureOptions::LINEAR,
+    for ev in events {
+        match ev {
+            MediaImportEvent::Added(item) => {
+                let job_id = item.job_id;
+                let id = state.add_imported_media(
+                    item.path,
+                    item.file_name,
+                    item.kind,
+                    item.duration_secs,
+                    item.width,
+                    item.height,
+                    item.fps,
+                    item.saved_hms,
                 );
-                ui_state.media_textures.insert(id, tex);
+                ui_state.media_import_jobs.insert(job_id, id);
+                if let Some(img) = item.preview_image {
+                    let tex = ui.ctx().load_texture(
+                        format!("ed_media_thumb_{id}"),
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ui_state.media_textures.insert(id, tex);
+                }
+                state.active_media_tab = MediaMainTab::Media;
+                state.selected_tree_child = MediaTreeChild::Media;
+                ui_state.media_import_menu_open = false;
+                ui_state.reset_player_cache();
             }
-            if let Some(strip) = item.filmstrip_image {
-                let tex = ui.ctx().load_texture(
-                    format!("ed_media_strip_{id}"),
-                    strip,
-                    egui::TextureOptions::LINEAR,
-                );
-                ui_state.media_filmstrips.insert(id, tex);
+            MediaImportEvent::Metadata {
+                job_id,
+                duration_secs,
+                width,
+                height,
+                fps,
+            } => {
+                if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
+                    state.update_imported_media_metadata(id, duration_secs, width, height, fps);
+                    if state.selected_media_id == Some(id) {
+                        ui_state.player_still_req_key = None;
+                    }
+                }
             }
-            if !item.waveform_peaks.is_empty() {
-                ui_state.media_waveforms.insert(id, item.waveform_peaks);
+            MediaImportEvent::PreviewFrame { job_id, image } => {
+                if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
+                    let tex = ui.ctx().load_texture(
+                        format!("ed_media_thumb_{id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ui_state.media_textures.insert(id, tex);
+                }
+            }
+            MediaImportEvent::Filmstrip { job_id, image } => {
+                if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
+                    let tex = ui.ctx().load_texture(
+                        format!("ed_media_strip_{id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    ui_state.media_filmstrips.insert(id, tex);
+                }
+            }
+            MediaImportEvent::Waveform { job_id, peaks } => {
+                if let Some(&id) = ui_state.media_import_jobs.get(&job_id) {
+                    ui_state.media_waveforms.insert(id, peaks);
+                }
             }
         }
-        state.active_media_tab = MediaMainTab::Media;
-        state.selected_tree_child = MediaTreeChild::Media;
-        ui_state.media_import_menu_open = false;
-        ui_state.playback = None;
-        ui_state.player_live_texture = None;
-        ui_state.audio_levels = [0.0, 0.0];
     }
 
-    // Also support dragging media files straight onto the Editor window.
+    // Also support dragging media files straight onto the Editor window (non-blocking realtime ingest).
     let dropped_paths: Vec<std::path::PathBuf> = ui.input(|i| {
         i.raw
             .dropped_files
@@ -835,11 +868,9 @@ fn poll_media_imports_and_playback(
             .map(|f| f.path().to_path_buf())
             .collect()
     });
-    if !dropped_paths.is_empty() && ui_state.media_import_rx.is_none() {
-        ui_state.media_import_rx = Some(media_import::load_media_paths_async(
-            dropped_paths,
-            ui.ctx().clone(),
-        ));
+    if !dropped_paths.is_empty() {
+        let tx = ui_state.media_import_sender();
+        media_import::load_media_paths_async(dropped_paths, tx, ui.ctx().clone());
     }
 
     // Spacebar Play/Pause + Timeline edit shortcuts when not editing a text field (CapCut Player/Timeline).
@@ -1226,8 +1257,8 @@ fn show_media_import_popup(
                 );
                 if resp.clicked() {
                     if idx == 0 {
-                        ui_state.media_import_rx =
-                            Some(media_import::open_media_file_dialog_async(ui.ctx().clone()));
+                        let tx = ui_state.media_import_sender();
+                        media_import::open_media_file_dialog_async(tx, ui.ctx().clone());
                     } else {
                         if !state.is_group_expanded(MediaTreeGroup::Library) {
                             state.toggle_group(MediaTreeGroup::Library);
@@ -2138,8 +2169,10 @@ fn show_main_menu_popup(
                             );
                             if iresp.clicked() {
                                 if i_label == "Media" {
-                                    ui_state.media_import_rx = Some(
-                                        media_import::open_media_file_dialog_async(ui.ctx().clone()),
+                                    let tx = ui_state.media_import_sender();
+                                    media_import::open_media_file_dialog_async(
+                                        tx,
+                                        ui.ctx().clone(),
                                     );
                                 }
                                 close = true;
