@@ -1312,21 +1312,28 @@ impl EditorWorkspaceState {
 
         // Moving onto main track (`track_index == 0`).
         if self.timeline.main_track_magnet {
-            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
-                c.track_index = 0;
-                c.start_secs = target_start;
-            }
-            // Re-sort main track clips by dragged target center/start and re-compact seamlessly.
+            let mut moved_clip: Option<TimelineClip> = None;
             let mut main_clips: Vec<TimelineClip> = Vec::new();
             let mut other_clips: Vec<TimelineClip> = Vec::new();
-            for c in self.timeline_clips.drain(..) {
-                if c.track_index == 0 {
+            for mut c in self.timeline_clips.drain(..) {
+                if c.id == clip_id {
+                    c.track_index = 0;
+                    c.start_secs = target_start;
+                    moved_clip = Some(c);
+                } else if c.track_index == 0 {
                     main_clips.push(c);
                 } else {
                     other_clips.push(c);
                 }
             }
             main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+            if let Some(mc) = moved_clip {
+                let insert_pos = main_clips
+                    .iter()
+                    .position(|c| target_start <= c.start_secs + c.duration_secs() * 0.5)
+                    .unwrap_or(main_clips.len());
+                main_clips.insert(insert_pos, mc);
+            }
             let mut cursor = 0.0;
             for c in &mut main_clips {
                 c.start_secs = cursor;
@@ -1761,6 +1768,33 @@ mod tests {
         state.finish_clip_move_cleanup();
         let back = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
         assert!((back.start_secs - 0.0).abs() < 1e-6);
+        assert_eq!(state.overlay_track_count(), 1);
+
+        // Dragging sole overlay clip down onto Main Track (`00:20..00:30`) collapses empty Track 1.
+        assert!(state.move_timeline_clip(ov_id, 0, 20.0, false));
+        state.finish_clip_move_cleanup();
+        assert_eq!(state.overlay_track_count(), 0);
+        let on_main = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+        assert_eq!(on_main.track_index, 0);
+        assert!((on_main.start_secs - 20.0).abs() < 1e-6);
+        assert!((state.main_track_duration_secs() - 30.0).abs() < 1e-6);
+
+        // Dragging 2nd Main Track clip back up above Main Track creates Overlay Track 1 and compacts Main Track.
+        assert!(state.move_timeline_clip(ov_id, 1, 5.0, true));
+        state.finish_clip_move_cleanup();
+        assert_eq!(state.overlay_track_count(), 1);
+        assert!((state.main_track_duration_secs() - 20.0).abs() < 1e-6);
+
+        // Adding a 3rd clip on Track 1 (`20..30`), then dragging it onto a new Track 2 (`6..16`) stacks cleanly.
+        let ov2_id = state
+            .add_media_to_timeline_on_track(m2, 0.0, 1.0, 1, 20.0, false, "21:00:05".to_owned())
+            .unwrap();
+        assert!(state.move_timeline_clip(ov2_id, 2, 6.0, true));
+        state.finish_clip_move_cleanup();
+        assert_eq!(state.overlay_track_count(), 2);
+        // Dragging Track 2 clip back down into free Track 1 slot (`20..30`) collapses Track 2.
+        assert!(state.move_timeline_clip(ov2_id, 1, 20.0, false));
+        state.finish_clip_move_cleanup();
         assert_eq!(state.overlay_track_count(), 1);
     }
 }
