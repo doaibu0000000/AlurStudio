@@ -5831,6 +5831,12 @@ fn show_timeline_panel(
     );
 
     // 8. Zoom to fit timeline (`quicklyAdjustZoomFit`, `/TimeLine/resources/ToolBar/timeline.svg`, 24×24).
+    // 9. Zoom out (`-`, `zoom_in.svg`, 24×24), 10. Optional `VESlider`, 11. Zoom in (`+`, `zoom_out.svg`).
+    // All zoom inputs (`-`, slider, `+`, `Ctrl+-`/`Ctrl++`, `Ctrl+Wheel`/pinch) anchor to the playhead
+    // matching CapCut 9.9 `MainTimeLineCanvasModelImpl::setPixelSize` (`0x182706eb9–0x182706f81`)
+    // + `onPixelSizeChanged` (`0x1826a7576–0x1826a761a`).
+    let zoom_before_tb = state.timeline.zoom_level;
+    let mut did_zoom_fit = false;
     if draw_right_btn(
         ui,
         "tl_zoom_fit",
@@ -5843,11 +5849,9 @@ fn show_timeline_panel(
     {
         state.timeline.zoom_fit();
         ui_state.timeline_scroll_x = 0.0;
+        did_zoom_fit = true;
     }
 
-    // 9. Zoom out (`-`, `zoom_in.svg`, 24×24), 10. Optional `VESlider`, 11. Zoom in (`+`, `zoom_out.svg`).
-    // Preserve playhead screen anchor whenever zooming via toolbar controls (CapCut `MainTimeLine.qml`).
-    let zoom_before_tb = state.timeline.zoom_level;
     if draw_right_btn(
         ui,
         "tl_zoom_out",
@@ -5879,12 +5883,27 @@ fn show_timeline_panel(
     {
         state.timeline.zoom_in();
     }
-    if (state.timeline.zoom_level - zoom_before_tb).abs() > 1e-5 && !state.timeline_clips.is_empty() {
-        let old_pps = timeline_px_per_sec(zoom_before_tb);
-        let new_pps = timeline_px_per_sec(state.timeline.zoom_level);
-        let playhead_offset = (state.timeline_playhead_secs as f32) * old_pps - ui_state.timeline_scroll_x;
-        ui_state.timeline_scroll_x =
-            ((state.timeline_playhead_secs as f32) * new_pps - playhead_offset).max(0.0);
+
+    // Keyboard zoom shortcuts (`Ctrl++`/`Ctrl+=`, `Ctrl+-`, `Shift+Z`) when not editing a text input.
+    if !ui.ctx().egui_wants_keyboard_input() && !state.timeline_clips.is_empty() {
+        let (kb_zoom_in, kb_zoom_out, kb_zoom_fit) = ui.input(|i| {
+            let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let no_alt = !i.modifiers.alt;
+            (
+                cmd && no_alt && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
+                cmd && no_alt && i.key_pressed(egui::Key::Minus),
+                !cmd && no_alt && i.modifiers.shift && i.key_pressed(egui::Key::Z),
+            )
+        });
+        if kb_zoom_fit {
+            state.timeline.zoom_fit();
+            ui_state.timeline_scroll_x = 0.0;
+            did_zoom_fit = true;
+        } else if kb_zoom_in {
+            state.timeline.zoom_in();
+        } else if kb_zoom_out {
+            state.timeline.zoom_out();
+        }
     }
 
     // Toolbar dropdown popups.
@@ -5923,12 +5942,31 @@ fn show_timeline_panel(
         ui_state.timeline_header_folded,
         has_track_content,
     );
+    let viewport_w = (rect.max.x - 6.0 - tl_canvas.header_divider.max.x).max(60.0);
+    let time_left_margin = (tl_canvas.playhead_min_x - tl_canvas.header_divider.max.x).max(0.0);
+    if !did_zoom_fit
+        && (state.timeline.zoom_level - zoom_before_tb).abs() > 1e-5
+        && !state.timeline_clips.is_empty()
+    {
+        let old_pps = timeline_px_per_sec(zoom_before_tb);
+        let new_pps = timeline_px_per_sec(state.timeline.zoom_level);
+        ui_state.timeline_scroll_x = compute_playhead_anchored_scroll_x(
+            state.timeline_playhead_secs,
+            state.timeline_duration_secs(),
+            old_pps,
+            new_pps,
+            ui_state.timeline_scroll_x,
+            viewport_w,
+            time_left_margin,
+        );
+    }
     let mut px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
-    let visible_timeline_w = (rect.max.x - 6.0 - tl_canvas.playhead_min_x).max(60.0);
 
-    // `Ctrl + MouseWheel` zoom & horizontal wheel scroll (`MainTimeLine.qml` L1045-1085).
+    // `Ctrl + MouseWheel` / trackpad pinch zoom & horizontal wheel scroll (`MainTimeLine.qml` L1045-1086):
+    // CapCut calls `adjustAccuracyByWheel(delta > 0)` without mouse coordinates, always anchoring zoom
+    // to the playhead (`MainTimeLineCanvasModelImpl::setPixelSize` `0x182706eb9–0x182706f81`).
     if !state.timeline_clips.is_empty() {
-        if let Some(p) = tl_pointer.filter(|p| canvas_area.contains(*p)) {
+        if tl_pointer.is_some_and(|p| canvas_area.contains(p)) {
             let (ctrl_held, shift_held, scroll, zoom_delta) = ui.input(|i| {
                 (
                     i.modifiers.ctrl || i.modifiers.command,
@@ -5939,17 +5977,23 @@ fn show_timeline_panel(
             });
             let is_zoom = (zoom_delta - 1.0).abs() > 1e-4 || (ctrl_held && scroll.y.abs() > 0.1);
             if is_zoom {
+                let old_pps = px_per_sec;
                 let dz = if (zoom_delta - 1.0).abs() > 1e-4 {
                     zoom_delta.ln() * 0.18
                 } else {
                     (scroll.y / 120.0).clamp(-1.5, 1.5) * 0.045
                 };
-                let old_origin_x = tl_canvas.playhead_min_x - ui_state.timeline_scroll_x;
-                let anchor_t = ((p.x - old_origin_x) / px_per_sec.max(0.01)).max(0.0);
                 state.timeline.zoom_level = (state.timeline.zoom_level + dz).clamp(0.0, 1.0);
                 px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
-                ui_state.timeline_scroll_x =
-                    (anchor_t * px_per_sec - (p.x - tl_canvas.playhead_min_x)).max(0.0);
+                ui_state.timeline_scroll_x = compute_playhead_anchored_scroll_x(
+                    state.timeline_playhead_secs,
+                    state.timeline_duration_secs(),
+                    old_pps,
+                    px_per_sec,
+                    ui_state.timeline_scroll_x,
+                    viewport_w,
+                    time_left_margin,
+                );
             } else if scroll.x.abs() > 0.1 || (shift_held && scroll.y.abs() > 0.1) {
                 let dx = if scroll.x.abs() > 0.1 { scroll.x } else { scroll.y };
                 ui_state.timeline_scroll_x -= dx;
@@ -5960,12 +6004,13 @@ fn show_timeline_panel(
         ui_state.track_more_menu_open = false;
         ui_state.track_fold_menu_open = false;
     }
-    let content_timeline_w = (state.timeline_duration_secs() as f32) * px_per_sec + 240.0;
-    let max_scroll_x = if state.timeline_clips.is_empty() {
-        0.0
-    } else {
-        (content_timeline_w - visible_timeline_w).max(0.0)
-    };
+    let (content_timeline_w, max_scroll_x) = compute_timeline_scroll_bounds(
+        state.timeline_duration_secs(),
+        px_per_sec,
+        viewport_w,
+        time_left_margin,
+        !state.timeline_clips.is_empty(),
+    );
     ui_state.timeline_scroll_x = ui_state.timeline_scroll_x.clamp(0.0, max_scroll_x);
     let origin_x = (tl_canvas.playhead_min_x - ui_state.timeline_scroll_x).round();
 
@@ -6253,7 +6298,7 @@ fn show_timeline_panel(
     //    Interactive draggable thumb whenever timeline content exceeds the visible width.
     let sb_track = tl_canvas.scrollbar_rect;
     let sb_thumb = if max_scroll_x > 0.5 {
-        let ratio = (visible_timeline_w / content_timeline_w.max(1.0)).clamp(0.08, 1.0);
+        let ratio = (viewport_w / content_timeline_w.max(1.0)).clamp(0.08, 1.0);
         let thumb_w = (sb_track.width() * ratio).max(36.0).min(sb_track.width()).round();
         let travel = (sb_track.width() - thumb_w).max(1.0);
         let frac = (ui_state.timeline_scroll_x / max_scroll_x).clamp(0.0, 1.0);
@@ -6587,6 +6632,56 @@ fn compute_timeline_canvas_layout_ex(
 /// `00:10` major ticks every `160px`), doubling / halving per `0.1` zoom step.
 fn timeline_px_per_sec(zoom_level: f32) -> f32 {
     16.0 * 2.0_f32.powf((zoom_level.clamp(0.0, 1.0) - 0.35) * 10.0)
+}
+
+/// CapCut 9.9 REA (`VECreator.dll` `MainTimeLineCanvasModelImpl::setPixelSize` `0x182706f6f`,
+/// constant `[0x18a6d5048] = 0x3fd3333333333333 = 0.3`): trailing empty canvas slack after the
+/// last clip equals `30%` of the scrollable timeline viewport width.
+const TIMELINE_TRAILING_SLACK_RATIO: f32 = 0.3;
+
+/// Computes CapCut 9.9's exact `timeLineFlicker.contentWidth` and `maxContentX`
+/// (`MainTimeLineCanvasModelImpl::setPixelSize` `0x182706f5b–0x182706f81` + `0x182709090`
+/// + `MainTimeLine.qml` L411, L1153).
+fn compute_timeline_scroll_bounds(
+    duration_secs: f64,
+    px_per_sec: f32,
+    viewport_w: f32,
+    time_left_margin: f32,
+    has_clips: bool,
+) -> (f32, f32) {
+    let vp = viewport_w.max(60.0);
+    let left_margin = time_left_margin.max(0.0);
+    if !has_clips {
+        return (vp, 0.0);
+    }
+    let min_canvas_w = (vp - left_margin).max(0.0);
+    let candidate_w = (duration_secs.max(0.0) as f32) * px_per_sec.max(0.01)
+        + vp * TIMELINE_TRAILING_SLACK_RATIO;
+    let canvas_w = candidate_w.max(min_canvas_w);
+    let flicker_content_w = left_margin + canvas_w;
+    let max_scroll_x = (flicker_content_w - vp).max(0.0);
+    (flicker_content_w, max_scroll_x)
+}
+
+/// Computes the post-zoom `timeline_scroll_x` (`contentX`) that locks the playhead at its exact
+/// pre-zoom screen X across every zoom input (`Ctrl+Wheel`, trackpad pinch, toolbar `-`/`+`/slider,
+/// and `Ctrl+-`/`Ctrl++`), matching CapCut 9.9 `MainTimeLineCanvasModelImpl::setPixelSize`
+/// (`0x182706eb9–0x182706f21`) + `onPixelSizeChanged` (`0x1826a7576–0x1826a761a`).
+fn compute_playhead_anchored_scroll_x(
+    playhead_secs: f64,
+    duration_secs: f64,
+    old_pps: f32,
+    new_pps: f32,
+    old_scroll_x: f32,
+    viewport_w: f32,
+    time_left_margin: f32,
+) -> f32 {
+    let old_cursor_x = (playhead_secs.max(0.0) as f32) * old_pps.max(0.01);
+    let old_screen_offset = old_cursor_x - old_scroll_x;
+    let new_cursor_x = (playhead_secs.max(0.0) as f32) * new_pps.max(0.01);
+    let (_, new_max_scroll_x) =
+        compute_timeline_scroll_bounds(duration_secs, new_pps, viewport_w, time_left_margin, true);
+    (new_cursor_x - old_screen_offset).clamp(0.0, new_max_scroll_x)
 }
 
 /// Populated main-track geometry (`MainTimeLineTrackBase.qml` + `TimeLineTrackHeader.qml`).
@@ -10312,5 +10407,100 @@ mod tests {
         let ctx = egui::Context::default();
         scrub_timeline_playhead(&mut st, &mut ui_st, 180.0, 840.0, 180.0 + 2.3 * 28.0, &ctx);
         assert!((st.timeline_playhead_secs - 2.0 / 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn timeline_zoom_anchors_to_playhead_matching_capcut_rea() {
+        // Exact CapCut 9.9 `MainTimeLineCanvasModelImpl::setPixelSize` (`0x182706f6f`, `[0x18a6d5048] = 0.3`)
+        // + `onPixelSizeChanged` (`0x1826a7576–0x1826a761a`) scroll bounds & playhead screen-X lock.
+        let viewport_w = 880.0_f32;
+        let time_left_margin = 50.0_f32;
+        let header_div_x = 124.0_f32;
+        let playhead_min_x = header_div_x + time_left_margin;
+        let duration_secs = 20.2_f64;
+
+        // 1. Scroll bounds include `viewport_w * 0.3` trailing slack and `time_left_margin`.
+        let (content_w, max_scroll) =
+            compute_timeline_scroll_bounds(duration_secs, 100.0, viewport_w, time_left_margin, true);
+        let expected_content_w = time_left_margin + (duration_secs as f32) * 100.0 + viewport_w * 0.3;
+        assert!((content_w - expected_content_w).abs() < 1e-3);
+        assert!((max_scroll - (expected_content_w - viewport_w)).abs() < 1e-3);
+
+        // 2. Playhead at `00:07` (`media_1797072079115_d05f0d6e.png`): zooming IN from 64 -> 1448 px/s
+        //    and back OUT to 64 px/s keeps the playhead locked at the exact same screen X (`0.0px` drift).
+        let playhead_secs = 7.0_f64;
+        let mut pps = 64.0_f32;
+        let mut scroll_x = 200.0_f32;
+        let initial_screen_x = playhead_min_x + (playhead_secs as f32) * pps - scroll_x;
+        for &next_pps in &[96.0_f32, 160.0, 320.0, 640.0, 1200.0, 1448.0, 500.0, 128.0, 64.0] {
+            scroll_x = compute_playhead_anchored_scroll_x(
+                playhead_secs,
+                duration_secs,
+                pps,
+                next_pps,
+                scroll_x,
+                viewport_w,
+                time_left_margin,
+            );
+            pps = next_pps;
+            let screen_x = playhead_min_x + (playhead_secs as f32) * pps - scroll_x;
+            assert!(
+                (screen_x - initial_screen_x).abs() < 1e-2,
+                "playhead drifted at pps={next_pps}: got {screen_x}, expected {initial_screen_x}"
+            );
+            assert!(screen_x >= header_div_x && screen_x <= header_div_x + viewport_w);
+        }
+
+        // 3. Playhead at `00:00`: zooming IN repeatedly keeps `scroll_x == 0` and playhead glued at `playhead_min_x`.
+        let mut scroll_zero = 0.0_f32;
+        let mut pps_zero = 16.0_f32;
+        for &next_pps in &[32.0_f32, 80.0, 300.0, 840.0, 1448.0] {
+            scroll_zero = compute_playhead_anchored_scroll_x(
+                0.0,
+                duration_secs,
+                pps_zero,
+                next_pps,
+                scroll_zero,
+                viewport_w,
+                time_left_margin,
+            );
+            pps_zero = next_pps;
+            assert_eq!(scroll_zero, 0.0);
+        }
+
+        // 4. Playhead inside the `50px` Cover left-margin gutter (`old_screen_offset = -20px`, visible at
+        //    `header_div_x + 30px`) stays locked right in place when zooming IN.
+        let gutter_scroll = compute_playhead_anchored_scroll_x(
+            2.0,
+            duration_secs,
+            50.0,
+            200.0,
+            120.0, // `2.0 * 50 - 120 = -20` -> `playhead_x = playhead_min_x - 20 = header_div_x + 30`
+            viewport_w,
+            time_left_margin,
+        );
+        let gutter_screen_x = playhead_min_x + 2.0 * 200.0 - gutter_scroll;
+        assert!((gutter_screen_x - (header_div_x + 30.0)).abs() < 1e-2);
+
+        // 5. Playhead near clip end (`00:19.5` of `20.2s`): stays visible inside viewport through full zoom sweep.
+        let mut end_scroll = 0.0_f32;
+        let mut end_pps = 16.0_f32;
+        for &next_pps in &[32.0_f32, 64.0, 160.0, 480.0, 1200.0, 300.0, 40.0, 16.0] {
+            end_scroll = compute_playhead_anchored_scroll_x(
+                19.5,
+                duration_secs,
+                end_pps,
+                next_pps,
+                end_scroll,
+                viewport_w,
+                time_left_margin,
+            );
+            end_pps = next_pps;
+            let screen_x = playhead_min_x + 19.5 * end_pps - end_scroll;
+            assert!(
+                screen_x >= header_div_x && screen_x <= header_div_x + viewport_w,
+                "end playhead went off-screen at pps={next_pps}: screen_x={screen_x}"
+            );
+        }
     }
 }
