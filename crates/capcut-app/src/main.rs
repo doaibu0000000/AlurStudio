@@ -9,6 +9,7 @@ mod header;
 mod home;
 mod icons;
 mod inspector_adjust;
+mod inspector_ai;
 mod inspector_animation;
 mod inspector_audio;
 mod inspector_speed;
