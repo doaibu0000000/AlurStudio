@@ -150,9 +150,10 @@ pub fn render_adjust_inspector_tab(
 
     if active_sub == 1 {
         render_adjust_hsl_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
+    } else if active_sub == 2 {
+        render_adjust_curves_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
     } else if active_sub != 0 {
         let msg = match active_sub {
-            2 => "Curves controls ready",
             3 => "Color wheel controls ready",
             _ => "Adjust mask controls ready",
         };
@@ -573,6 +574,204 @@ fn render_adjust_hsl_sub_tab(
     });
 }
 
+const CURVE_CHANNELS: [(&str, Color32); 4] = [
+    ("Luma", Color32::from_rgb(0xF2, 0xF2, 0xF6)),
+    ("Red (R)", Color32::from_rgb(0xF0, 0x18, 0x18)),
+    ("Green (G)", Color32::from_rgb(0x18, 0xF0, 0x18)),
+    ("Blue (B)", Color32::from_rgb(0x18, 0x38, 0xF8)),
+];
+
+/// Renders CapCut 9.9 `Adjust > Curves` (`[✓] All ↺` + scrollable 4-channel curve editors:
+/// `Luma`, `Red (R)`, `Green (G)`, `Blue (B)`, each with eyedropper, reset, 4×4 grid, and
+/// diagonal curve with draggable hollow endpoints).
+fn render_adjust_curves_sub_tab(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let all_chk_id = egui::Id::NULL.with("ed_adj_curves_all_chk");
+    let scroll_id = egui::Id::NULL.with("ed_adj_curves_scroll_y");
+    let mut all_on = ui.ctx().data(|d| d.get_temp::<bool>(all_chk_id)).unwrap_or(true);
+    let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+
+    let left_x = (rect.min.x + 12.0).round();
+    let right_x = (rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+    let graph_h = (content_w * 0.68).round().clamp(140.0, 210.0);
+    let block_h = 34.0 + graph_h + 14.0;
+    let total_h = 12.0 + 32.0 + (CURVE_CHANNELS.len() as f32) * block_h + 8.0;
+    let max_scroll = (total_h - rect.height()).max(0.0);
+
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            scroll_y = (scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    }
+    scroll_y = scroll_y.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect);
+        let mut y = (rect.min.y + 12.0 - scroll_y).round();
+
+        // 1. `[✓] All ↺` top header row.
+        let h_cy = (y + 11.0).round();
+        let chk_r = Rect::from_min_size(Pos2::new(left_x, (h_cy - 6.0).round()), Vec2::splat(12.0));
+        paint_checkbox_hit(ui, "ed_adj_curves_c", chk_r, rect, &mut all_on);
+        ui.ctx().data_mut(|d| d.insert_temp(all_chk_id, all_on));
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((chk_r.max.x + 8.0).round(), h_cy),
+            "All",
+            11.5,
+            CtWeight::SemiBold,
+            text_primary,
+            panel_bg,
+        );
+        let all_rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (h_cy - 9.0).round()), Vec2::splat(18.0));
+        let all_rh = all_rr.intersect(rect);
+        if all_rh.is_positive() {
+            let r = ui.interact(all_rh, egui::Id::NULL.with("ed_adj_curves_rst_all"), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                ui.ctx().data_mut(|d| {
+                    for ci in 0..4 {
+                        d.insert_temp(egui::Id::NULL.with(("ed_adj_cv_lo", ci)), 0.0_f32);
+                        d.insert_temp(egui::Id::NULL.with(("ed_adj_cv_hi", ci)), 1.0_f32);
+                    }
+                });
+            }
+        }
+        ui.painter().image(
+            editor_icons.insp_reset.id(),
+            all_rr,
+            uv,
+            if all_on { Color32::from_rgb(0xD4, 0xD4, 0xDA) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) },
+        );
+        y += 32.0;
+
+        // 2. 4 channel curve editors (`Luma`, `Red (R)`, `Green (G)`, `Blue (B)`).
+        for (ci, &(label, color)) in CURVE_CHANNELS.iter().enumerate() {
+            let cy = (y + 12.0).round();
+            let lo_id = egui::Id::NULL.with(("ed_adj_cv_lo", ci));
+            let hi_id = egui::Id::NULL.with(("ed_adj_cv_hi", ci));
+            let mut y_lo = ui.ctx().data(|d| d.get_temp::<f32>(lo_id)).unwrap_or(0.0);
+            let mut y_hi = ui.ctx().data(|d| d.get_temp::<f32>(hi_id)).unwrap_or(1.0);
+
+            // White dot + channel label.
+            ui.painter().circle_filled(Pos2::new(left_x + 6.0, cy), 5.5, Color32::from_rgb(0xF4, 0xF4, 0xF8));
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x + 20.0, cy),
+                label,
+                11.0,
+                CtWeight::Medium,
+                text_primary,
+                panel_bg,
+            );
+
+            // Right reset `↺` + eyedropper icon.
+            let rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (cy - 9.0).round()), Vec2::splat(18.0));
+            let rh = rr.intersect(rect);
+            if rh.is_positive() {
+                let r = ui.interact(rh, egui::Id::NULL.with(("ed_adj_cv_rst", ci)), Sense::click());
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if r.clicked() {
+                    y_lo = 0.0;
+                    y_hi = 1.0;
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(lo_id, y_lo);
+                        d.insert_temp(hi_id, y_hi);
+                    });
+                }
+            }
+            ui.painter().image(editor_icons.insp_reset.id(), rr, uv, Color32::from_rgb(0xD4, 0xD4, 0xDA));
+
+            let dc = Pos2::new((rr.min.x - 16.0).round(), cy);
+            let ic = Color32::from_rgb(0xE0, 0xE0, 0xE6);
+            ui.painter().line_segment([Pos2::new(dc.x - 4.0, dc.y + 4.0), Pos2::new(dc.x + 2.5, dc.y - 2.5)], Stroke::new(1.4, ic));
+            ui.painter().line_segment([Pos2::new(dc.x + 0.2, dc.y - 3.6), Pos2::new(dc.x + 3.6, dc.y - 0.2)], Stroke::new(1.5, ic));
+            ui.painter().circle_filled(Pos2::new(dc.x + 3.6, dc.y - 3.6), 2.0, ic);
+
+            y += 30.0;
+            let graph = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, graph_h));
+            ui.painter().rect(
+                graph,
+                CornerRadius::same(4),
+                Color32::from_rgb(0x0A, 0x0A, 0x0C),
+                Stroke::new(1.0, Color32::from_rgb(0x26, 0x26, 0x2A)),
+                egui::StrokeKind::Inside,
+            );
+            // 4×4 internal gridlines.
+            let gc = Color32::from_rgb(0x1E, 0x1E, 0x22);
+            for k in 1..4 {
+                let gx = (graph.min.x + graph.width() * (k as f32 / 4.0)).round();
+                let gy = (graph.min.y + graph.height() * (k as f32 / 4.0)).round();
+                ui.painter().vline(gx, graph.min.y..=graph.max.y, Stroke::new(1.0, gc));
+                ui.painter().hline(graph.min.x..=graph.max.x, gy, Stroke::new(1.0, gc));
+            }
+
+            // Diagonal curve with draggable left/right endpoints.
+            let p0 = Pos2::new(graph.min.x, graph.max.y - y_lo * graph.height());
+            let p1 = Pos2::new(graph.max.x, graph.max.y - y_hi * graph.height());
+            let line_col = if all_on { color } else { Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 100) };
+            if all_on {
+                let h0 = Rect::from_center_size(p0, Vec2::splat(16.0)).intersect(rect);
+                if h0.is_positive() {
+                    let r = ui.interact(h0, egui::Id::NULL.with(("ed_adj_cv_p0", ci)), Sense::drag());
+                    if r.hovered() || r.dragged() {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                    }
+                    if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) {
+                        y_lo = ((graph.max.y - p.y) / graph.height()).clamp(0.0, 1.0);
+                        ui.ctx().data_mut(|d| d.insert_temp(lo_id, y_lo));
+                    }
+                }
+                let h1 = Rect::from_center_size(p1, Vec2::splat(16.0)).intersect(rect);
+                if h1.is_positive() {
+                    let r = ui.interact(h1, egui::Id::NULL.with(("ed_adj_cv_p1", ci)), Sense::drag());
+                    if r.hovered() || r.dragged() {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                    }
+                    if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) {
+                        y_hi = ((graph.max.y - p.y) / graph.height()).clamp(0.0, 1.0);
+                        ui.ctx().data_mut(|d| d.insert_temp(hi_id, y_hi));
+                    }
+                }
+            }
+            ui.painter().line_segment([p0, p1], Stroke::new(1.4, line_col));
+            for pt in [p0, p1] {
+                ui.painter().circle_filled(pt, 4.0, Color32::from_rgb(0x0A, 0x0A, 0x0C));
+                ui.painter().circle_stroke(pt, 4.0, Stroke::new(1.8, line_col));
+            }
+            y += graph_h + 18.0;
+        }
+
+        // Floating right-edge overlay scrollbar.
+        if max_scroll > 0.5 {
+            let track_h = (rect.height() - 16.0).max(20.0);
+            let ratio = (rect.height() / total_h).clamp(0.10, 0.9);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = rect.min.y + 8.0 + t * (track_h - thumb_h);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(rect.max.x - 5.5, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
+        }
+    });
+}
+
 fn paint_sub_heading(
     ui: &mut egui::Ui,
     title: &str,
@@ -746,5 +945,8 @@ mod tests {
         assert_eq!(ADJUST_LIGHTNESS_SLIDERS.len(), 7);
         assert_eq!(ADJUST_EFFECTS_SLIDERS.len(), 5);
         assert_eq!(HSL_SWATCHES.len(), 8);
+        assert_eq!(CURVE_CHANNELS.len(), 4);
+        assert_eq!(CURVE_CHANNELS[0].0, "Luma");
+        assert_eq!(CURVE_CHANNELS[3].0, "Blue (B)");
     }
 }
