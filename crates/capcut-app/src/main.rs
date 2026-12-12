@@ -9,6 +9,7 @@ mod header;
 mod home;
 mod icons;
 mod inspector_audio;
+mod inspector_speed;
 mod media_import;
 mod media_playback;
 mod project_inspector;
