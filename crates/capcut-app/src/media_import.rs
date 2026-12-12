@@ -64,26 +64,6 @@ pub enum MediaImportEvent {
     },
 }
 
-/// Decodes a single video frame at an arbitrary timestamp (`time_secs`) on a background thread
-/// using raw RGBA output + Lanczos-3 scaling matched 1:1 to `target_phys` for razor-sharp stills.
-pub fn decode_video_frame_at_async(
-    asset_id: u64,
-    seq: u64,
-    path: String,
-    time_secs: f64,
-    target_phys: Option<(u32, u32)>,
-    ctx: egui::Context,
-) -> mpsc::Receiver<(u64, u64, egui::ColorImage)> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        if let Some(img) = decode_video_frame_at(Path::new(&path), time_secs, target_phys) {
-            let _ = tx.send((asset_id, seq, img));
-            ctx.request_repaint();
-        }
-    });
-    rx
-}
-
 /// Opens the native Windows `"Select a media resource"` file dialog on a background thread and
 /// streams selected files into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel background).
 pub fn open_media_file_dialog_async(tx: mpsc::Sender<MediaImportEvent>, ctx: egui::Context) {
