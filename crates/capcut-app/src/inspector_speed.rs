@@ -15,6 +15,9 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 
 const SPEED_SUB_TABS: [&str; 3] = ["Standard", "Curve", "Velocity effects"];
+const SPEED_CURVE_PRESETS: [&str; 8] = [
+    "None", "Custom", "Montage", "Hero", "Bullet", "Jump cut", "Flash in", "Flash out",
+];
 /// Tick anchors along the Speed slider (6 evenly-spaced vertical tick marks matching CapCut 9.9).
 const SPEED_TICKS: [f32; 6] = [0.1, 1.0, 2.0, 5.0, 10.0, 100.0];
 const DEFAULT_BASE_DURATION_S: f32 = 20.2;
@@ -136,8 +139,8 @@ pub fn render_speed_inspector_tab(
         Color32::from_rgb(0x2D, 0x2D, 0x31),
     );
 
-    // Fixed bottom footer (`Reset` button).
-    let footer_h = 38.0;
+    // Fixed bottom footer (`Reset` button) — shown on `Standard` only, matching CapCut 9.9.
+    let footer_h = if active_sub == 0 { 38.0 } else { 0.0 };
     let footer_rect = Rect::from_min_max(
         Pos2::new(body_rect.min.x, (body_rect.max.y - footer_h).max(sep_y + 1.0)),
         body_rect.max,
@@ -156,16 +159,21 @@ pub fn render_speed_inspector_tab(
     let mut slowmo = ui.ctx().data(|d| d.get_temp::<bool>(slowmo_id)).unwrap_or(false);
     let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
 
+    if active_sub == 1 {
+        render_speed_curve_sub_tab(ui, content_rect, panel_bg, cleartype_text);
+        return;
+    }
     if active_sub != 0 {
         cleartype_text.paint_center_w(
             ui,
             content_rect.center().round(),
-            if active_sub == 1 { "No curve presets loaded" } else { "No velocity effects loaded" },
+            "No velocity effects loaded",
             11.0,
             CtWeight::Regular,
             Color32::from_rgb(0x7E, 0x7E, 0x84),
             panel_bg,
         );
+        return;
     } else {
         let total_h = 212.0;
         let max_scroll = (total_h - content_rect.height()).max(0.0);
@@ -372,6 +380,173 @@ pub fn render_speed_inspector_tab(
     }
 }
 
+/// Renders CapCut 9.9 `Speed > Curve` 4×2 grid (`None`, `Custom`, `Montage`, `Hero`,
+/// `Bullet`, `Jump cut`, `Flash in`, `Flash out`).
+fn render_speed_curve_sub_tab(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel_bg: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let sel_id = egui::Id::NULL.with("ed_speed_curve_sel");
+    let mut selected = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0);
+
+    let left_x = (rect.min.x + 12.0).round();
+    let right_x = (rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+    let cols = 4usize;
+    let gap_x = 12.0;
+    let gap_y = 14.0;
+    let tile_sz = ((content_w - (cols as f32 - 1.0) * gap_x) / cols as f32).floor().clamp(44.0, 62.0);
+    let row_h = tile_sz + 20.0;
+    let total_grid_w = cols as f32 * tile_sz + (cols as f32 - 1.0) * gap_x;
+    let gx0 = (left_x + ((content_w - total_grid_w) * 0.5).max(0.0)).round();
+    let gy0 = (rect.min.y + 12.0).round();
+    let yellow = Color32::from_rgb(0xF6, 0xCC, 0x2A);
+
+    for (idx, &label) in SPEED_CURVE_PRESETS.iter().enumerate() {
+        let row = idx / cols;
+        let col = idx % cols;
+        let tx = (gx0 + (col as f32) * (tile_sz + gap_x)).round();
+        let ty = (gy0 + (row as f32) * (row_h + gap_y)).round();
+        let tile = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_sz));
+        let hit = tile.union(Rect::from_min_size(Pos2::new(tx, tile.max.y), Vec2::new(tile_sz, 18.0))).intersect(rect);
+        let hovered = if hit.is_positive() {
+            let r = ui.interact(hit, egui::Id::NULL.with(("ed_speed_curve_tile", idx)), Sense::click());
+            if r.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r.clicked() {
+                selected = idx;
+                ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected));
+            }
+            r.hovered()
+        } else {
+            false
+        };
+
+        let is_sel = selected == idx;
+        let bg = if hovered && !is_sel {
+            Color32::from_rgb(0x3B, 0x3B, 0x3F)
+        } else {
+            Color32::from_rgb(0x34, 0x34, 0x38)
+        };
+        ui.painter().rect_filled(tile, CornerRadius::same(7), bg);
+        if is_sel {
+            ui.painter().rect_stroke(
+                tile,
+                CornerRadius::same(7),
+                Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                egui::StrokeKind::Inside,
+            );
+        }
+
+        let inner = tile.shrink(7.0);
+        if idx == 0 {
+            // `None` circle-slash icon.
+            let cc = tile.center();
+            let r = 10.5;
+            let st = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
+            ui.painter().circle_stroke(cc, r, st);
+            let d = r * std::f32::consts::FRAC_1_SQRT_2;
+            ui.painter().line_segment([Pos2::new(cc.x - d, cc.y - d), Pos2::new(cc.x + d, cc.y + d)], st);
+        } else if idx == 1 {
+            // `Custom` 3 horizontal yellow slider bars with hollow knobs.
+            let ratios = [0.28_f32, 0.50, 0.72];
+            for (ri, &kr) in ratios.iter().enumerate() {
+                let ly = (inner.min.y + inner.height() * (0.24 + ri as f32 * 0.26)).round();
+                let kx = inner.min.x + inner.width() * kr;
+                ui.painter().hline(inner.min.x + 2.0..=inner.max.x - 2.0, ly, Stroke::new(1.5, yellow));
+                ui.painter().circle_filled(Pos2::new(kx, ly), 3.4, bg);
+                ui.painter().circle_stroke(Pos2::new(kx, ly), 3.4, Stroke::new(1.5, yellow));
+            }
+        } else {
+            // Subtle horizontal gridlines: top dashed, mid solid, bottom dashed.
+            let gy_top = inner.min.y + inner.height() * 0.20;
+            let gy_mid = inner.center().y;
+            let gy_bot = inner.max.y - inner.height() * 0.20;
+            let grid_c = Color32::from_rgb(0x4E, 0x4E, 0x54);
+            ui.painter().hline(tile.min.x..=tile.max.x, gy_mid, Stroke::new(0.8, grid_c));
+            for &dy in &[gy_top, gy_bot] {
+                let mut dx = tile.min.x + 2.0;
+                while dx < tile.max.x - 2.0 {
+                    let end = (dx + 3.0).min(tile.max.x - 2.0);
+                    ui.painter().line_segment([Pos2::new(dx, dy), Pos2::new(end, dy)], Stroke::new(0.8, grid_c));
+                    dx += 6.0;
+                }
+            }
+            // Smooth yellow speed curve polyline.
+            let x0 = tile.min.x + 3.0;
+            let x1 = tile.max.x - 3.0;
+            let steps = 28usize;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for s in 0..=steps {
+                let u = s as f32 / steps as f32;
+                let v = curve_preset_value(idx, u); // -1.0 (bottom) .. +1.0 (top)
+                let py = gy_mid - v * (gy_mid - gy_top);
+                pts.push(Pos2::new(x0 + u * (x1 - x0), py));
+            }
+            ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, yellow)));
+        }
+
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(tile.center().x.round(), (tile.max.y + 10.0).round()),
+            label,
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xD8, 0xD8, 0xDE),
+            panel_bg,
+        );
+    }
+}
+
+/// Returns normalized vertical curve offset in `[-1.0, +1.0]` for `Speed > Curve` preset `idx`.
+fn curve_preset_value(idx: usize, u: f32) -> f32 {
+    let pi = std::f32::consts::PI;
+    match idx {
+        // Montage: mid -> high peak -> deep valley -> mid.
+        2 => {
+            if u < 0.14 { 0.0 }
+            else if u < 0.56 {
+                let t = (u - 0.14) / 0.42;
+                (t * pi).sin().powf(0.85) * 0.96
+            } else if u < 0.84 {
+                let t = (u - 0.56) / 0.28;
+                -(t * pi).sin().powf(0.85) * 1.05
+            } else { 0.0 }
+        }
+        // Hero: mid -> left bump -> deep center dip -> right bump -> mid.
+        3 => {
+            let b1 = 0.85 * (-((u - 0.28) / 0.13).powi(2)).exp();
+            let b2 = 0.85 * (-((u - 0.72) / 0.13).powi(2)).exp();
+            let dip = -1.25 * (-((u - 0.50) / 0.10).powi(2)).exp();
+            (b1 + b2 + dip).clamp(-1.05, 0.95)
+        }
+        // Bullet: high -> deep center valley -> high.
+        4 => {
+            0.88 - 1.72 * (-((u - 0.50) / 0.14).powi(2)).exp()
+        }
+        // Jump cut: low -> sharp center peak -> low.
+        5 => {
+            -0.55 + 1.55 * (-((u - 0.50) / 0.10).powi(2)).exp()
+        }
+        // Flash in: high -> smooth drop to mid.
+        6 => {
+            let t = ((u - 0.30) / 0.34).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            0.88 * (1.0 - s)
+        }
+        // Flash out: mid -> smooth rise to high.
+        7 => {
+            let t = ((u - 0.34) / 0.34).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            0.88 * s
+        }
+        _ => 0.0,
+    }
+}
+
 fn paint_stepper_box(
     ui: &mut egui::Ui,
     id_key: &str,
@@ -433,6 +608,7 @@ mod tests {
     #[test]
     fn speed_tab_defaults_and_tick_mapping_match_capcut() {
         assert_eq!(SPEED_SUB_TABS, ["Standard", "Curve", "Velocity effects"]);
+        assert_eq!(SPEED_CURVE_PRESETS, ["None", "Custom", "Montage", "Hero", "Bullet", "Jump cut", "Flash in", "Flash out"]);
         assert!((speed_to_t(1.0) - 0.2).abs() < 0.001);
         assert!((t_to_speed(0.2) - 1.0).abs() < 0.001);
         assert!((t_to_speed(0.0) - 0.1).abs() < 0.001);
