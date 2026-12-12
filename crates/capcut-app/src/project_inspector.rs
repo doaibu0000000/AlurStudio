@@ -44,47 +44,33 @@ pub fn show_project_inspector_panel(
 
     let is_project_tab = state.project_inspector_tab == ProjectInspectorTab::Project;
 
-    // Panel shell: when `Project` is active (`FunctionAssistantIndependentView.qml`), the `#00BFFF`
-    // radial ambient glow flows seamlessly across both the `32px` tab header and the top of the body.
+    // Panel shell: keep the `32px` tab header flat dark (`PANEL_HEADER_BG`) with a `1px` `HAIRLINE_DARK`
+    // divider below it; start the soft `#00BFFF` radial ambient glow strictly inside `body_rect`
+    // so it matches CapCut 9.9 (`Project | Details`) and shows subtly behind the top `Global edits` cards.
+    ui.painter().rect_filled(
+        header_rect,
+        CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
+        header_bg,
+    );
+    ui.painter().rect_filled(
+        body_rect,
+        CornerRadius { nw: 0, ne: 0, sw: r, se: r },
+        panel_bg,
+    );
     if is_project_tab {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(r), panel_bg);
-        paint_smart_suggestions_glow(ui.painter(), rect);
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(rect.min.x, (header_rect.max.y - 1.0).round()),
-                Vec2::new(rect.width(), 1.0),
-            ),
-            CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 12),
-        );
-    } else {
-        ui.painter().rect_filled(
-            header_rect,
-            CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
-            header_bg,
-        );
-        ui.painter().rect_filled(
-            body_rect,
-            CornerRadius { nw: 0, ne: 0, sw: r, se: r },
-            panel_bg,
-        );
-        ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(rect.min.x, (header_rect.max.y - 1.0).round()),
-                Vec2::new(rect.width(), 1.0),
-            ),
-            CornerRadius::ZERO,
-            rgb(EditorPalette::HAIRLINE_DARK),
-        );
+        paint_smart_suggestions_glow(ui.painter(), body_rect);
     }
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(rect.min.x, (header_rect.max.y - 1.0).round()),
+            Vec2::new(rect.width(), 1.0),
+        ),
+        CornerRadius::ZERO,
+        rgb(EditorPalette::HAIRLINE_DARK),
+    );
 
     // Header tabs: `Project` | `Details` (`VESettingPanelMainTabControl.qml`).
-    let tab_bg = if is_project_tab {
-        Color32::from_rgb(0x1E, 0x35, 0x3C)
-    } else {
-        header_bg
-    };
+    let tab_bg = header_bg;
     let tab_cy = header_rect.center().y.round();
     let mut tx = (header_rect.min.x + 12.0).round();
     for (tab, label) in [
@@ -132,16 +118,16 @@ pub fn show_project_inspector_panel(
 
     // --- `Project` Tab: `FunctionAssistantIndependentView.qml` ---
 
-    let items: [(&str, &egui::TextureHandle); 6] = [
-        ("Make colors better", &editor_icons.proj_auto_adjust),
-        ("Make colors consistent", &editor_icons.proj_color_match),
-        ("Make volume consistent", &editor_icons.proj_loudness),
-        ("Make voice clearer", &editor_icons.proj_enhance_voice),
-        ("Retouch face", &editor_icons.proj_retouch),
-        ("Make video clearer", &editor_icons.proj_enhance_quality),
+    let items: [(&str, &egui::TextureHandle, bool); 6] = [
+        (GLOBAL_EDIT_ROWS[0].0, &editor_icons.proj_auto_adjust, GLOBAL_EDIT_ROWS[0].1),
+        (GLOBAL_EDIT_ROWS[1].0, &editor_icons.proj_color_match, GLOBAL_EDIT_ROWS[1].1),
+        (GLOBAL_EDIT_ROWS[2].0, &editor_icons.proj_loudness, GLOBAL_EDIT_ROWS[2].1),
+        (GLOBAL_EDIT_ROWS[3].0, &editor_icons.proj_enhance_voice, GLOBAL_EDIT_ROWS[3].1),
+        (GLOBAL_EDIT_ROWS[4].0, &editor_icons.proj_enhance_quality, GLOBAL_EDIT_ROWS[4].1),
+        (GLOBAL_EDIT_ROWS[5].0, &editor_icons.proj_retouch, GLOBAL_EDIT_ROWS[5].1),
     ];
 
-    let total_h = 36.0 + 18.0 + 6.0 + 26.0 + 16.0 + 32.0 + 26.0 + 18.0 + 12.0 + (items.len() as f32) * 46.0 + 12.0;
+    let total_h = 34.0 + 24.0 + 34.0 + 58.0 + 20.0 + 26.0 + (items.len() as f32) * 44.0 + 12.0;
     let max_scroll = (total_h - body_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| body_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -159,7 +145,7 @@ pub fn show_project_inspector_panel(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
         ui.set_clip_rect(body_rect);
-        let mut y = (body_rect.min.y + 36.0 - *scroll_y).round();
+        let mut y = (body_rect.min.y + 34.0 - *scroll_y).round();
 
         // 1. `Smart suggestions` + purple Pro diamond (`FunctionAssistantAIRecommendWelcomeView.qml` L25-56).
         let ss_label = "Smart suggestions";
@@ -238,15 +224,15 @@ pub fn show_project_inspector_panel(
         if btn_resp.clicked() {
             *on_toast = Some("Analyzing timeline for smart suggestions...".to_owned());
         }
-        y += 60.0;
+        y += 58.0;
 
         // 4. `1px` `Line_Level2` separator (`FunctionAssistantFixedRecommendView.qml` L133).
         ui.painter().rect_filled(
             Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 1.0)),
             CornerRadius::ZERO,
-            Color32::from_rgb(0x32, 0x35, 0x38),
+            Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22),
         );
-        y += 22.0;
+        y += 20.0;
 
         // 5. `Global edits` + purple Pro diamond.
         let ge_label = "Global edits";
@@ -270,22 +256,34 @@ pub fn show_project_inspector_panel(
         );
         y += 26.0;
 
-        // 6. Global edits cards (`FixedFunctionAssistantItem.qml`: `height: 42`, `radius: 8`, `spacing: 4`).
-        for (idx, &(label, icon_tex)) in items.iter().enumerate() {
-            let card_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 42.0));
+        // 6. Global edits cards (`FixedFunctionAssistantItem.qml`: `height: 40`, `radius: 8`, `spacing: 4`,
+        //    translucent `rgba(255,255,255,11)` fill + crisp `1px` `rgba(255,255,255,21)` border).
+        for (idx, &(label, icon_tex, has_chevron)) in items.iter().enumerate() {
+            let card_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 40.0));
             let hit = card_rect.intersect(body_rect);
             let resp = if hit.is_positive() {
                 ui.interact(hit, egui::Id::NULL.with(("ed_proj_ge", idx)), Sense::click())
             } else {
                 ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_proj_ge", idx)), Sense::hover())
             };
-            let card_bg = if resp.hovered() {
+            let card_fill = if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x33, 0x33, 0x37)
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 22)
             } else {
-                Color32::from_rgb(0x2D, 0x2D, 0x30)
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 11)
             };
-            ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
+            let text_blend_bg = if resp.hovered() {
+                Color32::from_rgb(0x36, 0x3A, 0x3C)
+            } else {
+                Color32::from_rgb(0x2E, 0x31, 0x33)
+            };
+            ui.painter().rect(
+                card_rect,
+                CornerRadius::same(8),
+                card_fill,
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 21)),
+                StrokeKind::Inside,
+            );
             ui.painter().image(
                 icon_tex.id(),
                 Rect::from_min_size(
@@ -302,81 +300,98 @@ pub fn show_project_inspector_panel(
                 12.0,
                 CtWeight::Medium,
                 rgb(EditorPalette::TEXT_PRIMARY),
-                card_bg,
+                text_blend_bg,
             );
 
-            // Right `12×12` rounded (`r=4`) checkbox (`CheckButtonOff` `#FFFFFF33` / `CheckButtonOn` `#00C1CD`).
-            let chk_rect = Rect::from_min_size(
-                Pos2::new((card_rect.max.x - 12.0 - 12.0).round(), (card_rect.center().y - 6.0).round()),
-                Vec2::splat(12.0),
-            );
-            let checked = state.global_edits[idx];
-            if checked {
-                ui.painter().rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
-                let c = chk_rect.center();
-                ui.painter().line_segment(
-                    [Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)],
-                    Stroke::new(1.4, Color32::WHITE),
-                );
-                ui.painter().line_segment(
-                    [Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)],
-                    Stroke::new(1.4, Color32::WHITE),
-                );
+            if has_chevron {
+                // Submenu row (`Retouch face`): right-pointing chevron `>` instead of checkbox.
+                let cx = (card_rect.max.x - 18.0).round();
+                let cy = card_rect.center().y.round();
+                let chev_stroke = Stroke::new(1.3, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 150));
+                ui.painter().line_segment([Pos2::new(cx - 2.0, cy - 3.5), Pos2::new(cx + 1.5, cy)], chev_stroke);
+                ui.painter().line_segment([Pos2::new(cx + 1.5, cy), Pos2::new(cx - 2.0, cy + 3.5)], chev_stroke);
+                if resp.clicked() {
+                    *on_toast = Some("Retouch face options opened".to_owned());
+                }
             } else {
-                ui.painter().rect_filled(
-                    chk_rect,
-                    CornerRadius::same(3),
-                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 51),
+                // Right `12×12` rounded (`r=3`) checkbox (`CheckButtonOff` `#FFFFFF33` / `CheckButtonOn` `#00C1CD`).
+                let chk_rect = Rect::from_min_size(
+                    Pos2::new((card_rect.max.x - 12.0 - 12.0).round(), (card_rect.center().y - 6.0).round()),
+                    Vec2::splat(12.0),
                 );
-            }
-            if resp.clicked() {
-                state.global_edits[idx] = !checked;
-                *on_toast = Some(if state.global_edits[idx] {
-                    format!("{label} applied")
+                let checked = state.global_edits[idx];
+                if checked {
+                    ui.painter().rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+                    let c = chk_rect.center();
+                    ui.painter().line_segment(
+                        [Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)],
+                        Stroke::new(1.4, Color32::WHITE),
+                    );
+                    ui.painter().line_segment(
+                        [Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)],
+                        Stroke::new(1.4, Color32::WHITE),
+                    );
                 } else {
-                    format!("{label} removed")
-                });
+                    ui.painter().rect_filled(
+                        chk_rect,
+                        CornerRadius::same(3),
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58),
+                    );
+                }
+                if resp.clicked() {
+                    state.global_edits[idx] = !checked;
+                    *on_toast = Some(if state.global_edits[idx] {
+                        format!("{label} applied")
+                    } else {
+                        format!("{label} removed")
+                    });
+                }
             }
-            y += 46.0;
+            y += 44.0;
         }
     });
 
     None
 }
 
-/// Paints CapCut's soft radial `#00BFFF` ambient glow (`background.svg`) at the top of the `Project` tab,
-/// chamfered inside the `8px` top panel corners so nothing bleeds outside the rounded panel shell.
-fn paint_smart_suggestions_glow(painter: &egui::Painter, panel_rect: Rect) {
-    let glow_h = 280.0_f32.min(panel_rect.height());
-    let glow_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), glow_h));
+/// Exact CapCut 9.9 `Global edits` row order and right-side affordance (`false` = checkbox, `true` = `>` chevron).
+const GLOBAL_EDIT_ROWS: [(&str, bool); 6] = [
+    ("Make colors better", false),
+    ("Make colors consistent", false),
+    ("Make volume consistent", false),
+    ("Make voice clearer", false),
+    ("Make video clearer", false),
+    ("Retouch face", true),
+];
+
+/// Paints CapCut's soft radial `#00BFFF` ambient glow (`background.svg`) starting cleanly at the top
+/// edge of `body_rect` (below the flat dark `Project | Details` header bar).
+fn paint_smart_suggestions_glow(painter: &egui::Painter, body_rect: Rect) {
+    let glow_h = 260.0_f32.min(body_rect.height());
+    let glow_rect = Rect::from_min_size(body_rect.min, Vec2::new(body_rect.width(), glow_h));
     let mut mesh = egui::Mesh::default();
-    let cx = panel_rect.min.x + panel_rect.width() * 0.27;
-    let cy = panel_rect.min.y;
+    let cx = body_rect.min.x + body_rect.width() * 0.28;
+    let cy = body_rect.min.y;
     let c_peak = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 44);
-    let c_mid = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 16);
-    let c_top_r = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 10);
+    let c_left = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 32);
+    let c_right = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 10);
+    let c_mid = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 18);
     let c_zero = Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 0);
 
-    let r_in = 6.0_f32.min(glow_rect.width() * 0.25);
     let y0 = glow_rect.min.y;
-    let y1 = (glow_rect.min.y + r_in).min(glow_rect.max.y);
-    let ym = glow_rect.min.y + glow_h * 0.50;
+    let ym = glow_rect.min.y + glow_h * 0.48;
     let y2 = glow_rect.max.y;
 
     let verts = [
-        // Row 0 (top edge inset inside rounded corners): 0, 1, 2
-        (Pos2::new(glow_rect.min.x + r_in, y0), c_mid),
+        // Row 0 (top edge of body, flush below header hairline): 0, 1, 2
+        (Pos2::new(glow_rect.min.x, y0), c_left),
         (Pos2::new(cx, cy), c_peak),
-        (Pos2::new(glow_rect.max.x - r_in, y0), c_top_r),
-        // Row 1 (just below top corner radius, full width): 3, 4, 5
-        (Pos2::new(glow_rect.min.x, y1), c_mid),
-        (Pos2::new(cx, y1), c_peak),
-        (Pos2::new(glow_rect.max.x, y1), c_top_r),
-        // Row 2 (mid fade): 6, 7, 8
-        (Pos2::new(glow_rect.min.x, ym), Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 8)),
+        (Pos2::new(glow_rect.max.x, y0), c_right),
+        // Row 1 (mid fade behind upper Global edits cards): 3, 4, 5
+        (Pos2::new(glow_rect.min.x, ym), Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 10)),
         (Pos2::new(cx, ym), c_mid),
         (Pos2::new(glow_rect.max.x, ym), Color32::from_rgba_unmultiplied(0x00, 0xBF, 0xFF, 4)),
-        // Row 3 (bottom fade to 0): 9, 10, 11
+        // Row 2 (bottom fade to 0): 6, 7, 8
         (Pos2::new(glow_rect.min.x, y2), c_zero),
         (Pos2::new(cx, y2), c_zero),
         (Pos2::new(glow_rect.max.x, y2), c_zero),
@@ -389,11 +404,29 @@ fn paint_smart_suggestions_glow(painter: &egui::Painter, panel_rect: Rect) {
         (1, 2, 5, 4),
         (3, 4, 7, 6),
         (4, 5, 8, 7),
-        (6, 7, 10, 9),
-        (7, 8, 11, 10),
     ] {
         mesh.add_triangle(a, b, c);
         mesh.add_triangle(a, c, d);
     }
-    painter.with_clip_rect(panel_rect).add(Shape::mesh(mesh));
+    painter.with_clip_rect(body_rect).add(Shape::mesh(mesh));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GLOBAL_EDIT_ROWS;
+
+    #[test]
+    fn global_edits_order_and_retouch_chevron_match_capcut() {
+        assert_eq!(
+            GLOBAL_EDIT_ROWS,
+            [
+                ("Make colors better", false),
+                ("Make colors consistent", false),
+                ("Make volume consistent", false),
+                ("Make voice clearer", false),
+                ("Make video clearer", false),
+                ("Retouch face", true),
+            ]
+        );
+    }
 }
