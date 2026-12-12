@@ -54,8 +54,8 @@ struct VoiceFilterSpec {
     download: bool,
 }
 
-/// All 132 CapCut 9.9 `Audio > Voice changer > Voice filters` cards (33 rows × 4 columns).
-const VOICE_FILTER_CARDS: [VoiceFilterSpec; 132] = [
+/// All 165 CapCut 9.9 `Audio > Voice changer > Voice filters` cards (41 full rows + 1 card).
+const VOICE_FILTER_CARDS: [VoiceFilterSpec; 165] = [
     // Row 1
     VoiceFilterSpec { label: "Original", pro: false, download: false },
     VoiceFilterSpec { label: "Sweet", pro: true, download: false },
@@ -221,6 +221,48 @@ const VOICE_FILTER_CARDS: [VoiceFilterSpec; 132] = [
     VoiceFilterSpec { label: "Emergency", pro: false, download: true },
     VoiceFilterSpec { label: "Empty Studio", pro: false, download: true },
     VoiceFilterSpec { label: "Distrorted Electron", pro: true, download: true },
+    // Row 34
+    VoiceFilterSpec { label: "B&W TV", pro: true, download: true },
+    VoiceFilterSpec { label: "Demonized", pro: true, download: true },
+    VoiceFilterSpec { label: "Surround Blast", pro: false, download: true },
+    VoiceFilterSpec { label: "Divine Echo", pro: false, download: true },
+    // Row 35
+    VoiceFilterSpec { label: "Guardian Doll", pro: true, download: true },
+    VoiceFilterSpec { label: "Lo-Fi", pro: true, download: true },
+    VoiceFilterSpec { label: "Stadium Announcer", pro: false, download: true },
+    VoiceFilterSpec { label: "Distortion", pro: false, download: true },
+    // Row 36
+    VoiceFilterSpec { label: "Harmony", pro: true, download: true },
+    VoiceFilterSpec { label: "Heavy Synth Dr...", pro: false, download: true },
+    VoiceFilterSpec { label: "Electronic", pro: true, download: true },
+    VoiceFilterSpec { label: "Bad Signal", pro: false, download: true },
+    // Row 37
+    VoiceFilterSpec { label: "Electronic Beats", pro: true, download: true },
+    VoiceFilterSpec { label: "Low Battery", pro: false, download: true },
+    VoiceFilterSpec { label: "Loud Breaths", pro: true, download: true },
+    VoiceFilterSpec { label: "Android OG", pro: false, download: true },
+    // Row 38
+    VoiceFilterSpec { label: "Air Light", pro: false, download: true },
+    VoiceFilterSpec { label: "Electro Shift", pro: true, download: true },
+    VoiceFilterSpec { label: "Military Radio", pro: true, download: true },
+    VoiceFilterSpec { label: "Villager Sim", pro: false, download: true },
+    // Row 39
+    VoiceFilterSpec { label: "Toy Mic", pro: false, download: true },
+    VoiceFilterSpec { label: "Fan", pro: true, download: true },
+    VoiceFilterSpec { label: "Bandpass Reverb", pro: true, download: true },
+    VoiceFilterSpec { label: "Husky Backup", pro: false, download: true },
+    // Row 40
+    VoiceFilterSpec { label: "Talk to the Hand", pro: false, download: true },
+    VoiceFilterSpec { label: "Vinnie", pro: true, download: true },
+    VoiceFilterSpec { label: "Interference", pro: true, download: true },
+    VoiceFilterSpec { label: "Time Machine", pro: true, download: true },
+    // Row 41
+    VoiceFilterSpec { label: "Metal Pipes", pro: true, download: true },
+    VoiceFilterSpec { label: "Rider Helmet", pro: false, download: true },
+    VoiceFilterSpec { label: "Bleep Censor", pro: false, download: true },
+    VoiceFilterSpec { label: "Thunderstorm", pro: true, download: true },
+    // Row 42
+    VoiceFilterSpec { label: "Commuting", pro: true, download: true },
 ];
 
 /// Renders CapCut 9.9 `Audio` inspector body inside `body_rect`.
@@ -1046,7 +1088,7 @@ mod tests {
         assert_eq!(AUDIO_SECTIONS[3].badge, AudioBadge::Free);
         assert_eq!(AUDIO_SECTIONS[4].label, "Fill channel");
         assert_eq!(AUDIO_SECTIONS[4].right, AudioRight::ResetAndKeyframe);
-        assert_eq!(VOICE_FILTER_CARDS.len(), 132);
+        assert_eq!(VOICE_FILTER_CARDS.len(), 165);
         assert_eq!(VOICE_FILTER_CARDS[0].label, "Original");
         assert!(!VOICE_FILTER_CARDS[0].pro && !VOICE_FILTER_CARDS[0].download);
         assert_eq!(VOICE_FILTER_CARDS[1].label, "Sweet");
@@ -1055,5 +1097,8 @@ mod tests {
         assert!(VOICE_FILTER_CARDS[4].pro && VOICE_FILTER_CARDS[4].download);
         assert_eq!(VOICE_FILTER_CARDS[131].label, "Distrorted Electron");
         assert!(VOICE_FILTER_CARDS[131].pro && VOICE_FILTER_CARDS[131].download);
+        assert_eq!(VOICE_FILTER_CARDS[132].label, "B&W TV");
+        assert_eq!(VOICE_FILTER_CARDS[164].label, "Commuting");
+        assert!(VOICE_FILTER_CARDS[164].pro && VOICE_FILTER_CARDS[164].download);
     }
 }
