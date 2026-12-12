@@ -143,6 +143,9 @@ pub struct EditorUiState {
     pub track_fold_anchor: Pos2,
     pub timeline_scroll_x: f32,
     pub timeline_scroll_y: f32,
+    pub timeline_max_scroll_y: f32,
+    /// Start timestamp of continuous CapCut edge auto-scroll (`MainTimeLine.qml:48` `scrollStartTimestamp`).
+    pub timeline_auto_scroll_start: Option<f64>,
     /// CapCut 9.9 `MainTimeLineCanvasModelImpl` `0xaa3` (inverted so `Default` enables follow):
     /// set `true` while the user manually scrolls during playback (`0x591`), cleared when the
     /// playhead re-enters the viewport (`0x1826a7461`) or playback stops/restarts (`0x1826a740d`).
@@ -6168,6 +6171,8 @@ fn show_timeline_panel(
     } else {
         ui_state.timeline_scroll_x = 0.0;
         ui_state.timeline_scroll_y = 0.0;
+        ui_state.timeline_max_scroll_y = 0.0;
+        ui_state.timeline_auto_scroll_start = None;
         ui_state.dragging_timeline_clip = None;
         ui_state.timeline_follow_suppressed = false;
         ui_state.track_more_menu_open = false;
@@ -6198,6 +6203,60 @@ fn show_timeline_panel(
     );
     ui_state.timeline_scroll_x = followed_scroll_x;
     ui_state.timeline_follow_suppressed = follow_suppressed;
+
+    // CapCut 10.0 continuous edge auto-scroll (`MainTimeLine.qml` `cursorScrollTimer` / `dragScrollTimer` /
+    // `dropScrollTimer` / `cutScrollTimer`, `autoScrollMargin: 20`, `VECreator.dll` `0x182b2c6a8–0x182b2c6bd`:
+    // `20ms` tick, `12 -> 60 px/tick` horizontal, `0.8 -> 4 px/tick` vertical, plus overshoot boost).
+    // Runs BEFORE computing `origin_x` so ruler, clips, scrollbar, and playhead move with 0-frame lag.
+    let vp_left = tl_canvas.header_divider.max.x;
+    let vp_right = (rect.max.x - 6.0).max(vp_left + 1.0);
+    let (auto_any_down, auto_dt, auto_ptr) = ui.input(|i| {
+        (
+            i.pointer.primary_down() || i.pointer.secondary_down(),
+            i.unstable_dt,
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+        )
+    });
+    let playhead_edge_active = ui_state.playhead_scrubbing && auto_any_down;
+    let clip_drag_edge_active = ui_state.dragging_timeline_clip.is_some_and(|d| d.active);
+    let trim_edge_active = ui_state.trimming_clip.is_some();
+    let media_edge_active = dragging_over_timeline;
+    let mut edge_auto_scrolled = false;
+    if !state.timeline_clips.is_empty()
+        && (playhead_edge_active || clip_drag_edge_active || trim_edge_active || media_edge_active)
+    {
+        if let Some(p) = auto_ptr {
+            let vp_rect = Rect::from_min_max(
+                Pos2::new(vp_left, tl_canvas.header_divider.min.y),
+                Pos2::new(
+                    vp_right,
+                    (tl_canvas.scrollbar_rect.min.y - 2.0).max(tl_canvas.header_divider.min.y + 40.0),
+                ),
+            );
+            let allow_v = clip_drag_edge_active || media_edge_active;
+            let (nx, ny, nstart, moved) = step_timeline_edge_auto_scroll(
+                p,
+                vp_rect,
+                ui_state.timeline_scroll_x,
+                max_scroll_x,
+                ui_state.timeline_scroll_y,
+                ui_state.timeline_max_scroll_y,
+                allow_v,
+                ui_state.timeline_auto_scroll_start,
+                now,
+                auto_dt,
+            );
+            ui_state.timeline_scroll_x = nx;
+            ui_state.timeline_scroll_y = ny;
+            ui_state.timeline_auto_scroll_start = nstart;
+            edge_auto_scrolled = moved;
+            if moved {
+                ui.ctx().request_repaint();
+            }
+        }
+    } else {
+        ui_state.timeline_auto_scroll_start = None;
+    }
     let origin_x = (tl_canvas.playhead_min_x - ui_state.timeline_scroll_x).round();
 
     // 1. Interactive left `timeLineHeader` vertical divider (`MainTimeLine.qml` `foldLine` + `foldLineMouseArea`):
@@ -6352,8 +6411,14 @@ fn show_timeline_panel(
             i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
         )
     });
-    let in_head = pointer_pos.is_some_and(|p| cur_head.expand(4.0).contains(p));
-    let in_stem = show_ruler && !over_any_clip && pointer_pos.is_some_and(|p| cur_stem_hit.contains(p));
+    let playhead_clip = Rect::from_min_max(
+        Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
+        Pos2::new(rect.max.x, tl_canvas.playhead_stem.max.y),
+    );
+    let in_head = pointer_pos.is_some_and(|p| cur_head.expand(4.0).intersect(playhead_clip).contains(p));
+    let in_stem = show_ruler
+        && !over_any_clip
+        && pointer_pos.is_some_and(|p| cur_stem_hit.intersect(playhead_clip).contains(p));
     let in_ruler = show_ruler && pointer_pos.is_some_and(|p| ruler_rect.contains(p));
     let scrub_blocked = ui_state.media_click_over_popup
         || fold_hovered
@@ -6383,10 +6448,22 @@ fn show_timeline_panel(
         ui_state.scrub_cache.set_playback_active(false);
         ui.ctx().request_repaint();
     }
-    if let Some(sx) = step.seek_to_x {
+    let effective_seek_x = step.seek_to_x.or_else(|| {
+        (edge_auto_scrolled && step.scrubbing)
+            .then(|| pointer_pos.map(|p| p.x))
+            .flatten()
+    });
+    if let Some(sx) = effective_seek_x {
         if show_ruler {
             if !state.timeline_clips.is_empty() {
-                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, sx, ui.ctx());
+                scrub_timeline_playhead(
+                    state,
+                    ui_state,
+                    origin_x,
+                    px_per_sec,
+                    sx.clamp(vp_left, vp_right),
+                    ui.ctx(),
+                );
             }
         } else {
             let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
@@ -6394,14 +6471,15 @@ fn show_timeline_panel(
         }
     } else if was_scrubbing && !step.scrubbing {
         // Releasing the playhead settles onto ONE crisp 1:1 Lanczos-3 frame in `show_player_panel`.
+        ui_state.timeline_auto_scroll_start = None;
         ui_state.timeline_still_key = None;
         ui.ctx().request_repaint();
     }
 
-    // Recompute playhead geometry after any immediate press/scrub seek for zero-lag rendering.
+    // Recompute playhead geometry after any immediate press/scrub/auto-scroll seek for zero-lag rendering.
     let (playhead_x, playhead_head, playhead_stem, playhead_visible) = if show_ruler {
         let x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
-        let vis = x >= tl_canvas.header_divider.max.x && x <= rect.max.x - 4.0;
+        let vis = x > vp_left - 7.0 && x < rect.max.x + 7.0;
         let head = Rect::from_min_size(Pos2::new(x - 7.0, tl_canvas.playhead_head.min.y), Vec2::splat(14.0));
         let stem = compute_playhead_stem_rect(x, head.max.y - 0.5, tl_canvas.playhead_stem.max.y, ppp);
         (x, head, stem, vis)
@@ -6419,7 +6497,7 @@ fn show_timeline_panel(
     // (`#3F3F3F` over `#262626`), painted right beneath the playhead U-cap & stem.
     if show_ruler {
         let frame_clip = Rect::from_min_max(
-            Pos2::new(tl_canvas.header_divider.max.x, tl_canvas.playhead_head.min.y),
+            Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
             Pos2::new(rect.max.x - 4.0, tl_canvas.playhead_head.min.y + RULER_HEIGHT_EXPANDED),
         );
         if let Some(frame_box) = compute_playhead_frame_highlight_rect(
@@ -6434,30 +6512,33 @@ fn show_timeline_panel(
         }
     }
     if playhead_visible {
-        let head_resp = ui.interact(
-            playhead_head.expand(4.0),
-            egui::Id::NULL.with("ed_tl_playhead"),
-            Sense::click_and_drag(),
-        );
-        let stem_resp = if show_ruler && !over_any_clip && ui_state.trimming_clip.is_none() {
+        let head_hit = playhead_head.expand(4.0).intersect(playhead_clip);
+        let head_hovered = head_hit.is_positive()
+            && ui
+                .interact(
+                    head_hit,
+                    egui::Id::NULL.with("ed_tl_playhead"),
+                    Sense::click_and_drag(),
+                )
+                .hovered();
+        let stem_hovered = if show_ruler && !over_any_clip && ui_state.trimming_clip.is_none() {
             let stem_hit = Rect::from_min_max(
                 Pos2::new(playhead_stem.center().x - 7.0, playhead_head.max.y),
                 Pos2::new(playhead_stem.center().x + 7.0, playhead_stem.max.y),
-            );
-            Some(ui.interact(
-                stem_hit,
-                egui::Id::NULL.with("ed_tl_playhead_stem"),
-                Sense::drag(),
-            ))
+            )
+            .intersect(playhead_clip);
+            stem_hit.is_positive()
+                && ui
+                    .interact(stem_hit, egui::Id::NULL.with("ed_tl_playhead_stem"), Sense::drag())
+                    .hovered()
         } else {
-            None
+            false
         };
-        let playhead_hovered = head_resp.hovered()
-            || stem_resp.as_ref().is_some_and(|r| r.hovered())
-            || (!scrub_blocked && (in_head || in_stem));
+        let playhead_hovered = head_hovered || stem_hovered || (!scrub_blocked && (in_head || in_stem));
         let playhead_pressed = ui_state.playhead_scrubbing;
+        let pointer_in_canvas_x = pointer_pos.is_some_and(|p| p.x >= vp_left && p.x <= rect.max.x);
 
-        if !fold_hovered && (playhead_hovered || playhead_pressed) {
+        if !fold_hovered && (playhead_hovered || (playhead_pressed && pointer_in_canvas_x)) {
             if show_ruler {
                 ui.ctx()
                     .set_cursor_image(Some(editor_icons.cursor_movable_horizontal.clone()));
@@ -6477,8 +6558,13 @@ fn show_timeline_panel(
         } else {
             &editor_icons.tl_playhead
         };
-        ui.painter().rect_filled(playhead_stem, CornerRadius::ZERO, stem_color);
-        ui.painter().image(head_tex.id(), playhead_head, uv, head_tint);
+        // Clip U-cap & stem strictly to `[header_divider.max.x .. rect.max.x]` (`timeLineHeaderCoverArea` +
+        // `timelineContainer.clip`), matching CapCut's crisp half-cap edge clipping during edge auto-scroll.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(playhead_clip), |ui| {
+            ui.set_clip_rect(playhead_clip);
+            ui.painter().rect_filled(playhead_stem, CornerRadius::ZERO, stem_color);
+            ui.painter().image(head_tex.id(), playhead_head, uv, head_tint);
+        });
     }
 
     // 4. Bottom horizontal scrollbar (`MainTimeLine.qml` `ScrollBar.horizontal`: starts right after `timeLineHeader`
@@ -7823,6 +7909,115 @@ fn paint_timeline_ruler(
     });
 }
 
+/// CapCut 10.0 `MainTimeLine.qml` (`autoScrollMargin: 20`, L28/43-53/67-138) + `VECreator.dll`
+/// `MainTimeLineConfig` (`0x182b2c6a8–0x182b2c6bd`: `scrolTimeInterval = 20ms`,
+/// `scrolHorizontalStep = 60px`, `scrolVerticalStep = 4px`) edge auto-scroll constants.
+const TIMELINE_AUTO_SCROLL_MARGIN: f32 = 20.0;
+const TIMELINE_AUTO_SCROLL_INTERVAL_SECS: f32 = 0.020;
+const TIMELINE_AUTO_SCROLL_H_STEP: f32 = 60.0;
+const TIMELINE_AUTO_SCROLL_V_STEP: f32 = 4.0;
+const TIMELINE_AUTO_SCROLL_INIT_FACTOR: f32 = 0.2;
+const TIMELINE_AUTO_SCROLL_ACCEL_DELAY_SECS: f64 = 0.5;
+const TIMELINE_AUTO_SCROLL_ACCEL_RATE: f32 = 0.1;
+/// Overshoot boost matching live CapCut 10.0 (`media_1797117694516_9c5a6497.mp4` `frame_018..034`)
+/// when the pointer is dragged past the left/right edges of the timeline viewport.
+const TIMELINE_AUTO_SCROLL_OVERSHOOT_FACTOR: f32 = 0.55;
+
+/// Computes one frame's CapCut edge auto-scroll step `(new_scroll_x, new_scroll_y, new_start_time, moved)`
+/// for playhead scrubbing (`cursorScrollTimer`), clip dragging (`dragScrollTimer`), media drag-over
+/// (`dropScrollTimer`), and edge trimming (`cutScrollTimer`).
+#[allow(clippy::too_many_arguments)]
+fn step_timeline_edge_auto_scroll(
+    pointer: Pos2,
+    vp_rect: Rect,
+    scroll_x: f32,
+    max_scroll_x: f32,
+    scroll_y: f32,
+    max_scroll_y: f32,
+    allow_vertical: bool,
+    auto_scroll_start: Option<f64>,
+    now: f64,
+    dt_secs: f32,
+) -> (f32, f32, Option<f64>, bool) {
+    let dir_x: i32 = if max_scroll_x > 0.5
+        && pointer.x > vp_rect.max.x - TIMELINE_AUTO_SCROLL_MARGIN
+        && scroll_x < max_scroll_x
+    {
+        1
+    } else if max_scroll_x > 0.5
+        && pointer.x < vp_rect.min.x + TIMELINE_AUTO_SCROLL_MARGIN
+        && scroll_x > 0.0
+    {
+        -1
+    } else {
+        0
+    };
+
+    let dir_y: i32 = if allow_vertical
+        && max_scroll_y > 0.5
+        && pointer.y > vp_rect.max.y - TIMELINE_AUTO_SCROLL_MARGIN
+        && scroll_y < max_scroll_y
+    {
+        1
+    } else if allow_vertical
+        && max_scroll_y > 0.5
+        && pointer.y < vp_rect.min.y + TIMELINE_AUTO_SCROLL_MARGIN
+        && scroll_y > 0.0
+    {
+        -1
+    } else {
+        0
+    };
+
+    if dir_x == 0 && dir_y == 0 {
+        return (scroll_x, scroll_y, None, false);
+    }
+
+    let start = auto_scroll_start.unwrap_or(now);
+    let elapsed = (now - start).max(0.0);
+    let ticks = dt_secs.clamp(1.0 / 240.0, 0.05) / TIMELINE_AUTO_SCROLL_INTERVAL_SECS;
+
+    let mut next_x = scroll_x;
+    if dir_x != 0 {
+        let init_h = TIMELINE_AUTO_SCROLL_H_STEP * TIMELINE_AUTO_SCROLL_INIT_FACTOR;
+        let mut step_h = if elapsed > TIMELINE_AUTO_SCROLL_ACCEL_DELAY_SECS {
+            (init_h
+                + (elapsed / TIMELINE_AUTO_SCROLL_ACCEL_DELAY_SECS) as f32
+                    * TIMELINE_AUTO_SCROLL_ACCEL_RATE
+                    * TIMELINE_AUTO_SCROLL_H_STEP)
+                .min(TIMELINE_AUTO_SCROLL_H_STEP)
+        } else {
+            init_h
+        };
+        let overshoot = if dir_x > 0 {
+            (pointer.x - vp_rect.max.x).max(0.0)
+        } else {
+            (vp_rect.min.x - pointer.x).max(0.0)
+        };
+        step_h += overshoot * TIMELINE_AUTO_SCROLL_OVERSHOOT_FACTOR;
+        next_x = (scroll_x + (dir_x as f32) * step_h * ticks).clamp(0.0, max_scroll_x);
+    }
+
+    let mut next_y = scroll_y;
+    if dir_y != 0 {
+        let init_v = TIMELINE_AUTO_SCROLL_V_STEP * TIMELINE_AUTO_SCROLL_INIT_FACTOR;
+        let step_v = if elapsed > TIMELINE_AUTO_SCROLL_ACCEL_DELAY_SECS {
+            (init_v
+                + (elapsed / TIMELINE_AUTO_SCROLL_ACCEL_DELAY_SECS) as f32
+                    * TIMELINE_AUTO_SCROLL_ACCEL_RATE
+                    * TIMELINE_AUTO_SCROLL_V_STEP)
+                .min(TIMELINE_AUTO_SCROLL_V_STEP)
+        } else {
+            init_v
+        };
+        next_y = (scroll_y + (dir_y as f32) * step_v * ticks).clamp(0.0, max_scroll_y);
+    }
+
+    let moved = (next_x - scroll_x).abs() > 1e-4 || (next_y - scroll_y).abs() > 1e-4;
+    let next_start = if moved { Some(start) } else { None };
+    (next_x, next_y, next_start, moved)
+}
+
 /// CapCut 9.9 `VECTimelineCursor::paint` (`0x1829ca774–0x1829ca8cb`):
 /// draws an antialiased `round(dpr)/dpr` white vertical line centered on integer `x = 7`
 /// (`drawLine(7, 14, 7, height)`), straddling 2 adjacent physical pixels at ~47% alpha (`alpha = 120`,
@@ -8290,6 +8485,7 @@ fn show_main_track_content(
         ui_state.timeline_scroll_y,
     );
     ui_state.timeline_scroll_y = stack.scroll_y;
+    ui_state.timeline_max_scroll_y = stack.max_scroll_y;
 
     // Process active intra-timeline clip body drag (`MainTimeLineSegment.qml:888-911`):
     // - Keeps `state.timeline_clips` rock-solid while dragging (no mid-drag track collapse/bounce).
@@ -8390,6 +8586,7 @@ fn show_main_track_content(
                 ui_state.timeline_scroll_y,
             );
             ui_state.timeline_scroll_y = stack.scroll_y;
+    ui_state.timeline_max_scroll_y = stack.max_scroll_y;
         }
     }
 
@@ -13208,5 +13405,95 @@ mod tests {
             &st,
         );
         assert!(matches!(t_t1_peek, TimelineDragTarget::ExistingTrack { track_index: 1, .. }));
+    }
+
+    #[test]
+    fn timeline_edge_auto_scroll_matches_capcut_qml_and_vecreator_constants() {
+        let vp = Rect::from_min_max(Pos2::new(135.0, 427.0), Pos2::new(848.0, 632.0));
+
+        // Inside safe interior `[155 .. 828]`: zero auto-scroll, timer resets.
+        let (sx, sy, st, moved) = step_timeline_edge_auto_scroll(
+            Pos2::new(400.0, 500.0),
+            vp,
+            1000.0,
+            5000.0,
+            20.0,
+            80.0,
+            true,
+            Some(10.0),
+            10.5,
+            0.020,
+        );
+        assert_eq!(sx, 1000.0);
+        assert_eq!(sy, 20.0);
+        assert!(st.is_none());
+        assert!(!moved);
+
+        // Within `20px` right margin (`x = 835`) on first tick (`elapsed = 0`): CapCut `initialHorizontalStep = 12px/20ms`.
+        let (sx_r1, _, st_r1, moved_r1) = step_timeline_edge_auto_scroll(
+            Pos2::new(835.0, 500.0),
+            vp,
+            1000.0,
+            5000.0,
+            0.0,
+            0.0,
+            false,
+            None,
+            10.0,
+            0.020,
+        );
+        assert!(moved_r1);
+        assert_eq!(st_r1, Some(10.0));
+        assert!((sx_r1 - 1012.0).abs() < 1e-3);
+
+        // After `4.0s` continuous hold at right margin: ramps smoothly to `scrolHorizontalStep = 60px/20ms`.
+        let (sx_r_max, _, _, moved_r_max) = step_timeline_edge_auto_scroll(
+            Pos2::new(835.0, 500.0),
+            vp,
+            1000.0,
+            5000.0,
+            0.0,
+            0.0,
+            false,
+            Some(10.0),
+            14.5,
+            0.020,
+        );
+        assert!(moved_r_max);
+        assert!((sx_r_max - 1060.0).abs() < 1e-3);
+
+        // Dragging past left edge into track header (`x = 24`, overshoot `111px`): accelerates smoothly left.
+        let (sx_l_over, _, _, moved_l_over) = step_timeline_edge_auto_scroll(
+            Pos2::new(24.0, 500.0),
+            vp,
+            2000.0,
+            5000.0,
+            0.0,
+            0.0,
+            false,
+            Some(10.0),
+            10.1,
+            0.020,
+        );
+        assert!(moved_l_over);
+        let expected_step = 12.0 + 111.0 * TIMELINE_AUTO_SCROLL_OVERSHOOT_FACTOR;
+        assert!((sx_l_over - (2000.0 - expected_step)).abs() < 1e-2);
+
+        // At `scroll_x == 0.0` dragging left stops cleanly without going negative.
+        let (sx_zero, _, st_zero, moved_zero) = step_timeline_edge_auto_scroll(
+            Pos2::new(24.0, 500.0),
+            vp,
+            0.0,
+            5000.0,
+            0.0,
+            0.0,
+            false,
+            Some(10.0),
+            11.0,
+            0.020,
+        );
+        assert_eq!(sx_zero, 0.0);
+        assert!(st_zero.is_none());
+        assert!(!moved_zero);
     }
 }
