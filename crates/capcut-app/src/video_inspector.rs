@@ -291,6 +291,21 @@ pub fn show_video_inspector_panel(
         return;
     }
 
+    if state.video_inspector_tab == VideoInspectorTab::Video
+        && state.video_sub_tab == VideoBasicSubTab::Mask
+    {
+        render_mask_sub_tab(
+            ui,
+            scroll_rect,
+            scroll_y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+        );
+        return;
+    }
+
     if state.video_inspector_tab != VideoInspectorTab::Video
         || state.video_sub_tab != VideoBasicSubTab::Basic
     {
@@ -1174,6 +1189,328 @@ fn render_inspector_section_rows(
     }
 }
 
+/// Exact CapCut 9.9 `Video > Mask` preset grid items (`label`, `is_pro`).
+const VIDEO_MASK_PRESETS: [(&str, bool); 9] = [
+    ("Split", false),
+    ("Filmstrip", false),
+    ("Circle", false),
+    ("Rectangle", false),
+    ("Stars", false),
+    ("Heart", false),
+    ("Text", false),
+    ("Brush", true),
+    ("Pen", true),
+];
+
+/// Renders CapCut 9.9 `Video > Mask` (`Mask ▲`, `+ Add mask` pill, and scrollable 4-column preset grid).
+#[allow(clippy::too_many_arguments)]
+fn render_mask_sub_tab(
+    ui: &mut egui::Ui,
+    scroll_rect: Rect,
+    scroll_y: &mut f32,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let left_x = (scroll_rect.min.x + 12.0).round();
+    let tile_sz = 52.0_f32;
+    let col_gap = 12.0_f32;
+    let row_gap = 28.0_f32;
+    let cols = 4usize;
+    let rows = VIDEO_MASK_PRESETS.len().div_ceil(cols);
+
+    let chk_id = egui::Id::NULL.with("ed_vmask_enabled");
+    let exp_id = egui::Id::NULL.with("ed_vmask_expanded");
+    let sel_id = egui::Id::NULL.with("ed_vmask_selected");
+    let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(true);
+    let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(true);
+    let mut selected = ui.ctx().data(|d| d.get_temp::<Option<usize>>(sel_id)).flatten();
+
+    let total_h = if expanded {
+        12.0 + 24.0 + 14.0 + 24.0 + 18.0 + (rows as f32) * (tile_sz + row_gap) + 8.0
+    } else {
+        48.0
+    };
+    let max_scroll = (total_h - scroll_rect.height()).max(0.0);
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            *scroll_y = (*scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    } else {
+        *scroll_y = scroll_y.clamp(0.0, max_scroll);
+    }
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+        ui.set_clip_rect(scroll_rect);
+        let mut y = (scroll_rect.min.y + 12.0 - *scroll_y).round();
+
+        // 1. Header row: `[✓] Mask ▲`
+        let row_cy = (y + 11.0).round();
+        let chk_rect = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
+        let chk_hit = chk_rect.expand(4.0).intersect(scroll_rect);
+        if chk_hit.is_positive() {
+            let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with("ed_vmask_chk_btn"), Sense::click());
+            if chk_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if chk_resp.clicked() {
+                enabled = !enabled;
+                ui.ctx().data_mut(|d| d.insert_temp(chk_id, enabled));
+            }
+        }
+        if enabled {
+            ui.painter().rect_filled(chk_rect, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+            let c = chk_rect.center();
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)],
+                Stroke::new(1.4, Color32::WHITE),
+            );
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)],
+                Stroke::new(1.4, Color32::WHITE),
+            );
+        } else {
+            ui.painter().rect_filled(
+                chk_rect,
+                CornerRadius::same(3),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58),
+            );
+        }
+
+        let lbl_x = (chk_rect.max.x + 8.0).round();
+        let lbl_w = cleartype_text.measure_width(ui, "Mask", 11.5, CtWeight::SemiBold, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
+        let fold_hit = Rect::from_min_size(Pos2::new(lbl_x, y), Vec2::new(lbl_w + 20.0, 22.0)).intersect(scroll_rect);
+        if fold_hit.is_positive() {
+            let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_vmask_fold"), Sense::click());
+            if fold_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if fold_resp.clicked() {
+                expanded = !expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(exp_id, expanded));
+            }
+        }
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(lbl_x, row_cy),
+            "Mask",
+            11.5,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            panel_bg,
+        );
+        paint_small_caret(
+            ui.painter(),
+            Pos2::new((lbl_x + lbl_w + 8.0).round(), row_cy),
+            expanded,
+            Color32::from_rgb(0xA4, 0xA4, 0xAC),
+        );
+        y += 38.0;
+
+        if !expanded {
+            return;
+        }
+
+        // 2. `+ Add mask` rounded pill button.
+        let btn_lbl = "Add mask";
+        let btn_fill = Color32::from_rgb(0x38, 0x38, 0x3B);
+        let btn_tw = cleartype_text.measure_width(ui, btn_lbl, 11.0, CtWeight::Medium, Color32::from_rgb(0xE8, 0xE8, 0xEC), btn_fill);
+        let btn_w = (12.0 + 12.0 + 6.0 + btn_tw + 14.0).round();
+        let btn_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(btn_w, 24.0));
+        let btn_hit = btn_rect.intersect(scroll_rect);
+        let btn_bg = if btn_hit.is_positive() {
+            let resp = ui.interact(btn_hit, egui::Id::NULL.with("ed_vmask_add"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x42, 0x42, 0x46)
+            } else {
+                btn_fill
+            }
+        } else {
+            btn_fill
+        };
+        ui.painter().rect_filled(btn_rect, CornerRadius::same(12), btn_bg);
+        let pc = Pos2::new((btn_rect.min.x + 15.0).round(), btn_rect.center().y.round());
+        let p_stroke = Stroke::new(1.5, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+        ui.painter().line_segment([Pos2::new(pc.x - 4.0, pc.y), Pos2::new(pc.x + 4.0, pc.y)], p_stroke);
+        ui.painter().line_segment([Pos2::new(pc.x, pc.y - 4.0), Pos2::new(pc.x, pc.y + 4.0)], p_stroke);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((btn_rect.min.x + 27.0).round(), btn_rect.center().y.round()),
+            btn_lbl,
+            11.0,
+            CtWeight::Medium,
+            Color32::from_rgb(0xE8, 0xE8, 0xEC),
+            btn_bg,
+        );
+        y += 40.0;
+
+        // 3. 4-column grid of 9 mask presets (`Split`, `Filmstrip`, `Circle`, `Rectangle`, `Stars`, `Heart`, `Text`, `Brush`, `Pen`).
+        for (idx, &(label, is_pro)) in VIDEO_MASK_PRESETS.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let tx = (left_x + (col as f32) * (tile_sz + col_gap)).round();
+            let ty = (y + (row as f32) * (tile_sz + row_gap)).round();
+            let tile_rect = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_sz));
+            let is_sel = selected == Some(idx);
+
+            let hit = tile_rect.intersect(scroll_rect);
+            let mut hovered = false;
+            if hit.is_positive() {
+                let resp = ui.interact(hit, egui::Id::NULL.with(("ed_vmask_tile", idx)), Sense::click());
+                hovered = resp.hovered();
+                if hovered && enabled {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() && enabled {
+                    selected = if is_sel { None } else { Some(idx) };
+                    ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected));
+                }
+            }
+
+            let card_bg = if is_sel {
+                Color32::from_rgb(0x32, 0x36, 0x38)
+            } else if hovered && enabled {
+                Color32::from_rgb(0x33, 0x33, 0x36)
+            } else {
+                Color32::from_rgb(0x2C, 0x2C, 0x2E)
+            };
+            ui.painter().rect_filled(tile_rect, CornerRadius::same(8), card_bg);
+            if is_sel {
+                ui.painter().rect_stroke(
+                    tile_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+
+            // Crisp vector mask glyph (`#525256` muted matching CapCut dimmed tiles, brighter when selected).
+            let glyph_c = if is_sel {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else if enabled && hovered {
+                Color32::from_rgb(0x90, 0x90, 0x98)
+            } else {
+                Color32::from_rgb(0x52, 0x52, 0x56)
+            };
+            paint_mask_glyph(ui.painter(), tile_rect.center(), idx, glyph_c);
+
+            // Tiny dimmed Pro diamond badge at top-left for `Brush` and `Pen`.
+            if is_pro {
+                ui.painter().image(
+                    editor_icons.proj_vip_diamond.id(),
+                    Rect::from_min_size(Pos2::new(tile_rect.min.x + 3.0, tile_rect.min.y + 3.0), Vec2::splat(11.0)),
+                    uv,
+                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, if is_sel { 255 } else { 95 }),
+                );
+            }
+
+            // Label centered below tile.
+            let lbl_c = if is_sel {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else if enabled && hovered {
+                Color32::from_rgb(0x9E, 0x9E, 0xA6)
+            } else {
+                Color32::from_rgb(0x56, 0x56, 0x5B)
+            };
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(tile_rect.center().x.round(), (tile_rect.max.y + 11.0).round()),
+                label,
+                10.5,
+                CtWeight::Regular,
+                lbl_c,
+                panel_bg,
+            );
+        }
+    });
+}
+
+/// Paints crisp CapCut 9.9-matched vector outline glyphs inside each `52×52` mask tile.
+fn paint_mask_glyph(painter: &egui::Painter, center: Pos2, idx: usize, color: Color32) {
+    let frame = Rect::from_center_size(center, Vec2::splat(26.0));
+    let s = Stroke::new(1.5, color);
+    if idx != 6 {
+        painter.rect_stroke(frame, CornerRadius::same(2), s, StrokeKind::Inside);
+    }
+    match idx {
+        // 0: Split — horizontal center divider
+        0 => {
+            painter.line_segment([Pos2::new(frame.min.x, center.y), Pos2::new(frame.max.x, center.y)], s);
+        }
+        // 1: Filmstrip — two inner horizontal bars
+        1 => {
+            painter.line_segment([Pos2::new(frame.min.x, center.y - 5.0), Pos2::new(frame.max.x, center.y - 5.0)], s);
+            painter.line_segment([Pos2::new(frame.min.x, center.y + 5.0), Pos2::new(frame.max.x, center.y + 5.0)], s);
+        }
+        // 2: Circle
+        2 => {
+            painter.circle_stroke(center, 7.5, s);
+        }
+        // 3: Rectangle
+        3 => {
+            painter.rect_stroke(Rect::from_center_size(center, Vec2::new(16.0, 12.0)), CornerRadius::same(1), s, StrokeKind::Inside);
+        }
+        // 4: Stars (5-point outline)
+        4 => {
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..10 {
+                let ang = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::PI / 5.0;
+                let r = if i % 2 == 0 { 8.5 } else { 3.6 };
+                pts.push(Pos2::new(center.x + ang.cos() * r, center.y + ang.sin() * r));
+            }
+            for i in 0..10 {
+                painter.line_segment([pts[i], pts[(i + 1) % 10]], s);
+            }
+        }
+        // 5: Heart outline
+        5 => {
+            let pts = [
+                Pos2::new(center.x, center.y + 7.0),
+                Pos2::new(center.x - 7.0, center.y),
+                Pos2::new(center.x - 7.0, center.y - 4.0),
+                Pos2::new(center.x - 3.5, center.y - 6.5),
+                Pos2::new(center.x, center.y - 3.5),
+                Pos2::new(center.x + 3.5, center.y - 6.5),
+                Pos2::new(center.x + 7.0, center.y - 4.0),
+                Pos2::new(center.x + 7.0, center.y),
+            ];
+            for i in 0..pts.len() {
+                painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], s);
+            }
+        }
+        // 6: Text (`T` outline)
+        6 => {
+            let t_stroke = Stroke::new(2.0, color);
+            painter.line_segment([Pos2::new(center.x - 9.0, center.y - 9.0), Pos2::new(center.x + 9.0, center.y - 9.0)], t_stroke);
+            painter.line_segment([Pos2::new(center.x - 9.0, center.y - 9.0), Pos2::new(center.x - 9.0, center.y - 5.0)], t_stroke);
+            painter.line_segment([Pos2::new(center.x + 9.0, center.y - 9.0), Pos2::new(center.x + 9.0, center.y - 5.0)], t_stroke);
+            painter.line_segment([Pos2::new(center.x, center.y - 9.0), Pos2::new(center.x, center.y + 10.0)], t_stroke);
+            painter.line_segment([Pos2::new(center.x - 4.0, center.y + 10.0), Pos2::new(center.x + 4.0, center.y + 10.0)], t_stroke);
+        }
+        // 7: Brush (diagonal brush + tip)
+        7 => {
+            painter.line_segment([Pos2::new(center.x + 7.0, center.y - 7.0), Pos2::new(center.x - 1.0, center.y + 1.0)], Stroke::new(2.2, color));
+            painter.circle_stroke(Pos2::new(center.x - 4.0, center.y + 4.0), 3.6, s);
+        }
+        // 8: Pen (fountain nib outline)
+        _ => {
+            let pts = [
+                Pos2::new(center.x - 6.0, center.y - 6.0),
+                Pos2::new(center.x + 5.0, center.y - 1.0),
+                Pos2::new(center.x + 1.0, center.y + 5.0),
+            ];
+            for i in 0..3 {
+                painter.line_segment([pts[i], pts[(i + 1) % 3]], s);
+            }
+            painter.line_segment([Pos2::new(center.x - 6.0, center.y - 6.0), center], s);
+            painter.circle_filled(Pos2::new(center.x + 1.5, center.y + 1.5), 1.4, color);
+        }
+    }
+}
+
 /// Exact CapCut 9.9 `Video > Remove BG` collapsible sections.
 const VIDEO_REMOVE_BG_SECTIONS: [VideoBasicSectionSpec; 3] = [
     VideoBasicSectionSpec { label: "Auto removal", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: false, right: BasicRight::None },
@@ -1204,7 +1541,7 @@ const VIDEO_BASIC_SECTIONS: [VideoBasicSectionSpec; 17] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{BasicBadge, BasicRight, VIDEO_BASIC_SECTIONS, VIDEO_REMOVE_BG_SECTIONS};
+    use super::{BasicBadge, BasicRight, VIDEO_BASIC_SECTIONS, VIDEO_MASK_PRESETS, VIDEO_REMOVE_BG_SECTIONS};
 
     #[test]
     fn video_basic_sections_match_capcut_rea_order_and_badges() {
@@ -1233,5 +1570,11 @@ mod tests {
         assert_eq!(VIDEO_REMOVE_BG_SECTIONS[1].right, BasicRight::ResetMuted);
         assert_eq!(VIDEO_REMOVE_BG_SECTIONS[2].label, "Chroma key");
         assert_eq!(VIDEO_REMOVE_BG_SECTIONS[2].right, BasicRight::ResetAndKeyframe);
+
+        assert_eq!(VIDEO_MASK_PRESETS.len(), 9);
+        assert_eq!(VIDEO_MASK_PRESETS[0], ("Split", false));
+        assert_eq!(VIDEO_MASK_PRESETS[6], ("Text", false));
+        assert_eq!(VIDEO_MASK_PRESETS[7], ("Brush", true));
+        assert_eq!(VIDEO_MASK_PRESETS[8], ("Pen", true));
     }
 }
