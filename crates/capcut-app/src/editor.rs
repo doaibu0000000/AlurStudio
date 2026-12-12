@@ -5845,7 +5845,9 @@ fn show_timeline_panel(
         ui_state.timeline_scroll_x = 0.0;
     }
 
-    // 9. Zoom out (`-`, `zoom_in.svg`, 24×24).
+    // 9. Zoom out (`-`, `zoom_in.svg`, 24×24), 10. Optional `VESlider`, 11. Zoom in (`+`, `zoom_out.svg`).
+    // Preserve playhead screen anchor whenever zooming via toolbar controls (CapCut `MainTimeLine.qml`).
+    let zoom_before_tb = state.timeline.zoom_level;
     if draw_right_btn(
         ui,
         "tl_zoom_out",
@@ -5876,6 +5878,13 @@ fn show_timeline_panel(
     .clicked()
     {
         state.timeline.zoom_in();
+    }
+    if (state.timeline.zoom_level - zoom_before_tb).abs() > 1e-5 && !state.timeline_clips.is_empty() {
+        let old_pps = timeline_px_per_sec(zoom_before_tb);
+        let new_pps = timeline_px_per_sec(state.timeline.zoom_level);
+        let playhead_offset = (state.timeline_playhead_secs as f32) * old_pps - ui_state.timeline_scroll_x;
+        ui_state.timeline_scroll_x =
+            ((state.timeline_playhead_secs as f32) * new_pps - playhead_offset).max(0.0);
     }
 
     // Toolbar dropdown popups.
@@ -6048,13 +6057,23 @@ fn show_timeline_panel(
         );
     }
 
+    let timeline_fps = active_timeline_fps(state);
     // 2b. Ruler + main track content (`TimelineRuler`, `TimeLineTrackHeader.qml`, `MainTimeLineSegmentVideo.qml`).
     let ruler_rect = Rect::from_min_max(
         Pos2::new(tl_canvas.header_divider.max.x + 1.0, tb_rect.max.y),
-        Pos2::new(rect.max.x - 6.0, tb_rect.max.y + 27.0),
+        Pos2::new(rect.max.x - 4.0, tb_rect.max.y + RULER_HEIGHT_EXPANDED),
     );
     if show_ruler {
-        paint_timeline_ruler(ui, &tl_canvas, rect, tb_rect, origin_x, px_per_sec, cleartype_text);
+        paint_timeline_ruler(
+            ui,
+            &tl_canvas,
+            rect,
+            tb_rect,
+            origin_x,
+            px_per_sec,
+            timeline_fps,
+            cleartype_text,
+        );
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
     let (over_any_clip, track_header_tip) = if has_track_content {
@@ -6147,15 +6166,40 @@ fn show_timeline_panel(
     }
 
     // Recompute playhead geometry after any immediate press/scrub seek for zero-lag rendering.
-    let (playhead_head, playhead_stem, playhead_visible) = if show_ruler {
+    let (playhead_x, playhead_head, playhead_stem, playhead_visible) = if show_ruler {
         let x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
         let vis = x >= tl_canvas.header_divider.max.x && x <= rect.max.x - 4.0;
         let head = Rect::from_min_size(Pos2::new(x - 7.0, tl_canvas.playhead_head.min.y), Vec2::splat(14.0));
         let stem = compute_playhead_stem_rect(x, head.max.y - 0.5, tl_canvas.playhead_stem.max.y, ppp);
-        (head, stem, vis)
+        (x, head, stem, vis)
     } else {
-        (tl_canvas.playhead_head, tl_canvas.playhead_stem, true)
+        (
+            tl_canvas.playhead_head.center().x.round(),
+            tl_canvas.playhead_head,
+            tl_canvas.playhead_stem,
+            true,
+        )
     };
+    // CapCut 9.9 `MainTimeLine.qml` L1788–1795 single-frame ruler highlight rectangle:
+    // visible whenever `zoomPixelSize > VECConstKeys.kRulerPixelSize1s` (`300 px/s`), spanning
+    // `[playhead_x, playhead_x + frame_width]` across `timelineRuler.height` (`24px`) in `White1A`
+    // (`#3F3F3F` over `#262626`), painted right beneath the playhead U-cap & stem.
+    if show_ruler {
+        let frame_clip = Rect::from_min_max(
+            Pos2::new(tl_canvas.header_divider.max.x, tl_canvas.playhead_head.min.y),
+            Pos2::new(rect.max.x - 4.0, tl_canvas.playhead_head.min.y + RULER_HEIGHT_EXPANDED),
+        );
+        if let Some(frame_box) = compute_playhead_frame_highlight_rect(
+            playhead_x,
+            tl_canvas.playhead_head.min.y,
+            px_per_sec,
+            timeline_fps,
+            frame_clip,
+        ) {
+            ui.painter()
+                .rect_filled(frame_box, CornerRadius::ZERO, RULER_FRAME_MASK_COLOR);
+        }
+    }
     if playhead_visible {
         let head_resp = ui.interact(
             playhead_head.expand(4.0),
@@ -6598,6 +6642,7 @@ fn compute_main_track_layout(
 /// - Colors on `#262626`: `longLineColor = #6D6D6D` (`Line_Level4`), `lineColor = #404040` (`Transparency_White_012`),
 ///   `textColor = #6C6C6C` (`Grey1`).
 const RULER_TOP_MARGIN: f32 = 3.0;
+const RULER_HEIGHT_EXPANDED: f32 = 24.0;
 const RULER_LONG_TICK_H: f32 = 11.0;
 const RULER_SHORT_TICK_H: f32 = 6.0;
 const RULER_TEXT_OFFSET_X: f32 = 4.0;
@@ -6606,63 +6651,132 @@ const RULER_TEXT_SIZE: f32 = 10.0;
 const RULER_LONG_TICK_COLOR: Color32 = Color32::from_rgb(0x6D, 0x6D, 0x6D);
 const RULER_SHORT_TICK_COLOR: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
 const RULER_TEXT_COLOR: Color32 = Color32::from_rgb(0x6C, 0x6C, 0x6C);
+/// CapCut 9.9 `VECConstKeys::kRulerPixelSize1s` (`VECreator.dll` `0x1811c8000` = `3e-4 px/µs` = `300.0 px/s`):
+/// threshold above which the ruler switches into frame intervals (`15f`, `10f`, `5f`, `3f`, `2f`)
+/// and displays the translucent single-frame highlight box (`MainTimeLine.qml` L1788–1795).
+const RULER_PIXEL_SIZE_1S: f32 = 300.0;
+/// CapCut `LVColor.White1A` over `#262626` -> `#3F3F3F` (`media_1797070355940_5f34c175.png`).
+const RULER_FRAME_MASK_COLOR: Color32 = Color32::from_rgba_premultiplied(29, 29, 29, 29);
 
-/// One CapCut `MainRulerAccuracy` tier (`VECreator.dll` `AVTimelineRulerAccuracyConfigImpl`).
+/// Returns the active Timeline frame rate (clamped cleanly, defaulting to `30.0` fps).
+fn active_timeline_fps(state: &EditorWorkspaceState) -> f32 {
+    state
+        .active_timeline_clip_at(state.timeline_playhead_secs)
+        .map(|(_, a)| a.fps)
+        .or_else(|| {
+            state
+                .timeline_clips
+                .first()
+                .and_then(|c| state.media_by_id(c.media_id))
+                .map(|a| a.fps)
+        })
+        .filter(|fps| fps.is_finite() && *fps >= 1.0)
+        .unwrap_or(30.0)
+}
+
+/// One CapCut `MainRulerAccuracy` tier (`VECreator.dll` `AVTimelineRulerAccuracyConfigImpl`
+/// + `VECConstKeys::kRulerPixelSize*` `0x1811c7c90`–`0x1811c80e0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RulerAccuracy {
     major_secs: f32,
     subdivisions: u32,
 }
 
-/// Selects the CapCut 9.9 `MainRulerAccuracy` major interval and minor subdivision count for
-/// `px_per_sec` (keeps major intervals `>= 86.0` logical px so `00:10` stays on 10 subdivisions
-/// across both default `16 px/s` and zoomed-out `10.8 px/s` scales).
-fn select_ruler_accuracy(px_per_sec: f32) -> RulerAccuracy {
-    const TIERS: &[(f32, u32)] = &[
-        (1.0 / 15.0, 2), // 2f (30fps)
-        (1.0 / 10.0, 3), // 3f
-        (1.0 / 6.0, 5),  // 5f
-        (1.0 / 3.0, 10), // 10f
-        (0.5, 5),        // 15f
-        (1.0, 10),       // 1s
-        (2.0, 10),       // 2s
-        (3.0, 6),        // 3s
-        (5.0, 10),       // 5s
-        (10.0, 10),      // 10s (10 minor ticks = 1s each)
-        (30.0, 10),      // 30s
-        (60.0, 10),      // 1min
-        (120.0, 10),     // 2min
-        (180.0, 6),      // 3min
-        (300.0, 10),     // 5min
-        (600.0, 10),     // 10min
-        (1800.0, 10),    // 30min
-        (3600.0, 10),    // 1h
-    ];
-    let pps = px_per_sec.max(0.01);
-    for &(major_secs, subdivisions) in TIERS {
-        if major_secs * pps >= 86.0 {
-            return RulerAccuracy {
-                major_secs,
-                subdivisions,
-            };
-        }
-    }
-    RulerAccuracy {
-        major_secs: 7200.0,
-        subdivisions: 10,
+/// Selects CapCut 9.9's exact `MainRulerAccuracy` major interval and minor subdivision count from
+/// `VECConstKeys::kRulerPixelSize*` (`px/µs × 1e6`):
+/// - `<= 30`: `10s` (`10` sub), `<= 60`: `5s` (`10` sub), `<= 100`: `3s` (`6` sub),
+/// - `<= 150`: `2s` (`10` sub), `<= 300` (`kRulerPixelSize1s`): `1s` (`10` sub),
+/// - `<= 600`: `15f` (`5` sub), `<= 800`: `10f` (`10` sub), `<= 1000`: `5f` (`5` sub),
+/// - `<= 1300`: `3f` (`3` sub), `> 1300`: `2f` (`2` sub).
+fn select_ruler_accuracy(px_per_sec: f32, fps: f32) -> RulerAccuracy {
+    let pps = px_per_sec.max(0.001);
+    let f = fps.clamp(1.0, 240.0);
+    if pps <= 0.008 {
+        RulerAccuracy { major_secs: 36000.0, subdivisions: 10 }
+    } else if pps <= 0.016 {
+        RulerAccuracy { major_secs: 18000.0, subdivisions: 10 }
+    } else if pps <= 0.026 {
+        RulerAccuracy { major_secs: 10800.0, subdivisions: 6 }
+    } else if pps <= 0.04 {
+        RulerAccuracy { major_secs: 7200.0, subdivisions: 10 }
+    } else if pps <= 0.08 {
+        RulerAccuracy { major_secs: 3600.0, subdivisions: 10 }
+    } else if pps <= 0.16 {
+        RulerAccuracy { major_secs: 1800.0, subdivisions: 10 }
+    } else if pps <= 0.5 {
+        RulerAccuracy { major_secs: 600.0, subdivisions: 10 }
+    } else if pps <= 1.0 {
+        RulerAccuracy { major_secs: 300.0, subdivisions: 10 }
+    } else if pps <= 1.6 {
+        RulerAccuracy { major_secs: 180.0, subdivisions: 6 }
+    } else if pps <= 2.5 {
+        RulerAccuracy { major_secs: 120.0, subdivisions: 10 }
+    } else if pps <= 5.0 {
+        RulerAccuracy { major_secs: 60.0, subdivisions: 10 }
+    } else if pps <= 10.0 {
+        RulerAccuracy { major_secs: 30.0, subdivisions: 10 }
+    } else if pps <= 30.0 {
+        RulerAccuracy { major_secs: 10.0, subdivisions: 10 }
+    } else if pps <= 60.0 {
+        RulerAccuracy { major_secs: 5.0, subdivisions: 10 }
+    } else if pps <= 100.0 {
+        RulerAccuracy { major_secs: 3.0, subdivisions: 6 }
+    } else if pps <= 150.0 {
+        RulerAccuracy { major_secs: 2.0, subdivisions: 10 }
+    } else if pps <= RULER_PIXEL_SIZE_1S {
+        RulerAccuracy { major_secs: 1.0, subdivisions: 10 }
+    } else if pps <= 600.0 {
+        RulerAccuracy { major_secs: 15.0 / f, subdivisions: 5 }
+    } else if pps <= 800.0 {
+        RulerAccuracy { major_secs: 10.0 / f, subdivisions: 10 }
+    } else if pps <= 1000.0 {
+        RulerAccuracy { major_secs: 5.0 / f, subdivisions: 5 }
+    } else if pps <= 1300.0 {
+        RulerAccuracy { major_secs: 3.0 / f, subdivisions: 3 }
+    } else {
+        RulerAccuracy { major_secs: 2.0 / f, subdivisions: 2 }
     }
 }
 
-/// Formats a CapCut ruler label (`00:00`, `00:10`, `01:30`, `1:00:00`, or sub-second `10f`/`15f`,
-/// matching `VECreator.dll` `0x18265a820`–`0x18265a99f`).
-fn format_ruler_label(secs: f64, major_secs: f32) -> String {
+/// Computes CapCut 9.9's single-frame highlight rectangle (`MainTimeLine.qml` L1788–1795) beside
+/// the playhead when `px_per_sec > RULER_PIXEL_SIZE_1S` (`300.0 px/s`).
+fn compute_playhead_frame_highlight_rect(
+    playhead_x: f32,
+    ruler_top: f32,
+    px_per_sec: f32,
+    fps: f32,
+    ruler_clip: Rect,
+) -> Option<Rect> {
+    if px_per_sec <= RULER_PIXEL_SIZE_1S {
+        return None;
+    }
+    let frame_w = (px_per_sec / fps.clamp(1.0, 240.0)).round().max(2.0);
+    let raw = Rect::from_min_size(
+        Pos2::new(playhead_x.round(), ruler_top.round()),
+        Vec2::new(frame_w, RULER_HEIGHT_EXPANDED),
+    );
+    let clipped = raw.intersect(ruler_clip);
+    clipped.is_positive().then_some(clipped)
+}
+
+/// Formats a CapCut ruler label (`00:00`, `00:10`, `01:30`, `1:00:00`, or unpadded sub-second
+/// `5f`, `10f`, `15f`, `20f` matching `VECreator.dll` `0x18265a820`–`0x18265a99f`).
+fn format_ruler_label(secs: f64, major_secs: f32, fps: f32) -> String {
     let s = secs.max(0.0);
-    if major_secs < 0.99 {
-        let total_frames = (s * 30.0).round() as u64;
-        let rem_frames = total_frames % 30;
+    let f = f64::from(fps.clamp(1.0, 240.0)).round() as u64;
+    if major_secs < 0.99 && f > 0 {
+        let total_frames = (s * (f as f64)).round() as u64;
+        let rem_frames = total_frames % f;
         if rem_frames != 0 {
-            return format!("{rem_frames:02}f");
+            return format!("{rem_frames}f");
         }
+        let whole_secs = total_frames / f;
+        let (h, m, sec) = (whole_secs / 3600, (whole_secs % 3600) / 60, whole_secs % 60);
+        return if h > 0 {
+            format!("{h}:{m:02}:{sec:02}")
+        } else {
+            format!("{m:02}:{sec:02}")
+        };
     }
     let total = s.round() as u64;
     let (h, m, sec) = (total / 3600, (total % 3600) / 60, total % 60);
@@ -6677,6 +6791,7 @@ fn format_ruler_label(secs: f64, major_secs: f32) -> String {
 /// - Pass 1: all vertical ticks across visible span (`1px × 11px` `#6D6D6D` major every `subdivisions`,
 ///   `1px × 6px` `#404040` minor in between, top-aligned at `tb_rect.max.y + 3.0`).
 /// - Pass 2: `OverlineRegular10` (`10px Regular`, `#6C6C6C`) timecode labels at `(major_x + 4.0, tick_top + 5.5)`.
+#[allow(clippy::too_many_arguments)]
 fn paint_timeline_ruler(
     ui: &mut egui::Ui,
     canvas: &TimelineCanvasLayout,
@@ -6684,6 +6799,7 @@ fn paint_timeline_ruler(
     tb_rect: Rect,
     origin_x: f32,
     px_per_sec: f32,
+    fps: f32,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let top = tb_rect.max.y.round();
@@ -6691,9 +6807,9 @@ fn paint_timeline_ruler(
     let x_max = panel_rect.max.x - 4.0;
     let clip = Rect::from_min_max(
         Pos2::new(canvas.header_divider.max.x, top),
-        Pos2::new(x_max, top + 27.0),
+        Pos2::new(x_max, top + RULER_HEIGHT_EXPANDED),
     );
-    let acc = select_ruler_accuracy(px_per_sec);
+    let acc = select_ruler_accuracy(px_per_sec, fps);
     let major_px = acc.major_secs * px_per_sec;
     let minor_px = major_px / (acc.subdivisions as f32);
     if minor_px <= 0.5 {
@@ -6746,7 +6862,7 @@ fn paint_timeline_ruler(
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(text_x, tick_top + RULER_TEXT_CENTER_Y_OFF),
-                &format_ruler_label(secs, acc.major_secs),
+                &format_ruler_label(secs, acc.major_secs, fps),
                 RULER_TEXT_SIZE,
                 CtWeight::Regular,
                 RULER_TEXT_COLOR,
@@ -6833,6 +6949,8 @@ fn resolve_playhead_scrub_step(
 }
 
 /// Moves the Timeline playhead to pointer `x`, switching the Player to `Player-Timeline 01`.
+/// When zoomed into CapCut frame view (`px_per_sec > RULER_PIXEL_SIZE_1S`), snaps cleanly onto
+/// discrete frame ticks so the playhead stem and 1-frame highlight box lock between adjacent frames.
 fn scrub_timeline_playhead(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -6842,7 +6960,13 @@ fn scrub_timeline_playhead(
     ctx: &egui::Context,
 ) {
     let total = state.timeline_duration_secs();
-    let t = (f64::from((x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
+    let raw_t = (f64::from((x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
+    let t = if px_per_sec > RULER_PIXEL_SIZE_1S {
+        let fps = f64::from(active_timeline_fps(state));
+        ((raw_t * fps).round() / fps).clamp(0.0, total)
+    } else {
+        raw_t
+    };
     state.timeline_playhead_secs = t;
     if state.selected_media_id.is_some() {
         state.selected_media_id = None;
@@ -7324,15 +7448,20 @@ fn paint_timeline_clip(
     }
     ui.painter().rect_filled(wave, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, wave_bg);
 
-    // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut 9.9 (`frame_048.png`).
+    // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut 9.9 (`MainTimeLineSegmentVideo.qml`),
+    // pinned cleanly inside the visible left edge when zoomed in and scrolled horizontally.
+    let vis_clip = rect.intersect(ui.clip_rect());
     let fg = Color32::from_rgb(0xF0, 0xF0, 0xF0);
     let tc = ImportedMediaAsset::format_timecode(clip.duration_secs(), asset.fps);
     let name_w = cleartype_text.measure_width(ui, &asset.file_name, 10.0, CtWeight::Regular, fg, pill_bg);
     let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
     let pill_y = (head.min.y + 2.0).round();
     let pill_h = 13.0;
+    let pill_left = (rect.min.x.max(vis_clip.min.x) + 3.0)
+        .min((rect.max.x - name_w - 9.0).max(rect.min.x + 3.0))
+        .round();
     let name_pill = Rect::from_min_size(
-        Pos2::new((rect.min.x + 3.0).round(), pill_y),
+        Pos2::new(pill_left, pill_y),
         Vec2::new((name_w + 6.0).round(), pill_h),
     );
     ui.painter().rect_filled(name_pill, CornerRadius::same(2), pill_bg);
@@ -7363,67 +7492,76 @@ fn paint_timeline_clip(
         );
     }
 
-    // Filmstrip tiles sampled at their timeline position (hidden when waveform occupies 100%).
+    // Filmstrip tiles sampled at their timeline position, culled to visible clip bounds for 60fps zoom.
     let dur_src = asset.duration_secs.max(0.1);
     if strip_h > 1.0 {
-        let painter = ui.painter().with_clip_rect(strip.intersect(ui.clip_rect()));
-        if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
-            let ts = tex.resolution_vec2();
-            let tiles = 8.0_f32;
-            let tile_w = (strip_h * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
-            let mut k = 0.0_f32;
-            while strip.min.x + k * tile_w < strip.max.x {
-                let x = (strip.min.x + k * tile_w).round();
-                let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
-                let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
-                let idx = (frac * tiles).floor();
-                let tile_uv = Rect::from_min_max(
-                    Pos2::new(idx / tiles, 0.0),
-                    Pos2::new((idx + 1.0) / tiles, 1.0),
-                );
-                painter.image(
-                    tex.id(),
-                    Rect::from_min_size(Pos2::new(x, strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
-                    tile_uv,
-                    Color32::WHITE,
-                );
-                k += 1.0;
-            }
-        } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
-            let ts = tex.resolution_vec2();
-            let tile_w = (strip_h * ts.x / ts.y.max(1.0)).max(8.0);
-            let mut x = strip.min.x;
-            while x < strip.max.x {
-                painter.image(
-                    tex.id(),
-                    Rect::from_min_size(Pos2::new(x.round(), strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                x += tile_w;
+        let vis_strip = strip.intersect(ui.clip_rect());
+        if vis_strip.is_positive() {
+            let painter = ui.painter().with_clip_rect(vis_strip);
+            if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
+                let ts = tex.resolution_vec2();
+                let tiles = 8.0_f32;
+                let tile_w = (strip_h * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
+                let mut k = ((vis_strip.min.x - strip.min.x) / tile_w).floor().max(0.0);
+                while strip.min.x + k * tile_w < vis_strip.max.x {
+                    let x = (strip.min.x + k * tile_w).round();
+                    let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
+                    let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
+                    let idx = (frac * tiles).floor();
+                    let tile_uv = Rect::from_min_max(
+                        Pos2::new(idx / tiles, 0.0),
+                        Pos2::new((idx + 1.0) / tiles, 1.0),
+                    );
+                    painter.image(
+                        tex.id(),
+                        Rect::from_min_size(Pos2::new(x, strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                        tile_uv,
+                        Color32::WHITE,
+                    );
+                    k += 1.0;
+                }
+            } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
+                let ts = tex.resolution_vec2();
+                let tile_w = (strip_h * ts.x / ts.y.max(1.0)).max(8.0);
+                let first_k = ((vis_strip.min.x - strip.min.x) / tile_w).floor().max(0.0);
+                let mut x = strip.min.x + first_k * tile_w;
+                while x < vis_strip.max.x {
+                    painter.image(
+                        tex.id(),
+                        Rect::from_min_size(Pos2::new(x.round(), strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    x += tile_w;
+                }
             }
         }
     }
 
-    // Real PCM peak waveform bars.
+    // Real PCM peak waveform bars, culled strictly to visible clip bounds for 60fps max zoom.
     if wave.height() > 2.0 {
-        if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
-            let wpainter = ui.painter().with_clip_rect(wave.intersect(ui.clip_rect()));
-            let bar_col = Color32::from_rgb(0x39, 0xA2, 0xA8);
-            let max_h = (wave.height() - 2.0).max(1.0);
-            let mut dx = 1.0_f32;
-            while dx < wave.width() - 1.0 {
-                let t = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
-                let frac = (t / dur_src).clamp(0.0, 0.9999);
-                let pi = ((frac * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
-                let h = (peaks[pi] * max_h).max(1.0).round();
-                let x = (wave.min.x + dx).round();
-                wpainter.rect_filled(
-                    Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
-                    CornerRadius::ZERO,
-                    bar_col,
-                );
-                dx += 2.0;
+        let vis_wave = wave.intersect(ui.clip_rect());
+        if vis_wave.is_positive() {
+            if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
+                let wpainter = ui.painter().with_clip_rect(vis_wave);
+                let bar_col = Color32::from_rgb(0x39, 0xA2, 0xA8);
+                let max_h = (wave.height() - 2.0).max(1.0);
+                let start_step = (((vis_wave.min.x - wave.min.x - 1.0) / 2.0).floor().max(0.0)) as u32;
+                let mut dx = 1.0 + (start_step as f32) * 2.0;
+                let dx_end = (vis_wave.max.x - wave.min.x).min(wave.width() - 1.0);
+                while dx < dx_end {
+                    let t = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
+                    let frac = (t / dur_src).clamp(0.0, 0.9999);
+                    let pi = ((frac * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
+                    let h = (peaks[pi] * max_h).max(1.0).round();
+                    let x = (wave.min.x + dx).round();
+                    wpainter.rect_filled(
+                        Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
+                        CornerRadius::ZERO,
+                        bar_col,
+                    );
+                    dx += 2.0;
+                }
             }
         }
     }
@@ -10113,39 +10251,66 @@ mod tests {
     fn timeline_ruler_ticks_colors_and_accuracy_match_capcut_rea() {
         // Exact CapCut 9.9 `VECTimelineRuler::paint` (`0x18294A180`) & `MainTimeLine.qml` L1413-1432 tokens.
         assert_eq!(RULER_TOP_MARGIN, 3.0);
+        assert_eq!(RULER_HEIGHT_EXPANDED, 24.0);
         assert_eq!(RULER_LONG_TICK_H, 11.0);
         assert_eq!(RULER_SHORT_TICK_H, 6.0);
         assert_eq!(RULER_TEXT_OFFSET_X, 4.0);
         assert_eq!(RULER_TEXT_SIZE, 10.0);
+        assert_eq!(RULER_PIXEL_SIZE_1S, 300.0);
         assert_eq!(RULER_LONG_TICK_COLOR, Color32::from_rgb(0x6D, 0x6D, 0x6D));
         assert_eq!(RULER_SHORT_TICK_COLOR, Color32::from_rgb(0x40, 0x40, 0x40));
         assert_eq!(RULER_TEXT_COLOR, Color32::from_rgb(0x6C, 0x6C, 0x6C));
 
-        // Both CapCut's screenshot scale (`10.8 px/s` -> `108px` per `00:10`) and AlurStudio's default
-        // zoom (`16.0 px/s` -> `160px` per `00:10`) pick 10s major ticks with 10 subdivisions (1s minor ticks).
-        assert_eq!(
-            select_ruler_accuracy(10.8),
-            RulerAccuracy { major_secs: 10.0, subdivisions: 10 }
-        );
-        assert_eq!(
-            select_ruler_accuracy(16.0),
-            RulerAccuracy { major_secs: 10.0, subdivisions: 10 }
-        );
-        assert_eq!(
-            select_ruler_accuracy(32.0),
-            RulerAccuracy { major_secs: 3.0, subdivisions: 6 }
-        );
-        assert_eq!(
-            select_ruler_accuracy(3.0),
-            RulerAccuracy { major_secs: 30.0, subdivisions: 10 }
-        );
+        // Exact CapCut `VECConstKeys::kRulerPixelSize*` (`VECreator.dll` `0x1811c7c90`–`0x1811c80e0`):
+        assert_eq!(select_ruler_accuracy(10.8, 30.0), RulerAccuracy { major_secs: 10.0, subdivisions: 10 });
+        assert_eq!(select_ruler_accuracy(16.0, 30.0), RulerAccuracy { major_secs: 10.0, subdivisions: 10 });
+        assert_eq!(select_ruler_accuracy(45.0, 30.0), RulerAccuracy { major_secs: 5.0, subdivisions: 10 });
+        assert_eq!(select_ruler_accuracy(80.0, 30.0), RulerAccuracy { major_secs: 3.0, subdivisions: 6 });
+        assert_eq!(select_ruler_accuracy(250.0, 30.0), RulerAccuracy { major_secs: 1.0, subdivisions: 10 });
+        assert_eq!(select_ruler_accuracy(450.0, 30.0), RulerAccuracy { major_secs: 0.5, subdivisions: 5 });
+        assert_eq!(select_ruler_accuracy(700.0, 30.0), RulerAccuracy { major_secs: 10.0 / 30.0, subdivisions: 10 });
+        // `840 px/s` (28px/frame @ 30fps, exact screenshot `media_1797070355940_5f34c175.png`): `5f`, 5 subdivisions.
+        let acc_5f = select_ruler_accuracy(840.0, 30.0);
+        assert!((acc_5f.major_secs - 5.0 / 30.0).abs() < 1e-6);
+        assert_eq!(acc_5f.subdivisions, 5);
+        assert_eq!(select_ruler_accuracy(1100.0, 30.0), RulerAccuracy { major_secs: 3.0 / 30.0, subdivisions: 3 });
+        assert_eq!(select_ruler_accuracy(1448.0, 30.0), RulerAccuracy { major_secs: 2.0 / 30.0, subdivisions: 2 });
 
-        // Label formatting matches `0x18265a820` (`MM:SS`, `H:MM:SS`, and sub-second `{f:02}f`).
-        assert_eq!(format_ruler_label(0.0, 10.0), "00:00");
-        assert_eq!(format_ruler_label(10.0, 10.0), "00:10");
-        assert_eq!(format_ruler_label(60.0, 10.0), "01:00");
-        assert_eq!(format_ruler_label(3665.0, 60.0), "1:01:05");
-        assert_eq!(format_ruler_label(0.5, 0.5), "15f");
-        assert_eq!(format_ruler_label(1.0, 0.5), "00:01");
+        // Label formatting matches `0x18265a820` (`MM:SS`, `H:MM:SS`, and unpadded `5f`/`10f`/`15f`/`20f`).
+        assert_eq!(format_ruler_label(0.0, 10.0, 30.0), "00:00");
+        assert_eq!(format_ruler_label(10.0, 10.0, 30.0), "00:10");
+        assert_eq!(format_ruler_label(60.0, 10.0, 30.0), "01:00");
+        assert_eq!(format_ruler_label(3665.0, 60.0, 30.0), "1:01:05");
+        assert_eq!(format_ruler_label(5.0 / 30.0, 5.0 / 30.0, 30.0), "5f");
+        assert_eq!(format_ruler_label(10.0 / 30.0, 5.0 / 30.0, 30.0), "10f");
+        assert_eq!(format_ruler_label(15.0 / 30.0, 5.0 / 30.0, 30.0), "15f");
+        assert_eq!(format_ruler_label(20.0 / 30.0, 5.0 / 30.0, 30.0), "20f");
+        assert_eq!(format_ruler_label(1.0, 5.0 / 30.0, 30.0), "00:01");
+
+        // CapCut `MainTimeLine.qml` L1788–1795 single-frame highlight box:
+        // hidden at `<= 300 px/s`, `28px × 24px` right of playhead at `840 px/s @ 30fps`.
+        let clip = Rect::from_min_max(Pos2::new(124.0, 30.0), Pos2::new(800.0, 54.0));
+        assert_eq!(compute_playhead_frame_highlight_rect(200.0, 30.0, 300.0, 30.0, clip), None);
+        let box_rect = compute_playhead_frame_highlight_rect(200.0, 30.0, 840.0, 30.0, clip)
+            .expect("frame highlight visible above kRulerPixelSize1s");
+        assert_eq!(box_rect, Rect::from_min_size(Pos2::new(200.0, 30.0), Vec2::new(28.0, 24.0)));
+
+        // Frame-snapping when scrubbing above `kRulerPixelSize1s`: pointer at `2.3f` snaps cleanly to `2f`.
+        let mut st = EditorWorkspaceState::new_project("Frame Snap", "");
+        let mid = st.add_imported_media(
+            "clip.mp4".into(),
+            "clip.mp4".into(),
+            MediaAssetKind::Video,
+            20.0,
+            1080,
+            1920,
+            30.0,
+            "12:00:00".into(),
+        );
+        st.add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".into());
+        let mut ui_st = EditorUiState::default();
+        let ctx = egui::Context::default();
+        scrub_timeline_playhead(&mut st, &mut ui_st, 180.0, 840.0, 180.0 + 2.3 * 28.0, &ctx);
+        assert!((st.timeline_playhead_secs - 2.0 / 30.0).abs() < 1e-6);
     }
 }
