@@ -433,105 +433,144 @@ fn render_adjust_hsl_sub_tab(
 ) {
     let chk_id = egui::Id::NULL.with("ed_adj_hsl_chk");
     let ch_id = egui::Id::NULL.with("ed_adj_hsl_ch");
+    let scroll_id = egui::Id::NULL.with("ed_adj_hsl_scroll_y");
     let mut enabled = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(true);
     let mut ch = ui.ctx().data(|d| d.get_temp::<usize>(ch_id)).unwrap_or(0);
+    let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+
+    let total_h = 12.0 + 38.0 + 38.0 + 3.0 * 42.0 + 14.0;
+    let max_scroll = (total_h - rect.height()).max(0.0);
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            scroll_y = (scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    }
+    scroll_y = scroll_y.clamp(0.0, max_scroll);
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
 
     let left_x = (rect.min.x + 12.0).round();
     let right_x = (rect.max.x - 12.0).round();
     let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
     let kf_w = 34.0;
-    let mut y = (rect.min.y + 12.0).round();
 
-    // 1. Header row: cyan checkbox + `Basic` + right `↺` and `< ◇ >`.
-    let h_cy = (y + 11.0).round();
-    let chk_r = Rect::from_min_size(Pos2::new(left_x, (h_cy - 6.0).round()), Vec2::splat(12.0));
-    paint_checkbox_hit(ui, "ed_adj_hsl_c", chk_r, rect, &mut enabled);
-    ui.ctx().data_mut(|d| d.insert_temp(chk_id, enabled));
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((chk_r.max.x + 8.0).round(), h_cy),
-        "Basic",
-        11.5,
-        CtWeight::SemiBold,
-        text_primary,
-        panel_bg,
-    );
-    let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (h_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
-    paint_keyframe_cluster(ui.painter(), kfr);
-    let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (h_cy - 9.0).round()), Vec2::splat(18.0));
-    let r_resp = ui.interact(rr.intersect(rect), egui::Id::NULL.with("ed_adj_hsl_rst"), Sense::click());
-    if r_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if r_resp.clicked() {
-        ui.ctx().data_mut(|d| {
-            d.insert_temp(egui::Id::NULL.with(format!("ed_adj_hsl_h_{ch}")), 0.0_f32);
-            d.insert_temp(egui::Id::NULL.with(format!("ed_adj_hsl_s_{ch}")), 0.0_f32);
-            d.insert_temp(egui::Id::NULL.with(format!("ed_adj_hsl_l_{ch}")), 0.0_f32);
-        });
-    }
-    ui.painter().image(
-        editor_icons.insp_reset.id(),
-        rr,
-        uv,
-        if enabled { Color32::from_rgb(0xD4, 0xD4, 0xDA) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) },
-    );
-    y += 38.0;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(rect);
+        let mut y = (rect.min.y + 12.0 - scroll_y).round();
 
-    // 2. Eyedropper + 8 HSL circular swatches (ring when unselected, solid+white ring when selected).
-    let sw_cy = (y + 12.0).round();
-    let drop_c = Pos2::new(left_x + 12.0, sw_cy);
-    let drop_r = Rect::from_center_size(drop_c, Vec2::splat(24.0));
-    let d_resp = ui.interact(drop_r, egui::Id::NULL.with("ed_adj_hsl_drop"), Sense::click());
-    let d_bg = if d_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0x46, 0x46, 0x4C)
-    } else {
-        Color32::from_rgb(0x36, 0x36, 0x3A)
-    };
-    ui.painter().circle_filled(drop_c, 12.0, d_bg);
-    // Crisp vector eyedropper icon.
-    let ic = Color32::from_rgb(0xE0, 0xE0, 0xE6);
-    ui.painter().line_segment([Pos2::new(drop_c.x - 4.0, drop_c.y + 4.0), Pos2::new(drop_c.x + 2.5, drop_c.y - 2.5)], Stroke::new(1.4, ic));
-    ui.painter().line_segment([Pos2::new(drop_c.x + 0.2, drop_c.y - 3.6), Pos2::new(drop_c.x + 3.6, drop_c.y - 0.2)], Stroke::new(1.5, ic));
-    ui.painter().circle_filled(Pos2::new(drop_c.x + 3.6, drop_c.y - 3.6), 2.1, ic);
-    ui.painter().line_segment([Pos2::new(drop_c.x - 4.8, drop_c.y + 4.8), Pos2::new(drop_c.x - 3.2, drop_c.y + 3.2)], Stroke::new(1.0, ic));
-
-    let sw_start = left_x + 36.0;
-    let sw_span = (right_x - sw_start - 10.0).max(80.0);
-    let step = sw_span / 7.0;
-    for (i, &col) in HSL_SWATCHES.iter().enumerate() {
-        let sc = Pos2::new((sw_start + 10.0 + i as f32 * step).round(), sw_cy);
-        let sr = Rect::from_center_size(sc, Vec2::splat(24.0));
-        let r = ui.interact(sr, egui::Id::NULL.with(("ed_adj_hsl_sw", i)), Sense::click());
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        // 1. Header row: cyan checkbox + `Basic` + right `↺` and `< ◇ >`.
+        let h_cy = (y + 11.0).round();
+        let chk_r = Rect::from_min_size(Pos2::new(left_x, (h_cy - 6.0).round()), Vec2::splat(12.0));
+        paint_checkbox_hit(ui, "ed_adj_hsl_c", chk_r, rect, &mut enabled);
+        ui.ctx().data_mut(|d| d.insert_temp(chk_id, enabled));
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((chk_r.max.x + 8.0).round(), h_cy),
+            "Basic",
+            11.5,
+            CtWeight::SemiBold,
+            text_primary,
+            panel_bg,
+        );
+        let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (h_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
+        paint_keyframe_cluster(ui.painter(), kfr);
+        let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (h_cy - 9.0).round()), Vec2::splat(18.0));
+        let r_hit = rr.intersect(rect);
+        if r_hit.is_positive() {
+            let r_resp = ui.interact(r_hit, egui::Id::NULL.with("ed_adj_hsl_rst"), Sense::click());
+            if r_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if r_resp.clicked() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(egui::Id::NULL.with(format!("ed_adj_hsl_h_{ch}")), 0.0_f32);
+                    d.insert_temp(egui::Id::NULL.with(format!("ed_adj_hsl_s_{ch}")), 0.0_f32);
+                    d.insert_temp(egui::Id::NULL.with(format!("ed_adj_hsl_l_{ch}")), 0.0_f32);
+                });
+            }
         }
-        if r.clicked() {
-            ch = i;
-            ui.ctx().data_mut(|d| d.insert_temp(ch_id, ch));
-        }
-        if ch == i {
-            ui.painter().circle_filled(sc, 7.6, col);
-            ui.painter().circle_stroke(sc, 10.0, Stroke::new(1.25, Color32::from_rgb(0xEC, 0xEC, 0xF0)));
+        ui.painter().image(
+            editor_icons.insp_reset.id(),
+            rr,
+            uv,
+            if enabled { Color32::from_rgb(0xD4, 0xD4, 0xDA) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) },
+        );
+        y += 38.0;
+
+        // 2. Eyedropper + 8 HSL circular swatches (ring when unselected, solid+white ring when selected).
+        let sw_cy = (y + 12.0).round();
+        let drop_c = Pos2::new(left_x + 12.0, sw_cy);
+        let drop_r = Rect::from_center_size(drop_c, Vec2::splat(24.0));
+        let d_hit = drop_r.intersect(rect);
+        let d_hovered = if d_hit.is_positive() {
+            let d_resp = ui.interact(d_hit, egui::Id::NULL.with("ed_adj_hsl_drop"), Sense::click());
+            if d_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            d_resp.hovered()
         } else {
-            ui.painter().circle_stroke(sc, 8.2, Stroke::new(3.0, col));
-        }
-    }
-    y += 38.0;
+            false
+        };
+        let d_bg = if d_hovered { Color32::from_rgb(0x46, 0x46, 0x4C) } else { Color32::from_rgb(0x36, 0x36, 0x3A) };
+        ui.painter().circle_filled(drop_c, 12.0, d_bg);
+        let ic = Color32::from_rgb(0xE0, 0xE0, 0xE6);
+        ui.painter().line_segment([Pos2::new(drop_c.x - 4.0, drop_c.y + 4.0), Pos2::new(drop_c.x + 2.5, drop_c.y - 2.5)], Stroke::new(1.4, ic));
+        ui.painter().line_segment([Pos2::new(drop_c.x + 0.2, drop_c.y - 3.6), Pos2::new(drop_c.x + 3.6, drop_c.y - 0.2)], Stroke::new(1.5, ic));
+        ui.painter().circle_filled(Pos2::new(drop_c.x + 3.6, drop_c.y - 3.6), 2.1, ic);
+        ui.painter().line_segment([Pos2::new(drop_c.x - 4.8, drop_c.y + 4.8), Pos2::new(drop_c.x - 3.2, drop_c.y + 3.2)], Stroke::new(1.0, ic));
 
-    // 3. Per-channel `Hue`, `Saturation`, `Brightness` gradient sliders.
-    let active_col = HSL_SWATCHES[ch];
-    let prev_col = HSL_SWATCHES[(ch + 7) % 8];
-    let next_col = HSL_SWATCHES[(ch + 1) % 8];
-    let dark_col = Color32::from_rgb(
-        (active_col.r() as f32 * 0.28) as u8,
-        (active_col.g() as f32 * 0.28) as u8,
-        (active_col.b() as f32 * 0.28) as u8,
-    );
-    paint_adjust_slider(ui, &format!("ed_adj_hsl_h_{ch}"), "Hue", -100.0, 100.0, 0.0, Some((prev_col, next_col)), enabled, left_x, right_x, &mut y, rect, panel_bg, cleartype_text);
-    paint_adjust_slider(ui, &format!("ed_adj_hsl_s_{ch}"), "Saturation", -100.0, 100.0, 0.0, Some((Color32::from_rgb(0x6C, 0x6C, 0x72), active_col)), enabled, left_x, right_x, &mut y, rect, panel_bg, cleartype_text);
-    paint_adjust_slider(ui, &format!("ed_adj_hsl_l_{ch}"), "Brightness", -100.0, 100.0, 0.0, Some((dark_col, Color32::from_rgb(0xF0, 0xF0, 0xF4))), enabled, left_x, right_x, &mut y, rect, panel_bg, cleartype_text);
+        let sw_start = left_x + 36.0;
+        let sw_span = (right_x - sw_start - 10.0).max(80.0);
+        let step = sw_span / 7.0;
+        for (i, &col) in HSL_SWATCHES.iter().enumerate() {
+            let sc = Pos2::new((sw_start + 10.0 + i as f32 * step).round(), sw_cy);
+            let sr = Rect::from_center_size(sc, Vec2::splat(24.0)).intersect(rect);
+            if sr.is_positive() {
+                let r = ui.interact(sr, egui::Id::NULL.with(("ed_adj_hsl_sw", i)), Sense::click());
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if r.clicked() {
+                    ch = i;
+                    ui.ctx().data_mut(|d| d.insert_temp(ch_id, ch));
+                }
+            }
+            if ch == i {
+                ui.painter().circle_filled(sc, 7.6, col);
+                ui.painter().circle_stroke(sc, 10.0, Stroke::new(1.25, Color32::from_rgb(0xEC, 0xEC, 0xF0)));
+            } else {
+                ui.painter().circle_stroke(sc, 8.2, Stroke::new(3.0, col));
+            }
+        }
+        y += 38.0;
+
+        // 3. Per-channel `Hue`, `Saturation`, `Brightness` gradient sliders.
+        let active_col = HSL_SWATCHES[ch];
+        let prev_col = HSL_SWATCHES[(ch + 7) % 8];
+        let next_col = HSL_SWATCHES[(ch + 1) % 8];
+        let dark_col = Color32::from_rgb(
+            (active_col.r() as f32 * 0.28) as u8,
+            (active_col.g() as f32 * 0.28) as u8,
+            (active_col.b() as f32 * 0.28) as u8,
+        );
+        paint_adjust_slider(ui, &format!("ed_adj_hsl_h_{ch}"), "Hue", -100.0, 100.0, 0.0, Some((prev_col, next_col)), enabled, left_x, right_x, &mut y, rect, panel_bg, cleartype_text);
+        paint_adjust_slider(ui, &format!("ed_adj_hsl_s_{ch}"), "Saturation", -100.0, 100.0, 0.0, Some((Color32::from_rgb(0x6C, 0x6C, 0x72), active_col)), enabled, left_x, right_x, &mut y, rect, panel_bg, cleartype_text);
+        paint_adjust_slider(ui, &format!("ed_adj_hsl_l_{ch}"), "Brightness", -100.0, 100.0, 0.0, Some((dark_col, Color32::from_rgb(0xF0, 0xF0, 0xF4))), enabled, left_x, right_x, &mut y, rect, panel_bg, cleartype_text);
+
+        // Floating right-edge overlay scrollbar when content overflows.
+        if max_scroll > 0.5 {
+            let track_h = (rect.height() - 16.0).max(20.0);
+            let ratio = (rect.height() / total_h).clamp(0.18, 0.9);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = rect.min.y + 8.0 + t * (track_h - thumb_h);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(rect.max.x - 5.5, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+            );
+        }
+    });
 }
 
 fn paint_sub_heading(
