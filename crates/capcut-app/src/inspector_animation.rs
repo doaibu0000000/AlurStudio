@@ -236,6 +236,234 @@ const ANIM_IN_TRENDING_CARDS: [AnimCardSpec; 162] = [
     AnimCardSpec { label: "Venom...lat 2", pro: true, download: true, tone: 2 },
 ];
 
+/// All 179 CapCut 9.9 `Animation > In > Basic` cards (44 full rows + 3 cards).
+const ANIM_IN_BASIC_CARDS: [AnimCardSpec; 179] = [
+    // Row 1
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Blurry Push", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Flicker Shut", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Scoot...de In", pro: true, download: true, tone: 2 },
+    // Row 2
+    AnimCardSpec { label: "Stret...ade-O", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Fade In", pro: false, download: false, tone: 1 },
+    AnimCardSpec { label: "Contour Peel", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Taped...to In", pro: true, download: true, tone: 2 },
+    // Row 3
+    AnimCardSpec { label: "Gold ...Build", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Closer BW", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Light Wave", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Mirror...ltiply", pro: true, download: true, tone: 1 },
+    // Row 4
+    AnimCardSpec { label: "Barred Flash", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Noir", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Fade Zoom", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Ink Roll-In", pro: true, download: true, tone: 3 },
+    // Row 5
+    AnimCardSpec { label: "Flow...pand", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Photo...lapse", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Snow ...Close", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Quart...ack-O", pro: true, download: true, tone: 5 },
+    // Row 6
+    AnimCardSpec { label: "Elastic Whirl", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Untwist", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Gift ... Drop", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Metal... Zoom", pro: false, download: true, tone: 4 },
+    // Row 7
+    AnimCardSpec { label: "Stagg... Exit", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Block...e OUT", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Dog ...warm", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Apple", pro: true, download: true, tone: 2 },
+    // Row 8
+    AnimCardSpec { label: "Verti...xpand", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Film ...p-Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Polar...Chase", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Clap...oard", pro: true, download: true, tone: 2 },
+    // Row 9
+    AnimCardSpec { label: "Polaroid Line", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Quarter Blink", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Vertical Buzz", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Carto...op In", pro: false, download: true, tone: 1 },
+    // Row 10
+    AnimCardSpec { label: "TV Fr...eveal", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Memory Drag", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Strip...weave", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Wave Reveal", pro: true, download: true, tone: 1 },
+    // Row 11
+    AnimCardSpec { label: "BW Sheen", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Grid Snap", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Photo... Spin", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Slant...Merge", pro: true, download: true, tone: 2 },
+    // Row 12
+    AnimCardSpec { label: "Quest... Mark", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Smudge Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Circle Wipe-I", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Splash Blur-I", pro: false, download: true, tone: 2 },
+    // Row 13
+    AnimCardSpec { label: "Pixelate", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Circu...olumn", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Slant...nlace", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Paper Flatten", pro: false, download: true, tone: 2 },
+    // Row 14
+    AnimCardSpec { label: "Panel...eak-O", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Scene...ening", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "RGB ...down", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Ripple Focus", pro: false, download: true, tone: 1 },
+    // Row 15
+    AnimCardSpec { label: "Frame...om In", pro: false, download: true, tone: 3 },
+    AnimCardSpec { label: "Posse... Blur", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Zoom ...ap-In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Quadrant In", pro: true, download: true, tone: 2 },
+    // Row 16
+    AnimCardSpec { label: "Gift Tag Drop", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Cent...pand", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Glass Pump", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Recolor Ring", pro: true, download: true, tone: 2 },
+    // Row 17
+    AnimCardSpec { label: "Ballo...xpand", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Hallo...Hue-I", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Spin ...m Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Popcorn Pop", pro: false, download: true, tone: 2 },
+    // Row 18
+    AnimCardSpec { label: "Panel ...o Flip", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Dog Z...m Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Noise Wave", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Came...pand", pro: true, download: true, tone: 2 },
+    // Row 19
+    AnimCardSpec { label: "Spiral Unroll", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Dark ...e Out", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Flip & Zoom", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Fit In", pro: true, download: true, tone: 2 },
+    // Row 20
+    AnimCardSpec { label: "Stretch Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Candy...piral", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "4-cut Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Liquid Spray", pro: false, download: true, tone: 5 },
+    // Row 21
+    AnimCardSpec { label: "Neon ...Flash", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Phant... Pump", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Tile Swing", pro: true, download: true, tone: 7 },
+    AnimCardSpec { label: "LED Dim-Out", pro: true, download: true, tone: 5 },
+    // Row 22
+    AnimCardSpec { label: "Adjust Grid", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Spiral...llapse", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Class...ening", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Knit ... Wipe", pro: true, download: true, tone: 2 },
+    // Row 23
+    AnimCardSpec { label: "Witch...ipe-O", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Fabric Waves", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Stripe Wipe", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Forceful Pull", pro: true, download: true, tone: 1 },
+    // Row 24
+    AnimCardSpec { label: "Panel Turn", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Polar...Scale", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Spin Twinkle", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Row Slide", pro: false, download: true, tone: 2 },
+    // Row 25
+    AnimCardSpec { label: "Cube ...e-Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Line Wiper", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Wavy Puzzle", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Diamo... Join", pro: false, download: true, tone: 2 },
+    // Row 26
+    AnimCardSpec { label: "Snow Shrink", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Spiral...ibrato", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Flame...n Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Gift B...Shrink", pro: true, download: true, tone: 5 },
+    // Row 27
+    AnimCardSpec { label: "Panel Lift", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Grid ...l Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Pixel Resolve", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Blazi...Wings", pro: true, download: true, tone: 2 },
+    // Row 28
+    AnimCardSpec { label: "Skele...ortex", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Shut Down 2", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Tile Fall", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Circle Close", pro: false, download: true, tone: 5 },
+    // Row 29
+    AnimCardSpec { label: "Zoom 1", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Glitter Shape", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Petal Open", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Race Lanes", pro: false, download: true, tone: 3 },
+    // Row 30
+    AnimCardSpec { label: "Panel Splice", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Flight Pass-I", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Grid Lines", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Echo Slide-O", pro: true, download: true, tone: 5 },
+    // Row 31
+    AnimCardSpec { label: "Image Shrink", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Tile Shrink", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Panel Fusion", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Diamo...rid-O", pro: true, download: true, tone: 5 },
+    // Row 32
+    AnimCardSpec { label: "Kaleido In", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Chimn... Drop", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Stabilize", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Prism Slide", pro: true, download: true, tone: 1 },
+    // Row 33
+    AnimCardSpec { label: "Shutter Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Stret...nfold", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Gem System", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Tree Sketch", pro: true, download: true, tone: 2 },
+    // Row 34
+    AnimCardSpec { label: "Dust Blown-O", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Arc Unroll", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Glitter Circles", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Vampi...ape-I", pro: true, download: true, tone: 7 },
+    // Row 35
+    AnimCardSpec { label: "Strip Lock-I", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Daze ...und-I", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Cent...Zoom", pro: false, download: true, tone: 7 },
+    AnimCardSpec { label: "Gathe...quare", pro: true, download: true, tone: 2 },
+    // Row 36
+    AnimCardSpec { label: "Old Film-Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Slant...rid-I", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Lens ... Warp", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Umbr...Drop", pro: false, download: true, tone: 2 },
+    // Row 37
+    AnimCardSpec { label: "Sand ... Fade", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Jagg...erge", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Border Split", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Echo ...p-Out", pro: true, download: true, tone: 5 },
+    // Row 38
+    AnimCardSpec { label: "Fade In", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Rippl...lines", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Cyan...loom", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Cam Focus", pro: true, download: true, tone: 1 },
+    // Row 39
+    AnimCardSpec { label: "Fan M...ement", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Un-vignette", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Rotar...ander", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Prism Expand", pro: false, download: true, tone: 2 },
+    // Row 40
+    AnimCardSpec { label: "Slant... Wipe", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Brush Reveal", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Clock...an-In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Shake Slide", pro: true, download: true, tone: 1 },
+    // Row 41
+    AnimCardSpec { label: "Vigne...Pulse", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Glitch Stripe", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Fit to Frame", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Scroll up", pro: true, download: true, tone: 1 },
+    // Row 42
+    AnimCardSpec { label: "Photo Stack", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Waking Up", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Slice Stretch", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Zoom Shift", pro: true, download: true, tone: 2 },
+    // Row 43
+    AnimCardSpec { label: "Swing...Right", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Corn...om 2", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Trio Zoom-In", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Snow ...ption", pro: false, download: true, tone: 5 },
+    // Row 44
+    AnimCardSpec { label: "Ball Leap-In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Yello... Fuzz", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Peel Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Chosen Copy", pro: false, download: true, tone: 2 },
+    // Row 45
+    AnimCardSpec { label: "Stepp...litch", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Spin Zoom", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Spin Blur", pro: true, download: true, tone: 1 },
+];
+
 /// Renders CapCut 9.9 `Animation` inspector body inside `body_rect`.
 pub fn render_animation_inspector_tab(
     ui: &mut egui::Ui,
@@ -256,8 +484,8 @@ pub fn render_animation_inspector_tab(
     let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0); // 0 = ★
     let mut pill_scroll_x = ui.ctx().data(|d| d.get_temp::<f32>(pill_scroll_id)).unwrap_or(0.0);
     let mut grid_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(grid_scroll_id)).unwrap_or(0.0);
-    let mut selected_idx = ui.ctx().data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0);
-    let mut favorites = ui.ctx().data(|d| d.get_temp::<Vec<usize>>(fav_id)).unwrap_or_default();
+    let mut selected_idx = ui.ctx().data(|d| d.get_temp::<(usize, usize)>(sel_id)).unwrap_or((1, 0));
+    let mut favorites = ui.ctx().data(|d| d.get_temp::<Vec<(usize, usize)>>(fav_id)).unwrap_or_default();
 
     let left_x = (body_rect.min.x + 12.0).round();
     let right_x = (body_rect.max.x - 12.0).round();
@@ -457,15 +685,17 @@ pub fn render_animation_inspector_tab(
         return;
     }
 
-    let indices: Vec<usize> = if active_cat == 0 {
+    let entries: Vec<(usize, usize)> = if active_cat == 0 {
         favorites.clone()
     } else if active_sub == 0 && active_cat == 1 {
-        (0..ANIM_IN_TRENDING_CARDS.len()).collect()
+        (0..ANIM_IN_TRENDING_CARDS.len()).map(|i| (1, i)).collect()
+    } else if active_sub == 0 && active_cat == 2 {
+        (0..ANIM_IN_BASIC_CARDS.len()).map(|i| (2, i)).collect()
     } else {
         Vec::new()
     };
 
-    if indices.is_empty() {
+    if entries.is_empty() {
         cleartype_text.paint_center_w(
             ui,
             Pos2::new(body_rect.center().x.round(), (grid_rect.min.y + 42.0).round()),
@@ -483,7 +713,7 @@ pub fn render_animation_inspector_tab(
     let gap_y = 10.0;
     let tile_sz = ((content_w - (cols as f32 - 1.0) * gap_x) / cols as f32).floor().clamp(44.0, 62.0);
     let row_h = tile_sz + 18.0;
-    let rows = indices.len().div_ceil(cols);
+    let rows = entries.len().div_ceil(cols);
     let total_h = 4.0 + (rows as f32) * row_h + (rows.saturating_sub(1) as f32) * gap_y + 14.0;
     let max_scroll = (total_h - grid_rect.height()).max(0.0);
 
@@ -501,8 +731,13 @@ pub fn render_animation_inspector_tab(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
         ui.set_clip_rect(grid_rect);
-        for (pos_i, &card_idx) in indices.iter().enumerate() {
-            let item = &ANIM_IN_TRENDING_CARDS[card_idx];
+        for (pos_i, &(cat_key, card_idx)) in entries.iter().enumerate() {
+            let item = if cat_key == 2 {
+                &ANIM_IN_BASIC_CARDS[card_idx]
+            } else {
+                &ANIM_IN_TRENDING_CARDS[card_idx]
+            };
+            let entry = (cat_key, card_idx);
             let row = pos_i / cols;
             let col = pos_i % cols;
             let tx = (gx0 + (col as f32) * (tile_sz + gap_x)).round();
@@ -520,16 +755,16 @@ pub fn render_animation_inspector_tab(
             if item.tone != 0 {
                 let sh = star_btn.intersect(grid_rect);
                 if sh.is_positive() {
-                    let sr = ui.interact(sh, egui::Id::NULL.with(("ed_anim_fav", card_idx)), Sense::click());
+                    let sr = ui.interact(sh, egui::Id::NULL.with(("ed_anim_fav", cat_key, card_idx)), Sense::click());
                     if sr.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
                     if sr.clicked() {
                         star_clicked = true;
-                        if let Some(p) = favorites.iter().position(|&x| x == card_idx) {
+                        if let Some(p) = favorites.iter().position(|&x| x == entry) {
                             favorites.remove(p);
                         } else {
-                            favorites.push(card_idx);
+                            favorites.push(entry);
                         }
                         ui.ctx().data_mut(|d| d.insert_temp(fav_id, favorites.clone()));
                     }
@@ -538,12 +773,12 @@ pub fn render_animation_inspector_tab(
 
             let tile_hit = tile.intersect(grid_rect);
             if !star_clicked && tile_hit.is_positive() {
-                let tr = ui.interact(tile_hit, egui::Id::NULL.with(("ed_anim_tile", card_idx)), Sense::click());
+                let tr = ui.interact(tile_hit, egui::Id::NULL.with(("ed_anim_tile", cat_key, card_idx)), Sense::click());
                 if tr.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if tr.clicked() {
-                    selected_idx = card_idx;
+                    selected_idx = entry;
                     ui.ctx().data_mut(|d| d.insert_temp(sel_id, selected_idx));
                 }
             }
@@ -567,7 +802,7 @@ pub fn render_animation_inspector_tab(
                     );
                 }
                 // Favorite star badge.
-                let is_fav = favorites.contains(&card_idx);
+                let is_fav = favorites.contains(&entry);
                 ui.painter().circle_filled(Pos2::new(star_cx, star_cy), 6.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 170));
                 if is_fav {
                     paint_filled_star(ui.painter(), Pos2::new(star_cx, star_cy), 4.0, 1.8, Color32::from_rgb(0xF6, 0xCC, 0x2A));
@@ -580,14 +815,14 @@ pub fn render_animation_inspector_tab(
                 }
             }
 
-            if selected_idx == card_idx && item.tone != 0 {
+            if selected_idx == entry && item.tone != 0 {
                 ui.painter().rect_stroke(
                     tile,
                     CornerRadius::same(7),
                     Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
                     egui::StrokeKind::Inside,
                 );
-            } else if selected_idx == card_idx && item.tone == 0 {
+            } else if selected_idx == entry && item.tone == 0 {
                 ui.painter().rect_stroke(
                     tile,
                     CornerRadius::same(7),
@@ -698,5 +933,12 @@ mod tests {
         assert!(!ANIM_IN_TRENDING_CARDS[5].pro && !ANIM_IN_TRENDING_CARDS[5].download);
         assert_eq!(ANIM_IN_TRENDING_CARDS[161].label, "Venom...lat 2");
         assert!(ANIM_IN_TRENDING_CARDS[161].pro && ANIM_IN_TRENDING_CARDS[161].download);
+        assert_eq!(ANIM_IN_BASIC_CARDS.len(), 179);
+        assert_eq!(ANIM_IN_BASIC_CARDS[0].label, "None");
+        assert_eq!(ANIM_IN_BASIC_CARDS[1].label, "Blurry Push");
+        assert_eq!(ANIM_IN_BASIC_CARDS[5].label, "Fade In");
+        assert!(!ANIM_IN_BASIC_CARDS[5].pro && !ANIM_IN_BASIC_CARDS[5].download);
+        assert_eq!(ANIM_IN_BASIC_CARDS[178].label, "Spin Blur");
+        assert!(ANIM_IN_BASIC_CARDS[178].pro && ANIM_IN_BASIC_CARDS[178].download);
     }
 }
