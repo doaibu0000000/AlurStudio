@@ -28,6 +28,24 @@ struct RetouchSlider {
     centered: bool,
 }
 
+const BODY_AUTO_SLIDERS: [RetouchSlider; 13] = [
+    RetouchSlider { label: "Head", badge: Badge::None, centered: false },
+    RetouchSlider { label: "Neck", badge: Badge::Free, centered: false },
+    RetouchSlider { label: "Arms", badge: Badge::Free, centered: false },
+    RetouchSlider { label: "Straight shoulders", badge: Badge::Pro, centered: false },
+    RetouchSlider { label: "Wide shoulders", badge: Badge::Pro, centered: true },
+    RetouchSlider { label: "Body", badge: Badge::None, centered: false },
+    RetouchSlider { label: "Waist", badge: Badge::None, centered: false },
+    RetouchSlider { label: "Slim legs", badge: Badge::None, centered: false },
+    RetouchSlider { label: "Long legs", badge: Badge::None, centered: false },
+    RetouchSlider { label: "Chest", badge: Badge::Free, centered: true },
+    RetouchSlider { label: "Hips", badge: Badge::Pro, centered: true },
+    RetouchSlider { label: "Smooth", badge: Badge::None, centered: false },
+    RetouchSlider { label: "Brighten", badge: Badge::None, centered: false },
+];
+
+const BODY_MANUAL_TABS: [&str; 3] = ["Stretch", "Slim", "Resize"];
+
 const TOP_PILLS: [&str; 5] = ["Face", "Body", "Hair", "Face presets", "Body presets"];
 
 const AUTO_STYLE_PRESETS: [(&str, [u8; 3]); 14] = [
@@ -144,7 +162,9 @@ pub fn render_retouch_sub_tab(
     let right_x = (scroll_rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
 
-    let total_h = 1600.0;
+    let top_sel_id = egui::Id::NULL.with("ed_vret_top_pill");
+    let top_sel_initial = ui.ctx().data(|d| d.get_temp::<usize>(top_sel_id)).unwrap_or(0);
+    let total_h = if top_sel_initial == 1 { 760.0 } else { 1600.0 };
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -160,11 +180,45 @@ pub fn render_retouch_sub_tab(
         let mut y = (scroll_rect.min.y + 12.0 - *scroll_y).round();
 
         // 1. Wrapped top pills: `Face | Body | Hair | Face presets` / `Body presets`.
-        let top_sel_id = egui::Id::NULL.with("ed_vret_top_pill");
-        let mut top_sel = ui.ctx().data(|d| d.get_temp::<usize>(top_sel_id)).unwrap_or(0);
+        let mut top_sel = top_sel_initial;
         paint_pill_group(ui, "ed_vret_top", &TOP_PILLS, &mut top_sel, true, left_x, right_x, &mut y, scroll_rect, cleartype_text);
         ui.ctx().data_mut(|d| d.insert_temp(top_sel_id, top_sel));
         y += 8.0;
+
+        if top_sel == 1 {
+            // --- `Retouch > Body` ---
+            let auto_on = paint_retouch_section_header(ui, "ed_vret_b_auto", "Auto", false, true, left_x, right_x, y, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
+            y += 30.0;
+            for (i, sl) in BODY_AUTO_SLIDERS.iter().enumerate() {
+                paint_retouch_slider(ui, "ed_vret_ba", i, sl, auto_on, left_x, right_x, &mut y, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
+            }
+            y += 4.0;
+
+            let man_on = paint_retouch_section_header(ui, "ed_vret_b_man", "Manual", false, true, left_x, right_x, y, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
+            y += 30.0;
+            let bm_id = egui::Id::NULL.with("ed_vret_bm_pill");
+            let mut bm_sel = ui.ctx().data(|d| d.get_temp::<usize>(bm_id)).unwrap_or(0);
+            paint_pill_group(ui, "ed_vret_bm", &BODY_MANUAL_TABS, &mut bm_sel, man_on, left_x, right_x, &mut y, scroll_rect, cleartype_text);
+            ui.ctx().data_mut(|d| d.insert_temp(bm_id, bm_sel));
+            y += 4.0;
+            let active_lbl = BODY_MANUAL_TABS[bm_sel.min(BODY_MANUAL_TABS.len() - 1)];
+            let manual_sl = RetouchSlider { label: active_lbl, badge: Badge::None, centered: true };
+            paint_retouch_slider(ui, "ed_vret_bm_sl", bm_sel, &manual_sl, man_on, left_x, right_x, &mut y, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
+
+            if max_scroll > 0.5 {
+                let track_h = (scroll_rect.height() - 16.0).max(20.0);
+                let ratio = (scroll_rect.height() / total_h).clamp(0.12, 0.85);
+                let thumb_h = (track_h * ratio).max(24.0);
+                let t = (*scroll_y / max_scroll).clamp(0.0, 1.0);
+                let ty = scroll_rect.min.y + 8.0 + t * (track_h - thumb_h);
+                ui.painter().rect_filled(
+                    Rect::from_min_size(Pos2::new(scroll_rect.max.x - 6.0, ty), Vec2::new(4.0, thumb_h)),
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 76),
+                );
+            }
+            return;
+        }
 
         // 2. `Single face` dropdown box.
         let combo = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 24.0));
@@ -545,5 +599,12 @@ mod tests {
         assert_eq!(FEATURE_EYE_SLIDERS.len(), 6);
         assert_eq!(MAKEUP_TABS.len(), 11);
         assert_eq!(MAKEUP_LOOK_PRESETS.len(), 12);
+        assert_eq!(BODY_AUTO_SLIDERS.len(), 13);
+        assert_eq!(BODY_AUTO_SLIDERS[0].label, "Head");
+        assert_eq!(BODY_AUTO_SLIDERS[1].badge, Badge::Free);
+        assert_eq!(BODY_AUTO_SLIDERS[4].label, "Wide shoulders");
+        assert!(BODY_AUTO_SLIDERS[4].centered);
+        assert_eq!(BODY_AUTO_SLIDERS[12].label, "Brighten");
+        assert_eq!(BODY_MANUAL_TABS, ["Stretch", "Slim", "Resize"]);
     }
 }
