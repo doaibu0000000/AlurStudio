@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -897,6 +897,7 @@ pub struct VideoPlaybackEngine {
     pub target_w: u32,
     pub target_h: u32,
     stop_flag: Arc<AtomicBool>,
+    audio_gain_bits: Arc<AtomicU32>,
     video_child: ChildHandle,
     audio_child: ChildHandle,
     shared: Arc<Mutex<PlaybackShared>>,
@@ -914,6 +915,7 @@ impl VideoPlaybackEngine {
         ctx: egui::Context,
     ) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
+        let audio_gain_bits = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
         let video_child = ChildHandle::default();
         let audio_child = ChildHandle::default();
         let started_at = Instant::now();
@@ -967,6 +969,7 @@ impl VideoPlaybackEngine {
 
         let audio_thread = if asset.kind == MediaAssetKind::Video || asset.kind == MediaAssetKind::Audio {
             let a_stop = Arc::clone(&stop_flag);
+            let a_gain = Arc::clone(&audio_gain_bits);
             let a_child = audio_child.clone();
             let a_shared = Arc::clone(&shared);
             let a_path = path;
@@ -979,6 +982,7 @@ impl VideoPlaybackEngine {
                     started_at,
                     mark_eof,
                     &a_stop,
+                    &a_gain,
                     &a_child,
                     &a_shared,
                     &a_ctx,
@@ -993,12 +997,19 @@ impl VideoPlaybackEngine {
             target_w: play_w,
             target_h: play_h,
             stop_flag,
+            audio_gain_bits,
             video_child,
             audio_child,
             shared,
             video_thread,
             audio_thread,
         }
+    }
+
+    /// Updates live stereo PCM output gain lock-free (`0.0` = muted, `1.0` = `0.0dB`, `10.0` = `+20.0dB`).
+    pub fn set_audio_gain(&self, gain: f32) {
+        let clamped = if gain.is_finite() { gain.clamp(0.0, 10.0) } else { 1.0 };
+        self.audio_gain_bits.store(clamped.to_bits(), Ordering::Relaxed);
     }
 
     /// Takes any newly decoded RGBA frame + current playback time, stereo audio levels, and EOF flag.
@@ -1107,6 +1118,23 @@ pub fn compute_viewport_playback_dimensions(
     let w = (((src_w as f32 * scale).round() as u32).max(2) / 2) * 2;
     let h = (((src_h as f32 * scale).round() as u32).max(2) / 2) * 2;
     (w.max(2), h.max(2))
+}
+
+/// Scales a little-endian 16-bit PCM buffer in-place by `gain` (`0.0` = mute, `1.0` = `0.0dB`,
+/// `10.0` = `+20.0dB`) with hard saturation into `i16::MIN..=i16::MAX` (zero wraparound distortion).
+pub fn apply_pcm16_gain(bytes: &mut [u8], gain: f32) {
+    if (gain - 1.0).abs() < 1e-4 {
+        return;
+    }
+    if gain <= 1e-5 {
+        bytes.fill(0);
+        return;
+    }
+    for sample in bytes.chunks_exact_mut(2) {
+        let s = i16::from_le_bytes([sample[0], sample[1]]) as f32;
+        let scaled = (s * gain).round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        sample.copy_from_slice(&scaled.to_le_bytes());
+    }
 }
 
 /// Maps 16-bit PCM stereo chunk to `[left, right]` meter ratios in `0.0..=1.0` matching
@@ -1279,6 +1307,7 @@ fn run_audio_playback_loop(
     started_at: Instant,
     mark_eof: bool,
     stop: &AtomicBool,
+    audio_gain_bits: &AtomicU32,
     child_handle: &ChildHandle,
     shared: &Mutex<PlaybackShared>,
     ctx: &egui::Context,
@@ -1477,6 +1506,10 @@ fn run_audio_playback_loop(
             break;
         }
 
+        // Apply real-time Timeline clip volume gain before both `waveOut` speaker output and VU metering.
+        let gain = f32::from_bits(audio_gain_bits.load(Ordering::Relaxed));
+        apply_pcm16_gain(&mut read_tmp[..valid_len], gain);
+
         // SAFETY: Slot is marked `WHDR_DONE`, so Windows is no longer reading its buffer.
         unsafe {
             if (headers[slot].dw_flags & WHDR_PREPARED) != 0 {
@@ -1556,6 +1589,7 @@ fn run_audio_playback_loop(
     _started_at: Instant,
     _mark_eof: bool,
     _stop: &AtomicBool,
+    _audio_gain_bits: &AtomicU32,
     _child_handle: &ChildHandle,
     _shared: &Mutex<PlaybackShared>,
     _ctx: &egui::Context,
@@ -1593,6 +1627,19 @@ mod tests {
         let [l, r] = pcm16_stereo_levels(&loud);
         assert!(l > 0.95);
         assert_eq!(r, 0.0);
+
+        // Verify live PCM gain scaling: mute zeros buffer, 0.5 halves samples, 10x saturates cleanly.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&10_000_i16.to_le_bytes());
+        buf.extend_from_slice(&(-10_000_i16).to_le_bytes());
+        apply_pcm16_gain(&mut buf, 0.5);
+        assert_eq!(i16::from_le_bytes([buf[0], buf[1]]), 5_000);
+        assert_eq!(i16::from_le_bytes([buf[2], buf[3]]), -5_000);
+        apply_pcm16_gain(&mut buf, 10.0);
+        assert_eq!(i16::from_le_bytes([buf[0], buf[1]]), i16::MAX);
+        assert_eq!(i16::from_le_bytes([buf[2], buf[3]]), i16::MIN);
+        apply_pcm16_gain(&mut buf, 0.0);
+        assert!(buf.iter().all(|&b| b == 0));
     }
 
     #[test]

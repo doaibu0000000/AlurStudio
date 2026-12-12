@@ -482,6 +482,11 @@ impl VideoTransform {
     }
 }
 
+/// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
+pub const VOLUME_DB_MIN: f32 = -60.0;
+/// Maximum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1601: `volumeUp: 20`).
+pub const VOLUME_DB_MAX: f32 = 20.0;
+
 /// A placed clip segment on the Timeline main video track (`MainTimeLineSegmentVideo.qml`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineClip {
@@ -491,6 +496,8 @@ pub struct TimelineClip {
     pub trim_in_secs: f64,
     pub trim_out_secs: f64,
     pub transform: VideoTransform,
+    /// Audio clip volume gain in dB (`-60.0` = `-∞dB` mute .. `+20.0dB`, default `0.0dB`).
+    pub volume_db: f32,
 }
 
 impl TimelineClip {
@@ -504,6 +511,17 @@ impl TimelineClip {
     #[must_use]
     pub fn end_secs(&self) -> f64 {
         self.start_secs + self.duration_secs()
+    }
+
+    /// Linear PCM amplitude multiplier derived from `volume_db` (`-60.0dB` -> `0.0` true mute,
+    /// `0.0dB` -> `1.0`, `+20.0dB` -> `10.0`).
+    #[must_use]
+    pub fn volume_linear_gain(&self) -> f32 {
+        if self.volume_db <= VOLUME_DB_MIN + 1e-3 {
+            0.0
+        } else {
+            10.0_f32.powf(self.volume_db.clamp(VOLUME_DB_MIN, VOLUME_DB_MAX) / 20.0)
+        }
     }
 }
 
@@ -838,6 +856,7 @@ impl EditorWorkspaceState {
             trim_in_secs,
             trim_out_secs,
             transform: VideoTransform::default(),
+            volume_db: 0.0,
         });
 
         self.selected_media_id = None;
@@ -942,6 +961,7 @@ impl EditorWorkspaceState {
             trim_in_secs: split_src,
             trim_out_secs: clip.trim_out_secs,
             transform: clip.transform,
+            volume_db: clip.volume_db,
         };
         self.timeline_clips.insert(idx + 1, right);
         self.selected_timeline_clip_id = Some(right_id);

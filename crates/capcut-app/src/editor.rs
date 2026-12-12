@@ -143,6 +143,8 @@ pub struct EditorUiState {
     pub timeline_follow_suppressed: bool,
     /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
     pub trimming_clip: Option<(u64, bool)>,
+    /// Active Timeline clip whose horizontal audio volume line (`SegmentKeyFrameAudioLine`) is being dragged.
+    pub dragging_volume_clip_id: Option<u64>,
     /// Persistent CapCut `cursor.pressed` state while holding/dragging the Timeline playhead cap, stem, or ruler.
     pub playhead_scrubbing: bool,
     pub playhead_scrub_last_x: Option<f32>,
@@ -1243,12 +1245,15 @@ fn toggle_timeline_playback(
                     state.timeline_playhead_secs,
                 );
                 ui_state.stop_playback();
-                ui_state.playback = Some(VideoPlaybackEngine::start(
+                let engine = VideoPlaybackEngine::start(
                     &asset,
                     src,
                     desired_phys,
                     ctx.clone(),
-                ));
+                );
+                let live_gain = if state.main_track.muted { 0.0 } else { clip.volume_linear_gain() };
+                engine.set_audio_gain(live_gain);
+                ui_state.playback = Some(engine);
                 ui_state.playback_clip_id = Some(clip.id);
             }
         }
@@ -1305,13 +1310,19 @@ fn drive_timeline_playback(
                 clip.trim_out_secs,
                 state.timeline_playhead_secs,
             );
-            ui_state.playback = Some(VideoPlaybackEngine::start(
+            let engine = VideoPlaybackEngine::start(
                 &asset,
                 src,
                 desired_phys,
                 ui.ctx().clone(),
-            ));
+            );
+            let live_gain = if muted { 0.0 } else { clip.volume_linear_gain() };
+            engine.set_audio_gain(live_gain);
+            ui_state.playback = Some(engine);
             ui_state.playback_clip_id = Some(clip.id);
+        } else if let Some(engine) = ui_state.playback.as_ref() {
+            let live_gain = if muted { 0.0 } else { clip.volume_linear_gain() };
+            engine.set_audio_gain(live_gain);
         }
         if let Some(upd) = ui_state.playback.as_ref().map(VideoPlaybackEngine::poll) {
             state.timeline_playhead_secs =
@@ -6198,6 +6209,7 @@ fn show_timeline_panel(
     let scrub_blocked = ui_state.media_click_over_popup
         || fold_hovered
         || ui_state.trimming_clip.is_some()
+        || ui_state.dragging_volume_clip_id.is_some()
         || dragging_media.is_some();
 
     let was_scrubbing = ui_state.playhead_scrubbing;
@@ -7391,11 +7403,15 @@ fn show_main_track_content(
         }
     }
 
-    // Placed clips (`MainTimeLineSegmentVideo.qml`): filmstrip + waveform + hover fade handles + edge trim.
+    // Placed clips (`MainTimeLineSegmentVideo.qml`): filmstrip + waveform + draggable volume line +
+    // hover fade handles + edge trim.
     let clips = state.timeline_clips.clone();
     let mut clicked_clip: Option<u64> = None;
-    let mut over_any_clip = ui_state.trimming_clip.is_some();
+    let mut over_any_clip =
+        ui_state.trimming_clip.is_some() || ui_state.dragging_volume_clip_id.is_some();
     let mut trim_delta: Option<(u64, bool, f64, bool, bool)> = None;
+    let mut volume_update: Option<(u64, f32, bool, bool)> = None;
+    let mut volume_tooltip: Option<(Pos2, String)> = None;
     let waveform_size = state.main_track.waveform_size;
 
     for clip in &clips {
@@ -7463,17 +7479,93 @@ fn show_main_track_content(
             }
         }
 
-        let selected = state.selected_timeline_clip_id == Some(clip.id);
-        let clip_hovered = pointer_in_clip || edge_hovered || ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id);
+        // Interactive horizontal audio volume line (`MainTimeLineSegmentVideo.qml` `SegmentKeyFrameAudioLine`
+        // L1587-1693 + `VECreator.dll` `0x182a0b460`/`0x182a0b530` log dB curve + `0x182a0889a` `SizeVerCursor`).
+        let mut live_clip = clip.clone();
+        let has_audio_strip = asset.kind != MediaAssetKind::Photo;
+        let wave_h = waveform_size.waveform_height_px(clip_rect.height(), 17.0);
+        let wave_rect = Rect::from_min_max(
+            Pos2::new(clip_rect.min.x, (clip_rect.max.y - wave_h).max(clip_rect.min.y + 17.0)),
+            clip_rect.max,
+        );
+        let mut vol_hovered_or_dragged = false;
+        if has_audio_strip
+            && !state.main_track.locked
+            && ui_state.trimming_clip.is_none()
+            && wave_rect.height() >= 4.0
+            && clip_rect.width() >= 16.0
+        {
+            let cur_vol_y = wave_rect.min.y + volume_db_to_y(live_clip.volume_db, wave_rect.height());
+            let vol_hit = Rect::from_min_max(
+                Pos2::new(clip_rect.min.x + 6.0, cur_vol_y - 4.0),
+                Pos2::new(clip_rect.max.x - 6.0, cur_vol_y + 4.0),
+            )
+            .intersect(canvas_clip);
+            let is_dragging_this = ui_state.dragging_volume_clip_id == Some(clip.id);
+            let interact_rect = if is_dragging_this && !vol_hit.is_positive() {
+                vis
+            } else {
+                vol_hit
+            };
+            if interact_rect.is_positive() {
+                let vresp = ui.interact(
+                    interact_rect,
+                    egui::Id::NULL.with(("ed_tl_clip_vol", clip.id)),
+                    Sense::click_and_drag(),
+                );
+                let vol_pressed = vresp.is_pointer_button_down_on() || vresp.dragged();
+                if !edge_hovered && (vresp.hovered() || vol_pressed) {
+                    vol_hovered_or_dragged = true;
+                    over_any_clip = true;
+                    ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                }
+                if vol_pressed {
+                    let started = !is_dragging_this;
+                    if let Some(p) = vresp
+                        .interact_pointer_pos()
+                        .or(pointer)
+                    {
+                        let new_db = if vresp.dragged() {
+                            let local_y = (p.y - wave_rect.min.y).clamp(0.0, wave_rect.height());
+                            let raw_db = y_to_volume_db(local_y, wave_rect.height());
+                            let rounded = (raw_db * 10.0).round() / 10.0;
+                            if rounded.abs() < 0.05 { 0.0 } else { rounded }
+                        } else {
+                            live_clip.volume_db
+                        };
+                        live_clip.volume_db = new_db;
+                        volume_update = Some((clip.id, new_db, started, false));
+                        let tip_local_y = (p.y - wave_rect.min.y)
+                            .clamp(-wave_rect.height() * 0.5, wave_rect.height());
+                        let tip_anchor = Pos2::new(
+                            p.x.clamp(vis.min.x, vis.max.x),
+                            wave_rect.min.y + tip_local_y,
+                        );
+                        volume_tooltip = Some((tip_anchor, format_volume_db_tip(new_db)));
+                    }
+                } else if is_dragging_this || vresp.drag_stopped() {
+                    volume_update = Some((clip.id, live_clip.volume_db, false, true));
+                }
+            }
+        }
+
+        let selected = state.selected_timeline_clip_id == Some(clip.id)
+            || volume_update.is_some_and(|(id, _, _, stopped)| id == clip.id && !stopped);
+        let clip_hovered = pointer_in_clip
+            || edge_hovered
+            || vol_hovered_or_dragged
+            || ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id);
         ui.scope_builder(egui::UiBuilder::new().max_rect(vis), |ui| {
             ui.set_clip_rect(vis);
             paint_timeline_clip(
                 ui,
                 clip_rect,
-                clip,
+                &live_clip,
                 &asset,
                 px_per_sec,
                 waveform_size,
+                state.main_track.muted,
+                vol_hovered_or_dragged,
                 ui_state,
                 cleartype_text,
             );
@@ -7495,7 +7587,6 @@ fn show_main_track_content(
             // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L402-436:
             // `8×8` white ring + `4×4` dark core at bottom-left/right above waveform edge).
             if clip_hovered && !state.main_track.locked && clip_rect.width() >= 24.0 {
-                let wave_h = waveform_size.waveform_height_px(clip_rect.height(), 17.0);
                 let anchor_y = (clip_rect.max.y - wave_h.max(12.0)).clamp(clip_rect.min.y + 20.0, clip_rect.max.y - 6.0).round();
                 for ax in [clip_rect.min.x + 5.0, clip_rect.max.x - 5.0] {
                     let center = Pos2::new(ax.round(), anchor_y);
@@ -7504,6 +7595,67 @@ fn show_main_track_content(
                 }
             }
         });
+    }
+
+    if let Some((cid, new_db, started, stopped)) = volume_update {
+        if started {
+            state.timeline_undo_stack.push(state.timeline_clips.clone());
+            state.timeline_redo_stack.clear();
+            state.selected_timeline_clip_id = Some(cid);
+            ui_state.dragging_volume_clip_id = Some(cid);
+        }
+        if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == cid) {
+            c.volume_db = new_db.clamp(
+                capcut_core::editor::VOLUME_DB_MIN,
+                capcut_core::editor::VOLUME_DB_MAX,
+            );
+            if ui_state.playback_clip_id == Some(cid) {
+                if let Some(pb) = ui_state.playback.as_ref() {
+                    let live_gain = if state.main_track.muted { 0.0 } else { c.volume_linear_gain() };
+                    pb.set_audio_gain(live_gain);
+                }
+            }
+        }
+        if stopped {
+            ui_state.dragging_volume_clip_id = None;
+        }
+    } else if ui_state.dragging_volume_clip_id.is_some()
+        && !ui.input(|i| i.pointer.primary_down())
+    {
+        ui_state.dragging_volume_clip_id = None;
+    }
+
+    // Floating jet-black dB tooltip pill (`MainTimeLineSegmentVideo.qml` L1678-1692: `Black0`, `r=4`,
+    // `ButtonRegular11`, `Text_Primary`, `x: tipX + 10`, `y: tipY - height - 10`).
+    if let Some((anchor, tip_text)) = volume_tooltip {
+        let pill_bg = Color32::BLACK;
+        let pill_fg = Color32::WHITE;
+        let tw = cleartype_text.measure_width(ui, &tip_text, 11.0, CtWeight::Regular, pill_fg, pill_bg);
+        let pill_w = (tw + 14.0).round();
+        let pill_h = 22.0;
+        let px = (anchor.x + 10.0)
+            .clamp(canvas_clip.min.x + 4.0, (canvas_clip.max.x - pill_w - 4.0).max(canvas_clip.min.x + 4.0))
+            .round();
+        let py = (anchor.y - pill_h - 10.0)
+            .clamp(panel_rect.min.y + 4.0, (panel_rect.max.y - pill_h - 4.0).max(panel_rect.min.y + 4.0))
+            .round();
+        egui::Area::new(egui::Id::NULL.with("ed_tl_vol_tip"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(Pos2::new(px, py))
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                let (tr, _) = ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::hover());
+                ui.painter().rect_filled(tr, CornerRadius::same(4), pill_bg);
+                cleartype_text.paint_center_w(
+                    ui,
+                    tr.center().round(),
+                    &tip_text,
+                    11.0,
+                    CtWeight::Regular,
+                    pill_fg,
+                    pill_bg,
+                );
+            });
     }
 
     if let Some((cid, is_left, dx_secs, started, stopped)) = trim_delta {
@@ -7587,8 +7739,50 @@ fn show_main_track_content(
     (over_any_clip, header_tip)
 }
 
+/// Exact CapCut 9.9 `SegmentKeyFrameAudioLine::volumeToYPosition` (`VECreator.dll` `0x182a0b460`):
+/// maps `volume_db` in `[-60.0, +20.0]` logarithmically onto `[strip_h, 0.0]` via `(H + 1) - (H + 1)^t`.
+fn volume_db_to_y(volume_db: f32, strip_h: f32) -> f32 {
+    let h = strip_h.max(1.0);
+    let min_db = capcut_core::editor::VOLUME_DB_MIN;
+    let max_db = capcut_core::editor::VOLUME_DB_MAX;
+    let t = ((volume_db.clamp(min_db, max_db) - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
+    let base = h + 1.0;
+    (base - base.powf(t)).clamp(0.0, h)
+}
+
+/// Exact inverse `SegmentKeyFrameAudioLine::yPositionToVolume` (`VECreator.dll` `0x182a0b530`):
+/// maps local strip Y in `[0.0, strip_h]` back onto `volume_db` in `[+20.0, -60.0]`.
+fn y_to_volume_db(local_y: f32, strip_h: f32) -> f32 {
+    let h = strip_h.max(1.0);
+    let min_db = capcut_core::editor::VOLUME_DB_MIN;
+    let max_db = capcut_core::editor::VOLUME_DB_MAX;
+    let y = local_y.clamp(0.0, h);
+    let base = h + 1.0;
+    let t = ((h - y + 1.0).ln() / base.ln()).clamp(0.0, 1.0);
+    (min_db + t * (max_db - min_db)).clamp(min_db, max_db)
+}
+
+/// Exact CapCut 9.9 `MainTimeLineSegmentVideo.qml` L1683 + `VECreator.dll` `0x182a08a92` (`'f', 1`)
+/// volume line tooltip label: `"-∞dB"` at `-60.0dB`, `"0.0dB"` at zero, else `"{:.1}dB"`.
+fn format_volume_db_tip(volume_db: f32) -> String {
+    let rounded = (volume_db.clamp(
+        capcut_core::editor::VOLUME_DB_MIN,
+        capcut_core::editor::VOLUME_DB_MAX,
+    ) * 10.0)
+        .round()
+        / 10.0;
+    if rounded <= capcut_core::editor::VOLUME_DB_MIN + 0.05 {
+        "-∞dB".to_owned()
+    } else if rounded.abs() < 0.05 {
+        "0.0dB".to_owned()
+    } else {
+        format!("{rounded:.1}dB")
+    }
+}
+
 /// Paints one Timeline video clip block (`MainTimeLineSegmentVideo.qml`): `#13595E` `17px` title bar
-/// with filename + `HH:MM:SS:FF` timecode pills, tiled filmstrip, and `#004F55` audio waveform strip.
+/// with filename + `HH:MM:SS:FF` timecode pills, tiled filmstrip, `#004F55` audio waveform strip,
+/// and the interactive `SegmentKeyFrameAudioLine` (`opacity: 0.3` idle / `1.0` hover or drag).
 #[allow(clippy::too_many_arguments)]
 fn paint_timeline_clip(
     ui: &mut egui::Ui,
@@ -7597,6 +7791,8 @@ fn paint_timeline_clip(
     asset: &ImportedMediaAsset,
     px_per_sec: f32,
     waveform_size: AudioWaveformSize,
+    track_muted: bool,
+    vol_line_active: bool,
     ui_state: &EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
@@ -7706,13 +7902,16 @@ fn paint_timeline_clip(
         }
     }
 
-    // Real PCM peak waveform bars, culled strictly to visible clip bounds for 60fps max zoom.
+    // Real PCM peak waveform bars scaled dynamically by `clip.volume_linear_gain()` + horizontal
+    // `SegmentKeyFrameAudioLine` (`MainTimeLineSegmentVideo.qml` L1587-1619).
     if wave.height() > 2.0 {
         let vis_wave = wave.intersect(ui.clip_rect());
         if vis_wave.is_positive() {
+            let wpainter = ui.painter().with_clip_rect(vis_wave);
+            let gain = clip.volume_linear_gain();
             if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
-                let wpainter = ui.painter().with_clip_rect(vis_wave);
-                let bar_col = Color32::from_rgb(0x39, 0xA2, 0xA8);
+                let bar_alpha = if track_muted { 77 } else { 255 };
+                let bar_col = Color32::from_rgba_unmultiplied(0x39, 0xA2, 0xA8, bar_alpha);
                 let max_h = (wave.height() - 2.0).max(1.0);
                 let start_step = (((vis_wave.min.x - wave.min.x - 1.0) / 2.0).floor().max(0.0)) as u32;
                 let mut dx = 1.0 + (start_step as f32) * 2.0;
@@ -7721,15 +7920,29 @@ fn paint_timeline_clip(
                     let t = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
                     let frac = (t / dur_src).clamp(0.0, 0.9999);
                     let pi = ((frac * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
-                    let h = (peaks[pi] * max_h).max(1.0).round();
-                    let x = (wave.min.x + dx).round();
-                    wpainter.rect_filled(
-                        Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
-                        CornerRadius::ZERO,
-                        bar_col,
-                    );
+                    let h = if gain <= 1e-4 {
+                        0.0
+                    } else {
+                        (peaks[pi] * gain * max_h).clamp(1.0, max_h).round()
+                    };
+                    if h >= 1.0 {
+                        let x = (wave.min.x + dx).round();
+                        wpainter.rect_filled(
+                            Rect::from_min_max(Pos2::new(x, wave.max.y - 1.0 - h), Pos2::new(x + 1.0, wave.max.y - 1.0)),
+                            CornerRadius::ZERO,
+                            bar_col,
+                        );
+                    }
                     dx += 2.0;
                 }
+            }
+            if asset.kind != MediaAssetKind::Photo {
+                // `SegmentKeyFrameAudioLine`: 1px white horizontal line (`opacity: 0.3` idle, `1.0` hover/drag).
+                let line_y = (wave.min.y + volume_db_to_y(clip.volume_db, wave.height()))
+                    .clamp(wave.min.y + 0.5, wave.max.y - 0.5);
+                let line_alpha = if vol_line_active { 255 } else { 77 };
+                let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);
+                wpainter.hline(vis_wave.min.x..=vis_wave.max.x, line_y, Stroke::new(1.0, line_col));
             }
         }
     }
@@ -10685,5 +10898,56 @@ mod tests {
             held_sup,
         );
         assert!(!cleared_sup);
+    }
+
+    #[test]
+    fn timeline_volume_line_log_curve_and_tips_match_capcut_rea() {
+        // Exact CapCut 9.9 `SegmentKeyFrameAudioLine::volumeToYPosition` (`0x182a0b460`) and
+        // `yPositionToVolume` (`0x182a0b530`) on a `16px` waveform strip (`MainTimeLineSegmentVideo.qml:1463`).
+        let h = 16.0_f32;
+        assert!((volume_db_to_y(20.0, h) - 0.0).abs() < 1e-4);
+        assert!((volume_db_to_y(-60.0, h) - 16.0).abs() < 1e-4);
+        // `0.0dB` (`t = 0.75`): `17 - 17^0.75 ≈ 8.6256px` (just below vertical center).
+        let y0 = volume_db_to_y(0.0, h);
+        assert!((y0 - (17.0 - 17.0_f32.powf(0.75))).abs() < 1e-4);
+
+        // Round-trip across CapCut recording values (`-60`, `-23.1`, `-11.2`, `-2.9`, `0.0`, `3.1`, `6.3`, `11.0`, `20.0`).
+        for &db in &[-60.0_f32, -23.1, -11.2, -2.9, 0.0, 3.1, 6.3, 11.0, 20.0] {
+            let y = volume_db_to_y(db, h);
+            let back = y_to_volume_db(y, h);
+            assert!(
+                (back - db).abs() < 1e-3,
+                "volume round-trip mismatch for {db}dB: y={y}, back={back}"
+            );
+        }
+
+        // Exact tooltip strings (`MainTimeLineSegmentVideo.qml:1683`).
+        assert_eq!(format_volume_db_tip(-60.0), "-∞dB");
+        assert_eq!(format_volume_db_tip(-23.1), "-23.1dB");
+        assert_eq!(format_volume_db_tip(-0.02), "0.0dB");
+        assert_eq!(format_volume_db_tip(0.0), "0.0dB");
+        assert_eq!(format_volume_db_tip(6.3), "6.3dB");
+        assert_eq!(format_volume_db_tip(20.0), "20.0dB");
+
+        // Linear amplitude gain sanity (`-60dB` = true silence `0.0`, `0dB` = `1.0`, `+20dB` = `10.0`).
+        let mut st = EditorWorkspaceState::new_project("Vol Test", "");
+        let mid = st.add_imported_media(
+            "clip.mp4".into(),
+            "clip.mp4".into(),
+            MediaAssetKind::Video,
+            20.0,
+            1080,
+            1920,
+            30.0,
+            "12:00:00".into(),
+        );
+        let cid = st.add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".into()).unwrap();
+        let clip = st.timeline_clips.iter_mut().find(|c| c.id == cid).unwrap();
+        assert_eq!(clip.volume_db, 0.0);
+        assert!((clip.volume_linear_gain() - 1.0).abs() < 1e-5);
+        clip.volume_db = -60.0;
+        assert_eq!(clip.volume_linear_gain(), 0.0);
+        clip.volume_db = 20.0;
+        assert!((clip.volume_linear_gain() - 10.0).abs() < 1e-4);
     }
 }

@@ -456,6 +456,7 @@ pub fn render_audio_inspector_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
     scroll_y: &mut f32,
+    clip_volume_db: Option<&mut f32>,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -585,7 +586,11 @@ pub fn render_audio_inspector_tab(
         if r_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        let mut clip_vol_opt = clip_volume_db;
         if r_resp.clicked() {
+            if let Some(v) = clip_vol_opt.as_deref_mut() {
+                *v = 0.0;
+            }
             ui.ctx().data_mut(|d| {
                 d.insert_temp(egui::Id::NULL.with("ed_audio_vol"), 0.0_f32);
                 d.insert_temp(egui::Id::NULL.with("ed_audio_fade_in"), 0.0_f32);
@@ -601,8 +606,15 @@ pub fn render_audio_inspector_tab(
         y += 32.0;
 
         if basic_exp {
-            // `Volume` (-60..+20 dB, default 0.0dB -> ~75% along track matching CapCut).
+            // `Volume` (-60..+20 dB, default 0.0dB -> ~75% along track matching CapCut, synced live with Timeline clip).
+            let vol_id = egui::Id::NULL.with("ed_audio_vol");
+            if let Some(v) = clip_vol_opt.as_deref() {
+                ui.ctx().data_mut(|d| d.insert_temp(vol_id, *v));
+            }
             paint_audio_slider(ui, "ed_audio_vol", "Volume", -60.0, 20.0, 0.0, "dB", basic_on, left_x, right_x, &mut y, scroll_rect, panel_bg, cleartype_text);
+            if let Some(v) = clip_vol_opt.as_deref_mut() {
+                *v = ui.ctx().data(|d| d.get_temp::<f32>(vol_id)).unwrap_or(*v);
+            }
             paint_audio_slider(ui, "ed_audio_fade_in", "Fade in", 0.0, 10.0, 0.0, "s", basic_on, left_x, right_x, &mut y, scroll_rect, panel_bg, cleartype_text);
             paint_audio_slider(ui, "ed_audio_fade_out", "Fade out", 0.0, 10.0, 0.0, "s", basic_on, left_x, right_x, &mut y, scroll_rect, panel_bg, cleartype_text);
             y += 6.0;
@@ -1320,7 +1332,13 @@ fn paint_audio_slider(
 
     let box_bg = Color32::from_rgb(0x2E, 0x2E, 0x31);
     ui.painter().rect_filled(box_rect, CornerRadius::same(4), box_bg);
-    let txt = format!("{val:.1}{unit}");
+    let txt = if unit == "dB" && val <= min_val + 0.05 {
+        "-∞dB".to_owned()
+    } else if val.abs() < 0.05 {
+        format!("0.0{unit}")
+    } else {
+        format!("{val:.1}{unit}")
+    };
     cleartype_text.paint_center_w(ui, Pos2::new(box_rect.min.x + 24.0, box_rect.center().y.round()), &txt, 10.5, CtWeight::Regular, fg, box_bg);
     ui.painter().rect_filled(
         Rect::from_min_size(Pos2::new(box_rect.max.x - 14.0, box_rect.min.y), Vec2::new(14.0, box_rect.height())),
