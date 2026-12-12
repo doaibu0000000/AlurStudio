@@ -227,38 +227,54 @@ pub fn render_retouch_sub_tab(
 
         if matches!(top_sel, 3 | 4) {
             // --- `Retouch > Face presets` / `Body presets` empty state (`No presets`) ---
+            // Exact pixel-measured CapCut 9.9 icon geometry (`40×40` logical, `stroke: 2.6px`, `#5E5E60`).
             let empty_top = y;
             let empty_h = (scroll_rect.max.y - empty_top).max(120.0);
-            let center = Pos2::new(scroll_rect.center().x, empty_top + empty_h * 0.44);
-            let icon_c = Color32::from_rgb(0x52, 0x52, 0x56);
-            let stroke = Stroke::new(2.4, icon_c);
+            let center = Pos2::new(scroll_rect.center().x.round(), (empty_top + empty_h * 0.44).round());
+            let icon_c = Color32::from_rgb(0x5E, 0x5E, 0x60);
+            let stroke_w = 2.6_f32;
+            let stroke = Stroke::new(stroke_w, icon_c);
 
-            // Person head circle.
-            let head_c = Pos2::new(center.x, center.y - 12.0);
-            ui.painter().circle_stroke(head_c, 9.5, stroke);
-            // Left shoulder arc (rounded curve below head).
-            let arc_pts = [
-                Pos2::new(center.x - 16.0, center.y + 14.0),
-                Pos2::new(center.x - 15.0, center.y + 8.0),
-                Pos2::new(center.x - 10.5, center.y + 3.5),
-                Pos2::new(center.x - 3.0, center.y + 3.0),
-            ];
-            for w in arc_pts.windows(2) {
-                ui.painter().line_segment([w[0], w[1]], stroke);
+            // Person head circle (diameter ~22px outer, r_mid = 9.8px, centered slightly left of total box).
+            let head_c = Pos2::new(center.x - 1.5, center.y - 9.0);
+            ui.painter().circle_stroke(head_c, 9.8, stroke);
+
+            // Left shoulder: smooth 90° quarter-circle arc dropping straight down at the bottom-left.
+            let arc_cx = center.x - 9.0;
+            let arc_cy = center.y + 18.0;
+            let arc_r = 9.8_f32;
+            let mut shoulder = Vec::with_capacity(28);
+            shoulder.push(Pos2::new(arc_cx - arc_r, center.y + 20.0));
+            for i in 0..=24 {
+                let a = std::f32::consts::PI + (i as f32 / 24.0) * std::f32::consts::FRAC_PI_2;
+                shoulder.push(Pos2::new(arc_cx + a.cos() * arc_r, arc_cy + a.sin() * arc_r));
             }
-            // Two short horizontal list lines on the right side of the shoulder.
-            ui.painter().line_segment(
-                [Pos2::new(center.x + 4.0, center.y + 5.5), Pos2::new(center.x + 12.0, center.y + 5.5)],
-                stroke,
+            shoulder.push(Pos2::new(center.x + 1.0, arc_cy - arc_r));
+            ui.painter().add(egui::Shape::line(shoulder, stroke));
+
+            // Two right-hand horizontal flat bars (exact `stroke_w` tall, flat square caps).
+            let top_bar_y = arc_cy - arc_r;
+            let bot_bar_y = center.y + 18.7;
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(center.x + 8.0, top_bar_y - stroke_w * 0.5),
+                    Pos2::new(center.x + 17.0, top_bar_y + stroke_w * 0.5),
+                ),
+                CornerRadius::ZERO,
+                icon_c,
             );
-            ui.painter().line_segment(
-                [Pos2::new(center.x + 4.0, center.y + 12.0), Pos2::new(center.x + 16.0, center.y + 12.0)],
-                stroke,
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(center.x + 7.2, bot_bar_y - stroke_w * 0.5),
+                    Pos2::new(center.x + 21.0, bot_bar_y + stroke_w * 0.5),
+                ),
+                CornerRadius::ZERO,
+                icon_c,
             );
 
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(center.x.round(), (center.y + 36.0).round()),
+                Pos2::new(center.x, (center.y + 39.0).round()),
                 "No presets",
                 11.0,
                 CtWeight::Regular,
