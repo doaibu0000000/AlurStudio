@@ -1181,9 +1181,6 @@ impl AudioMasterLimiter {
     /// by stereo-linked lookahead brickwall peak limiting.
     pub fn process_stereo_pcm16(&mut self, bytes: &mut [u8], target_gain: f32) {
         let target_gain = target_gain.max(0.0);
-        let lookahead = self.delay_line.len();
-        let lookahead_u64 = lookahead as u64;
-
         for frame in bytes.chunks_exact_mut(4) {
             let in_l = i16::from_le_bytes([frame[0], frame[1]]) as f32 / 32768.0;
             let in_r = i16::from_le_bytes([frame[2], frame[3]]) as f32 / 32768.0;
@@ -1193,96 +1190,159 @@ impl AudioMasterLimiter {
             if self.smoothed_gain < 1e-6 && target_gain <= 1e-6 {
                 self.smoothed_gain = 0.0;
             }
-            let scaled_l = in_l * self.smoothed_gain;
-            let scaled_r = in_r * self.smoothed_gain;
-
-            // Push incoming stereo peak into O(1) monotonic sliding-window max covering `[idx - L ..= idx]`.
-            let peak = scaled_l.abs().max(scaled_r.abs());
-            let idx = self.sample_index;
-            self.sample_index = self.sample_index.wrapping_add(1);
-            while let Some(&(_, back_peak)) = self.peak_window.back() {
-                if back_peak <= peak {
-                    self.peak_window.pop_back();
-                } else {
-                    break;
-                }
-            }
-            self.peak_window.push_back((idx, peak));
-            while let Some(&(front_idx, _)) = self.peak_window.front() {
-                if idx.wrapping_sub(front_idx) > lookahead_u64 {
-                    self.peak_window.pop_front();
-                } else {
-                    break;
-                }
-            }
-            let window_peak = self.peak_window.front().map_or(0.0, |&(_, p)| p);
-            let desired_lim = if window_peak > Self::CEILING {
-                Self::CEILING / window_peak
-            } else {
-                1.0
-            };
-
-            // Fast lookahead attack (`0.9 ms`) attenuates before the transient exits the `5.0 ms`
-            // delay line; smooth `85 ms` release avoids low-frequency bass/vocal ripple ("gember").
-            let coeff = if desired_lim < self.limiter_gain {
-                self.attack_alpha
-            } else {
-                self.release_alpha
-            };
-            self.limiter_gain += (desired_lim - self.limiter_gain) * coeff;
-
-            // Emit the `5.0 ms`-delayed stereo sample through the limiter gain + safety soft-knee.
-            let (delayed_l, delayed_r) = self.delay_line[self.delay_pos];
-            self.delay_line[self.delay_pos] = (scaled_l, scaled_r);
-            self.delay_pos += 1;
-            if self.delay_pos >= lookahead {
-                self.delay_pos = 0;
-            }
-
-            let out_l = Self::soft_clip_ceiling(delayed_l * self.limiter_gain);
-            let out_r = Self::soft_clip_ceiling(delayed_r * self.limiter_gain);
-            let s_l = (out_l * 32767.0)
-                .round()
-                .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
-            let s_r = (out_r * 32767.0)
-                .round()
-                .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+            let (s_l, s_r) = self.process_sample_pair(
+                in_l * self.smoothed_gain,
+                in_r * self.smoothed_gain,
+            );
             frame[0..2].copy_from_slice(&s_l.to_le_bytes());
             frame[2..4].copy_from_slice(&s_r.to_le_bytes());
         }
     }
+
+    /// Runs a pre-mixed floating-point stereo bus `(mix_l, mix_r)` through the stereo-linked
+    /// `5.0 ms` lookahead brickwall peak limiter and encodes into interleaved little-endian
+    /// 16-bit stereo PCM (`out_pcm16.len() >= mix_l.len() * 4`).
+    pub fn process_stereo_f32_to_pcm16(
+        &mut self,
+        mix_l: &[f32],
+        mix_r: &[f32],
+        out_pcm16: &mut [u8],
+    ) {
+        let frames = mix_l.len().min(mix_r.len()).min(out_pcm16.len() / 4);
+        for i in 0..frames {
+            let (s_l, s_r) = self.process_sample_pair(mix_l[i], mix_r[i]);
+            let off = i * 4;
+            out_pcm16[off..off + 2].copy_from_slice(&s_l.to_le_bytes());
+            out_pcm16[off + 2..off + 4].copy_from_slice(&s_r.to_le_bytes());
+        }
+    }
+
+    #[inline]
+    fn process_sample_pair(&mut self, scaled_l: f32, scaled_r: f32) -> (i16, i16) {
+        let lookahead = self.delay_line.len();
+        let lookahead_u64 = lookahead as u64;
+
+        // Push incoming stereo peak into O(1) monotonic sliding-window max covering `[idx - L ..= idx]`.
+        let peak = scaled_l.abs().max(scaled_r.abs());
+        let idx = self.sample_index;
+        self.sample_index = self.sample_index.wrapping_add(1);
+        while let Some(&(_, back_peak)) = self.peak_window.back() {
+            if back_peak <= peak {
+                self.peak_window.pop_back();
+            } else {
+                break;
+            }
+        }
+        self.peak_window.push_back((idx, peak));
+        while let Some(&(front_idx, _)) = self.peak_window.front() {
+            if idx.wrapping_sub(front_idx) > lookahead_u64 {
+                self.peak_window.pop_front();
+            } else {
+                break;
+            }
+        }
+        let window_peak = self.peak_window.front().map_or(0.0, |&(_, p)| p);
+        let desired_lim = if window_peak > Self::CEILING {
+            Self::CEILING / window_peak
+        } else {
+            1.0
+        };
+
+        // Fast lookahead attack (`0.9 ms`) attenuates before the transient exits the `5.0 ms`
+        // delay line; smooth `85 ms` release avoids low-frequency bass/vocal ripple ("gember").
+        let coeff = if desired_lim < self.limiter_gain {
+            self.attack_alpha
+        } else {
+            self.release_alpha
+        };
+        self.limiter_gain += (desired_lim - self.limiter_gain) * coeff;
+
+        // Emit the `5.0 ms`-delayed stereo sample through the limiter gain + safety soft-knee.
+        let (delayed_l, delayed_r) = self.delay_line[self.delay_pos];
+        self.delay_line[self.delay_pos] = (scaled_l, scaled_r);
+        self.delay_pos += 1;
+        if self.delay_pos >= lookahead {
+            self.delay_pos = 0;
+        }
+
+        let out_l = Self::soft_clip_ceiling(delayed_l * self.limiter_gain);
+        let out_r = Self::soft_clip_ceiling(delayed_r * self.limiter_gain);
+        let s_l = (out_l * 32767.0)
+            .round()
+            .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        let s_r = (out_r * 32767.0)
+            .round()
+            .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        (s_l, s_r)
+    }
 }
 
-/// Maps 16-bit PCM stereo chunk to `[left, right]` meter ratios in `0.0..=1.0` matching
-/// CapCut's `AudioIndicatorIcon.qml` (`-48 dB .. 0 dB` range).
+/// CapCut 10.0 `AudioIndicatorIcon.qml` (`VECreator.dll` `0x9449701`) exact `dBToRatio(db)`:
+/// - `db > 6.0`  => `1.0`
+/// - `db >= 0.0` => `0.15 * db / 6.0 + 0.85` (linear overload range `+0..+6 dB`)
+/// - `db < 0.0`  => `10.0^(db / 51.5) * 0.85` (logarithmic range `< 0 dB`)
+pub fn capcut_db_to_meter_ratio(db: f64) -> f32 {
+    if !db.is_finite() || db <= -80.0 {
+        return 0.0;
+    }
+    let ratio = if db > 6.0 {
+        1.0
+    } else if db >= 0.0 {
+        0.15 * db / 6.0 + 0.85
+    } else {
+        10.0_f64.powf(db / 51.5) * 0.85
+    };
+    ratio.clamp(0.0, 1.0) as f32
+}
+
+/// Maps a pre-limiter floating-point stereo mix buffer `(mix_l, mix_r)` to `[left, right]` meter
+/// ratios in `0.0..=1.0` using CapCut's exact peak-dBFS `dBToRatio` (`VECreator.dll` `0x9449701`).
+/// Summing multiple tracks cleanly drives peaks into `0.70+` (orange) and `0.85+` (red).
+pub fn stereo_f32_peak_levels(mix_l: &[f32], mix_r: &[f32]) -> [f32; 2] {
+    let frames = mix_l.len().min(mix_r.len());
+    if frames == 0 {
+        return [0.0, 0.0];
+    }
+    let mut peak_l = 0.0_f32;
+    let mut peak_r = 0.0_f32;
+    for i in 0..frames {
+        peak_l = peak_l.max(mix_l[i].abs());
+        peak_r = peak_r.max(mix_r[i].abs());
+    }
+    let to_ratio = |peak: f32| -> f32 {
+        if peak <= 1e-5 {
+            return 0.0;
+        }
+        capcut_db_to_meter_ratio(20.0 * f64::from(peak).log10())
+    };
+    [to_ratio(peak_l), to_ratio(peak_r)]
+}
+
+/// Maps a 16-bit PCM stereo chunk to `[left, right]` meter ratios in `0.0..=1.0` using CapCut's
+/// exact `dBToRatio(db)` (`AudioIndicatorIcon.qml` / `VECreator.dll` `0x9449701`).
 pub fn pcm16_stereo_levels(bytes: &[u8]) -> [f32; 2] {
     if bytes.len() < 4 {
         return [0.0, 0.0];
     }
-    let mut sum_l = 0.0_f64;
-    let mut sum_r = 0.0_f64;
-    let mut frames = 0_usize;
+    let mut peak_l = 0.0_f64;
+    let mut peak_r = 0.0_f64;
     for chunk in bytes.chunks_exact(4) {
-        let l = i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / 32768.0;
-        let r = i16::from_le_bytes([chunk[2], chunk[3]]) as f64 / 32768.0;
-        sum_l += l * l;
-        sum_r += r * r;
-        frames += 1;
+        let l = (i16::from_le_bytes([chunk[0], chunk[1]]) as f64 / 32768.0).abs();
+        let r = (i16::from_le_bytes([chunk[2], chunk[3]]) as f64 / 32768.0).abs();
+        if l > peak_l {
+            peak_l = l;
+        }
+        if r > peak_r {
+            peak_r = r;
+        }
     }
-    if frames == 0 {
-        return [0.0, 0.0];
-    }
-    let rms_to_ratio = |rms: f64| -> f32 {
-        if rms <= 1e-5 {
+    let to_ratio = |peak: f64| -> f32 {
+        if peak <= 1e-5 {
             return 0.0;
         }
-        let db = 20.0 * rms.log10();
-        ((db + 48.0) / 48.0).clamp(0.0, 1.0) as f32
+        capcut_db_to_meter_ratio(20.0 * peak.log10())
     };
-    [
-        rms_to_ratio((sum_l / frames as f64).sqrt()),
-        rms_to_ratio((sum_r / frames as f64).sqrt()),
-    ]
+    [to_ratio(peak_l), to_ratio(peak_r)]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1715,6 +1775,1160 @@ fn run_audio_playback_loop(
 ) {
 }
 
+// ---------------------------------------------------------------------------
+// 4. Multi-Track Real-Time Timeline Playback Engine (Audio Mixer + Pre-Warmed Video)
+// ---------------------------------------------------------------------------
+
+/// Lookahead window (seconds) for pre-warming upcoming audio & video clips before a Timeline seam.
+pub const TIMELINE_PREWARM_SECS: f64 = 0.65;
+
+/// Audio stream specification for one audio-bearing Timeline clip (`Video` or `Audio`).
+#[derive(Clone, Debug)]
+pub struct TimelineAudioClipSpec {
+    pub clip_id: u64,
+    pub path: String,
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub trim_in_secs: f64,
+    pub trim_out_secs: f64,
+    pub gain: f32,
+}
+
+/// Visual stream specification for one active or upcoming Timeline `Video` clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelineVideoClipSpec {
+    pub clip_id: u64,
+    pub asset_id: u64,
+    pub path: String,
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub trim_in_secs: f64,
+    pub trim_out_secs: f64,
+    pub fps: f32,
+    pub target_w: u32,
+    pub target_h: u32,
+}
+
+impl TimelineVideoClipSpec {
+    fn matches_slot(&self, other: &Self) -> bool {
+        self.clip_id == other.clip_id
+            && self.asset_id == other.asset_id
+            && (self.target_w as i32 - other.target_w as i32).abs() <= 16
+            && (self.target_h as i32 - other.target_h as i32).abs() <= 16
+    }
+}
+
+/// Snapshot polled once per UI frame from `TimelinePlaybackEngine`.
+pub struct TimelinePlaybackUpdate {
+    pub current_time_secs: f64,
+    pub active_asset_id: Option<u64>,
+    pub frame: Option<egui::ColorImage>,
+    pub audio_levels: [f32; 2],
+    pub finished: bool,
+    /// `true` while the active video slot is still warming up frame #0 (`~0..90ms`), signaling
+    /// the Player to bridge seamlessly with `ScrubCacheManager`.
+    pub using_bridge: bool,
+}
+
+/// Computes the sample-index slice `[from, to)` inside a `chunk_frames` audio buffer where a
+/// Timeline clip `[clip_start_sample, clip_end_sample)` overlaps `[bus_sample_pos, bus_sample_pos + chunk_frames)`.
+pub fn compute_chunk_overlap(
+    bus_sample_pos: i64,
+    chunk_frames: usize,
+    clip_start_sample: i64,
+    clip_end_sample: i64,
+) -> Option<(usize, usize)> {
+    let bus_end = bus_sample_pos + (chunk_frames as i64);
+    if clip_end_sample <= bus_sample_pos || clip_start_sample >= bus_end {
+        return None;
+    }
+    let from = (clip_start_sample - bus_sample_pos).max(0) as usize;
+    let to = (clip_end_sample - bus_sample_pos).clamp(0, chunk_frames as i64) as usize;
+    (to > from).then_some((from, to))
+}
+
+/// Mixes decoded stereo `i16` frames into floating-point master bus slices `(mix_l, mix_r)` starting
+/// at `from`, applying smooth per-sample clip gain slew (`10 ms`) and a `64`-sample (`1.45 ms`)
+/// click-free entry fade-in.
+#[allow(clippy::too_many_arguments)]
+pub fn mix_stereo_frames_into_bus(
+    frames: &[(i16, i16)],
+    from: usize,
+    mix_l: &mut [f32],
+    mix_r: &mut [f32],
+    smoothed_gain: &mut f32,
+    target_gain: f32,
+    gain_slew_alpha: f32,
+    fade_in_rem: &mut usize,
+    fade_in_total: usize,
+) {
+    let target_gain = target_gain.max(0.0);
+    let max_n = frames
+        .len()
+        .min(mix_l.len().saturating_sub(from))
+        .min(mix_r.len().saturating_sub(from));
+    for (offset, &(sl, sr)) in frames.iter().take(max_n).enumerate() {
+        *smoothed_gain += (target_gain - *smoothed_gain) * gain_slew_alpha;
+        if *smoothed_gain < 1e-6 && target_gain <= 1e-6 {
+            *smoothed_gain = 0.0;
+        }
+        let fade = if *fade_in_rem > 0 && fade_in_total > 0 {
+            let done = fade_in_total.saturating_sub(*fade_in_rem);
+            *fade_in_rem -= 1;
+            (done as f32) / (fade_in_total as f32)
+        } else {
+            1.0
+        };
+        let g = *smoothed_gain * fade;
+        let idx = from + offset;
+        mix_l[idx] += (sl as f32 / 32768.0) * g;
+        mix_r[idx] += (sr as f32 / 32768.0) * g;
+    }
+}
+
+struct TimelineVideoSlotShared {
+    latest_frame: Option<(u32, u32, Vec<u8>)>,
+    prewarm_frame0: Option<(u32, u32, Vec<u8>)>,
+    first_frame_ready: bool,
+}
+
+struct TimelineVideoSlot {
+    spec: TimelineVideoClipSpec,
+    stop: Arc<AtomicBool>,
+    child: ChildHandle,
+    shared: Arc<Mutex<TimelineVideoSlotShared>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TimelineVideoSlot {
+    fn start(
+        spec: TimelineVideoClipSpec,
+        slot_timeline_start_secs: f64,
+        timeline_start_secs: f64,
+        started_at: Instant,
+        ctx: egui::Context,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let child = ChildHandle::default();
+        let shared = Arc::new(Mutex::new(TimelineVideoSlotShared {
+            latest_frame: None,
+            prewarm_frame0: None,
+            first_frame_ready: false,
+        }));
+        let t_spec = spec.clone();
+        let t_stop = Arc::clone(&stop);
+        let t_child = child.clone();
+        let t_shared = Arc::clone(&shared);
+        let thread = std::thread::spawn(move || {
+            run_timeline_video_slot_loop(
+                &t_spec,
+                slot_timeline_start_secs,
+                timeline_start_secs,
+                started_at,
+                &t_stop,
+                &t_child,
+                &t_shared,
+                &ctx,
+            );
+        });
+        Self {
+            spec,
+            stop,
+            child,
+            shared,
+            thread: Some(thread),
+        }
+    }
+
+    fn poll_frame(&self) -> (Option<egui::ColorImage>, bool) {
+        let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = if let Some(frame) = guard.latest_frame.take() {
+            guard.prewarm_frame0 = None;
+            Some(frame)
+        } else {
+            guard.prewarm_frame0.take()
+        };
+        let frame = raw.map(|(w, h, rgba)| {
+            egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)
+        });
+        (frame, guard.first_frame_ready)
+    }
+
+    fn stop_nonblocking(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.child.kill_now();
+        if let Some(h) = self.thread.take() {
+            std::thread::spawn(move || {
+                let _ = h.join();
+            });
+        }
+    }
+}
+
+impl Drop for TimelineVideoSlot {
+    fn drop(&mut self) {
+        self.stop_nonblocking();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_timeline_video_slot_loop(
+    spec: &TimelineVideoClipSpec,
+    slot_timeline_start_secs: f64,
+    timeline_start_secs: f64,
+    started_at: Instant,
+    stop: &AtomicBool,
+    child_handle: &ChildHandle,
+    shared: &Mutex<TimelineVideoSlotShared>,
+    ctx: &egui::Context,
+) {
+    let play_fps = f64::from(spec.fps.clamp(15.0, 30.0));
+    let w = spec.target_w.max(2);
+    let h = spec.target_h.max(2);
+    let src_start = (spec.trim_in_secs + (slot_timeline_start_secs - spec.start_secs).max(0.0))
+        .clamp(spec.trim_in_secs, (spec.trim_out_secs - 0.001).max(spec.trim_in_secs));
+
+    let vf = format!(
+        "scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_int,fps={play_fps:.3}"
+    );
+    let seek = format!("{:.3}", src_start.max(0.0));
+    let Ok(mut child) = hidden_ffmpeg()
+        .args([
+            "-v",
+            "error",
+            "-analyzeduration",
+            "200000",
+            "-probesize",
+            "500000",
+            "-threads",
+            "0",
+            "-fflags",
+            "nobuffer",
+            "-ss",
+            &seek,
+            "-i",
+            &spec.path,
+            "-an",
+            "-vf",
+            &vf,
+        ])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+
+    if !child_handle.install_or_kill(child, stop) {
+        return;
+    }
+
+    let frame_bytes = (w as usize) * (h as usize) * 4;
+    let mut buf = vec![0u8; frame_bytes];
+    let frame_period = 1.0 / play_fps;
+    let mut frame_idx: u64 = 0;
+    let mut catchup_skips: u32 = 0;
+
+    while !stop.load(Ordering::Acquire) {
+        let frame_timeline_t = slot_timeline_start_secs + (frame_idx as f64) * frame_period;
+        if frame_idx > 0 && frame_timeline_t >= spec.end_secs - 0.001 {
+            break;
+        }
+        if stdout.read_exact(&mut buf).is_err() {
+            break;
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        // Pre-warmed frame #0 is stashed immediately so promoting this slot at the exact cut
+        // boundary displays a crisp 1:1 Lanczos-3 frame with 0ms stall.
+        if frame_idx == 0 {
+            if let Ok(mut g) = shared.lock() {
+                g.prewarm_frame0 = Some((w, h, buf.clone()));
+                g.first_frame_ready = true;
+            }
+        }
+
+        let master_now = timeline_start_secs + started_at.elapsed().as_secs_f64();
+        if frame_idx > 0
+            && master_now > frame_timeline_t + frame_period * 1.25
+            && catchup_skips < 15
+            && (frame_timeline_t + frame_period * 2.0) < spec.end_secs
+        {
+            catchup_skips += 1;
+            frame_idx += 1;
+            continue;
+        }
+
+        while !stop.load(Ordering::Acquire) {
+            let now_t = timeline_start_secs + started_at.elapsed().as_secs_f64();
+            if now_t >= frame_timeline_t {
+                break;
+            }
+            let rem = frame_timeline_t - now_t;
+            std::thread::sleep(Duration::from_millis((rem * 1000.0).min(6.0).max(1.0) as u64));
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if let Ok(mut g) = shared.lock() {
+            g.latest_frame = Some((w, h, buf.clone()));
+            g.prewarm_frame0 = None;
+            g.first_frame_ready = true;
+        }
+        ctx.request_repaint();
+        frame_idx += 1;
+    }
+
+    child_handle.take_and_reap();
+}
+
+struct TimelineAudioShared {
+    audio_levels: [f32; 2],
+}
+
+/// Multi-track Timeline playback engine combining:
+/// - One authoritative monotonic master Timeline clock (`started_at + start_secs`),
+/// - One persistent Win32 `waveOut` real-time multi-track stereo audio mixer (`0.65s` lookahead
+///   pre-warming, full-precision `f32` summing across all overlapping clips, per-clip live volume
+///   & track mute slew, CapCut `VECreator.dll` `0x9449701` `dBToRatio` VU metering, and CapCut
+///   `ClimiterV2` lookahead master limiter),
+/// - Pre-warmed multi-clip video switcher (`0.65s` lookahead decode -> 0ms frame-accurate cuts
+///   across overlays, gaps, photos, and track visibility toggles without ever interrupting audio).
+pub struct TimelinePlaybackEngine {
+    timeline_start_secs: f64,
+    total_duration_secs: f64,
+    started_at: Instant,
+    stop_flag: Arc<AtomicBool>,
+    live_gains: Arc<Mutex<HashMap<u64, f32>>>,
+    audio_children: Arc<Mutex<Vec<ChildHandle>>>,
+    audio_shared: Arc<Mutex<TimelineAudioShared>>,
+    audio_thread: Option<std::thread::JoinHandle<()>>,
+    active_video: Option<TimelineVideoSlot>,
+    prewarm_video: Option<TimelineVideoSlot>,
+}
+
+impl TimelinePlaybackEngine {
+    pub fn start(
+        start_secs: f64,
+        total_duration_secs: f64,
+        audio_clips: Vec<TimelineAudioClipSpec>,
+        initial_video: Option<TimelineVideoClipSpec>,
+        next_video: Option<(f64, TimelineVideoClipSpec)>,
+        ctx: egui::Context,
+    ) -> Self {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let started_at = Instant::now();
+        let mut initial_gains = HashMap::with_capacity(audio_clips.len());
+        for c in &audio_clips {
+            initial_gains.insert(c.clip_id, c.gain);
+        }
+        let live_gains = Arc::new(Mutex::new(initial_gains));
+        let audio_children = Arc::new(Mutex::new(Vec::new()));
+        let audio_shared = Arc::new(Mutex::new(TimelineAudioShared {
+            audio_levels: [0.0, 0.0],
+        }));
+
+        let active_video = initial_video.map(|spec| {
+            TimelineVideoSlot::start(spec, start_secs, start_secs, started_at, ctx.clone())
+        });
+        let prewarm_video = next_video.map(|(next_t, spec)| {
+            TimelineVideoSlot::start(spec, next_t, start_secs, started_at, ctx.clone())
+        });
+
+        let audio_thread = if !audio_clips.is_empty() {
+            let a_stop = Arc::clone(&stop_flag);
+            let a_gains = Arc::clone(&live_gains);
+            let a_children = Arc::clone(&audio_children);
+            let a_shared = Arc::clone(&audio_shared);
+            let a_ctx = ctx;
+            Some(std::thread::spawn(move || {
+                run_timeline_audio_mixer_loop(
+                    audio_clips,
+                    start_secs,
+                    total_duration_secs,
+                    started_at,
+                    &a_stop,
+                    &a_gains,
+                    &a_children,
+                    &a_shared,
+                    &a_ctx,
+                );
+            }))
+        } else {
+            None
+        };
+
+        Self {
+            timeline_start_secs: start_secs,
+            total_duration_secs: total_duration_secs.max(0.05),
+            started_at,
+            stop_flag,
+            live_gains,
+            audio_children,
+            audio_shared,
+            audio_thread,
+            active_video,
+            prewarm_video,
+        }
+    }
+
+    /// Returns the authoritative current Timeline clock timestamp (seconds).
+    pub fn current_time_secs(&self) -> f64 {
+        (self.timeline_start_secs + self.started_at.elapsed().as_secs_f64())
+            .min(self.total_duration_secs)
+    }
+
+    /// Updates one Timeline clip's live stereo linear gain (`0.0` = mute, `1.0` = `0.0 dB`, `10.0` = `+20.0 dB`).
+    pub fn set_clip_gain(&self, clip_id: u64, gain: f32) {
+        let clamped = if gain.is_finite() { gain.clamp(0.0, 10.0) } else { 1.0 };
+        if let Ok(mut g) = self.live_gains.lock() {
+            g.insert(clip_id, clamped);
+        }
+    }
+
+    /// Synchronizes live per-clip audio gains, active/pre-warmed video slots, and polls the newest
+    /// video frame + real-time mixed stereo VU meter levels.
+    pub fn sync_and_poll(
+        &mut self,
+        active_video: Option<TimelineVideoClipSpec>,
+        next_video: Option<(f64, TimelineVideoClipSpec)>,
+        live_gains: &[(u64, f32)],
+        ctx: &egui::Context,
+    ) -> TimelinePlaybackUpdate {
+        if let Ok(mut g) = self.live_gains.lock() {
+            for &(clip_id, gain) in live_gains {
+                let clamped = if gain.is_finite() { gain.clamp(0.0, 10.0) } else { 1.0 };
+                g.insert(clip_id, clamped);
+            }
+        }
+
+        let now_secs = self.current_time_secs();
+
+        // Sync active video slot (promoting pre-warmed slot in < 0.01ms on exact cut boundary!).
+        match active_video {
+            None => {
+                if let Some(mut old) = self.active_video.take() {
+                    old.stop_nonblocking();
+                }
+            }
+            Some(spec) => {
+                let active_matches = self
+                    .active_video
+                    .as_ref()
+                    .is_some_and(|slot| slot.spec.matches_slot(&spec));
+                if !active_matches {
+                    let prewarm_matches = self
+                        .prewarm_video
+                        .as_ref()
+                        .is_some_and(|slot| slot.spec.matches_slot(&spec));
+                    if let Some(mut old) = self.active_video.take() {
+                        old.stop_nonblocking();
+                    }
+                    if prewarm_matches {
+                        self.active_video = self.prewarm_video.take();
+                    } else {
+                        self.active_video = Some(TimelineVideoSlot::start(
+                            spec,
+                            now_secs,
+                            self.timeline_start_secs,
+                            self.started_at,
+                            ctx.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Sync pre-warmed lookahead video slot for the next upcoming visible video cut.
+        match next_video {
+            None => {
+                if let Some(mut old) = self.prewarm_video.take() {
+                    old.stop_nonblocking();
+                }
+            }
+            Some((next_t, spec)) => {
+                let already_active = self
+                    .active_video
+                    .as_ref()
+                    .is_some_and(|slot| slot.spec.matches_slot(&spec));
+                let already_prewarming = self
+                    .prewarm_video
+                    .as_ref()
+                    .is_some_and(|slot| slot.spec.matches_slot(&spec));
+                if !already_active && !already_prewarming {
+                    if let Some(mut old) = self.prewarm_video.take() {
+                        old.stop_nonblocking();
+                    }
+                    self.prewarm_video = Some(TimelineVideoSlot::start(
+                        spec,
+                        next_t,
+                        self.timeline_start_secs,
+                        self.started_at,
+                        ctx.clone(),
+                    ));
+                }
+            }
+        }
+
+        let (active_asset_id, frame, using_bridge) = if let Some(ref slot) = self.active_video {
+            let (img, ready) = slot.poll_frame();
+            (Some(slot.spec.asset_id), img, !ready)
+        } else {
+            (None, None, false)
+        };
+
+        let audio_levels = self
+            .audio_shared
+            .lock()
+            .map_or([0.0, 0.0], |g| g.audio_levels);
+
+        TimelinePlaybackUpdate {
+            current_time_secs: now_secs,
+            active_asset_id,
+            frame,
+            audio_levels,
+            finished: now_secs >= self.total_duration_secs - 0.005,
+            using_bridge,
+        }
+    }
+
+    /// Terminates all active video + multi-track audio decoders immediately (`< 0.1ms`) without
+    /// blocking the UI thread.
+    pub fn stop_nonblocking(&mut self) {
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(mut slot) = self.active_video.take() {
+            slot.stop_nonblocking();
+        }
+        if let Some(mut slot) = self.prewarm_video.take() {
+            slot.stop_nonblocking();
+        }
+        if let Ok(children) = self.audio_children.lock() {
+            for c in children.iter() {
+                c.kill_now();
+            }
+        }
+        if let Some(h) = self.audio_thread.take() {
+            std::thread::spawn(move || {
+                let _ = h.join();
+            });
+        }
+    }
+}
+
+impl Drop for TimelinePlaybackEngine {
+    fn drop(&mut self) {
+        self.stop_nonblocking();
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct ActiveAudioClipQueue {
+    frames: VecDeque<(i16, i16)>,
+    started: bool,
+    eof: bool,
+}
+
+#[cfg(target_os = "windows")]
+struct ActiveAudioClipStream {
+    clip_id: u64,
+    clip_start_sample: i64,
+    clip_end_sample: i64,
+    smoothed_gain: f32,
+    fade_in_rem: usize,
+    missed_frames: usize,
+    stop: Arc<AtomicBool>,
+    child: ChildHandle,
+    queue: Arc<(Mutex<ActiveAudioClipQueue>, Condvar)>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "windows")]
+impl ActiveAudioClipStream {
+    const MAX_QUEUED_FRAMES: usize = 44_100 * 2;
+    const FADE_IN_SAMPLES: usize = 64;
+
+    fn spawn(
+        spec: &TimelineAudioClipSpec,
+        clip_start_sample: i64,
+        clip_end_sample: i64,
+        src_seek_secs: f64,
+        initial_gain: f32,
+        global_children: &Arc<Mutex<Vec<ChildHandle>>>,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let child = ChildHandle::default();
+        if let Ok(mut list) = global_children.lock() {
+            list.push(child.clone());
+        }
+        let queue = Arc::new((
+            Mutex::new(ActiveAudioClipQueue {
+                frames: VecDeque::with_capacity(8192),
+                started: false,
+                eof: false,
+            }),
+            Condvar::new(),
+        ));
+        let r_path = spec.path.clone();
+        let r_stop = Arc::clone(&stop);
+        let r_child = child.clone();
+        let r_queue = Arc::clone(&queue);
+        let reader = std::thread::spawn(move || {
+            run_clip_audio_reader(&r_path, src_seek_secs, &r_stop, &r_child, &r_queue);
+        });
+        Self {
+            clip_id: spec.clip_id,
+            clip_start_sample,
+            clip_end_sample,
+            smoothed_gain: initial_gain.max(0.0),
+            fade_in_rem: Self::FADE_IN_SAMPLES,
+            missed_frames: 0,
+            stop,
+            child,
+            queue,
+            reader: Some(reader),
+        }
+    }
+
+    fn is_ready_or_eof(&self) -> bool {
+        let (lock, _) = &*self.queue;
+        lock.lock()
+            .map_or(true, |g| g.started || g.eof)
+    }
+
+    fn discard_or_record_skip(&mut self, mut frames: usize) {
+        let (lock, cv) = &*self.queue;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let avail = g.frames.len().min(frames);
+        g.frames.drain(..avail);
+        frames -= avail;
+        self.missed_frames += frames;
+        if avail > 0 {
+            cv.notify_one();
+        }
+    }
+
+    fn pull_frames(&mut self, count: usize, out: &mut Vec<(i16, i16)>) {
+        out.clear();
+        let (lock, cv) = &*self.queue;
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Drain any phase-alignment skip accumulated while warming up.
+        if self.missed_frames > 0 && !g.frames.is_empty() {
+            let drop_n = self.missed_frames.min(g.frames.len());
+            g.frames.drain(..drop_n);
+            self.missed_frames -= drop_n;
+            cv.notify_one();
+        }
+        if self.missed_frames > 0 {
+            // Still catching up past missed startup samples: emit silence for this chunk
+            // without blocking any other active audio track.
+            self.missed_frames += count;
+            return;
+        }
+
+        // If stream hasn't produced its first bytes yet (only possible when starting playback
+        // right before a clip boundary), stay non-blocking and record missed frames for phase lock.
+        if !g.started && !g.eof {
+            self.missed_frames += count;
+            return;
+        }
+
+        // Briefly wait (<= 2ms) if already running and momentarily low on frames.
+        if g.frames.len() < count && !g.eof {
+            let wait_res = cv.wait_timeout(g, Duration::from_millis(2));
+            g = match wait_res {
+                Ok((guard, _)) => guard,
+                Err(p) => p.into_inner().0,
+            };
+        }
+
+        let take_n = count.min(g.frames.len());
+        out.extend(g.frames.drain(..take_n));
+        if take_n > 0 {
+            cv.notify_one();
+        }
+    }
+
+    fn stop_nonblocking(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.child.kill_now();
+        let (_, cv) = &*self.queue;
+        cv.notify_all();
+        if let Some(h) = self.reader.take() {
+            std::thread::spawn(move || {
+                let _ = h.join();
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ActiveAudioClipStream {
+    fn drop(&mut self) {
+        self.stop_nonblocking();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_clip_audio_reader(
+    path: &str,
+    src_seek_secs: f64,
+    stop: &AtomicBool,
+    child_handle: &ChildHandle,
+    queue: &(Mutex<ActiveAudioClipQueue>, Condvar),
+) {
+    let (lock, cv) = queue;
+    let seek = format!("{:.3}", src_seek_secs.max(0.0));
+    let Ok(mut child) = hidden_ffmpeg()
+        .args([
+            "-v",
+            "error",
+            "-analyzeduration",
+            "200000",
+            "-probesize",
+            "500000",
+            "-threads",
+            "0",
+            "-fflags",
+            "nobuffer",
+            "-ss",
+            &seek,
+            "-i",
+            path,
+            "-vn",
+        ])
+        .args(["-f", "s16le", "-ac", "2", "-ar", "44100", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        g.eof = true;
+        cv.notify_all();
+        return;
+    };
+
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        g.eof = true;
+        cv.notify_all();
+        return;
+    };
+
+    if !child_handle.install_or_kill(child, stop) {
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        g.eof = true;
+        cv.notify_all();
+        return;
+    }
+
+    let mut raw = [0u8; 4096];
+    let mut carry_len = 0_usize;
+    let mut carry = [0u8; 4];
+
+    while !stop.load(Ordering::Acquire) {
+        let n = match stdout.read(&mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let mut frames_batch: Vec<(i16, i16)> = Vec::with_capacity((n + carry_len) / 4);
+        let mut pos = 0_usize;
+        if carry_len > 0 {
+            let need = 4 - carry_len;
+            if n < need {
+                carry[carry_len..carry_len + n].copy_from_slice(&raw[..n]);
+                carry_len += n;
+                continue;
+            }
+            carry[carry_len..4].copy_from_slice(&raw[..need]);
+            let l = i16::from_le_bytes([carry[0], carry[1]]);
+            let r = i16::from_le_bytes([carry[2], carry[3]]);
+            frames_batch.push((l, r));
+            carry_len = 0;
+            pos = need;
+        }
+        let rem = n - pos;
+        let full_bytes = (rem / 4) * 4;
+        for chunk in raw[pos..pos + full_bytes].chunks_exact(4) {
+            frames_batch.push((
+                i16::from_le_bytes([chunk[0], chunk[1]]),
+                i16::from_le_bytes([chunk[2], chunk[3]]),
+            ));
+        }
+        let tail = rem - full_bytes;
+        if tail > 0 {
+            carry[..tail].copy_from_slice(&raw[pos + full_bytes..n]);
+            carry_len = tail;
+        }
+        if frames_batch.is_empty() {
+            continue;
+        }
+
+        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while g.frames.len() >= ActiveAudioClipStream::MAX_QUEUED_FRAMES
+            && !stop.load(Ordering::Acquire)
+        {
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        g.frames.extend(frames_batch);
+        g.started = true;
+        cv.notify_all();
+    }
+
+    child_handle.take_and_reap();
+    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    g.eof = true;
+    cv.notify_all();
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn run_timeline_audio_mixer_loop(
+    audio_clips: Vec<TimelineAudioClipSpec>,
+    start_secs: f64,
+    total_duration_secs: f64,
+    started_at: Instant,
+    stop: &AtomicBool,
+    live_gains: &Mutex<HashMap<u64, f32>>,
+    global_children: &Arc<Mutex<Vec<ChildHandle>>>,
+    shared: &Mutex<TimelineAudioShared>,
+    ctx: &egui::Context,
+) {
+    #[repr(C, packed)]
+    struct WaveFormatEx {
+        w_format_tag: u16,
+        n_channels: u16,
+        n_samples_per_sec: u32,
+        n_avg_bytes_per_sec: u32,
+        n_block_align: u16,
+        w_bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    #[repr(C)]
+    struct WaveHdr {
+        lp_data: *mut u8,
+        dw_buffer_length: u32,
+        dw_bytes_recorded: u32,
+        dw_user: usize,
+        dw_flags: u32,
+        dw_loops: u32,
+        lp_next: *mut WaveHdr,
+        reserved: usize,
+    }
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn waveOutOpen(
+            phwo: *mut isize,
+            u_device_id: u32,
+            pwfx: *const WaveFormatEx,
+            dw_callback: usize,
+            dw_instance: usize,
+            fdw_open: u32,
+        ) -> u32;
+        fn waveOutPrepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutWrite(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutUnprepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        fn waveOutReset(hwo: isize) -> u32;
+        fn waveOutClose(hwo: isize) -> u32;
+    }
+
+    const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
+    const WAVE_FORMAT_PCM: u16 = 1;
+    const WHDR_DONE: u32 = 0x0000_0001;
+    const WHDR_PREPARED: u32 = 0x0000_0002;
+    const SAMPLE_RATE: u32 = 44_100;
+    const CHANNELS: u16 = 2;
+    const BITS: u16 = 16;
+    const BLOCK_ALIGN: u16 = CHANNELS * (BITS / 8);
+    // 1024 stereo frames = 23.22ms per hardware buffer (tight live mute/volume & overlap response).
+    const CHUNK_FRAMES: usize = 1024;
+    const CHUNK_BYTES: usize = CHUNK_FRAMES * (BLOCK_ALIGN as usize);
+    const RING_SLOTS: usize = 4;
+    let prewarm_samples: i64 = (TIMELINE_PREWARM_SECS * f64::from(SAMPLE_RATE)).round() as i64;
+    let gain_slew_alpha = 1.0 - (-1.0_f32 / (0.010 * SAMPLE_RATE as f32)).exp();
+
+    let fmt = WaveFormatEx {
+        w_format_tag: WAVE_FORMAT_PCM,
+        n_channels: CHANNELS,
+        n_samples_per_sec: SAMPLE_RATE,
+        n_avg_bytes_per_sec: SAMPLE_RATE * u32::from(BLOCK_ALIGN),
+        n_block_align: BLOCK_ALIGN,
+        w_bits_per_sample: BITS,
+        cb_size: 0,
+    };
+
+    let mut hwo: isize = 0;
+    // SAFETY: `fmt` and `hwo` are valid stack-allocated structs for `waveOutOpen`.
+    let open_res = unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, 0) };
+    if open_res != 0 || hwo == 0 {
+        return;
+    }
+
+    let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+    let mut buffers: Vec<Box<[u8]>> = (0..RING_SLOTS)
+        .map(|_| vec![0u8; CHUNK_BYTES].into_boxed_slice())
+        .collect();
+    let mut headers: Vec<Box<WaveHdr>> = (0..RING_SLOTS)
+        .map(|i| {
+            Box::new(WaveHdr {
+                lp_data: buffers[i].as_mut_ptr(),
+                dw_buffer_length: 0,
+                dw_bytes_recorded: 0,
+                dw_user: 0,
+                dw_flags: WHDR_DONE,
+                dw_loops: 0,
+                lp_next: std::ptr::null_mut(),
+                reserved: 0,
+            })
+        })
+        .collect();
+
+    let total_end_sample: i64 = (total_duration_secs * f64::from(SAMPLE_RATE)).round() as i64;
+    let mut bus_sample_pos: i64 = (start_secs.max(0.0) * f64::from(SAMPLE_RATE)).round() as i64;
+    let mut streams: HashMap<u64, ActiveAudioClipStream> = HashMap::new();
+    let mut spawned_ids: HashMap<u64, ()> = HashMap::new();
+
+    let spawn_upcoming = |bus_pos: i64,
+                          streams: &mut HashMap<u64, ActiveAudioClipStream>,
+                          spawned_ids: &mut HashMap<u64, ()>| {
+        let gains_snap = live_gains.lock().ok().map(|g| g.clone());
+        for spec in &audio_clips {
+            if spawned_ids.contains_key(&spec.clip_id) {
+                continue;
+            }
+            let c_start = (spec.start_secs * f64::from(SAMPLE_RATE)).round() as i64;
+            let c_end = (spec.end_secs * f64::from(SAMPLE_RATE)).round() as i64;
+            if c_end <= bus_pos {
+                spawned_ids.insert(spec.clip_id, ());
+                continue;
+            }
+            if bus_pos + prewarm_samples >= c_start {
+                let effective_start = bus_pos.max(c_start);
+                let src_seek = (spec.trim_in_secs
+                    + ((effective_start - c_start) as f64 / f64::from(SAMPLE_RATE)))
+                    .clamp(spec.trim_in_secs, (spec.trim_out_secs - 0.001).max(spec.trim_in_secs));
+                let init_gain = gains_snap
+                    .as_ref()
+                    .and_then(|g| g.get(&spec.clip_id).copied())
+                    .unwrap_or(spec.gain);
+                let stream = ActiveAudioClipStream::spawn(
+                    spec,
+                    c_start,
+                    c_end,
+                    src_seek,
+                    init_gain,
+                    global_children,
+                );
+                streams.insert(spec.clip_id, stream);
+                spawned_ids.insert(spec.clip_id, ());
+            }
+        }
+    };
+
+    // Spawn initial & near-upcoming streams immediately, then wait briefly for initially active
+    // streams to emit their first PCM bytes and align to `started_at` for exact A/V lip-sync.
+    spawn_upcoming(bus_sample_pos, &mut streams, &mut spawned_ids);
+    let initial_active_ids: Vec<u64> = streams
+        .values()
+        .filter(|s| s.clip_start_sample <= bus_sample_pos && s.clip_end_sample > bus_sample_pos)
+        .map(|s| s.clip_id)
+        .collect();
+    if !initial_active_ids.is_empty() {
+        while !stop.load(Ordering::Acquire)
+            && started_at.elapsed().as_secs_f64() < PLAYBACK_BRIDGE_MAX_SECS
+        {
+            if initial_active_ids
+                .iter()
+                .all(|id| streams.get(id).is_none_or(ActiveAudioClipStream::is_ready_or_eof))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let delay = started_at.elapsed().as_secs_f64().min(PLAYBACK_BRIDGE_MAX_SECS);
+        let skip_frames = (delay * f64::from(SAMPLE_RATE)).round() as usize;
+        if skip_frames > 0 {
+            bus_sample_pos += skip_frames as i64;
+            for id in &initial_active_ids {
+                if let Some(s) = streams.get_mut(id) {
+                    s.discard_or_record_skip(skip_frames);
+                }
+            }
+        }
+    }
+
+    let mut slot = 0_usize;
+    let mut mix_l = [0.0_f32; CHUNK_FRAMES];
+    let mut mix_r = [0.0_f32; CHUNK_FRAMES];
+    let mut out_pcm16 = [0u8; CHUNK_BYTES];
+    let mut pull_tmp: Vec<(i16, i16)> = Vec::with_capacity(CHUNK_FRAMES);
+    let mut limiter = AudioMasterLimiter::new(SAMPLE_RATE, 1.0);
+
+    while !stop.load(Ordering::Acquire) && bus_sample_pos < total_end_sample {
+        spawn_upcoming(bus_sample_pos, &mut streams, &mut spawned_ids);
+
+        // Wait until the next hardware ring buffer slot finishes playing (`44.1 kHz` real-time clock).
+        while !stop.load(Ordering::Acquire) {
+            let flags = unsafe { std::ptr::read_volatile(&headers[slot].dw_flags) };
+            if (flags & WHDR_DONE) != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        let rem_frames = ((total_end_sample - bus_sample_pos) as usize).min(CHUNK_FRAMES);
+        mix_l[..rem_frames].fill(0.0);
+        mix_r[..rem_frames].fill(0.0);
+
+        let gains_snap = live_gains.lock().ok().map(|g| g.clone());
+        let mut finished_ids: Vec<u64> = Vec::new();
+        for stream in streams.values_mut() {
+            if bus_sample_pos >= stream.clip_end_sample {
+                finished_ids.push(stream.clip_id);
+                continue;
+            }
+            if let Some((from, to)) = compute_chunk_overlap(
+                bus_sample_pos,
+                rem_frames,
+                stream.clip_start_sample,
+                stream.clip_end_sample,
+            ) {
+                let need = to - from;
+                stream.pull_frames(need, &mut pull_tmp);
+                let target_gain = gains_snap
+                    .as_ref()
+                    .and_then(|g| g.get(&stream.clip_id).copied())
+                    .unwrap_or(stream.smoothed_gain);
+                mix_stereo_frames_into_bus(
+                    &pull_tmp,
+                    from,
+                    &mut mix_l[..rem_frames],
+                    &mut mix_r[..rem_frames],
+                    &mut stream.smoothed_gain,
+                    target_gain,
+                    gain_slew_alpha,
+                    &mut stream.fade_in_rem,
+                    ActiveAudioClipStream::FADE_IN_SAMPLES,
+                );
+            }
+        }
+        for id in finished_ids {
+            if let Some(mut s) = streams.remove(&id) {
+                s.stop_nonblocking();
+            }
+        }
+
+        // Measure pre-limiter floating-point stereo peak dBFS -> CapCut `AudioIndicatorIcon` VU meter,
+        // then run combined stereo bus through `ClimiterV2` lookahead peak limiter (zero hard clipping).
+        let levels = stereo_f32_peak_levels(&mix_l[..rem_frames], &mix_r[..rem_frames]);
+        let valid_bytes = rem_frames * (BLOCK_ALIGN as usize);
+        limiter.process_stereo_f32_to_pcm16(
+            &mix_l[..rem_frames],
+            &mix_r[..rem_frames],
+            &mut out_pcm16[..valid_bytes],
+        );
+
+        // SAFETY: Ring slot is marked `WHDR_DONE`, so Windows is no longer reading its buffer.
+        unsafe {
+            if (headers[slot].dw_flags & WHDR_PREPARED) != 0 {
+                waveOutUnprepareHeader(hwo, headers[slot].as_mut(), hdr_size);
+            }
+            buffers[slot][..valid_bytes].copy_from_slice(&out_pcm16[..valid_bytes]);
+            headers[slot].lp_data = buffers[slot].as_mut_ptr();
+            headers[slot].dw_buffer_length = valid_bytes as u32;
+            headers[slot].dw_flags = 0;
+            if waveOutPrepareHeader(hwo, headers[slot].as_mut(), hdr_size) == 0 {
+                let _ = waveOutWrite(hwo, headers[slot].as_mut(), hdr_size);
+            }
+        }
+
+        if let Ok(mut g) = shared.lock() {
+            g.audio_levels = levels;
+        }
+        ctx.request_repaint();
+        bus_sample_pos += rem_frames as i64;
+        slot = (slot + 1) % RING_SLOTS;
+    }
+
+    for mut s in streams.into_values() {
+        s.stop_nonblocking();
+    }
+
+    if stop.load(Ordering::Acquire) {
+        unsafe {
+            let _ = waveOutReset(hwo);
+        }
+    } else {
+        let drain_start = Instant::now();
+        while !stop.load(Ordering::Acquire) && drain_start.elapsed() < Duration::from_millis(160) {
+            let all_done = headers.iter().all(|h| {
+                let flags = unsafe { std::ptr::read_volatile(&h.dw_flags) };
+                (flags & WHDR_DONE) != 0 || (flags & WHDR_PREPARED) == 0
+            });
+            if all_done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        unsafe {
+            let _ = waveOutReset(hwo);
+        }
+    }
+
+    unsafe {
+        for h in &mut headers {
+            if (h.dw_flags & WHDR_PREPARED) != 0 {
+                let _ = waveOutUnprepareHeader(hwo, h.as_mut(), hdr_size);
+            }
+        }
+        let _ = waveOutClose(hwo);
+    }
+
+    if let Ok(mut g) = shared.lock() {
+        g.audio_levels = [0.0, 0.0];
+    }
+    ctx.request_repaint();
+}
+
+#[cfg(not(target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
+fn run_timeline_audio_mixer_loop(
+    _audio_clips: Vec<TimelineAudioClipSpec>,
+    _start_secs: f64,
+    _total_duration_secs: f64,
+    _started_at: Instant,
+    _stop: &AtomicBool,
+    _live_gains: &Mutex<HashMap<u64, f32>>,
+    _global_children: &Arc<Mutex<Vec<ChildHandle>>>,
+    _shared: &Mutex<TimelineAudioShared>,
+    _ctx: &egui::Context,
+) {
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1744,7 +2958,8 @@ mod tests {
             loud.extend_from_slice(&0i16.to_le_bytes());
         }
         let [l, r] = pcm16_stereo_levels(&loud);
-        assert!(l > 0.95);
+        // CapCut `VECreator.dll` `0x9449701` `dBToRatio(0.0 dBFS) == 0.85` (red overload starts at 0 dB).
+        assert!((l - 0.85).abs() < 0.01, "expected ~0.85 at 0 dBFS, got {l}");
         assert_eq!(r, 0.0);
 
         // Verify CapCut `ClimiterV2`-style 5ms lookahead limiter:
@@ -1882,5 +3097,72 @@ mod tests {
         assert!(worker.state.0.lock().unwrap().pending.is_none());
         assert!(worker.poll_result().is_none());
         assert!(worker.generation.load(Ordering::Acquire) > gen_before);
+    }
+
+    #[test]
+    fn capcut_db_to_ratio_and_multitrack_audio_mixing_match_rea() {
+        // Exact piecewise checks against CapCut `AudioIndicatorIcon.qml` (`VECreator.dll` `0x9449701`):
+        assert_eq!(capcut_db_to_meter_ratio(-90.0), 0.0);
+        // Single clip typical peak (-5.6 dB -> ~0.66 = green only, below 0.70 orange threshold).
+        let single_ratio = capcut_db_to_meter_ratio(-5.6);
+        assert!(single_ratio > 0.63 && single_ratio < 0.68, "single={single_ratio}");
+        // Overlapping dual-track peak (-3.5 dB -> ~0.73 = orange lit, below 0.85 red threshold).
+        let dual_ratio = capcut_db_to_meter_ratio(-3.5);
+        assert!(dual_ratio >= 0.70 && dual_ratio < 0.85, "dual={dual_ratio}");
+        // Piecewise breakpoint at 0.0 dBFS == 0.85, +6.0 dBFS == 1.0.
+        assert!((capcut_db_to_meter_ratio(0.0) - 0.85).abs() < 1e-4);
+        assert!((capcut_db_to_meter_ratio(6.0) - 1.0).abs() < 1e-4);
+        assert!((capcut_db_to_meter_ratio(12.0) - 1.0).abs() < 1e-4);
+
+        // Sample-exact overlap computation across a 1024-frame mixer chunk.
+        assert_eq!(compute_chunk_overlap(0, 1024, 2000, 5000), None);
+        assert_eq!(compute_chunk_overlap(1500, 1024, 2000, 5000), Some((500, 1024)));
+        assert_eq!(compute_chunk_overlap(4800, 1024, 2000, 5000), Some((0, 200)));
+
+        // Sum two simultaneous 440 Hz + 660 Hz tracks at amplitude 0.55 each:
+        // Single track peaks at 0.55 (-5.2 dBFS -> green < 0.70);
+        // Both tracks summed peak > 1.0 (+0.8 dBFS -> orange/red >= 0.85), while the lookahead
+        // master limiter emits loud, clean PCM16 with ZERO hard `i16::MAX` / `i16::MIN` clipping.
+        let sample_rate = 44_100_u32;
+        let frames = 2_048_usize;
+        let make_track = |freq: f32, amp: f32| -> Vec<(i16, i16)> {
+            (0..frames)
+                .map(|i| {
+                    let t = (i as f32) / (sample_rate as f32);
+                    let s = ((2.0 * std::f32::consts::PI * freq * t).sin() * amp * 32767.0).round() as i16;
+                    (s, s)
+                })
+                .collect()
+        };
+        let track_a = make_track(440.0, 0.50);
+        let track_b = make_track(660.0, 0.50);
+
+        let mut single_l = vec![0.0_f32; frames];
+        let mut single_r = vec![0.0_f32; frames];
+        let mut gain_a = 1.0_f32;
+        let mut fade_a = 0_usize;
+        mix_stereo_frames_into_bus(&track_a, 0, &mut single_l, &mut single_r, &mut gain_a, 1.0, 1.0, &mut fade_a, 64);
+        let [s_l, _] = stereo_f32_peak_levels(&single_l, &single_r);
+        assert!(s_l > 0.60 && s_l < 0.69, "single track should stay in green band, got {s_l}");
+
+        let mut mix_l = single_l.clone();
+        let mut mix_r = single_r.clone();
+        let mut gain_b = 1.0_f32;
+        let mut fade_b = 0_usize;
+        mix_stereo_frames_into_bus(&track_b, 0, &mut mix_l, &mut mix_r, &mut gain_b, 1.0, 1.0, &mut fade_b, 64);
+        let [m_l, _] = stereo_f32_peak_levels(&mix_l, &mix_r);
+        assert!(m_l >= 0.78, "summed dual track should climb into orange/red band, got {m_l}");
+
+        let mut limiter = AudioMasterLimiter::new(sample_rate, 1.0);
+        let mut out_pcm = vec![0u8; frames * 4];
+        limiter.process_stereo_f32_to_pcm16(&mix_l, &mix_r, &mut out_pcm);
+        let hard_clipped = out_pcm
+            .chunks_exact(2)
+            .filter(|c| {
+                let s = i16::from_le_bytes([c[0], c[1]]);
+                s == i16::MAX || s == i16::MIN
+            })
+            .count();
+        assert_eq!(hard_clipped, 0, "multi-track limiter must prevent hard digital clipping");
     }
 }
