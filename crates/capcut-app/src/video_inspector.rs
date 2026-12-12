@@ -230,6 +230,17 @@ pub fn show_video_inspector_panel(
         );
         return;
     }
+    if state.video_inspector_tab == VideoInspectorTab::Adjust {
+        crate::inspector_adjust::render_adjust_inspector_tab(
+            ui,
+            body_rect,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+        );
+        return;
+    }
 
     // --- Sub-tab segmented pill bar (`Basic | Remove BG | Mask | Retouch`) ---
     let mut content_top = body_rect.min.y + 10.0;

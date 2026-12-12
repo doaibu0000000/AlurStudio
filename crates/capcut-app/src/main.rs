@@ -8,6 +8,7 @@ mod editor_icons;
 mod header;
 mod home;
 mod icons;
+mod inspector_adjust;
 mod inspector_animation;
 mod inspector_audio;
 mod inspector_speed;
