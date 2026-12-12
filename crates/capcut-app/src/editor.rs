@@ -124,6 +124,9 @@ pub struct EditorUiState {
     pub timeline_scroll_x: f32,
     /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
     pub trimming_clip: Option<(u64, bool)>,
+    /// Persistent CapCut `cursor.pressed` state while holding/dragging the Timeline playhead cap, stem, or ruler.
+    pub playhead_scrubbing: bool,
+    pub playhead_scrub_last_x: Option<f32>,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -5824,21 +5827,13 @@ fn show_timeline_panel(
     }
 
     // 2b. Ruler + main track content (`TimelineRuler`, `TimeLineTrackHeader.qml`, `MainTimeLineSegmentVideo.qml`).
-    let mut ruler_pressed = false;
+    let ruler_rect = Rect::from_min_max(
+        Pos2::new(tl_canvas.header_divider.max.x + 1.0, tb_rect.max.y),
+        Pos2::new(rect.max.x - 6.0, tb_rect.max.y + 27.0),
+    );
     if show_ruler {
         paint_timeline_ruler(ui, &tl_canvas, rect, tb_rect, origin_x, px_per_sec, cleartype_text);
-        // Click / drag on the ruler scrubs the Timeline playhead.
-        let ruler_rect = Rect::from_min_max(
-            Pos2::new(tl_canvas.header_divider.max.x + 1.0, tb_rect.max.y),
-            Pos2::new(rect.max.x - 6.0, tb_rect.max.y + 27.0),
-        );
-        let ruler_resp = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
-        ruler_pressed = ruler_resp.dragged() || ruler_resp.is_pointer_button_down_on();
-        if (ruler_resp.clicked() || ruler_resp.dragged()) && !state.timeline_clips.is_empty() {
-            if let Some(p) = ruler_resp.interact_pointer_pos() {
-                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
-            }
-        }
+        let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
     let (over_any_clip, track_header_tip) = if has_track_content {
         show_main_track_content(
@@ -5858,20 +5853,72 @@ fn show_timeline_panel(
         (false, None)
     };
 
-    // 3. Playhead cursor handle & full-stem hover/drag (`MainTimeLine.qml` `TimelineCursor`, L734-737 & L1889-2003):
-    //    hovering the cap OR vertical stem outside clip bodies shows CapCut's `movable_cursor.svg` (`←|→`),
-    //    and dragging/pressing renders the solid-white `header_normal_pressed.svg` cap.
+    // 3. Playhead cursor handle & full-stem hover/press/scrub (`MainTimeLine.qml` `TimelineCursor`
+    //    L1800-2004 + `VECTimelineCursor::paint` `0x1829ca774–0x1829ca8cb`):
+    //    - Idle: hollow white U-cap (`header_normal.svg`) + translucent 2-phys-px white stem (`rgba(255,255,255,120)`).
+    //    - Pressed (Primary OR Secondary mouse button on cap, vertical stem outside clips, or ruler):
+    //      solid white U-cap (`header_normal_pressed.svg`) + locked `movable_cursor` (`←|→`) that
+    //      stays active even when scrubbing across clips until mouse release.
+    let ppp = ui.ctx().pixels_per_point();
+    let cur_playhead_x = if show_ruler {
+        (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round()
+    } else {
+        tl_canvas.playhead_head.center().x.round()
+    };
+    let cur_head = Rect::from_min_size(
+        Pos2::new(cur_playhead_x - 7.0, tl_canvas.playhead_head.min.y),
+        Vec2::splat(14.0),
+    );
+    let cur_stem_hit = Rect::from_min_max(
+        Pos2::new(cur_playhead_x - 7.0, cur_head.max.y),
+        Pos2::new(cur_playhead_x + 7.0, tl_canvas.playhead_stem.max.y),
+    );
+    let (any_pressed, any_down, pointer_pos) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed() || i.pointer.secondary_pressed(),
+            i.pointer.primary_down() || i.pointer.secondary_down(),
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+        )
+    });
+    let in_head = pointer_pos.is_some_and(|p| cur_head.expand(4.0).contains(p));
+    let in_stem = show_ruler && !over_any_clip && pointer_pos.is_some_and(|p| cur_stem_hit.contains(p));
+    let in_ruler = show_ruler && pointer_pos.is_some_and(|p| ruler_rect.contains(p));
+    let scrub_blocked = ui_state.media_click_over_popup
+        || fold_hovered
+        || ui_state.trimming_clip.is_some()
+        || dragging_media.is_some();
+
+    let step = resolve_playhead_scrub_step(
+        ui_state.playhead_scrubbing,
+        ui_state.playhead_scrub_last_x,
+        any_pressed,
+        any_down,
+        pointer_pos.map(|p| p.x),
+        in_head,
+        in_stem,
+        in_ruler,
+        scrub_blocked,
+    );
+    ui_state.playhead_scrubbing = step.scrubbing;
+    ui_state.playhead_scrub_last_x = step.last_x;
+    if let Some(sx) = step.seek_to_x {
+        if show_ruler {
+            if !state.timeline_clips.is_empty() {
+                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, sx);
+            }
+        } else {
+            let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
+            state.timeline.playhead_fraction = ((sx - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
+        }
+    }
+
+    // Recompute playhead geometry after any immediate press/scrub seek for zero-lag rendering.
     let (playhead_head, playhead_stem, playhead_visible) = if show_ruler {
         let x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
         let vis = x >= tl_canvas.header_divider.max.x && x <= rect.max.x - 4.0;
-        (
-            Rect::from_min_size(Pos2::new(x - 7.0, tl_canvas.playhead_head.min.y), Vec2::splat(14.0)),
-            Rect::from_min_max(
-                Pos2::new(x - 0.5, tl_canvas.playhead_stem.min.y),
-                Pos2::new(x + 0.5, tl_canvas.playhead_stem.max.y),
-            ),
-            vis,
-        )
+        let head = Rect::from_min_size(Pos2::new(x - 7.0, tl_canvas.playhead_head.min.y), Vec2::splat(14.0));
+        let stem = compute_playhead_stem_rect(x, head.max.y - 0.5, tl_canvas.playhead_stem.max.y, ppp);
+        (head, stem, vis)
     } else {
         (tl_canvas.playhead_head, tl_canvas.playhead_stem, true)
     };
@@ -5896,14 +5943,9 @@ fn show_timeline_panel(
         };
         let playhead_hovered =
             head_resp.hovered() || stem_resp.as_ref().is_some_and(|r| r.hovered());
-        let playhead_dragging =
-            head_resp.dragged() || stem_resp.as_ref().is_some_and(|r| r.dragged());
-        let playhead_pressed = playhead_dragging
-            || head_resp.is_pointer_button_down_on()
-            || stem_resp.as_ref().is_some_and(|r| r.is_pointer_button_down_on())
-            || ruler_pressed;
+        let playhead_pressed = ui_state.playhead_scrubbing;
 
-        if !fold_hovered && (playhead_hovered || playhead_dragging) {
+        if !fold_hovered && (playhead_hovered || playhead_pressed) {
             if show_ruler {
                 ui.ctx()
                     .set_cursor_image(Some(editor_icons.cursor_movable_horizontal.clone()));
@@ -5911,21 +5953,10 @@ fn show_timeline_panel(
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         }
-        if playhead_dragging {
-            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                if show_ruler {
-                    if !state.timeline_clips.is_empty() {
-                        scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
-                    }
-                } else {
-                    let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
-                    state.timeline.playhead_fraction =
-                        ((p.x - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
-                }
-            }
-        }
-        let (head_tint, stem_color) = if playhead_dragging || show_ruler {
-            (Color32::WHITE, Color32::WHITE)
+        let (head_tint, stem_color) = if show_ruler {
+            (Color32::WHITE, PLAYHEAD_STEM_COLOR)
+        } else if playhead_pressed {
+            (Color32::WHITE, PLAYHEAD_STEM_COLOR)
         } else {
             (Color32::from_rgb(0x55, 0x55, 0x55), Color32::from_rgb(0x3B, 0x3B, 0x3F))
         };
@@ -6394,6 +6425,80 @@ fn paint_timeline_ruler(
     });
 }
 
+/// CapCut 9.9 `VECTimelineCursor::paint` (`0x1829ca774–0x1829ca8cb`):
+/// draws an antialiased `round(dpr)/dpr` white vertical line centered on integer `x = 7`
+/// (`drawLine(7, 14, 7, height)`), straddling 2 adjacent physical pixels at ~47% alpha (`alpha = 120`,
+/// compositing on `#262626` to RGB `133..147`).
+const PLAYHEAD_STEM_COLOR: Color32 = Color32::from_rgba_premultiplied(120, 120, 120, 120);
+
+fn compute_playhead_stem_rect(x: f32, top_y: f32, bottom_y: f32, ppp: f32) -> Rect {
+    let half_w = 1.0 / ppp.clamp(1.0, 4.0);
+    Rect::from_min_max(Pos2::new(x - half_w, top_y), Pos2::new(x + half_w, bottom_y))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayheadScrubStep {
+    scrubbing: bool,
+    last_x: Option<f32>,
+    seek_to_x: Option<f32>,
+}
+
+/// Pure state machine matching CapCut 9.9 `MainTimeLine.qml` (`cursor.pressed`, `headerMouseArea`,
+/// `cursorMouseArea`, `timelineRulerMouseArea`) for both primary and secondary mouse buttons.
+#[allow(clippy::too_many_arguments)]
+fn resolve_playhead_scrub_step(
+    was_scrubbing: bool,
+    prev_last_x: Option<f32>,
+    any_pressed: bool,
+    any_down: bool,
+    pointer_x: Option<f32>,
+    in_head: bool,
+    in_stem: bool,
+    in_ruler: bool,
+    blocked: bool,
+) -> PlayheadScrubStep {
+    if was_scrubbing {
+        if !any_down {
+            return PlayheadScrubStep {
+                scrubbing: false,
+                last_x: None,
+                seek_to_x: None,
+            };
+        }
+        if let Some(px) = pointer_x {
+            let moved = prev_last_x.is_none_or(|lx| (px - lx).abs() >= 0.5);
+            return PlayheadScrubStep {
+                scrubbing: true,
+                last_x: if moved { Some(px) } else { prev_last_x },
+                seek_to_x: if moved { Some(px) } else { None },
+            };
+        }
+        return PlayheadScrubStep {
+            scrubbing: true,
+            last_x: prev_last_x,
+            seek_to_x: None,
+        };
+    }
+
+    if any_pressed && !blocked {
+        if let Some(px) = pointer_x {
+            if in_head || in_stem || in_ruler {
+                return PlayheadScrubStep {
+                    scrubbing: true,
+                    last_x: Some(px),
+                    seek_to_x: if in_ruler && !in_head { Some(px) } else { None },
+                };
+            }
+        }
+    }
+
+    PlayheadScrubStep {
+        scrubbing: false,
+        last_x: None,
+        seek_to_x: None,
+    }
+}
+
 /// Moves the Timeline playhead to pointer `x`, switching the Player to `Player-Timeline 01`.
 fn scrub_timeline_playhead(
     state: &mut EditorWorkspaceState,
@@ -6788,13 +6893,15 @@ fn show_main_track_content(
         }
     }
 
-    if let Some(id) = clicked_clip {
-        state.selected_timeline_clip_id = Some(id);
-    } else if blank_resp.clicked() && !cover_clicked && !over_any_clip {
-        state.selected_timeline_clip_id = None;
-        state.project_inspector_tab = ProjectInspectorTab::Project;
-        if let Some(p) = blank_resp.interact_pointer_pos() {
-            scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
+    if !ui_state.playhead_scrubbing {
+        if let Some(id) = clicked_clip {
+            state.selected_timeline_clip_id = Some(id);
+        } else if blank_resp.clicked() && !cover_clicked && !over_any_clip {
+            state.selected_timeline_clip_id = None;
+            state.project_inspector_tab = ProjectInspectorTab::Project;
+            if let Some(p) = blank_resp.interact_pointer_pos() {
+                scrub_timeline_playhead(state, ui_state, origin_x, px_per_sec, p.x);
+            }
         }
     }
 
@@ -9525,5 +9632,28 @@ mod tests {
         assert!((out.height() - 270.0).abs() < 1e-3);
         assert!((out.center().x - (base.center().x + 50.0)).abs() < 1e-3);
         assert!((out.center().y - (base.center().y - 20.0)).abs() < 1e-3);
+
+        // 5. `VECTimelineCursor::paint` (`0x1829ca774–0x1829ca8cb`) stem spans exact 2 physical pixels
+        //    at `alpha = 120`, and `resolve_playhead_scrub_step` toggles solid-white pressed state cleanly
+        //    on cap, stem, or ruler press (both primary and secondary buttons) without dropping across clips.
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let stem = compute_playhead_stem_rect(200.0, 414.0, 628.0, ppp);
+            assert!(((stem.width() * ppp) - 2.0).abs() < 1e-3);
+            assert!((stem.center().x - 200.0).abs() < 1e-3);
+        }
+        assert_eq!(PLAYHEAD_STEM_COLOR, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 120));
+
+        // Pressing on cap (stationary) turns solid-white immediately without jittering X.
+        let s1 = resolve_playhead_scrub_step(false, None, true, true, Some(200.0), true, false, true, false);
+        assert_eq!(s1, PlayheadScrubStep { scrubbing: true, last_x: Some(200.0), seek_to_x: None });
+        // Dragging horizontally while held continues scrubbing even when pointer leaves cap/stem (e.g. over clip).
+        let s2 = resolve_playhead_scrub_step(s1.scrubbing, s1.last_x, false, true, Some(240.0), false, false, false, false);
+        assert_eq!(s2, PlayheadScrubStep { scrubbing: true, last_x: Some(240.0), seek_to_x: Some(240.0) });
+        // Releasing mouse immediately returns cap to hollow white.
+        let s3 = resolve_playhead_scrub_step(s2.scrubbing, s2.last_x, false, false, Some(240.0), false, false, false, false);
+        assert_eq!(s3, PlayheadScrubStep { scrubbing: false, last_x: None, seek_to_x: None });
+        // Pressing on ruler away from cap immediately jumps playhead AND enters solid-white pressed state.
+        let s4 = resolve_playhead_scrub_step(false, None, true, true, Some(310.0), false, false, true, false);
+        assert_eq!(s4, PlayheadScrubStep { scrubbing: true, last_x: Some(310.0), seek_to_x: Some(310.0) });
     }
 }
