@@ -1124,6 +1124,122 @@ impl EditorWorkspaceState {
         Some((clip, asset))
     }
 
+    /// Resolves the topmost visible visual (`Video` / `Photo`) Timeline clip covering `time_secs`.
+    /// Unlike `active_timeline_clip_at`, returns `None` inside empty gaps or when all covering
+    /// tracks are hidden, holding the ending clip's last frame only when parked at the end of the
+    /// Timeline (`time_secs >= timeline_duration_secs() - 0.05`).
+    #[must_use]
+    pub fn active_visible_video_clip_at(
+        &self,
+        time_secs: f64,
+    ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
+        let is_visual = |c: &&TimelineClip| {
+            self.media_by_id(c.media_id)
+                .is_some_and(|a| matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo))
+        };
+        let clip = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !self.is_track_hidden(c.track_index))
+            .filter(is_visual)
+            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .max_by_key(|c| (c.track_index, c.id))
+            .or_else(|| {
+                let total = self.timeline_duration_secs();
+                if total > 0.0 && time_secs >= total - 0.05 {
+                    self.timeline_clips
+                        .iter()
+                        .filter(|c| !self.is_track_hidden(c.track_index))
+                        .filter(is_visual)
+                        .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
+                        .max_by_key(|c| (c.track_index, c.id))
+                } else {
+                    None
+                }
+            })?;
+        let asset = self.media_by_id(clip.media_id)?;
+        Some((clip, asset))
+    }
+
+    /// Looks ahead up to `lookahead_secs` after `time_secs` for the earliest visible video clip
+    /// transition (e.g. entering an overlay track or returning to the main track when an overlay
+    /// ends) so the playback engine can pre-warm the upcoming decoder for 0ms frame-accurate cuts.
+    #[must_use]
+    pub fn next_visible_video_transition_after(
+        &self,
+        time_secs: f64,
+        lookahead_secs: f64,
+    ) -> Option<(f64, &TimelineClip, &ImportedMediaAsset)> {
+        if lookahead_secs <= 0.0 {
+            return None;
+        }
+        let current_id = self
+            .active_visible_video_clip_at(time_secs)
+            .map(|(c, _)| c.id);
+        let horizon = time_secs + lookahead_secs;
+        let mut boundaries: Vec<f64> = Vec::new();
+        for c in &self.timeline_clips {
+            if self.is_track_hidden(c.track_index) {
+                continue;
+            }
+            if c.start_secs > time_secs + 1e-4 && c.start_secs <= horizon {
+                boundaries.push(c.start_secs);
+            }
+            let end = c.end_secs();
+            if end > time_secs + 1e-4 && end <= horizon {
+                boundaries.push(end);
+            }
+        }
+        boundaries.sort_by(f64::total_cmp);
+        boundaries.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+        for t in boundaries {
+            if let Some((next_clip, next_asset)) = self.active_visible_video_clip_at(t + 1e-4) {
+                if Some(next_clip.id) != current_id {
+                    return Some((t, next_clip, next_asset));
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns all audio-bearing (`Video` / `Audio`) Timeline clips covering `time_secs`, ordered
+    /// deterministically by `(track_index, id)`. Track visibility (eye icon) does not suppress
+    /// audio — only track mute (`is_track_muted`) or clip volume does (matching CapCut).
+    #[must_use]
+    pub fn active_audio_clips_at(&self, time_secs: f64) -> Vec<(&TimelineClip, &ImportedMediaAsset)> {
+        let mut out: Vec<(&TimelineClip, &ImportedMediaAsset)> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .filter_map(|c| {
+                let asset = self.media_by_id(c.media_id)?;
+                matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio)
+                    .then_some((c, asset))
+            })
+            .collect();
+        out.sort_by_key(|(c, _)| (c.track_index, c.id));
+        out
+    }
+
+    /// Returns the primary composition canvas dimensions `(width, height)` anchored to the first
+    /// visual clip on Main Track (falling back to the first visual clip on any track).
+    #[must_use]
+    pub fn timeline_canvas_dimensions(&self) -> Option<(u32, u32)> {
+        let pick_dim = |track_filter: Option<usize>| -> Option<(u32, u32)> {
+            self.timeline_clips
+                .iter()
+                .filter(|c| track_filter.is_none_or(|t| c.track_index == t))
+                .filter_map(|c| self.media_by_id(c.media_id))
+                .find(|a| {
+                    matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                        && a.width > 0
+                        && a.height > 0
+                })
+                .map(|a| (a.width, a.height))
+        };
+        pick_dim(Some(0)).or_else(|| pick_dim(None))
+    }
+
     /// Deletes the currently selected Timeline clip, compacts the main track when magnet is ON,
     /// and collapses any overlay track left completely empty.
     pub fn delete_selected_timeline_clip(&mut self) -> bool {
@@ -1796,5 +1912,79 @@ mod tests {
         assert!(state.move_timeline_clip(ov2_id, 1, 20.0, false));
         state.finish_clip_move_cleanup();
         assert_eq!(state.overlay_track_count(), 1);
+    }
+
+    #[test]
+    fn multitrack_audio_and_video_transition_lookahead_match_capcut() {
+        let mut state = EditorWorkspaceState::new_project("MultiTrack", "C:/Projects");
+        let m_main = state.add_imported_media(
+            "C:/Downloads/main.mp4".to_owned(),
+            "main.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.0,
+            1080,
+            1920,
+            30.0,
+            "06:00:00".to_owned(),
+        );
+        let m_over = state.add_imported_media(
+            "C:/Downloads/over.mp4".to_owned(),
+            "over.mp4".to_owned(),
+            MediaAssetKind::Video,
+            6.0,
+            1920,
+            1080,
+            30.0,
+            "06:00:01".to_owned(),
+        );
+        let main_id = state
+            .add_media_to_timeline(m_main, 0.0, 1.0, "06:00:02".to_owned())
+            .unwrap();
+        let over_id = state
+            .add_media_to_timeline_on_track(m_over, 0.0, 1.0, 1, 1.4, true, "06:00:03".to_owned())
+            .unwrap();
+
+        // Canvas stays anchored to Main Track's 9:16 dimensions even with a 16:9 overlay.
+        assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1920)));
+
+        // Before overlay starts (`t = 0.9s`): only Main Track audio is active, and lookahead
+        // detects the upcoming entry into Overlay Track 1 at `t = 1.4s`.
+        let audio_before: Vec<u64> = state
+            .active_audio_clips_at(0.9)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect();
+        assert_eq!(audio_before, vec![main_id]);
+        let (tr_t, tr_clip, _) = state
+            .next_visible_video_transition_after(0.9, 0.65)
+            .expect("should look ahead to overlay start");
+        assert!((tr_t - 1.4).abs() < 1e-6);
+        assert_eq!(tr_clip.id, over_id);
+
+        // During overlap (`t = 3.0s`): BOTH Main Track and Overlay Track 1 audio are active,
+        // even if Overlay Track 1's video visibility (eye icon) is toggled off.
+        let audio_overlap: Vec<u64> = state
+            .active_audio_clips_at(3.0)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect();
+        assert_eq!(audio_overlap, vec![main_id, over_id]);
+        state.toggle_track_hidden(1);
+        assert_eq!(state.active_visible_video_clip_at(3.0).unwrap().0.id, main_id);
+        let audio_while_hidden: Vec<u64> = state
+            .active_audio_clips_at(3.0)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect();
+        assert_eq!(audio_while_hidden, vec![main_id, over_id]);
+        state.toggle_track_hidden(1);
+
+        // Right before Overlay Track 1 ends (`t = 7.0s`, overlay ends at `7.4s`), lookahead
+        // detects returning to Main Track at `t = 7.4s`.
+        let (back_t, back_clip, _) = state
+            .next_visible_video_transition_after(7.0, 0.65)
+            .expect("should look ahead to overlay end");
+        assert!((back_t - 7.4).abs() < 1e-6);
+        assert_eq!(back_clip.id, main_id);
     }
 }

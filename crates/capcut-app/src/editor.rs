@@ -23,7 +23,8 @@ use crate::editor_icons::EditorIconTextures;
 use crate::icons;
 use crate::media_import::{self, MediaImportEvent};
 use crate::media_playback::{
-    self, ScrubCacheManager, SeekFrameWorker, SeekMode, VideoPlaybackEngine,
+    self, ScrubCacheManager, SeekFrameWorker, SeekMode, TimelineAudioClipSpec,
+    TimelinePlaybackEngine, TimelineVideoClipSpec, VideoPlaybackEngine,
 };
 use crate::project_inspector;
 use crate::svg_icons::SidebarIconTextures;
@@ -112,6 +113,8 @@ pub struct EditorUiState {
     /// Marks a direct Timeline jump so paused render swaps in the cached frame immediately.
     pub timeline_seek_dirty: bool,
     pub playback: Option<VideoPlaybackEngine>,
+    /// Multi-track Timeline playback engine (master clock + mixed audio bus + pre-warmed video).
+    pub timeline_playback: Option<TimelinePlaybackEngine>,
     pub audio_levels: [f32; 2],
     pub last_preview_tick: Option<f64>,
     pub favorites_filter_open: bool,
@@ -192,6 +195,9 @@ impl EditorUiState {
     fn stop_playback(&mut self) {
         if let Some(mut pb) = self.playback.take() {
             pb.stop_nonblocking();
+        }
+        if let Some(mut tpb) = self.timeline_playback.take() {
+            tpb.stop_nonblocking();
         }
         self.playback_clip_id = None;
     }
@@ -1210,7 +1216,7 @@ fn poll_media_imports_and_playback(
             ui_state.stop_playback();
         }
     } else {
-        if ui_state.playback.is_some() {
+        if ui_state.playback.is_some() || ui_state.timeline_playback.is_some() {
             ui_state.stop_playback();
         }
         // Smoothly decay stereo meter bars to zero when paused.
@@ -1279,9 +1285,114 @@ fn toggle_media_preview_playback(
     ctx.request_repaint();
 }
 
+/// Builds audio stream specs for all audio-bearing clips across all Timeline tracks (Main + Overlays).
+fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudioClipSpec> {
+    let mut specs: Vec<TimelineAudioClipSpec> = state
+        .timeline_clips
+        .iter()
+        .filter_map(|clip| {
+            let asset = state.media_by_id(clip.media_id)?;
+            if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
+                return None;
+            }
+            let gain = if state.is_track_muted(clip.track_index) {
+                0.0
+            } else {
+                clip.volume_linear_gain()
+            };
+            Some(TimelineAudioClipSpec {
+                clip_id: clip.id,
+                path: asset.path.clone(),
+                start_secs: clip.start_secs,
+                end_secs: clip.end_secs(),
+                trim_in_secs: clip.trim_in_secs,
+                trim_out_secs: clip.trim_out_secs,
+                gain,
+            })
+        })
+        .collect();
+    specs.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then_with(|| a.clip_id.cmp(&b.clip_id)));
+    specs
+}
+
+/// Collects live `(clip_id, linear_gain)` pairs respecting per-track mute and per-clip volume dB.
+fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u64, f32)> {
+    state
+        .timeline_clips
+        .iter()
+        .map(|clip| {
+            let gain = if state.is_track_muted(clip.track_index) {
+                0.0
+            } else {
+                clip.volume_linear_gain()
+            };
+            (clip.id, gain)
+        })
+        .collect()
+}
+
+/// Builds a 1:1 physical-pixel Lanczos-3 video stream spec for a `Video` Timeline clip.
+fn build_timeline_video_spec(
+    clip: &TimelineClip,
+    asset: &ImportedMediaAsset,
+    target_phys: (u32, u32),
+) -> Option<TimelineVideoClipSpec> {
+    if asset.kind != MediaAssetKind::Video {
+        return None;
+    }
+    let (target_w, target_h) = media_playback::compute_viewport_playback_dimensions(
+        asset.width,
+        asset.height,
+        target_phys.0,
+        target_phys.1,
+    );
+    Some(TimelineVideoClipSpec {
+        clip_id: clip.id,
+        asset_id: asset.id,
+        path: asset.path.clone(),
+        start_secs: clip.start_secs,
+        end_secs: clip.end_secs(),
+        trim_in_secs: clip.trim_in_secs,
+        trim_out_secs: clip.trim_out_secs,
+        fps: asset.fps,
+        target_w,
+        target_h,
+    })
+}
+
+/// Starts a fresh multi-track `TimelinePlaybackEngine` at `state.timeline_playhead_secs`.
+fn start_timeline_playback_engine(
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+) {
+    let start_secs = state.timeline_playhead_secs;
+    let total = state.timeline_duration_secs();
+    let audio_clips = build_timeline_audio_specs(state);
+    let active_vis = state.active_visible_video_clip_at(start_secs);
+    let initial_video = active_vis
+        .and_then(|(c, a)| build_timeline_video_spec(c, a, ui_state.player_target_phys_size));
+    let next_video = state
+        .next_visible_video_transition_after(start_secs, media_playback::TIMELINE_PREWARM_SECS)
+        .and_then(|(t, c, a)| {
+            build_timeline_video_spec(c, a, ui_state.player_target_phys_size).map(|spec| (t, spec))
+        });
+
+    ui_state.stop_playback();
+    ui_state.timeline_playback = Some(TimelinePlaybackEngine::start(
+        start_secs,
+        total,
+        audio_clips,
+        initial_video,
+        next_video,
+        ctx.clone(),
+    ));
+    ui_state.playback_clip_id = active_vis.map(|(c, _)| c.id);
+}
+
 /// Toggles Timeline playback (`Player-Timeline 01`); flushes pending scrub seeks immediately
-/// (`FlushSeekCmd`), restarts from `00:00` when parked at the end, and starts the playback
-/// decoder on the exact press/click frame for zero-stall Play-after-scrub.
+/// (`FlushSeekCmd`), restarts from `00:00` when parked at the end, and starts the multi-track
+/// playback engine on the exact press/click frame for zero-stall Play-after-scrub.
 fn toggle_timeline_playback(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -1308,40 +1419,7 @@ fn toggle_timeline_playback(
     state.is_playing = total > 0.0;
     if state.is_playing {
         ui_state.scrub_cache.set_playback_active(true);
-        if let Some((clip, asset)) = state
-            .active_timeline_clip_at(state.timeline_playhead_secs)
-            .map(|(c, a)| (c.clone(), a.clone()))
-        {
-            if asset.kind != MediaAssetKind::Photo {
-                let desired_phys = media_playback::compute_viewport_playback_dimensions(
-                    asset.width,
-                    asset.height,
-                    ui_state.player_target_phys_size.0,
-                    ui_state.player_target_phys_size.1,
-                );
-                let src = timeline_clip_source_secs(
-                    clip.start_secs,
-                    clip.trim_in_secs,
-                    clip.trim_out_secs,
-                    state.timeline_playhead_secs,
-                );
-                ui_state.stop_playback();
-                let engine = VideoPlaybackEngine::start(
-                    &asset,
-                    src,
-                    desired_phys,
-                    ctx.clone(),
-                );
-                let live_gain = if state.is_track_muted(clip.track_index) {
-                    0.0
-                } else {
-                    clip.volume_linear_gain()
-                };
-                engine.set_audio_gain(live_gain);
-                ui_state.playback = Some(engine);
-                ui_state.playback_clip_id = Some(clip.id);
-            }
-        }
+        start_timeline_playback_engine(state, ui_state, ctx);
         ctx.request_repaint();
     }
 }
@@ -1351,7 +1429,9 @@ fn timeline_clip_source_secs(clip_start: f64, trim_in: f64, trim_out: f64, playh
     (trim_in + (playhead - clip_start).max(0.0)).clamp(trim_in, (trim_out - 0.001).max(trim_in))
 }
 
-/// Drives real-time ffmpeg + waveOut playback across the Timeline main-track clips.
+/// Drives real-time multi-track Timeline playback: master monotonic Timeline clock, real-time
+/// multi-track stereo audio mixing over one persistent `waveOut` bus, and 0ms pre-warmed video
+/// switching across overlays, photos, hidden tracks, and empty gaps.
 fn drive_timeline_playback(
     ui: &egui::Ui,
     state: &mut EditorWorkspaceState,
@@ -1359,95 +1439,79 @@ fn drive_timeline_playback(
     dt: f64,
 ) {
     let total = state.timeline_duration_secs();
-    let Some((clip, asset)) = state
-        .active_timeline_clip_at(state.timeline_playhead_secs)
-        .map(|(c, a)| (c.clone(), a.clone()))
-    else {
+    if total <= 0.0 {
         state.is_playing = false;
         ui_state.stop_playback();
         return;
-    };
-    let muted = state.is_track_muted(clip.track_index);
-
-    if asset.kind == MediaAssetKind::Photo {
-        ui_state.stop_playback();
-        ui_state.playback_clip_id = Some(clip.id);
-        state.timeline_playhead_secs += dt;
-    } else {
-        let desired_phys = media_playback::compute_viewport_playback_dimensions(
-            asset.width,
-            asset.height,
-            ui_state.player_target_phys_size.0,
-            ui_state.player_target_phys_size.1,
-        );
-        let needs_start = ui_state.playback_clip_id != Some(clip.id)
-            || ui_state.playback.as_ref().is_none_or(|e| {
-                e.asset_id != asset.id
-                    || (e.target_w as i32 - desired_phys.0 as i32).abs() > 16
-                    || (e.target_h as i32 - desired_phys.1 as i32).abs() > 16
-            });
-        if needs_start {
-            ui_state.seek_worker.flush_and_cancel();
-            ui_state.stop_playback();
-            let src = timeline_clip_source_secs(
-                clip.start_secs,
-                clip.trim_in_secs,
-                clip.trim_out_secs,
-                state.timeline_playhead_secs,
-            );
-            let engine = VideoPlaybackEngine::start(
-                &asset,
-                src,
-                desired_phys,
-                ui.ctx().clone(),
-            );
-            let live_gain = if muted { 0.0 } else { clip.volume_linear_gain() };
-            engine.set_audio_gain(live_gain);
-            ui_state.playback = Some(engine);
-            ui_state.playback_clip_id = Some(clip.id);
-        } else if let Some(engine) = ui_state.playback.as_ref() {
-            let live_gain = if muted { 0.0 } else { clip.volume_linear_gain() };
-            engine.set_audio_gain(live_gain);
-        }
-        if let Some(upd) = ui_state.playback.as_ref().map(VideoPlaybackEngine::poll) {
-            state.timeline_playhead_secs =
-                clip.start_secs + (upd.current_time_secs - clip.trim_in_secs).max(0.0);
-            for ch in 0..2 {
-                let target = if muted { 0.0 } else { upd.audio_levels[ch] };
-                if target >= ui_state.audio_levels[ch] {
-                    ui_state.audio_levels[ch] = target;
-                } else {
-                    ui_state.audio_levels[ch] =
-                        (ui_state.audio_levels[ch] - (dt as f32) * 2.0).max(target);
-                }
-            }
-            if let Some(frame_img) = upd.frame {
-                ui_state.upload_player_frame(ui.ctx(), asset.id, frame_img);
-                ui_state.last_scrub_frame_key = None;
-            } else if upd.using_bridge {
-                let _ = ui_state.apply_cached_scrub_frame(
-                    ui.ctx(),
-                    asset.id,
-                    upd.current_time_secs,
-                    0.35,
-                );
-            }
-            if upd.finished || upd.current_time_secs >= clip.trim_out_secs - 0.02 {
-                // Advance onto the next main-track clip (or park at the end of the Timeline).
-                state.timeline_playhead_secs = clip.end_secs();
-                ui_state.stop_playback();
-            }
-        }
     }
 
-    if state.timeline_playhead_secs >= total - 0.02 {
-        state.timeline_playhead_secs = total;
-        state.is_playing = false;
-        ui_state.stop_playback();
-        ui_state.scrub_cache.set_playback_active(false);
-        ui_state.timeline_still_key = None;
-    } else {
-        ui.ctx().request_repaint();
+    if ui_state.timeline_playback.is_none() {
+        ui_state.seek_worker.flush_and_cancel();
+        start_timeline_playback_engine(state, ui_state, ui.ctx());
+    }
+
+    let clock_secs = ui_state
+        .timeline_playback
+        .as_ref()
+        .map_or(state.timeline_playhead_secs, TimelinePlaybackEngine::current_time_secs);
+
+    let active_vis = state
+        .active_visible_video_clip_at(clock_secs)
+        .map(|(c, a)| (c.clone(), a.clone()));
+    let active_video_spec = active_vis
+        .as_ref()
+        .and_then(|(c, a)| build_timeline_video_spec(c, a, ui_state.player_target_phys_size));
+    let next_video_spec = state
+        .next_visible_video_transition_after(clock_secs, media_playback::TIMELINE_PREWARM_SECS)
+        .and_then(|(t, c, a)| {
+            build_timeline_video_spec(c, a, ui_state.player_target_phys_size).map(|spec| (t, spec))
+        });
+    let live_gains = build_timeline_live_gains(state);
+
+    let upd = ui_state
+        .timeline_playback
+        .as_mut()
+        .map(|engine| engine.sync_and_poll(active_video_spec, next_video_spec, &live_gains, ui.ctx()));
+
+    if let Some(upd) = upd {
+        state.timeline_playhead_secs = upd.current_time_secs.clamp(0.0, total);
+        ui_state.playback_clip_id = active_vis.as_ref().map(|(c, _)| c.id);
+
+        // CapCut `AudioIndicatorIcon.qml`: instant attack, smooth 500ms linear decline.
+        for ch in 0..2 {
+            let target = upd.audio_levels[ch];
+            if target >= ui_state.audio_levels[ch] {
+                ui_state.audio_levels[ch] = target;
+            } else {
+                ui_state.audio_levels[ch] =
+                    (ui_state.audio_levels[ch] - (dt as f32) * 2.0).max(target);
+            }
+        }
+
+        if let (Some(asset_id), Some(frame_img)) = (upd.active_asset_id, upd.frame) {
+            ui_state.upload_player_frame(ui.ctx(), asset_id, frame_img);
+            ui_state.last_scrub_frame_key = None;
+        } else if upd.using_bridge {
+            if let Some((ref clip, ref asset)) = active_vis {
+                let src = timeline_clip_source_secs(
+                    clip.start_secs,
+                    clip.trim_in_secs,
+                    clip.trim_out_secs,
+                    state.timeline_playhead_secs,
+                );
+                let _ = ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, src, 0.35);
+            }
+        }
+
+        if upd.finished || state.timeline_playhead_secs >= total - 0.005 {
+            state.timeline_playhead_secs = total;
+            state.is_playing = false;
+            ui_state.stop_playback();
+            ui_state.scrub_cache.set_playback_active(false);
+            ui_state.timeline_still_key = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -9133,9 +9197,11 @@ fn show_main_track_content(
                 capcut_core::editor::VOLUME_DB_MIN,
                 capcut_core::editor::VOLUME_DB_MAX,
             );
-            if ui_state.playback_clip_id == Some(cid) {
+            let live_gain = if track_is_muted { 0.0 } else { c.volume_linear_gain() };
+            if let Some(tpb) = ui_state.timeline_playback.as_ref() {
+                tpb.set_clip_gain(cid, live_gain);
+            } else if ui_state.playback_clip_id == Some(cid) {
                 if let Some(pb) = ui_state.playback.as_ref() {
-                    let live_gain = if track_is_muted { 0.0 } else { c.volume_linear_gain() };
                     pb.set_audio_gain(live_gain);
                 }
             }
@@ -10734,7 +10800,7 @@ fn show_player_panel(
     }
     let active_timeline = selected_asset.is_none().then(|| {
         state
-            .active_timeline_clip_at(state.timeline_playhead_secs)
+            .active_visible_video_clip_at(state.timeline_playhead_secs)
             .map(|(c, a)| (c.clone(), a.clone()))
     }).flatten();
     let has_timeline = !state.timeline_clips.is_empty();
@@ -10806,30 +10872,42 @@ fn show_player_panel(
                 ui.painter().image(tex.id(), frame_rect, uv, Color32::WHITE);
             }
         }
-    } else if let Some((ref clip, ref asset)) = active_timeline {
-        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
-            (asset.width as f32, asset.height as f32)
-        } else {
-            ui_state
-                .player_live_texture
-                .as_ref()
-                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                .or_else(|| ui_state.media_textures.get(&asset.id))
-                .map_or((0.0, 0.0), |tex| {
-                    let ts = tex.resolution_vec2();
-                    (ts.x, ts.y)
-                })
-        };
-        if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
+    } else if has_timeline {
+        let canvas_dims = state.timeline_canvas_dimensions().or_else(|| {
+            active_timeline.as_ref().and_then(|(_, a)| {
+                (a.width > 0 && a.height > 0).then_some((a.width, a.height))
+            })
+        });
+        let (canvas_w, canvas_h) = canvas_dims.map_or_else(
+            || {
+                active_timeline
+                    .as_ref()
+                    .and_then(|(_, a)| {
+                        ui_state
+                            .player_live_texture
+                            .as_ref()
+                            .and_then(|(id, tex)| (*id == a.id).then_some(tex))
+                            .or_else(|| ui_state.media_textures.get(&a.id))
+                            .map(|tex| {
+                                let ts = tex.resolution_vec2();
+                                (ts.x, ts.y)
+                            })
+                    })
+                    .unwrap_or((0.0, 0.0))
+            },
+            |(w, h)| (w as f32, h as f32),
+        );
+        if canvas_w > 0.0 && canvas_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
             let (base_rect, frame_phys) =
-                compute_player_frame_rect(canvas_rect, src_w, src_h, ppp);
+                compute_player_frame_rect(canvas_rect, canvas_w, canvas_h, ppp);
             ui_state.player_target_phys_size = frame_phys;
 
-            // Black composition viewport canvas (`base_rect`).
+            // Black composition viewport canvas (`base_rect`), shown even in empty gaps or when hidden.
             ui.painter().rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
 
-            if !state.is_track_hidden(clip.track_index) {
+            if let Some((ref clip, ref asset)) = active_timeline {
+                let src_w = if asset.width > 0 { asset.width as f32 } else { canvas_w };
                 let src_time = timeline_clip_source_secs(
                     clip.start_secs,
                     clip.trim_in_secs,
@@ -10912,21 +10990,37 @@ fn show_player_panel(
                     let clip_painter = ui.painter().with_clip_rect(base_rect);
                     clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
                 }
+            }
 
-                // CapCut `Player.qml` selected-clip transform bounding box (`1px #FFFFFF` + 4 circular white corner handles).
-                if state.selected_timeline_clip_id == Some(clip.id) {
+            // CapCut `Player.qml` selected-clip transform bounding box (`1px #FFFFFF` + 4 circular
+            // white corner handles): displayed only while the playhead lies inside the selected
+            // visible clip (matching CapCut `media_1797118447986_8762d336.mp4` f24..f41).
+            if let Some(sel) = state.selected_timeline_clip() {
+                let total = state.timeline_duration_secs();
+                let covers_playhead = (state.timeline_playhead_secs >= sel.start_secs
+                    && state.timeline_playhead_secs < sel.end_secs())
+                    || (total > 0.0
+                        && state.timeline_playhead_secs >= total - 0.05
+                        && (state.timeline_playhead_secs - sel.end_secs()).abs() <= 0.05);
+                if covers_playhead && !state.is_track_hidden(sel.track_index) {
+                    let sel_src_w = state
+                        .media_by_id(sel.media_id)
+                        .filter(|a| a.width > 0)
+                        .map_or(canvas_w, |a| a.width as f32);
+                    let sel_draw_rect =
+                        apply_video_transform_rect(base_rect, sel_src_w, &sel.transform);
                     let box_painter = ui.painter().with_clip_rect(canvas_rect.expand(4.0));
                     box_painter.rect_stroke(
-                        draw_rect,
+                        sel_draw_rect,
                         CornerRadius::ZERO,
                         Stroke::new(1.0, Color32::WHITE),
                         StrokeKind::Inside,
                     );
                     for corner in [
-                        draw_rect.left_top(),
-                        draw_rect.right_top(),
-                        draw_rect.left_bottom(),
-                        draw_rect.right_bottom(),
+                        sel_draw_rect.left_top(),
+                        sel_draw_rect.right_top(),
+                        sel_draw_rect.left_bottom(),
+                        sel_draw_rect.right_bottom(),
                     ] {
                         box_painter.circle(
                             corner,
@@ -10989,8 +11083,10 @@ fn show_player_panel(
         cleartype_text.measure_width(ui, tc_text, 11.0, CtWeight::Regular, tc_color, panel_bg)
     };
 
-    // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml`: 2 columns × 5 blocks;
-    // unlit `#373636`, green `#1C6F1C`, orange `#AC5702`, red `#BE0301`).
+    // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml` / `VECreator.dll` `0x9449701`
+    // `dBToRatio(db)`: 2 columns × 5 blocks; unlit `#373636`, green `#1C6F1C`, orange `#AC5702`,
+    // red `#BE0301`; single clip lights 3 green bars, overlapping mixed tracks push into orange/red).
+    const METER_THRESHOLDS: [f32; 5] = [0.85, 0.70, 0.44, 0.28, 0.10];
     let meter_x = (tc_x + tc_w + 10.0).round();
     let meter_top = (cy - 7.0).round();
     let active_transport = selected_asset.is_some() || has_timeline;
@@ -11000,7 +11096,7 @@ fn show_player_panel(
         let level = ui_state.audio_levels[col_idx];
         for row_idx in 0..5 {
             let by = meter_top + (row_idx as f32) * 3.0;
-            let threshold = ((5 - row_idx - 1) as f32) * 0.2 + 0.1;
+            let threshold = METER_THRESHOLDS[row_idx];
             let lit = active_meter && level >= threshold;
             let col = if !active_meter {
                 Color32::from_rgb(0x33, 0x33, 0x36)
@@ -12627,13 +12723,13 @@ mod tests {
             assert!((state.timeline_playhead_secs - f64::from(target_secs)).abs() < 1e-3);
         }
 
-        // Immediately pressing Play clears scrubbing, flushes seek queue, and starts playback at exact scrubbed time.
+        // Immediately pressing Play clears scrubbing, flushes seek queue, and starts multi-track playback at exact scrubbed time.
         toggle_timeline_playback(&mut state, &mut ui_state, &ctx);
         assert!(state.is_playing);
         assert!(!ui_state.playhead_scrubbing);
         assert!(!ui_state.timeline_seek_dirty);
         assert_eq!(ui_state.playback_clip_id, Some(clip_id));
-        assert!(ui_state.playback.is_some());
+        assert!(ui_state.timeline_playback.is_some());
         assert!((state.timeline_playhead_secs - 4.6).abs() < 1e-3);
 
         // Immediately scrubbing again mid-playback halts playback cleanly with zero stuck state.
@@ -12647,6 +12743,7 @@ mod tests {
         );
         assert!(!state.is_playing);
         assert!(ui_state.playback.is_none());
+        assert!(ui_state.timeline_playback.is_none());
         assert_eq!(ui_state.playback_clip_id, None);
         assert!((state.timeline_playhead_secs - 2.0).abs() < 1e-3);
     }
@@ -13495,5 +13592,51 @@ mod tests {
         assert_eq!(sx_zero, 0.0);
         assert!(st_zero.is_none());
         assert!(!moved_zero);
+    }
+
+    #[test]
+    fn multitrack_timeline_audio_specs_and_live_gains_mix_main_and_overlay() {
+        let mut state = EditorWorkspaceState::new_project("MultiTrackMix", "C:/Projects");
+        let mid = state.add_imported_media(
+            "C:/Downloads/1212_jernih_hd_1080p.mp4".into(),
+            "1212_jernih_hd_1080p.mp4".into(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "06:33:18".into(),
+        );
+        let main_id = state
+            .add_media_to_timeline(mid, 0.0, 1.0, "06:33:20".into())
+            .expect("main clip added");
+        let over_id = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 1.4, true, "06:33:40".into())
+            .expect("overlay clip added");
+
+        // Both Main Track (0.0..20.2s) and Overlay Track 1 (1.4..21.6s) enter the audio mixer bus.
+        let specs = build_timeline_audio_specs(&state);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].clip_id, main_id);
+        assert!((specs[0].start_secs - 0.0).abs() < 1e-6);
+        assert_eq!(specs[1].clip_id, over_id);
+        assert!((specs[1].start_secs - 1.4).abs() < 1e-6);
+        assert!((specs[0].gain - 1.0).abs() < 1e-4);
+        assert!((specs[1].gain - 1.0).abs() < 1e-4);
+
+        // Muting Overlay Track 1 silences ONLY Overlay Track 1 while Main Track keeps unity gain.
+        state.toggle_track_muted(1);
+        let gains = build_timeline_live_gains(&state);
+        let main_gain = gains.iter().find(|&&(id, _)| id == main_id).unwrap().1;
+        let over_gain = gains.iter().find(|&&(id, _)| id == over_id).unwrap().1;
+        assert!((main_gain - 1.0).abs() < 1e-4);
+        assert_eq!(over_gain, 0.0);
+
+        // Hiding Overlay Track 1 (eye icon) does NOT mute its audio when track 1 is unmuted.
+        state.toggle_track_muted(1);
+        state.toggle_track_hidden(1);
+        let gains_hidden = build_timeline_live_gains(&state);
+        let over_gain_hidden = gains_hidden.iter().find(|&&(id, _)| id == over_id).unwrap().1;
+        assert!((over_gain_hidden - 1.0).abs() < 1e-4);
     }
 }
