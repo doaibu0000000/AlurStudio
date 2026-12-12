@@ -120,15 +120,7 @@ pub fn render_audio_inspector_tab(
     );
 
     if active_sub != 0 {
-        cleartype_text.paint_center_w(
-            ui,
-            scroll_rect.center().round(),
-            "Voice changer controls ready",
-            11.5,
-            CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
-            panel_bg,
-        );
+        render_voice_changer_sub_tab(ui, scroll_rect, panel_bg, editor_icons, cleartype_text, uv);
         return;
     }
 
@@ -319,6 +311,187 @@ pub fn render_audio_inspector_tab(
             );
         }
     });
+}
+
+/// Renders CapCut 9.9 `Audio > Voice changer` (`Apply to all`, search box, category pills + filter,
+/// `★ | All` sub-pills, `Favorites` heading, and `No favorites yet` empty state).
+fn render_voice_changer_sub_tab(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
+    let left_x = (rect.min.x + 12.0).round();
+    let right_x = (rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
+    let mut y = (rect.min.y + 12.0).round();
+
+    // 1. `[ ] Apply to all` checkbox row.
+    let apply_id = egui::Id::NULL.with("ed_vc_apply_all");
+    let mut apply_all = ui.ctx().data(|d| d.get_temp::<bool>(apply_id)).unwrap_or(false);
+    let c_cy = (y + 9.0).round();
+    let chk_rect = Rect::from_min_size(Pos2::new(left_x, (c_cy - 6.0).round()), Vec2::splat(12.0));
+    paint_checkbox_hit(ui, "ed_vc_apply_c", chk_rect, rect, &mut apply_all);
+    ui.ctx().data_mut(|d| d.insert_temp(apply_id, apply_all));
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((chk_rect.max.x + 8.0).round(), c_cy),
+        "Apply to all",
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+    y += 28.0;
+
+    // 2. Search input box (`People are searching Podcast`).
+    let s_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 26.0));
+    let s_bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
+    ui.painter().rect(
+        s_rect,
+        CornerRadius::same(4),
+        s_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x38, 0x38, 0x3C)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().image(
+        editor_icons.media_bar_search.id(),
+        Rect::from_min_size(Pos2::new((s_rect.min.x + 7.0).round(), (s_rect.center().y - 7.0).round()), Vec2::splat(14.0)),
+        uv,
+        Color32::from_rgb(0x78, 0x78, 0x7E),
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((s_rect.min.x + 26.0).round(), s_rect.center().y.round()),
+        "People are searching Podcast",
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0x7E, 0x7E, 0x84),
+        s_bg,
+    );
+    y += 40.0;
+
+    // 3. `1px` `#373737` divider.
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 1.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x37, 0x37, 0x37),
+    );
+    y += 14.0;
+
+    // 4. Category pills (`Voice filters`, `Voice characters`, `Speech to song`) + right filter button.
+    let cat_id = egui::Id::NULL.with("ed_vc_cat");
+    let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0);
+    let filter_btn = Rect::from_min_size(Pos2::new((right_x - 24.0).round(), y), Vec2::splat(24.0));
+    let f_resp = ui.interact(filter_btn, egui::Id::NULL.with("ed_vc_filter"), Sense::click());
+    let f_bg = if f_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(0x46, 0x46, 0x4B)
+    } else {
+        Color32::from_rgb(0x38, 0x38, 0x3C)
+    };
+    ui.painter().rect_filled(filter_btn, CornerRadius::same(4), f_bg);
+    ui.painter().image(
+        editor_icons.filter_funnel_bars.id(),
+        Rect::from_center_size(filter_btn.center(), Vec2::splat(14.0)),
+        uv,
+        Color32::from_rgb(0xE0, 0xE0, 0xE4),
+    );
+
+    let max_pill_x = filter_btn.min.x - 8.0;
+    let mut px = left_x;
+    for (i, &lbl) in ["Voice filters", "Voice characters", "Speech to song"].iter().enumerate() {
+        let tw = cleartype_text.measure_width(ui, lbl, 10.5, CtWeight::Medium, Color32::WHITE, Color32::from_rgb(0x3A, 0x3A, 0x3E));
+        let pw = (tw + 22.0).round();
+        if px + pw > max_pill_x && px > left_x {
+            px = left_x;
+            y += 30.0;
+        }
+        let pr = Rect::from_min_size(Pos2::new(px.round(), y), Vec2::new(pw, 24.0));
+        let resp = ui.interact(pr, egui::Id::NULL.with(("ed_vc_cat_p", i)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            active_cat = i;
+            ui.ctx().data_mut(|d| d.insert_temp(cat_id, active_cat));
+        }
+        let active = active_cat == i;
+        let bg = if active { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
+        let fg = if active { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0xB8, 0xB8, 0xBE) };
+        ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
+        cleartype_text.paint_center_w(ui, pr.center().round(), lbl, 10.5, CtWeight::Medium, fg, bg);
+        px += pw + 6.0;
+    }
+    y += 36.0;
+
+    // 5. Sub-filter pills: `★` (active) | `All`.
+    let sub_id = egui::Id::NULL.with("ed_vc_sub");
+    let mut active_fav = ui.ctx().data(|d| d.get_temp::<bool>(sub_id)).unwrap_or(true);
+    let star_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(34.0, 22.0));
+    let s_resp = ui.interact(star_r, egui::Id::NULL.with("ed_vc_star"), Sense::click());
+    if s_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if s_resp.clicked() {
+        active_fav = true;
+        ui.ctx().data_mut(|d| d.insert_temp(sub_id, true));
+    }
+    let st_bg = if active_fav { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
+    ui.painter().rect_filled(star_r, CornerRadius::same(11), st_bg);
+    // Crisp 5-point filled star (triangle fan so concave valleys render accurately).
+    let sc = star_r.center();
+    let star_fg = if active_fav { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0xB8, 0xB8, 0xBE) };
+    let mut star_mesh = egui::Mesh::default();
+    star_mesh.colored_vertex(sc, star_fg);
+    for k in 0..10 {
+        let ang = -std::f32::consts::FRAC_PI_2 + (k as f32) * std::f32::consts::PI / 5.0;
+        let rad = if k % 2 == 0 { 5.2 } else { 2.3 };
+        star_mesh.colored_vertex(Pos2::new(sc.x + ang.cos() * rad, sc.y + ang.sin() * rad), star_fg);
+    }
+    for k in 0..10u32 {
+        let next = (k + 1) % 10;
+        star_mesh.add_triangle(0, 1 + k, 1 + next);
+    }
+    ui.painter().add(egui::Shape::mesh(star_mesh));
+
+    let all_r = Rect::from_min_size(Pos2::new(star_r.max.x + 6.0, y), Vec2::new(36.0, 22.0));
+    let a_resp = ui.interact(all_r, egui::Id::NULL.with("ed_vc_all"), Sense::click());
+    if a_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if a_resp.clicked() {
+        active_fav = false;
+        ui.ctx().data_mut(|d| d.insert_temp(sub_id, false));
+    }
+    let all_bg = if !active_fav { Color32::from_rgb(0x46, 0x46, 0x4B) } else { Color32::from_rgb(0x33, 0x33, 0x36) };
+    let all_fg = if !active_fav { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0xB8, 0xB8, 0xBE) };
+    ui.painter().rect_filled(all_r, CornerRadius::same(11), all_bg);
+    cleartype_text.paint_center_w(ui, all_r.center().round(), "All", 10.5, CtWeight::Medium, all_fg, all_bg);
+    y += 36.0;
+
+    // 6. Heading + empty state.
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, y + 6.0),
+        if active_fav { "Favorites" } else { "All voices" },
+        11.5,
+        CtWeight::Medium,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+    let empty_y = (y + 38.0).min(rect.max.y - 16.0);
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(rect.center().x.round(), empty_y.round()),
+        if active_fav { "No favorites yet" } else { "No voice filters loaded" },
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x7E, 0x7E, 0x84),
+        panel_bg,
+    );
 }
 
 fn paint_checkbox_hit(ui: &mut egui::Ui, id_key: &str, rect: Rect, clip: Rect, checked: &mut bool) {
