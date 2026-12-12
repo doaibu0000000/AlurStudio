@@ -13,6 +13,7 @@ mod media_playback;
 mod project_inspector;
 mod svg_icons;
 mod video_inspector;
+mod video_retouch;
 
 use capcut_core::theme::LayoutMetrics;
 use capcut_core::{APP_ID, APP_NAME};
