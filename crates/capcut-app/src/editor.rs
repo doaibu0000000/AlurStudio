@@ -3137,6 +3137,78 @@ fn paint_vertical_gradient_rounded_rect(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
+/// + `FusionUI.dll` exact metrics and colors for the empty Media panel (`Import` dropzone,
+/// `"No media? Create with these tools"` divider with `2px` `CutLine`, and 3 `GenAiButton` cards).
+const EMPTY_MEDIA_CARD_HEIGHT: f32 = 80.0;
+const EMPTY_MEDIA_CARD_GAP: f32 = 7.0;
+const EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN: f32 = 15.0;
+const EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT: f32 = 14.0;
+const EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN: f32 = 12.0;
+const EMPTY_MEDIA_CUTLINE_HEIGHT: f32 = 2.0;
+const EMPTY_MEDIA_IMPORT_ROW_VOFFSET: f32 = -12.0;
+const EMPTY_MEDIA_IMPORT_PLUS_GAP: f32 = 9.0;
+const EMPTY_MEDIA_IMPORT_TITLE_PX: f32 = 14.0;
+const EMPTY_MEDIA_IMPORT_SUB_PX: f32 = 11.0;
+const EMPTY_MEDIA_DIVIDER_TEXT_PX: f32 = 12.0;
+/// `FusionUI.dll`: `LVColor.Text_Primary` `#E0E0E0`.
+const EMPTY_MEDIA_IMPORT_TITLE_FG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+/// `FusionUI.dll`: `LVColor.Text_Tertiary` `#949494`.
+const EMPTY_MEDIA_IMPORT_SUB_FG: Color32 = Color32::from_rgb(0x94, 0x94, 0x94);
+/// `FusionUI.dll`: `LVColor.Text_Placeholder` `#7A7A7A`.
+const EMPTY_MEDIA_DIVIDER_TEXT_FG: Color32 = Color32::from_rgb(0x7A, 0x7A, 0x7A);
+/// `FusionUI.dll`: `LVColor.Line_Level2` `#14FFFFFF` composited over `#262626` (`#373737`).
+const EMPTY_MEDIA_CUTLINE_COLOR: Color32 = Color32::from_rgb(0x37, 0x37, 0x37);
+/// `FusionUI.dll`: `LVColor.Fill_Button_Level3` `#4F4F4F` (`SubtitlesImportItem.qml:87` hover).
+const EMPTY_MEDIA_IMPORT_HOVER_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
+/// `GenAiButton.qml:67` hover fill (`#333337`) and `LVColor.Text_Secondary` (`#CCCCCC`).
+const GENAI_CARD_HOVER_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x37);
+const GENAI_CARD_LABEL_FG: Color32 = Color32::from_rgb(0xCC, 0xCC, 0xCC);
+/// `GenAiButton.qml:31` default `buttonTextTopMargin: 6` vs `LocalMediaImport2.qml:3443` `Record: 3`.
+const GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT: f32 = 6.0;
+const GENAI_CARD_TEXT_TOP_MARGIN_RECORD: f32 = 3.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct EmptyMediaImportLayout {
+    import_rect: Rect,
+    divider_cy: f32,
+    card_rects: [Rect; 3],
+}
+
+/// Computes exact empty-state rects inside `inner` (`12px` inset from the right Media content area):
+/// `80px` bottom cards, `15px` bottomMargin + `14px` text + `12px` topMargin (`41px` divider band),
+/// and remaining top height (`138px` at `1268×650`) for `barImportViewBtn2`.
+fn compute_empty_media_import_layout(inner: Rect) -> EmptyMediaImportLayout {
+    let card_h = EMPTY_MEDIA_CARD_HEIGHT
+        .min((inner.height() * 0.35).max(58.0))
+        .round();
+    let cards_top = (inner.max.y - card_h).round();
+    let divider_text_bottom = cards_top - EMPTY_MEDIA_DIVIDER_BOTTOM_MARGIN;
+    let divider_text_top = divider_text_bottom - EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT;
+    let divider_cy = (divider_text_top + EMPTY_MEDIA_DIVIDER_TEXT_HEIGHT * 0.5).round();
+    let import_bottom = (divider_text_top - EMPTY_MEDIA_IMPORT_BOTTOM_MARGIN)
+        .max(inner.min.y + 60.0)
+        .round();
+    let import_rect = Rect::from_min_max(inner.min, Pos2::new(inner.max.x, import_bottom));
+
+    // Exact CapCut `LocalMediaImport2.qml:3373-3441` 3-card row flush with `import_rect` left & right.
+    let card_w_f = ((inner.width() - 2.0 * EMPTY_MEDIA_CARD_GAP) / 3.0).max(40.0);
+    let c0_max_x = (inner.min.x + card_w_f).round();
+    let c1_min_x = c0_max_x + EMPTY_MEDIA_CARD_GAP;
+    let c1_max_x = (inner.min.x + 2.0 * card_w_f + EMPTY_MEDIA_CARD_GAP).round();
+    let c2_min_x = c1_max_x + EMPTY_MEDIA_CARD_GAP;
+    let card_rects = [
+        Rect::from_min_max(Pos2::new(inner.min.x, cards_top), Pos2::new(c0_max_x, inner.max.y)),
+        Rect::from_min_max(Pos2::new(c1_min_x, cards_top), Pos2::new(c1_max_x, inner.max.y)),
+        Rect::from_min_max(Pos2::new(c2_min_x, cards_top), Pos2::new(inner.max.x, inner.max.y)),
+    ];
+    EmptyMediaImportLayout {
+        import_rect,
+        divider_cy,
+        card_rects,
+    }
+}
+
 /// Panel 1: Top-Left Media / Material Browser (`NewTabPanel.qml` + `NewMediaInspector.qml` + `LocalMediaImport2.qml`).
 fn show_media_panel(
     ui: &mut egui::Ui,
@@ -5217,22 +5289,17 @@ fn show_media_panel(
     } else if state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
     {
-        // Bottom 3 AI tool cards (`GenAiButton.qml`: height 80, spacing 7, bottomMargin 12)
-        // + 18px `"No media? Create with these tools"` divider -> exact `325×161` Import dropzone.
-        let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
-        let cards_top = (inner.max.y - card_h).round();
-        let divider_h = 18.0;
-        let divider_top = (cards_top - divider_h).round();
-        let import_rect = Rect::from_min_max(
-            inner.min,
-            Pos2::new(inner.max.x, divider_top.max(inner.min.y + 60.0)),
-        );
+        // Exact CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`:
+        // `138px` Import dropzone, `41px` `"No media? Create with these tools"` band (`12 + 14 + 15`), `80px` 3 cards.
+        let empty_layout = compute_empty_media_import_layout(inner);
+        let import_rect = empty_layout.import_rect;
 
-        // Large Import dropzone (`LocalMediaImport2.qml`: radius 8, `#3B3B3B` fill + subtle dashed edge).
+        // Large Import dropzone (`SubtitlesImportItem.qml:85-93`: radius 8, `#3B3B3B` idle / `#4F4F4F` hover,
+        // `1px` dashed `[1, 2]` border).
         let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
         let imp_bg = if imp_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            rgb(EditorPalette::IMPORT_BOX_HOVER)
+            EMPTY_MEDIA_IMPORT_HOVER_BG
         } else {
             rgb(EditorPalette::IMPORT_BOX_BG)
         };
@@ -5243,60 +5310,62 @@ fn show_media_panel(
             7.5,
             1.0,
             Color32::from_rgb(0x46, 0x46, 0x49),
-            2.0,
+            1.0,
             2.0,
         );
 
-        let sub_fg = rgb(EditorPalette::TEXT_MUTED);
+        let sub_fg = EMPTY_MEDIA_IMPORT_SUB_FG;
         let sub_single = "Drag and drop videos, photos, and audio files here";
         let sub_single_w = cleartype_text.measure_width(
             ui,
             sub_single,
-            10.5,
+            EMPTY_MEDIA_IMPORT_SUB_PX,
             CtWeight::Regular,
             sub_fg,
             imp_bg,
         );
-        let fits_single_line = sub_single_w <= (import_rect.width() - 16.0);
+        let fits_single_line = sub_single_w <= (import_rect.width() - 48.0);
 
-        // Center lockup: cyan 18×18 circle (`+`) + 8px gap + `Import` (13px SemiBold).
+        // Center lockup (`LocalMediaImport2.qml:2959-2982`): `18×18` cyan circle (`+`), `9px` gap,
+        // `Import` (`14px` SemiBold `#E0E0E0`), `verticalCenterOffset: -12`.
         let imp_label = "Import";
         let imp_tw = cleartype_text.measure_width(
             ui,
             imp_label,
-            13.0,
+            EMPTY_MEDIA_IMPORT_TITLE_PX,
             CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_PRIMARY),
+            EMPTY_MEDIA_IMPORT_TITLE_FG,
             imp_bg,
         );
-        let row_w = 18.0 + 8.0 + imp_tw;
-        let row_cy = (import_rect.center().y - if fits_single_line { 8.0 } else { 12.0 }).round();
+        let row_w = 18.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP + imp_tw;
+        let row_cy = (import_rect.center().y + EMPTY_MEDIA_IMPORT_ROW_VOFFSET).round();
         let circle_center = Pos2::new((import_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
         ui.painter()
             .circle_filled(circle_center, 9.0, rgb(EditorPalette::BRAND_CYAN));
         ui.painter().image(
             editor_icons.import_plus.id(),
-            Rect::from_center_size(circle_center, Vec2::splat(16.0)),
+            Rect::from_center_size(circle_center, Vec2::splat(18.0)),
             uv,
             Color32::WHITE,
         );
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new((circle_center.x + 9.0 + 8.0).round(), row_cy),
+            Pos2::new((circle_center.x + 9.0 + EMPTY_MEDIA_IMPORT_PLUS_GAP).round(), row_cy),
             imp_label,
-            13.0,
+            EMPTY_MEDIA_IMPORT_TITLE_PX,
             CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_PRIMARY),
+            EMPTY_MEDIA_IMPORT_TITLE_FG,
             imp_bg,
         );
 
-        // Subtitle below: single-line at CapCut's default 462px Media panel, wraps to 2 lines if narrowed.
+        // Subtitle below (`SubtitlesImportItem.qml:313-331`: `11px` Regular `#949494`, `topMargin: 8` below `importRow`).
+        let sub_y = (row_cy + 24.0).round();
         if fits_single_line {
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(import_rect.center().x.round(), (row_cy + 20.0).round()),
+                Pos2::new(import_rect.center().x.round(), sub_y),
                 sub_single,
-                10.5,
+                EMPTY_MEDIA_IMPORT_SUB_PX,
                 CtWeight::Regular,
                 sub_fg,
                 imp_bg,
@@ -5304,18 +5373,18 @@ fn show_media_panel(
         } else {
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(import_rect.center().x.round(), (row_cy + 20.0).round()),
+                Pos2::new(import_rect.center().x.round(), sub_y),
                 "Drag and drop videos, photos, and",
-                10.5,
+                EMPTY_MEDIA_IMPORT_SUB_PX,
                 CtWeight::Regular,
                 sub_fg,
                 imp_bg,
             );
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(import_rect.center().x.round(), (row_cy + 34.0).round()),
+                Pos2::new(import_rect.center().x.round(), (sub_y + 15.0).round()),
                 "audio files here",
-                10.5,
+                EMPTY_MEDIA_IMPORT_SUB_PX,
                 CtWeight::Regular,
                 sub_fg,
                 imp_bg,
@@ -5341,65 +5410,66 @@ fn show_media_panel(
             );
         }
 
-        // Divider row: `——— No media? Create with these tools ———`.
-        let div_cy = (divider_top + divider_h * 0.5).round();
+        // Divider row (`LocalMediaImport2.qml:3261-3335`): `NoMaterialText` (`12px` Regular `#7A7A7A`,
+        // `bottomMargin: 15`) + `2px` `CutLine` (`#373737` = `Line_Level2` over `#262626`, `8px` gaps).
+        let div_cy = empty_layout.divider_cy;
         let div_label = "No media? Create with these tools";
         let div_tw = cleartype_text.measure_width(
             ui,
             div_label,
-            10.5,
+            EMPTY_MEDIA_DIVIDER_TEXT_PX,
             CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
+            EMPTY_MEDIA_DIVIDER_TEXT_FG,
             panel_bg,
         );
         cleartype_text.paint_center_w(
             ui,
             Pos2::new(inner.center().x.round(), div_cy),
             div_label,
-            10.5,
+            EMPTY_MEDIA_DIVIDER_TEXT_PX,
             CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
+            EMPTY_MEDIA_DIVIDER_TEXT_FG,
             panel_bg,
         );
         let line_gap = 8.0;
         let left_line_end = (inner.center().x - div_tw * 0.5 - line_gap).round();
         let right_line_start = (inner.center().x + div_tw * 0.5 + line_gap).round();
+        let line_top = (div_cy - EMPTY_MEDIA_CUTLINE_HEIGHT * 0.5).round();
         if left_line_end > inner.min.x + 4.0 {
             ui.painter().rect_filled(
                 Rect::from_min_max(
-                    Pos2::new(inner.min.x, div_cy),
-                    Pos2::new(left_line_end, div_cy + 1.0),
+                    Pos2::new(inner.min.x, line_top),
+                    Pos2::new(left_line_end, line_top + EMPTY_MEDIA_CUTLINE_HEIGHT),
                 ),
                 CornerRadius::ZERO,
-                rgb(EditorPalette::DIVIDER_LINE),
+                EMPTY_MEDIA_CUTLINE_COLOR,
             );
         }
         if inner.max.x > right_line_start + 4.0 {
             ui.painter().rect_filled(
                 Rect::from_min_max(
-                    Pos2::new(right_line_start, div_cy),
-                    Pos2::new(inner.max.x, div_cy + 1.0),
+                    Pos2::new(right_line_start, line_top),
+                    Pos2::new(inner.max.x, line_top + EMPTY_MEDIA_CUTLINE_HEIGHT),
                 ),
                 CornerRadius::ZERO,
-                rgb(EditorPalette::DIVIDER_LINE),
+                EMPTY_MEDIA_CUTLINE_COLOR,
             );
         }
 
-        // 3 Equal-width AI tool cards (`Generate`, `AI avatars`, `Record`).
-        let cards: [(&str, &egui::TextureHandle); 3] = [
-            ("Generate", &editor_icons.ai_generate),
-            ("AI avatars", &editor_icons.ai_avatars),
-            ("Record", &editor_icons.record),
+        // 3 Equal-width AI tool cards (`GenAiButton.qml` + `LocalMediaImport2.qml:3363-3453`):
+        // `Generate` (`topMargin 6`), `AI avatars` (`topMargin 6`), `Record` (`topMargin 3`).
+        let cards: [(&str, &egui::TextureHandle, f32); 3] = [
+            ("Generate", &editor_icons.ai_generate, GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT),
+            ("AI avatars", &editor_icons.ai_avatars, GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT),
+            ("Record", &editor_icons.record, GENAI_CARD_TEXT_TOP_MARGIN_RECORD),
         ];
-        let card_gap = 7.0;
-        let card_w = ((inner.width() - 2.0 * card_gap) / 3.0).max(40.0);
-        for (i, &(label, tex)) in cards.iter().enumerate() {
-            let cx0 = (inner.min.x + (i as f32) * (card_w + card_gap)).round();
-            let crect = Rect::from_min_size(Pos2::new(cx0, cards_top), Vec2::new(card_w.round(), card_h));
+        for (i, &(label, tex, text_top_margin)) in cards.iter().enumerate() {
+            let crect = empty_layout.card_rects[i];
+            let card_h = crect.height();
             let cresp = ui.interact(crect, egui::Id::NULL.with(("ed_ai_card", i)), Sense::click());
             let cbg = if cresp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x36, 0x36, 0x3B)
+                GENAI_CARD_HOVER_BG
             } else {
                 rgb(EditorPalette::PANEL_HEADER_BG)
             };
@@ -5420,13 +5490,15 @@ fn show_media_panel(
                 uv,
                 Color32::WHITE,
             );
+            // `GenAiButton.qml`: `image` (`18px`) + `buttonTextTopMargin` (`6px` / `3px` for Record) + half line (`8px`).
+            let label_cy = (icon_y + 18.0 + text_top_margin + 8.0).round();
             cleartype_text.paint_center_w(
                 ui,
-                Pos2::new(crect.center().x.round(), (icon_y + 30.0).round()),
+                Pos2::new(crect.center().x.round(), label_cy),
                 label,
                 12.0,
                 CtWeight::Regular,
-                rgb(EditorPalette::TEXT_SECONDARY),
+                GENAI_CARD_LABEL_FG,
                 cbg,
             );
             if cresp.clicked() {
@@ -5437,13 +5509,7 @@ fn show_media_panel(
         && matches!(state.selected_tree_child, MediaTreeChild::Timeline | MediaTreeChild::Subprojects)
     {
         let is_subprojects = state.selected_tree_child == MediaTreeChild::Subprojects;
-        let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
-        let cards_top = (inner.max.y - card_h).round();
-        let divider_top = (cards_top - 18.0).round();
-        let import_rect = Rect::from_min_max(
-            inner.min,
-            Pos2::new(inner.max.x, divider_top.max(inner.min.y + 60.0)),
-        );
+        let import_rect = compute_empty_media_import_layout(inner).import_rect;
         let imp_resp = ui.interact(
             import_rect,
             egui::Id::NULL.with(("ed_import_cat_box", is_subprojects)),
@@ -14952,5 +15018,38 @@ mod tests {
 
         assert_eq!(PLAYER_TIMECODE_FONT_PX, 11.0);
         assert_eq!(PLAYER_TIMECODE_SEP_FONT_PX, 12.0);
+    }
+
+    #[test]
+    fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
+        // Exact CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
+        // inside `470×325` Media panel (`body 283px`, `12px` inset -> `inner 325×259px`).
+        let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
+        let layout = compute_empty_media_import_layout(inner);
+
+        // `barImportViewBtn2`: `325×138px`, `41px` divider band (`12 + 14 + 15`), `80px` 3 bottom cards.
+        assert_eq!(layout.import_rect.width(), 325.0);
+        assert_eq!(layout.import_rect.height(), 138.0);
+        assert_eq!(layout.card_rects[0].min.y - layout.import_rect.max.y, 41.0);
+        assert_eq!(layout.card_rects[0].height(), 80.0);
+        assert_eq!(layout.divider_cy - layout.import_rect.max.y, 19.0);
+        assert_eq!(layout.card_rects[0].min.y - layout.divider_cy, 22.0);
+
+        // 3 equal-width cards flush with `import_rect` left & right edges, exact `7px` gaps.
+        assert_eq!(layout.card_rects[0].min.x, inner.min.x);
+        assert_eq!(layout.card_rects[1].min.x - layout.card_rects[0].max.x, 7.0);
+        assert_eq!(layout.card_rects[2].min.x - layout.card_rects[1].max.x, 7.0);
+        assert_eq!(layout.card_rects[2].max.x, inner.max.x);
+
+        // Exact QML & `FusionUI.dll` tokens (`CutLine height: 2`, `Record buttonTextTopMargin: 3` vs `6`).
+        assert_eq!(EMPTY_MEDIA_CUTLINE_HEIGHT, 2.0);
+        assert_eq!(EMPTY_MEDIA_CUTLINE_COLOR, Color32::from_rgb(0x37, 0x37, 0x37));
+        assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+        assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
+        assert_eq!(EMPTY_MEDIA_DIVIDER_TEXT_FG, Color32::from_rgb(0x7A, 0x7A, 0x7A));
+        assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
+        assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
+        assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT, 6.0);
+        assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
     }
 }
