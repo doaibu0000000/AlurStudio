@@ -689,7 +689,11 @@ pub struct EditorWorkspaceState {
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
+    /// Single active Media bin asset shown in the Player preview (`None` while marquee/multi-selected
+    /// so the Player remains on `"Player-Timeline 01"`, matching CapCut 10.0).
     pub selected_media_id: Option<u64>,
+    /// All currently selected Media bin asset IDs (single-click, `Ctrl+Click`, `Shift+Click`, or marquee box select).
+    pub selected_media_ids: Vec<u64>,
     pub timeline_clips: Vec<TimelineClip>,
     pub next_timeline_clip_id: u64,
     pub selected_timeline_clip_id: Option<u64>,
@@ -734,6 +738,7 @@ impl EditorWorkspaceState {
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
             selected_media_id: None,
+            selected_media_ids: Vec::new(),
             timeline_clips: Vec::new(),
             next_timeline_clip_id: 1,
             selected_timeline_clip_id: None,
@@ -784,7 +789,7 @@ impl EditorWorkspaceState {
             height,
             fps,
         });
-        self.selected_media_id = Some(id);
+        self.select_single_media(id);
         self.clear_timeline_selection();
         self.preview_time_secs = 0.0;
         self.is_playing = false;
@@ -815,11 +820,87 @@ impl EditorWorkspaceState {
         }
     }
 
-    /// Returns the currently selected imported media item (if any).
+    /// Returns the currently selected imported media item for single-card preview (if any).
     #[must_use]
     pub fn selected_media(&self) -> Option<&ImportedMediaAsset> {
         let id = self.selected_media_id?;
         self.imported_media.iter().find(|m| m.id == id)
+    }
+
+    /// Returns `true` when `media_id` belongs to the active single or multi-item Media bin selection.
+    #[must_use]
+    pub fn is_media_selected(&self, media_id: u64) -> bool {
+        self.selected_media_id == Some(media_id) || self.selected_media_ids.contains(&media_id)
+    }
+
+    /// Returns `true` when at least one Media bin item is selected (single preview or marquee/multi-select).
+    #[must_use]
+    pub fn has_media_selection(&self) -> bool {
+        self.selected_media_id.is_some() || !self.selected_media_ids.is_empty()
+    }
+
+    /// Returns all currently selected Media bin asset IDs (deduped and restricted to live assets).
+    #[must_use]
+    pub fn selected_media_ids_effective(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .selected_media_ids
+            .iter()
+            .copied()
+            .filter(|id| self.imported_media.iter().any(|m| m.id == *id))
+            .collect();
+        if let Some(id) = self.selected_media_id {
+            if self.imported_media.iter().any(|m| m.id == id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Returns the count of selected Media bin items (shown in CapCut's `AI clipper` footer `"N items selected"`).
+    #[must_use]
+    pub fn selected_media_count(&self) -> usize {
+        self.selected_media_ids_effective().len()
+    }
+
+    /// Selects a single Media bin item and activates single-card Player preview.
+    pub fn select_single_media(&mut self, media_id: u64) {
+        self.selected_media_id = Some(media_id);
+        self.selected_media_ids.clear();
+        self.selected_media_ids.push(media_id);
+    }
+
+    /// Replaces the Media bin selection from a marquee rubber-band box or `Shift+Click` range.
+    /// Keeps `selected_media_id = None` so the Player stays on `"Player-Timeline 01"` (CapCut 10.0 REA).
+    pub fn set_media_box_selection(&mut self, media_ids: Vec<u64>) {
+        self.selected_media_ids.clear();
+        for id in media_ids {
+            if self.imported_media.iter().any(|m| m.id == id) && !self.selected_media_ids.contains(&id) {
+                self.selected_media_ids.push(id);
+            }
+        }
+        self.selected_media_id = None;
+    }
+
+    /// Toggles a Media bin item inside the multi-selection (`Ctrl+Click`).
+    pub fn toggle_media_selected(&mut self, media_id: u64) {
+        let mut ids = self.selected_media_ids_effective();
+        if let Some(pos) = ids.iter().position(|&id| id == media_id) {
+            ids.remove(pos);
+        } else if self.imported_media.iter().any(|m| m.id == media_id) {
+            ids.push(media_id);
+        }
+        self.selected_media_ids = ids;
+        self.selected_media_id = if self.selected_media_ids.len() == 1 {
+            Some(self.selected_media_ids[0])
+        } else {
+            None
+        };
+    }
+
+    /// Clears all selected Media bin items (both preview selection and multi-selection).
+    pub fn clear_media_selection(&mut self) {
+        self.selected_media_id = None;
+        self.selected_media_ids.clear();
     }
 
     /// Finds an imported media asset by id.
@@ -1172,7 +1253,7 @@ impl EditorWorkspaceState {
         }
 
         self.sync_overlay_tracks();
-        self.selected_media_id = None;
+        self.clear_media_selection();
         self.select_single_timeline_clip(clip_id);
         self.is_playing = false;
         if was_empty {
@@ -1182,6 +1263,200 @@ impl EditorWorkspaceState {
         self.video_sub_tab = VideoBasicSubTab::Basic;
         self.auto_saved_time = Some(saved_hms);
         Some(clip_id)
+    }
+
+    /// Adds a batch of imported media items `(media_id, in_ratio, out_ratio)` sequentially to the
+    /// Timeline via the `+` (`Add to track`) shortcut, recording a single Undo snapshot and
+    /// multi-selecting all newly placed clips (matching CapCut 10.0 `addManyToTrack`).
+    pub fn add_media_batch_to_timeline(
+        &mut self,
+        items: &[(u64, f32, f32)],
+        saved_hms: String,
+    ) -> Vec<u64> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        if items.len() == 1 {
+            let (id, in_r, out_r) = items[0];
+            return self
+                .add_media_to_timeline(id, in_r, out_r, saved_hms)
+                .into_iter()
+                .collect();
+        }
+
+        let total_dur: f64 = items
+            .iter()
+            .filter_map(|&(id, in_r, out_r)| {
+                let asset = self.media_by_id(id)?;
+                let dur = asset.duration_secs.max(0.1);
+                let lo = in_r.clamp(0.0, 0.99) as f64;
+                let hi = out_r.clamp((lo + 0.01) as f32, 1.0) as f64;
+                Some((hi * dur - lo * dur).max(0.1))
+            })
+            .sum();
+        let was_empty = self.timeline_clips.is_empty();
+        let target_start = if was_empty {
+            0.0
+        } else {
+            self.timeline_playhead_secs.max(0.0)
+        };
+
+        if was_empty || (self.timeline.main_track_magnet && !self.is_track_locked(0)) {
+            return self.add_media_batch_to_timeline_on_track(
+                items,
+                0,
+                target_start,
+                false,
+                saved_hms,
+            );
+        }
+
+        let max_existing = self.overlay_track_count();
+        let first_candidate = usize::from(self.is_track_locked(0));
+        for track_idx in first_candidate..=max_existing {
+            if !self.is_track_locked(track_idx)
+                && !self.has_overlap_on_track(track_idx, target_start, total_dur.max(0.1), None)
+            {
+                return self.add_media_batch_to_timeline_on_track(
+                    items,
+                    track_idx,
+                    target_start,
+                    false,
+                    saved_hms,
+                );
+            }
+        }
+        self.add_media_batch_to_timeline_on_track(
+            items,
+            max_existing + 1,
+            target_start,
+            true,
+            saved_hms,
+        )
+    }
+
+    /// Adds a batch of imported media items sequentially onto a specific Timeline track (or a newly
+    /// inserted overlay track), recording a single Undo snapshot and multi-selecting all newly
+    /// created Timeline clips (matching CapCut 10.0 multi-media drag-and-drop).
+    pub fn add_media_batch_to_timeline_on_track(
+        &mut self,
+        items: &[(u64, f32, f32)],
+        track_index: usize,
+        start_secs: f64,
+        insert_new_track: bool,
+        saved_hms: String,
+    ) -> Vec<u64> {
+        let mut resolved: Vec<(u64, f64, f64)> = Vec::new();
+        for &(media_id, in_ratio, out_ratio) in items {
+            let Some(asset) = self.media_by_id(media_id) else {
+                continue;
+            };
+            let dur = asset.duration_secs.max(0.1);
+            let in_r = in_ratio.clamp(0.0, 0.99) as f64;
+            let out_r = out_ratio.clamp((in_r + 0.01) as f32, 1.0) as f64;
+            let trim_in_secs = in_r * dur;
+            let trim_out_secs = (out_r * dur).max(trim_in_secs + 0.1);
+            resolved.push((media_id, trim_in_secs, trim_out_secs));
+        }
+        if resolved.is_empty() {
+            return Vec::new();
+        }
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let was_empty = self.timeline_clips.is_empty();
+        let effective_track = if was_empty { 0 } else { track_index };
+
+        if effective_track > 0 {
+            if insert_new_track {
+                for c in &mut self.timeline_clips {
+                    if c.track_index >= effective_track {
+                        c.track_index += 1;
+                    }
+                }
+                let idx = effective_track - 1;
+                if idx <= self.overlay_tracks.len() {
+                    self.overlay_tracks
+                        .insert(idx, OverlayTrackHeaderState::default());
+                } else {
+                    self.overlay_tracks
+                        .resize(effective_track, OverlayTrackHeaderState::default());
+                }
+            } else if self.overlay_tracks.len() < effective_track {
+                self.overlay_tracks
+                    .resize(effective_track, OverlayTrackHeaderState::default());
+            }
+        }
+
+        let mut created_ids = Vec::with_capacity(resolved.len());
+        let mut new_clips = Vec::with_capacity(resolved.len());
+        let mut cursor = if was_empty { 0.0 } else { start_secs.max(0.0) };
+        for (media_id, trim_in_secs, trim_out_secs) in resolved {
+            let clip_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            created_ids.push(clip_id);
+            let clip_dur = (trim_out_secs - trim_in_secs).max(0.1);
+            new_clips.push(TimelineClip {
+                id: clip_id,
+                media_id,
+                track_index: effective_track,
+                start_secs: cursor,
+                trim_in_secs,
+                trim_out_secs,
+                transform: VideoTransform::default(),
+                volume_db: 0.0,
+            });
+            cursor += clip_dur;
+        }
+
+        if effective_track == 0 && self.timeline.main_track_magnet && !was_empty {
+            let target_start = start_secs.max(0.0);
+            let mut main_clips: Vec<TimelineClip> = Vec::new();
+            let mut other_clips: Vec<TimelineClip> = Vec::new();
+            for c in self.timeline_clips.drain(..) {
+                if c.track_index == 0 {
+                    main_clips.push(c);
+                } else {
+                    other_clips.push(c);
+                }
+            }
+            main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+            let insert_pos = if let Some(last) = main_clips.last() {
+                if target_start >= last.end_secs() - 1e-4 {
+                    main_clips.len()
+                } else {
+                    main_clips
+                        .iter()
+                        .position(|c| target_start <= c.start_secs + c.duration_secs() * 0.5 + 1e-4)
+                        .unwrap_or(main_clips.len())
+                }
+            } else {
+                0
+            };
+            main_clips.splice(insert_pos..insert_pos, new_clips);
+            let mut ripple_cursor = 0.0;
+            for c in &mut main_clips {
+                c.start_secs = ripple_cursor;
+                ripple_cursor = c.end_secs();
+            }
+            self.timeline_clips = main_clips;
+            self.timeline_clips.extend(other_clips);
+        } else {
+            self.timeline_clips.extend(new_clips);
+        }
+
+        self.sync_overlay_tracks();
+        self.clear_media_selection();
+        self.set_timeline_clip_selection(created_ids.clone());
+        self.is_playing = false;
+        if was_empty {
+            self.timeline_playhead_secs = 0.0;
+        }
+        self.video_inspector_tab = VideoInspectorTab::Video;
+        self.video_sub_tab = VideoBasicSubTab::Basic;
+        self.auto_saved_time = Some(saved_hms);
+        created_ids
     }
 
     /// Returns `true` when `clip_id` belongs to the active single or multi-clip Timeline selection.
@@ -2340,5 +2615,71 @@ mod tests {
         let fc = state.timeline_clips.iter().find(|c| c.id == free_clip).unwrap();
         assert_eq!(fc.track_index, 2, "Main Track & Track 1 both occupied at 2.0s -> creates Track 2");
         assert!((fc.start_secs - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn media_multiselect_and_batch_drop_to_timeline_match_capcut_rea() {
+        let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+        let m1 = state.add_imported_media(
+            "C:/Videos/1212_jernih_hd_1080p.mp4".to_owned(),
+            "1212_jernih_hd_1080p.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "11:19:38".to_owned(),
+        );
+        let m2 = state.add_imported_media(
+            "C:/Videos/kalo_kamu.mp4".to_owned(),
+            "kalo_kamu.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "11:19:38".to_owned(),
+        );
+
+        // 1. Marquee box-select selects both items while keeping `selected_media_id == None`
+        //    so Player remains on `"Player-Timeline 01"` (matching CapCut 10.0 REA).
+        state.set_media_box_selection(vec![m1, m2]);
+        assert_eq!(state.selected_media_id, None);
+        assert_eq!(state.selected_media_count(), 2);
+        assert!(state.is_media_selected(m1));
+        assert!(state.is_media_selected(m2));
+        assert_eq!(state.selected_media_ids_effective(), vec![m1, m2]);
+
+        // 2. Ctrl+Click toggle removes one item and promotes the remaining item, then toggles back.
+        state.toggle_media_selected(m2);
+        assert_eq!(state.selected_media_count(), 1);
+        assert_eq!(state.selected_media_id, Some(m1));
+        state.toggle_media_selected(m2);
+        assert_eq!(state.selected_media_count(), 2);
+        assert_eq!(state.selected_media_id, None);
+
+        // 3. Multi-media drag-and-drop onto empty Timeline places both clips back-to-back at 0.0,
+        //    marks both `Added`, multi-selects BOTH new clips, and records a single Undo snapshot.
+        let added = state.add_media_batch_to_timeline_on_track(
+            &[(m1, 0.0, 1.0), (m2, 0.0, 1.0)],
+            0,
+            0.0,
+            false,
+            "11:19:50".to_owned(),
+        );
+        assert_eq!(added.len(), 2);
+        assert!(!state.has_media_selection());
+        assert!(state.is_media_added_to_timeline(m1));
+        assert!(state.is_media_added_to_timeline(m2));
+        assert_eq!(state.selected_timeline_clip_ids_effective(), added);
+        assert_eq!(state.timeline_clips.len(), 2);
+        assert!((state.timeline_clips[0].start_secs - 0.0).abs() < 1e-6);
+        assert!((state.timeline_clips[1].start_secs - 20.2).abs() < 1e-4);
+        assert!((state.timeline_duration_secs() - 40.4).abs() < 1e-4);
+        assert_eq!(state.timeline_undo_stack.len(), 1);
+
+        // Single Undo reverts BOTH dropped clips cleanly.
+        assert!(state.undo_timeline());
+        assert!(state.timeline_clips.is_empty());
     }
 }
