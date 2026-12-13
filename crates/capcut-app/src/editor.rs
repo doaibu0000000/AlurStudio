@@ -162,6 +162,9 @@ pub struct EditorUiState {
     /// Persistent CapCut `cursor.pressed` state while holding/dragging the Timeline playhead cap, stem, or ruler.
     pub playhead_scrubbing: bool,
     pub playhead_scrub_last_x: Option<f32>,
+    /// Tracks whether the playhead `<|>` hover cursor (`MainTimeLine.qml` `setHoverCursor`) is active.
+    pub playhead_hover_cursor_active: bool,
+    pub playhead_hover_last_pointer: Option<Pos2>,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -6580,6 +6583,12 @@ fn show_timeline_panel(
                 .rect_filled(frame_box, CornerRadius::ZERO, RULER_FRAME_MASK_COLOR);
         }
     }
+    let pointer_moved_for_playhead = match (pointer_pos, ui_state.playhead_hover_last_pointer) {
+        (Some(cur), Some(prev)) => (cur - prev).length_sq() > 0.01,
+        _ => false,
+    };
+    ui_state.playhead_hover_last_pointer = pointer_pos;
+
     if playhead_visible {
         let head_hit = playhead_head.expand(4.0).intersect(playhead_clip);
         let head_hovered = head_hit.is_positive()
@@ -6603,11 +6612,20 @@ fn show_timeline_panel(
         } else {
             false
         };
-        let playhead_hovered = head_hovered || stem_hovered || (!scrub_blocked && (in_head || in_stem));
+        let raw_playhead_hovered = !scrub_blocked && (head_hovered || stem_hovered || in_head || in_stem);
         let playhead_pressed = ui_state.playhead_scrubbing;
         let pointer_in_canvas_x = pointer_pos.is_some_and(|p| p.x >= vp_left && p.x <= rect.max.x);
+        let show_playhead_cursor = resolve_playhead_hover_cursor(
+            ui_state.playhead_hover_cursor_active,
+            raw_playhead_hovered,
+            playhead_pressed,
+            pointer_in_canvas_x,
+            fold_hovered,
+            pointer_moved_for_playhead,
+        );
+        ui_state.playhead_hover_cursor_active = show_playhead_cursor;
 
-        if !fold_hovered && (playhead_hovered || (playhead_pressed && pointer_in_canvas_x)) {
+        if show_playhead_cursor {
             if show_ruler {
                 ui.ctx()
                     .set_cursor_image(Some(editor_icons.cursor_movable_horizontal.clone()));
@@ -6634,6 +6652,8 @@ fn show_timeline_panel(
             ui.painter().rect_filled(playhead_stem, CornerRadius::ZERO, stem_color);
             ui.painter().image(head_tex.id(), playhead_head, uv, head_tint);
         });
+    } else {
+        ui_state.playhead_hover_cursor_active = false;
     }
 
     // 4. Bottom horizontal scrollbar (`MainTimeLine.qml` `ScrollBar.horizontal`: starts right after `timeLineHeader`
@@ -8206,6 +8226,32 @@ fn resolve_playhead_scrub_step(
         last_x: None,
         seek_to_x: None,
     }
+}
+
+/// Pure hover-cursor state machine matching CapCut 10.0 `MainTimeLine.qml` (`headerMouseArea`
+/// L1907-1913 & `cursorMouseArea` L1948-1972): Qt Quick only calls `setHoverCursor` from
+/// `onPositionChanged` when the mouse pointer moves (or while dragging the playhead). A moving
+/// playhead gliding under a stationary arrow cursor during playback therefore keeps the default
+/// arrow, whereas moving the mouse onto the playhead immediately switches to `<|>`.
+#[must_use]
+fn resolve_playhead_hover_cursor(
+    was_active: bool,
+    raw_hovered: bool,
+    playhead_pressed: bool,
+    pointer_in_canvas_x: bool,
+    fold_hovered: bool,
+    pointer_moved: bool,
+) -> bool {
+    if fold_hovered {
+        return false;
+    }
+    if playhead_pressed {
+        return pointer_in_canvas_x;
+    }
+    if !raw_hovered {
+        return false;
+    }
+    was_active || pointer_moved
 }
 
 /// Moves the Timeline playhead to pointer `x`, switching the Player to `Player-Timeline 01`.
@@ -13988,5 +14034,34 @@ mod tests {
         scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x - 3.0, &ctx);
         let expected_free = 20.2 - f64::from(3.0 / pps);
         assert!((st.timeline_playhead_secs - expected_free).abs() < 1e-4);
+    }
+
+    #[test]
+    fn timeline_playhead_hover_cursor_ignores_stationary_pass_matching_capcut_qml() {
+        // Exact CapCut 10.0 `MainTimeLine.qml` (`cursorMouseArea` L1948-1972 `setHoverCursor`):
+        // 1. Stationary mouse parked ahead of moving playhead during playback: stays Arrow (`false`)
+        //    even while the playhead stem sweeps straight underneath it.
+        let mut active = false;
+        active = resolve_playhead_hover_cursor(active, false, false, true, false, false);
+        assert!(!active);
+        active = resolve_playhead_hover_cursor(active, true, false, true, false, false);
+        assert!(!active, "stationary arrow must stay Arrow when playhead glides underneath");
+
+        // 2. Actively moving mouse onto the playhead immediately activates `<|>`, stays active
+        //    while resting on the stem, and reverts cleanly once mouse/playhead separates.
+        active = resolve_playhead_hover_cursor(active, true, false, true, false, true);
+        assert!(active);
+        active = resolve_playhead_hover_cursor(active, true, false, true, false, false);
+        assert!(active, "resting mouse on stem keeps <|> without flicker");
+        active = resolve_playhead_hover_cursor(active, false, false, true, false, false);
+        assert!(!active, "separating from stem reverts to Arrow");
+
+        // 3. Pressing/dragging playhead locks `<|>` inside canvas X and retains `<|>` right after
+        //    release while pointer remains on the stem, suppressed immediately by fold-line hover.
+        active = resolve_playhead_hover_cursor(false, false, true, true, false, false);
+        assert!(active);
+        active = resolve_playhead_hover_cursor(active, true, false, true, false, false);
+        assert!(active);
+        assert!(!resolve_playhead_hover_cursor(active, true, true, true, true, true));
     }
 }
