@@ -16,6 +16,7 @@ mod inspector_speed;
 mod media_import;
 mod media_playback;
 mod project_inspector;
+mod safe_area_masks;
 mod shortcuts_dialog;
 mod svg_icons;
 mod video_inspector;

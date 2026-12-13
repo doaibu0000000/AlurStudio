@@ -309,6 +309,9 @@ pub struct EditorUiState {
     pub player_zoom: PlayerZoomPct,
     /// Currently open popup attached to the Player bottom control bar (mutually exclusive).
     pub player_bar_popup: Option<PlayerBarPopup>,
+    /// Lazily rasterized CapCut 10.0 `144×256` portrait social safe-area masks
+    /// (`[TikTok, YouTube Shorts, Instagram Reels]`, `360×640` RGBA + `#60000000` DropShadow).
+    pub safe_area_mask_textures: [Option<egui::TextureHandle>; 3],
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -470,6 +473,30 @@ impl EditorUiState {
         self.media_import_tx = Some(tx.clone());
         self.media_import_rx = Some(rx);
         tx
+    }
+
+    /// Lazily rasterizes and caches CapCut 10.0's exact `144×256` portrait social safe-area SVG
+    /// mask (`mask_tiktok.svg`, `mask_youtube.svg`, `mask_instagram.svg`) at `360×640` RGBA.
+    fn social_safe_area_texture(
+        &mut self,
+        ctx: &egui::Context,
+        social: PlayerSocialSafeArea,
+    ) -> Option<egui::TextureId> {
+        let idx = match social {
+            PlayerSocialSafeArea::TikTok => 0,
+            PlayerSocialSafeArea::YouTubeShorts => 1,
+            PlayerSocialSafeArea::InstagramReels => 2,
+            PlayerSocialSafeArea::None => return None,
+        };
+        let handle = self.safe_area_mask_textures[idx].get_or_insert_with(|| {
+            let img = crate::safe_area_masks::rasterize_social_mask(idx, 360, 640);
+            ctx.load_texture(
+                format!("ed_player_safe_mask_{idx}"),
+                img,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        Some(handle.id())
     }
 }
 
@@ -13371,7 +13398,7 @@ fn show_player_panel(
                         frame_rect,
                         canvas_rect,
                         true,
-                        PlayerSocialSafeArea::None,
+                        None,
                     );
                 }
             }
@@ -13510,13 +13537,14 @@ fn show_player_panel(
             } else {
                 PlayerSocialSafeArea::None
             };
-            if ui_state.player_operator_safe_area || active_social != PlayerSocialSafeArea::None {
+            let social_tex = ui_state.social_safe_area_texture(ui.ctx(), active_social);
+            if ui_state.player_operator_safe_area || social_tex.is_some() {
                 paint_player_safe_area_overlay(
                     &canvas_painter,
                     base_rect,
                     canvas_rect,
                     ui_state.player_operator_safe_area,
-                    active_social,
+                    social_tex,
                 );
             }
 
@@ -13752,7 +13780,10 @@ fn show_player_panel(
             if safe_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 if !safe_open {
-                    hover_tip = Some((Pos2::new(safe_rect.center().x, safe_rect.min.y - 6.0), "Social media preview"));
+                    hover_tip = Some((
+                        player_bar_tooltip_anchor(safe_rect, window_rect),
+                        "Social media preview",
+                    ));
                 }
             }
             ui.painter().rect_filled(
@@ -13790,7 +13821,7 @@ fn show_player_panel(
         }
         if !quality_open {
             hover_tip = Some((
-                Pos2::new(right_layout.quality_rect.center().x, right_layout.quality_rect.min.y - 6.0),
+                player_bar_tooltip_anchor(right_layout.quality_rect, window_rect),
                 "Playback quality",
             ));
         }
@@ -13832,7 +13863,7 @@ fn show_player_panel(
         }
         if !zoom_open {
             hover_tip = Some((
-                Pos2::new(right_layout.zoom_rect.center().x, right_layout.zoom_rect.min.y - 4.0),
+                player_bar_tooltip_anchor(right_layout.zoom_rect, window_rect),
                 "Zoom",
             ));
         }
@@ -13869,7 +13900,7 @@ fn show_player_panel(
         }
         if !ratio_open {
             hover_tip = Some((
-                Pos2::new(right_layout.ratio_rect.center().x, right_layout.ratio_rect.min.y - 6.0),
+                player_bar_tooltip_anchor(right_layout.ratio_rect, window_rect),
                 "Aspect ratio",
             ));
         }
@@ -13909,10 +13940,7 @@ fn show_player_panel(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         hover_tip = Some((
-            Pos2::new(
-                right_layout.fullscreen_rect.center().x,
-                right_layout.fullscreen_rect.min.y - 6.0,
-            ),
+            player_bar_tooltip_anchor(right_layout.fullscreen_rect, window_rect),
             "Full screen",
         ));
     }
@@ -13983,16 +14011,27 @@ fn show_player_panel(
     }
 }
 
+/// Computes the `anchor` for `paint_instant_lv_tooltip` (`tip_y = anchor.y + 11.0`, `tip_h = 18.0`)
+/// so Player bottom-bar tooltips sit cleanly **below** the button when room exists (matching CapCut's
+/// top-docked Default/Media/Adjustment layouts) and cleanly **above** when near the window bottom.
+fn player_bar_tooltip_anchor(btn_rect: Rect, window_rect: Rect) -> Pos2 {
+    if btn_rect.max.y + 6.0 + 18.0 + 4.0 <= window_rect.max.y {
+        Pos2::new(btn_rect.center().x, btn_rect.max.y - 5.0)
+    } else {
+        Pos2::new(btn_rect.center().x, btn_rect.min.y - 35.0)
+    }
+}
+
 /// Paints CapCut `PlayerSafeArea.qml` overlays over `base_rect`:
 /// - `operator_safe`: 5% action-safe & 10% title-safe `0.5px` white inset rectangles (`L43-62`).
-/// - `social`: translucent `0.6`-opacity portrait social UI safe-area masks (`TikTok`, `YouTube Shorts`,
-///   `Instagram Reels`, matching `mask_tiktok.svg` / `mask_youtube.svg` / `mask_instagram.svg` `144×256` layout).
+/// - `social_tex`: exact CapCut 10.0 `144×256` vector-rasterized `mask_tiktok.svg` /
+///   `mask_youtube.svg` / `mask_instagram.svg` texture with `#60000000` `DropShadow` (`L21-104`).
 fn paint_player_safe_area_overlay(
     canvas_painter: &egui::Painter,
     base_rect: Rect,
     canvas_rect: Rect,
     operator_safe: bool,
-    social: PlayerSocialSafeArea,
+    social_tex: Option<egui::TextureId>,
 ) {
     let clip = base_rect.intersect(canvas_rect);
     if !clip.is_positive() {
@@ -14015,92 +14054,103 @@ fn paint_player_safe_area_overlay(
             painter.rect_stroke(inset, CornerRadius::ZERO, white_thin, StrokeKind::Inside);
         }
     }
-    if social == PlayerSocialSafeArea::None {
-        return;
-    }
-    // Map CapCut's `144×256` SVG safe-area template coordinates proportionally onto `base_rect`.
-    let sx = base_rect.width() / 144.0;
-    let sy = base_rect.height() / 256.0;
-    let pt = |x: f32, y: f32| Pos2::new(base_rect.min.x + x * sx, base_rect.min.y + y * sy);
-    let r = |x: f32, y: f32, w: f32, h: f32| {
-        Rect::from_min_size(pt(x, y), Vec2::new(w * sx, h * sy))
-    };
-    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 80);
-    let mask_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 153); // `opacity: 0.6`
-    let mask_soft = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
-    let draw_pill = |rect: Rect, rad: f32, fill: Color32| {
-        let cr = CornerRadius::same((rad * sx.min(sy)).round().clamp(1.0, 20.0) as u8);
-        painter.rect_filled(rect.translate(Vec2::splat(1.0)), cr, shadow);
-        painter.rect_filled(rect, cr, fill);
-    };
-    let draw_disc = |cx: f32, cy: f32, rad: f32, fill: Color32| {
-        let pr = (rad * sx.min(sy)).max(2.0);
-        painter.circle_filled(pt(cx, cy) + Vec2::splat(1.0), pr, shadow);
-        painter.circle_filled(pt(cx, cy), pr, fill);
-    };
-
-    match social {
-        PlayerSocialSafeArea::TikTok => {
-            // Top bar ("Following | For You" + search pill)
-            draw_pill(r(38.0, 14.0, 28.0, 5.5), 3.0, mask_soft);
-            draw_pill(r(74.0, 14.0, 30.0, 5.5), 3.0, mask_fill);
-            draw_disc(132.0, 16.5, 4.5, mask_soft);
-            // Right action stack (`mask_tiktok.svg`: avatar @ (132, 116), heart, comment, bookmark, share, disc)
-            draw_disc(132.0, 116.0, 8.0, mask_fill);
-            draw_disc(132.0, 142.0, 6.5, mask_fill);
-            draw_disc(132.0, 165.0, 6.5, mask_fill);
-            draw_disc(132.0, 188.0, 6.5, mask_fill);
-            draw_disc(132.0, 210.0, 6.0, mask_fill);
-            draw_disc(132.0, 232.0, 7.5, mask_soft);
-            // Bottom-left handle + caption + audio marquee
-            draw_pill(r(8.0, 200.0, 56.0, 6.0), 3.0, mask_fill);
-            draw_pill(r(8.0, 211.0, 96.0, 5.0), 2.5, mask_soft);
-            draw_pill(r(8.0, 220.0, 82.0, 5.0), 2.5, mask_soft);
-            draw_pill(r(8.0, 231.0, 72.0, 5.0), 2.5, mask_soft);
-            // Bottom nav bar strip
-            draw_pill(r(6.0, 246.0, 132.0, 6.0), 3.0, mask_soft);
-        }
-        PlayerSocialSafeArea::YouTubeShorts => {
-            // Top-right search / more icons
-            draw_disc(116.0, 16.0, 4.5, mask_soft);
-            draw_disc(132.0, 16.0, 4.5, mask_soft);
-            // Right Shorts action rail (Like, Dislike, Comment, Share, Remix, Sound square)
-            draw_disc(132.0, 128.0, 6.0, mask_fill);
-            draw_disc(132.0, 151.0, 6.0, mask_fill);
-            draw_disc(132.0, 174.0, 6.0, mask_fill);
-            draw_disc(132.0, 197.0, 6.0, mask_fill);
-            draw_disc(132.0, 218.0, 5.5, mask_fill);
-            draw_pill(r(125.0, 231.0, 14.0, 14.0), 3.0, mask_soft);
-            // Bottom-left avatar @ (12, 234) + channel + Subscribe pill + title
-            draw_disc(12.0, 234.0, 6.0, mask_fill);
-            draw_pill(r(22.0, 231.0, 40.0, 6.0), 3.0, mask_fill);
-            draw_pill(r(66.0, 229.0, 32.0, 10.0), 5.0, mask_fill);
-            draw_pill(r(8.0, 213.0, 98.0, 5.5), 2.5, mask_soft);
-            draw_pill(r(8.0, 221.0, 74.0, 5.0), 2.5, mask_soft);
-        }
-        PlayerSocialSafeArea::InstagramReels => {
-            // Top Reels title + camera icon
-            draw_pill(r(10.0, 13.0, 34.0, 6.5), 3.0, mask_fill);
-            draw_disc(132.0, 16.0, 5.0, mask_fill);
-            // Right Reels stack (Heart, Comment, Send, More, Audio tile)
-            draw_disc(132.0, 144.0, 6.0, mask_fill);
-            draw_disc(132.0, 168.0, 6.0, mask_fill);
-            draw_disc(132.0, 192.0, 6.0, mask_fill);
-            draw_disc(132.0, 213.0, 4.0, mask_soft);
-            draw_pill(r(126.0, 227.0, 12.0, 12.0), 3.0, mask_soft);
-            // Bottom-left avatar @ (13, 220) + username + Follow button + caption + audio bar
-            draw_disc(13.0, 220.0, 7.0, mask_fill);
-            draw_pill(r(24.0, 217.0, 44.0, 6.0), 3.0, mask_fill);
-            draw_pill(r(72.0, 215.0, 26.0, 10.0), 3.0, mask_soft);
-            draw_pill(r(8.0, 231.0, 92.0, 5.0), 2.5, mask_soft);
-            draw_pill(r(8.0, 240.0, 64.0, 5.0), 2.5, mask_soft);
-        }
-        PlayerSocialSafeArea::None => {}
+    if let Some(tex_id) = social_tex {
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(tex_id, base_rect, uv, Color32::WHITE);
     }
 }
 
-/// CapCut 10.0 `ControlItem.qml:231-247` + `LVMenuWithTitle.qml` (`width: 250`, `titleHeight: 44`,
-/// `VECreator.dll` `0x242ab61`: TikTok / YouTube Shorts / Instagram Reels / None).
+/// Exact CapCut 10.0 `LVMenu` + `LVMenuWithTitle` + `LVCheckMenuItem` geometry for the
+/// Social Media Preview popup (`ControlItem.qml:231-247`, `menuItemPreferWidth: 250`,
+/// `contentPadding: 6`, `titleHeight: 44`, `menuItemHeight: 36`, divider only before `None`,
+/// cyan checkmark aligned on the RIGHT edge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayerSafeAreaPopupLayout {
+    size: Vec2,
+    title_pos: Pos2,
+    subtitle_pos: Pos2,
+    subtitle_max_w: f32,
+    platform_rows: [Rect; 3],
+    divider_y: f32,
+    none_row: Rect,
+    icon_x: f32,
+    platform_text_x: f32,
+    none_text_x: f32,
+    check_center_x: f32,
+}
+
+fn compute_player_safe_area_popup_layout(origin: Pos2) -> PlayerSafeAreaPopupLayout {
+    const MENU_PAD_X: f32 = 6.0;
+    const MENU_PAD_Y: f32 = 4.0;
+    const ITEM_W: f32 = 250.0;
+    const TITLE_H: f32 = 44.0;
+    const ROW_H: f32 = 36.0;
+    const DIV_H: f32 = 5.0;
+
+    let pop_w = ITEM_W + MENU_PAD_X * 2.0; // 262.0
+    let pop_h = MENU_PAD_Y + TITLE_H + ROW_H * 3.0 + DIV_H + ROW_H + MENU_PAD_Y; // 201.0
+    let left_x = origin.x + MENU_PAD_X + 8.0; // +14.0 (`contentPadding 6 + leftMargin 8`)
+    let top_rows_y = origin.y + MENU_PAD_Y + TITLE_H; // +48.0
+
+    let row_rect = |y: f32| {
+        Rect::from_min_size(Pos2::new(origin.x + MENU_PAD_X, y), Vec2::new(ITEM_W, ROW_H))
+    };
+    let platform_rows = [
+        row_rect(top_rows_y),
+        row_rect(top_rows_y + ROW_H),
+        row_rect(top_rows_y + ROW_H * 2.0),
+    ];
+    let divider_y = top_rows_y + ROW_H * 3.0 + 2.0; // +158.0 (`rel_y = 157` inside #303030)
+    let none_row = row_rect(top_rows_y + ROW_H * 3.0 + DIV_H); // +161.0
+
+    PlayerSafeAreaPopupLayout {
+        size: Vec2::new(pop_w, pop_h),
+        title_pos: Pos2::new(left_x, origin.y + 16.5),
+        subtitle_pos: Pos2::new(left_x, origin.y + 33.0),
+        subtitle_max_w: ITEM_W - 16.0, // 234.0
+        platform_rows,
+        divider_y,
+        none_row,
+        icon_x: left_x,                 // +14.0 (`24×24` icon; phone box starts at +19)
+        platform_text_x: left_x + 28.0, // +42.0 (`24px icon + 4px spacing`)
+        none_text_x: left_x,            // +14.0 (`LVCheckMenuItem` hides empty iconLoader)
+        check_center_x: origin.x + pop_w - MENU_PAD_X - 14.0, // right-aligned `hook.svg`
+    }
+}
+
+/// Truncates `text` with `"..."` to fit within `max_w` (matching Qt `Text.ElideRight`).
+fn elide_text_right(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    text: &str,
+    font_px: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> (String, bool) {
+    if cleartype_text.measure_width(ui, text, font_px, weight, fg, bg) <= max_w {
+        return (text.to_owned(), false);
+    }
+    let ellipsis = "...";
+    let ell_w = cleartype_text.measure_width(ui, ellipsis, font_px, weight, fg, bg);
+    let budget = (max_w - ell_w).max(8.0);
+    let mut best = String::new();
+    for (idx, _) in text.char_indices().skip(1) {
+        let prefix = &text[..idx];
+        if cleartype_text.measure_width(ui, prefix, font_px, weight, fg, bg) <= budget {
+            best = prefix.to_owned();
+        } else {
+            break;
+        }
+    }
+    let trimmed = best.trim_end();
+    (format!("{trimmed}{ellipsis}"), true)
+}
+
+/// CapCut 10.0 `ControlItem.qml:231-247` + `LVMenuWithTitle.qml` + `LVCheckMenuItem.qml`
+/// (`262×201`, `radius: 8`, `titleHeight: 44`, 3×`36px` platform rows with left `24×24` icons,
+/// `#404040` divider before `None`, cyan `✓` on the RIGHT edge).
 fn show_player_safe_area_popup(
     ui: &egui::Ui,
     anchor: Rect,
@@ -14110,34 +14160,39 @@ fn show_player_safe_area_popup(
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let pop_w = 250.0_f32;
-    let title_h = 44.0_f32;
-    let row_h = 28.0_f32;
-    let items: [(PlayerSocialSafeArea, &str, Option<&egui::TextureHandle>); 4] = [
-        (PlayerSocialSafeArea::TikTok, "TikTok", Some(&editor_icons.player_safe_menu_tiktok)),
+    let probe = compute_player_safe_area_popup_layout(Pos2::ZERO);
+    let pop_size = probe.size;
+    let pop_x = (anchor.center().x - pop_size.x * 0.5)
+        .clamp(
+            window_rect.min.x + 8.0,
+            (window_rect.max.x - pop_size.x - 8.0).max(window_rect.min.x + 8.0),
+        )
+        .round();
+    let pop_y = (anchor.min.y - pop_size.y - 6.0)
+        .clamp(
+            window_rect.min.y + 8.0,
+            (window_rect.max.y - pop_size.y - 8.0).max(window_rect.min.y + 8.0),
+        )
+        .round();
+    let pop_pos = Pos2::new(pop_x, pop_y);
+    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+    let mut close = false;
+    let mut sub_tip: Option<(Pos2, &'static str)> = None;
+
+    const SUBTITLE_FULL: &str = "What you see may vary depending on your device.";
+    let platform_items: [(PlayerSocialSafeArea, &str, &egui::TextureHandle); 3] = [
+        (PlayerSocialSafeArea::TikTok, "TikTok", &editor_icons.player_safe_menu_tiktok),
         (
             PlayerSocialSafeArea::YouTubeShorts,
             "YouTube Shorts",
-            Some(&editor_icons.player_safe_menu_youtube),
+            &editor_icons.player_safe_menu_youtube,
         ),
         (
             PlayerSocialSafeArea::InstagramReels,
             "Instagram Reels",
-            Some(&editor_icons.player_safe_menu_instagram),
+            &editor_icons.player_safe_menu_instagram,
         ),
-        (PlayerSocialSafeArea::None, "None", None),
     ];
-    let pop_h = 6.0 + title_h + 7.0 + (items.len() as f32) * row_h + 6.0;
-    let pop_x = (anchor.center().x - pop_w * 0.5)
-        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
-        .round();
-    let pop_y = (anchor.min.y - pop_h - 6.0)
-        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
-        .round();
-    let pop_pos = Pos2::new(pop_x, pop_y);
-    let pop_size = Vec2::new(pop_w, pop_h);
-    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
-    let mut close = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_player_safe_area_popup"))
         .order(egui::Order::Tooltip)
@@ -14145,85 +14200,140 @@ fn show_player_safe_area_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            let layout = compute_player_safe_area_popup_layout(rect.min);
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            paint_lv_menu_surface(ui.painter(), rect, 6);
+            let hover_bg = Color32::from_rgb(0x40, 0x40, 0x40); // `LVColor.Alpha8W_White_008` over `#303030`
+            let title_fg = rgb(EditorPalette::TEXT_PRIMARY);
+            let sub_fg = Color32::from_rgb(0x8E, 0x8E, 0x94);
+            paint_lv_menu_surface(ui.painter(), rect, 8);
 
-            // `LVMenuWithTitle.qml`: `titleLeftPadding: 8`, `titleTopPadding: 6`, `titleSpacing: 4`.
-            let title_x = rect.min.x + 12.0;
+            // Header (`LVMenuWithTitle.qml`: `titleHeight: 44`, NO separator under subtitle).
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(title_x, rect.min.y + 18.0),
+                layout.title_pos,
                 "Preview your video for social media",
-                11.0,
+                12.0,
                 CtWeight::Medium,
-                rgb(EditorPalette::TEXT_PRIMARY),
+                title_fg,
                 menu_bg,
+            );
+            let (sub_elided, sub_truncated) = elide_text_right(
+                ui,
+                cleartype_text,
+                SUBTITLE_FULL,
+                10.5,
+                CtWeight::Regular,
+                sub_fg,
+                menu_bg,
+                layout.subtitle_max_w,
             );
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(title_x, rect.min.y + 34.0),
-                "What you see may vary depending on your device.",
-                9.5,
+                layout.subtitle_pos,
+                &sub_elided,
+                10.5,
                 CtWeight::Regular,
-                Color32::from_rgb(0x8E, 0x8E, 0x94),
+                sub_fg,
                 menu_bg,
             );
-            let sep_y = (rect.min.y + 6.0 + title_h + 2.0).round();
-            ui.painter().hline(
-                (rect.min.x + 8.0)..=(rect.max.x - 8.0),
-                sep_y,
-                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
-            );
-
-            let mut cy = rect.min.y + 6.0 + title_h + 7.0;
-            for (idx, (mode, label, icon)) in items.iter().enumerate() {
-                let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, cy),
-                    Vec2::new(rect.width() - 8.0, row_h),
+            if sub_truncated {
+                let sub_hit = Rect::from_min_size(
+                    Pos2::new(layout.subtitle_pos.x, layout.subtitle_pos.y - 8.0),
+                    Vec2::new(layout.subtitle_max_w, 16.0),
                 );
-                cy += row_h;
+                if ui.interact(sub_hit, egui::Id::NULL.with("ed_psafe_sub"), Sense::hover()).hovered()
+                {
+                    sub_tip = Some((
+                        Pos2::new(sub_hit.center().x, rect.min.y - 35.0),
+                        SUBTITLE_FULL,
+                    ));
+                }
+            }
+
+            // 3 social platform items (`LVCheckMenuItem.qml`: `height: 36`, icon left, cyan `✓` right).
+            for (idx, (mode, label, tex)) in platform_items.iter().enumerate() {
+                let row = layout.platform_rows[idx];
+                let bg_rect = row.shrink2(Vec2::new(0.0, 2.0)); // `menuSpacing / 2 = 2`
                 let resp = ui.interact(row, egui::Id::NULL.with(("ed_psafe_opt", idx)), Sense::click());
                 let rbg = if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                    h
+                    ui.painter().rect_filled(bg_rect, CornerRadius::same(4), hover_bg);
+                    hover_bg
                 } else {
                     menu_bg
                 };
+                let ic_rect = Rect::from_min_size(
+                    Pos2::new(layout.icon_x, (row.center().y - 12.0).round()),
+                    Vec2::splat(24.0),
+                );
+                ui.painter().image(tex.id(), ic_rect, uv, Color32::WHITE);
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(layout.platform_text_x, row.center().y.round()),
+                    label,
+                    12.0,
+                    CtWeight::Regular,
+                    title_fg,
+                    rbg,
+                );
                 if ui_state.player_safe_area == *mode {
-                    let chk_rect = Rect::from_min_size(
-                        Pos2::new(row.min.x + 2.0, (row.center().y - 14.0).round()),
+                    let chk_rect = Rect::from_center_size(
+                        Pos2::new(layout.check_center_x.round(), row.center().y.round()),
                         Vec2::splat(28.0),
                     );
                     ui.painter()
                         .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
                 }
-                let text_x = if let Some(tex) = icon {
-                    let ic_rect = Rect::from_min_size(
-                        Pos2::new(row.min.x + 28.0, (row.center().y - 12.0).round()),
-                        Vec2::splat(24.0),
-                    );
-                    ui.painter().image(tex.id(), ic_rect, uv, Color32::WHITE);
-                    row.min.x + 56.0
-                } else {
-                    row.min.x + 30.0
-                };
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(text_x, row.center().y.round()),
-                    label,
-                    11.5,
-                    CtWeight::Regular,
-                    rgb(EditorPalette::TEXT_PRIMARY),
-                    rbg,
-                );
                 if resp.clicked() {
                     ui_state.player_safe_area = *mode;
                     close = true;
                 }
             }
+
+            // Divider ONLY between `Instagram Reels` and `None` (`#404040` `1px`).
+            ui.painter().hline(
+                (rect.min.x + 6.0)..=(rect.max.x - 6.0),
+                layout.divider_y.round(),
+                Stroke::new(1.0, Color32::from_rgb(0x40, 0x40, 0x40)),
+            );
+
+            // `None` row (`LVCheckMenuItem.qml`: no icon -> flush left at `+14`, cyan `✓` on right).
+            let none_row = layout.none_row;
+            let none_bg = none_row.shrink2(Vec2::new(0.0, 2.0));
+            let none_resp = ui.interact(none_row, egui::Id::NULL.with("ed_psafe_none"), Sense::click());
+            let nrbg = if none_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(none_bg, CornerRadius::same(4), hover_bg);
+                hover_bg
+            } else {
+                menu_bg
+            };
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(layout.none_text_x, none_row.center().y.round()),
+                "None",
+                12.0,
+                CtWeight::Regular,
+                title_fg,
+                nrbg,
+            );
+            if ui_state.player_safe_area == PlayerSocialSafeArea::None {
+                let chk_rect = Rect::from_center_size(
+                    Pos2::new(layout.check_center_x.round(), none_row.center().y.round()),
+                    Vec2::splat(28.0),
+                );
+                ui.painter()
+                    .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+            }
+            if none_resp.clicked() {
+                ui_state.player_safe_area = PlayerSocialSafeArea::None;
+                close = true;
+            }
         });
+
+    if let Some((tip_pos, tip_text)) = sub_tip {
+        paint_instant_lv_tooltip(ui, tip_pos, window_rect, tip_text, cleartype_text);
+    }
 
     if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
         ui_state.media_click_over_popup = true;
@@ -14386,7 +14496,7 @@ fn show_player_zoom_popup(
                     Color32::from_rgb(0x42, 0x42, 0x46),
                 );
                 sub_tip = Some((
-                    Pos2::new(down_rect.center().x, rect.min.y - 6.0),
+                    Pos2::new(down_rect.center().x, rect.min.y - 35.0),
                     "Zoom out player Alt+Shift+-".to_owned(),
                 ));
             }
@@ -14410,7 +14520,7 @@ fn show_player_zoom_popup(
                     Color32::from_rgb(0x42, 0x42, 0x46),
                 );
                 sub_tip = Some((
-                    Pos2::new(up_rect.center().x, rect.min.y - 6.0),
+                    Pos2::new(up_rect.center().x, rect.min.y - 35.0),
                     "Zoom in player Alt+Shift++".to_owned(),
                 ));
             }
@@ -14499,7 +14609,7 @@ fn show_player_zoom_popup(
 
             if slider_resp.dragged() || slider_resp.hovered() {
                 sub_tip = Some((
-                    Pos2::new(thumb_x, rect.min.y - 6.0),
+                    Pos2::new(thumb_x, rect.min.y - 35.0),
                     format!("{:.0}%", cur_pct),
                 ));
             }
@@ -17630,6 +17740,33 @@ mod tests {
         let fit_9_16 = fit_media_rect_in_canvas(wide_canvas, 1080.0, 1920.0);
         assert!((fit_9_16.height() - 180.0).abs() < 1e-3);
         assert!((fit_9_16.width() - 101.25).abs() < 1e-2);
+
+        // Exact CapCut 10.0 `LVMenuWithTitle` + `LVCheckMenuItem` Social Media Preview popup layout:
+        // `262×201`, `titleHeight=44`, 3×`36px` platform rows (icon `+14`, text `+42`),
+        // single divider at `+158` ONLY before `None` (`+161`, text `+14`), cyan `✓` on right (`+242`).
+        let pop = compute_player_safe_area_popup_layout(Pos2::new(100.0, 200.0));
+        assert_eq!(pop.size, Vec2::new(262.0, 201.0));
+        assert_eq!(pop.title_pos, Pos2::new(114.0, 216.5));
+        assert_eq!(pop.subtitle_pos, Pos2::new(114.0, 233.0));
+        assert_eq!(pop.subtitle_max_w, 234.0);
+        assert_eq!(pop.platform_rows[0].min.y, 248.0);
+        assert_eq!(pop.platform_rows[0].height(), 36.0);
+        assert_eq!(pop.platform_rows[1].min.y, 284.0);
+        assert_eq!(pop.platform_rows[2].min.y, 320.0);
+        assert_eq!(pop.divider_y, 358.0);
+        assert_eq!(pop.none_row.min.y, 361.0);
+        assert_eq!(pop.none_row.height(), 36.0);
+        assert_eq!(pop.icon_x, 114.0);
+        assert_eq!(pop.platform_text_x, 142.0);
+        assert_eq!(pop.none_text_x, 114.0);
+        assert_eq!(pop.check_center_x, 342.0);
+
+        // Tooltip sits cleanly below in top-docked layout and cleanly above near window bottom.
+        let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let top_btn = Rect::from_min_size(Pos2::new(600.0, 380.0), Vec2::splat(24.0));
+        let bot_btn = Rect::from_min_size(Pos2::new(1100.0, 690.0), Vec2::splat(24.0));
+        assert_eq!(player_bar_tooltip_anchor(top_btn, win).y + 11.0, top_btn.max.y + 6.0);
+        assert_eq!(player_bar_tooltip_anchor(bot_btn, win).y + 11.0 + 18.0, bot_btn.min.y - 6.0);
     }
 
     #[test]
