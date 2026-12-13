@@ -1027,8 +1027,12 @@ pub fn show_editor_workspace(
     show_timeline_panel(ui, rects.timeline, state, ui_state, editor_icons, cleartype_text);
     show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
 
-    // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`).
-    show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
+    // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`):
+    // temporarily hidden until needed so it never overlaps the Player transport controls.
+    const SHOW_EDITPILOT_PILL: bool = false;
+    if SHOW_EDITPILOT_PILL {
+        show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
+    }
 
     // Media drag-out feedback + drop onto the Timeline (`VEDataItem.qml` `Qt.CopyAction`,
     // `DragEffect.qml` `72×72` cover + `20×20` `#00C1CD` count badge, and `MainTimeLineFollowSegments.qml`).
