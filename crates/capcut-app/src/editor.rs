@@ -374,6 +374,8 @@ pub struct EditorUiState {
     pub shortcuts_dialog_open: bool,
     pub shortcuts_state: crate::shortcuts_dialog::ShortcutsState,
     pub shortcuts_draft: Option<crate::shortcuts_dialog::ShortcutsDialogDraft>,
+    pub share_dialog_open: bool,
+    pub share_name_draft: String,
     /// CapCut 10.0 `GlobalLinkageSettingDialog.qml` modal visibility, staged draft toggles, and
     /// cached `36×28` Overlay preview filmstrip tile (`frame_image.png`).
     pub linkage_dialog_open: bool,
@@ -1383,6 +1385,7 @@ pub fn show_editor_workspace(
     // 5. Optional Modify Project Settings & Shortcuts modal dialogs.
     if ui_state.modify_dialog_open {
         show_modify_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+        show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     }
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
@@ -1492,6 +1495,232 @@ pub fn show_editor_workspace(
     show_status_toast(ui, full, ui_state, cleartype_text);
 
     command
+}
+
+/// CapCut 10.0 `Share project` modal dialog opened from the Editor titlebar `Share` button.
+fn show_share_project_dialog(
+    ui: &mut egui::Ui,
+    parent_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !ui_state.share_dialog_open {
+        return;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.share_dialog_open = false;
+        return;
+    }
+
+    let now = ui.input(|i| i.time);
+    egui::Area::new(egui::Id::NULL.with("ed_share_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(parent_rect.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (brect, _) = ui.allocate_exact_size(parent_rect.size(), Sense::click());
+            ui.painter().rect_filled(
+                brect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+            );
+        });
+
+    let modal_w = 520.0;
+    let modal_h = 376.0;
+    let modal_pos = Pos2::new(
+        (parent_rect.center().x - modal_w * 0.5).round(),
+        (parent_rect.center().y - modal_h * 0.5).round(),
+    );
+    let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
+    let divider_c = Color32::from_rgb(0x1C, 0x1C, 0x1E);
+
+    egui::Area::new(egui::Id::NULL.with("ed_share_project_dialog"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(modal_pos)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
+            let shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
+            ui.painter().rect_filled(rect, CornerRadius::same(8), modal_bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3D)),
+                StrokeKind::Inside,
+            );
+
+            // Titlebar (`36px`)
+            let title_h = 36.0;
+            let title_rect = Rect::from_min_size(rect.min, Vec2::new(modal_w, title_h));
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(rect.min.x + 16.0, title_rect.center().y.round()),
+                "Share project",
+                12.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                modal_bg,
+            );
+            ui.painter().hline(
+                rect.min.x..=rect.max.x,
+                rect.min.y + title_h,
+                Stroke::new(1.0, divider_c),
+            );
+
+            // Left portrait preview thumbnail
+            let thumb_rect = Rect::from_min_size(
+                Pos2::new(rect.min.x + 36.0, rect.min.y + title_h + 18.0),
+                Vec2::new(136.0, 244.0),
+            );
+            ui.painter().rect_filled(thumb_rect, CornerRadius::same(4), Color32::from_rgb(0x14, 0x14, 0x16));
+            if let Some(first_clip) = state.timeline_clips.first() {
+                if let Some(tex) = ui_state.media_textures.get(&first_clip.media_id) {
+                    ui.painter().image(
+                        tex.id(),
+                        thumb_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+            }
+
+            // Right form fields (`Name`, `Space`)
+            let label_x = rect.min.x + 220.0;
+            let field_x = rect.min.x + 276.0;
+            let field_w = rect.max.x - 24.0 - field_x;
+            let row1_y = rect.min.y + title_h + 24.0;
+            let row2_y = row1_y + 42.0;
+
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(label_x, row1_y + 14.0),
+                "Name",
+                11.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+                modal_bg,
+            );
+            let name_rect = Rect::from_min_size(Pos2::new(field_x, row1_y), Vec2::new(field_w, 28.0));
+            let field_bg = Color32::from_rgb(0x33, 0x33, 0x36);
+            ui.painter().rect_filled(name_rect, CornerRadius::same(4), field_bg);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(name_rect.shrink2(Vec2::new(8.0, 4.0))), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut ui_state.share_name_draft)
+                        .frame(egui::Frame::NONE)
+                        .text_color(Color32::WHITE)
+                        .font(FontId::new(11.5, FontFamily::Proportional)),
+                );
+            });
+
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(label_x, row2_y + 14.0),
+                "Space",
+                11.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+                modal_bg,
+            );
+            let space_rect = Rect::from_min_size(Pos2::new(field_x, row2_y), Vec2::new(field_w, 28.0));
+            ui.painter().rect_filled(space_rect, CornerRadius::same(4), field_bg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(space_rect.min.x + 10.0, space_rect.center().y.round()),
+                "doa ibu778 ruang",
+                11.5,
+                CtWeight::Regular,
+                Color32::WHITE,
+                field_bg,
+            );
+            paint_small_chevron(
+                ui.painter(),
+                Pos2::new(space_rect.max.x - 12.0, space_rect.center().y.round()),
+                false,
+                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+            );
+
+            // Footer (`44px`)
+            let footer_h = 44.0;
+            let footer_top = rect.max.y - footer_h;
+            ui.painter().hline(
+                rect.min.x..=rect.max.x,
+                footer_top,
+                Stroke::new(1.0, divider_c),
+            );
+            let dur_secs = state.timeline_duration_secs().round() as u64;
+            let est_mb = ((dur_secs as f64) * 0.85).max(1.0).round() as u64;
+            let meta_text = format!("Duration: {dur_secs}s | Size: about {est_mb} MB");
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(rect.min.x + 16.0, (footer_top + footer_h * 0.5).round()),
+                &meta_text,
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+                modal_bg,
+            );
+
+            let cancel_rect = Rect::from_min_size(
+                Pos2::new(rect.max.x - 16.0 - 68.0, (footer_top + 9.0).round()),
+                Vec2::new(68.0, 26.0),
+            );
+            let create_rect = Rect::from_min_size(
+                Pos2::new(cancel_rect.min.x - 8.0 - 78.0, (footer_top + 9.0).round()),
+                Vec2::new(78.0, 26.0),
+            );
+
+            let create_resp = ui.interact(create_rect, egui::Id::NULL.with("ed_share_create"), Sense::click());
+            let create_bg = if create_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().rect_filled(create_rect, CornerRadius::same(4), create_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                create_rect.center().round(),
+                "Create link",
+                11.5,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                create_bg,
+            );
+            if create_resp.clicked() {
+                ui_state.share_dialog_open = false;
+                ui_state.show_toast("Share link created", now);
+            }
+
+            let cancel_resp = ui.interact(cancel_rect, egui::Id::NULL.with("ed_share_cancel"), Sense::click());
+            let cancel_bg = if cancel_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::from_rgb(0x5C, 0x5C, 0x60)
+            } else {
+                Color32::from_rgb(0x4F, 0x4F, 0x4F)
+            };
+            ui.painter().rect_filled(cancel_rect, CornerRadius::same(4), cancel_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                cancel_rect.center().round(),
+                "Cancel",
+                11.5,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                cancel_bg,
+            );
+            if cancel_resp.clicked() {
+                ui_state.share_dialog_open = false;
+            }
+        });
 }
 
 /// CapCut 10.0 `VECollectionView` marquee rubber-band box (`selectedBox` `LVColor.White0A` fill
@@ -2887,7 +3116,8 @@ fn show_title_bar(
         share_bg,
     );
     if share_resp.clicked() {
-        ui_state.show_toast("Share for review ready", now);
+        ui_state.share_name_draft = state.details.name.clone();
+        ui_state.share_dialog_open = true;
     }
 
     // 4. `+ 500` credits pill (`CreditsIconButton`: `49×22`, `radius: 6`, `Fill_Button_Level3` `#4F4F4F`).
@@ -7278,12 +7508,22 @@ fn show_text_panel_content(
                         Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                         StrokeKind::Inside,
                     );
-                } else if card_hovered {
-                    ui.painter().rect_stroke(
-                        card_rect,
-                        CornerRadius::same(8),
-                        Stroke::new(1.0, Color32::from_rgb(0x5A, 0x5A, 0x60)),
-                        StrokeKind::Inside,
+                }
+
+                // Vertical yellow/gold preview-axis scrub line shown only on hover (`media_1797202814902_67d4fac6.png`).
+                if card_hovered {
+                    let line_x = ui
+                        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                        .map_or(card_rect.min.x + 6.0, |p| p.x)
+                        .clamp(card_rect.min.x + 6.0, card_rect.max.x - 6.0)
+                        .round();
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(line_x, card_rect.min.y),
+                            Pos2::new(line_x + 1.5, card_rect.max.y),
+                        ),
+                        CornerRadius::ZERO,
+                        Color32::from_rgb(0xA6, 0x93, 0x2F),
                     );
                 }
 
@@ -7298,19 +7538,21 @@ fn show_text_panel_content(
                     card_bg,
                 );
 
-                // Always-visible bottom-right `18×18` cyan `+` circle (`ImportButton.qml` + `add.svg`).
-                let btn_fill = if add_hovered {
-                    rgb(EditorPalette::BRAND_CYAN_HOVER)
-                } else {
-                    rgb(EditorPalette::BRAND_CYAN)
-                };
-                ui.painter().circle_filled(add_btn_rect.center(), 9.0, btn_fill);
-                ui.painter().image(
-                    editor_icons.media_card_add.id(),
-                    add_btn_rect,
-                    uv,
-                    Color32::WHITE,
-                );
+                // Bottom-right `18×18` cyan `+` circle (`ImportButton.qml` + `add.svg`) shown only on hover.
+                if card_hovered {
+                    let btn_fill = if add_hovered {
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().circle_filled(add_btn_rect.center(), 9.0, btn_fill);
+                    ui.painter().image(
+                        editor_icons.media_card_add.id(),
+                        add_btn_rect,
+                        uv,
+                        Color32::WHITE,
+                    );
+                }
 
                 if add_hovered {
                     add_btn_tooltip = Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.max.y + 6.0));
