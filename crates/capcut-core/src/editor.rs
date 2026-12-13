@@ -2428,6 +2428,118 @@ impl EditorWorkspaceState {
         true
     }
 
+    /// CapCut 10.0 `MainTimeLineSegmentViewModel::clicked` in `Split (B)` (`Cutting`) mode:
+    /// splits the specified unlocked clip at `split_time_secs` WITHOUT moving `timeline_playhead_secs`
+    /// and WITHOUT altering the existing Timeline clip selection (verified in CapCut 10.0.0.4298 REA).
+    pub fn split_timeline_clip_at_time(&mut self, clip_id: u64, split_time_secs: f64) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        let clip = self.timeline_clips[idx].clone();
+        if self.is_track_locked(clip.track_index) {
+            return false;
+        }
+        if split_time_secs <= clip.start_secs + 0.08 || split_time_secs >= clip.end_secs() - 0.08 {
+            return false;
+        }
+        let split_src = clip.trim_in_secs + (split_time_secs - clip.start_secs);
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let right_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+
+        self.timeline_clips[idx].trim_out_secs = split_src;
+        let mut right_tools = clip.quick_tools;
+        right_tools.extracted_audio_clip_id = None;
+        let right = TimelineClip {
+            id: right_id,
+            media_id: clip.media_id,
+            track_index: clip.track_index,
+            start_secs: split_time_secs,
+            trim_in_secs: split_src,
+            trim_out_secs: clip.trim_out_secs,
+            transform: clip.transform,
+            volume_db: clip.volume_db,
+            disabled: clip.disabled,
+            quick_tools: right_tools,
+        };
+        self.timeline_clips.insert(idx + 1, right);
+        true
+    }
+
+    /// CapCut 10.0 `MainTimeLineCanvasModelImpl::selectForwardSegments` (`Select leftward`, `[`,
+    /// `VECreator.dll` `0x18273faf0..0x18273fe6c`): selects every unlocked clip across ALL tracks
+    /// whose `start_secs < cursor_time_secs` (including any clip straddling `cursor_time_secs`).
+    pub fn select_timeline_clips_leftward(&mut self, cursor_time_secs: f64) -> Vec<u64> {
+        let t = cursor_time_secs.max(0.0);
+        let ids: Vec<u64> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !self.is_track_locked(c.track_index) && c.start_secs < t)
+            .map(|c| c.id)
+            .collect();
+        self.set_timeline_clip_selection(ids.clone());
+        ids
+    }
+
+    /// CapCut 10.0 `MainTimeLineCanvasModelImpl::selectBackwardSegments` (`Select rightward`, `]`,
+    /// `VECreator.dll` `0x18273f190..0x18273f50c`): selects every unlocked clip across ALL tracks
+    /// whose `end_secs() > cursor_time_secs` (including any clip straddling `cursor_time_secs`).
+    pub fn select_timeline_clips_rightward(&mut self, cursor_time_secs: f64) -> Vec<u64> {
+        let t = cursor_time_secs.max(0.0);
+        let ids: Vec<u64> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !self.is_track_locked(c.track_index) && c.end_secs() > t)
+            .map(|c| c.id)
+            .collect();
+        self.set_timeline_clip_selection(ids.clone());
+        ids
+    }
+
+    /// Shifts a group of unlocked clips horizontally by `delta_secs`, clamping against `t = 0.0`
+    /// and any non-group clips on the same track so dragging a `Select leftward`/`Select rightward`
+    /// selection never overlaps unrelated segments (`MainTimeLine.qml:892-915`).
+    pub fn shift_timeline_clips_horizontally(&mut self, clip_ids: &[u64], delta_secs: f64) -> bool {
+        if clip_ids.is_empty() || delta_secs.abs() <= 1e-6 {
+            return false;
+        }
+        let mut min_delta = f64::NEG_INFINITY;
+        let mut max_delta = f64::INFINITY;
+        let mut movable_ids = Vec::new();
+        for c in &self.timeline_clips {
+            if !clip_ids.contains(&c.id) || self.is_track_locked(c.track_index) {
+                continue;
+            }
+            movable_ids.push(c.id);
+            min_delta = min_delta.max(-c.start_secs);
+            for other in &self.timeline_clips {
+                if other.track_index != c.track_index || clip_ids.contains(&other.id) {
+                    continue;
+                }
+                if other.end_secs() <= c.start_secs + 1e-4 {
+                    min_delta = min_delta.max(other.end_secs() - c.start_secs);
+                } else if other.start_secs >= c.end_secs() - 1e-4 {
+                    max_delta = max_delta.min(other.start_secs - c.end_secs());
+                }
+            }
+        }
+        if movable_ids.is_empty() {
+            return false;
+        }
+        let clamped = delta_secs.clamp(min_delta, max_delta);
+        if clamped.abs() <= 1e-6 {
+            return false;
+        }
+        for c in &mut self.timeline_clips {
+            if movable_ids.contains(&c.id) {
+                c.start_secs = (c.start_secs + clamped).max(0.0);
+            }
+        }
+        true
+    }
+
     /// `Delete left (Q)`: trims the portion of the selected (or playhead-covered) unlocked clip
     /// to the left of `timeline_playhead_secs`, compacting Main Track when magnet is ON.
     pub fn delete_left_of_playhead(&mut self) -> bool {
@@ -4721,5 +4833,87 @@ mod tests {
         let frozen = state.selected_timeline_clip().unwrap();
         assert!(frozen.quick_tools.frozen_frame_secs.is_some());
         assert!((frozen.duration_secs() - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn capcut_10_split_at_cursor_time_and_directional_select_match_rea() {
+        let mut state = EditorWorkspaceState::new_project("SelectSplitRea", "C:/Projects");
+        let vid = state.add_imported_media(
+            "C:/Videos/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.0,
+            1920,
+            1080,
+            30.0,
+            "19:10:00".to_owned(),
+        );
+        let c1 = state
+            .add_media_to_timeline(vid, 0.0, 1.0, "19:10:01".to_owned())
+            .expect("main clip");
+        // Clear selection & place playhead at 1.25s (matching CapCut frame_10 -> frame_12).
+        state.clear_timeline_selection();
+        state.timeline_playhead_secs = 1.25;
+
+        // 1. Click-split at cursor time 4.0s keeps playhead stationary at 1.25s and preserves empty selection.
+        assert!(state.split_timeline_clip_at_time(c1, 4.0));
+        assert_eq!(state.timeline_clips.len(), 2);
+        assert!((state.timeline_playhead_secs - 1.25).abs() < 1e-6);
+        assert!(state.selected_timeline_clip_ids_effective().is_empty());
+        let right_id = state.timeline_clips[1].id;
+        assert!((state.timeline_clips[0].end_secs() - 4.0).abs() < 1e-6);
+        assert!((state.timeline_clips[1].start_secs - 4.0).abs() < 1e-6);
+
+        // 2. Splitting an unselected left clip while right clip is selected preserves right clip selection!
+        state.select_single_timeline_clip(right_id);
+        state.timeline_playhead_secs = 8.6;
+        assert!(state.split_timeline_clip_at_time(c1, 2.0));
+        assert_eq!(state.timeline_clips.len(), 3);
+        assert!((state.timeline_playhead_secs - 8.6).abs() < 1e-6);
+        assert_eq!(state.selected_timeline_clip_ids_effective(), vec![right_id]);
+        let mid_id = state.timeline_clips[1].id;
+
+        // 3. Rejects too-close-to-edge splits and locked-track splits.
+        assert!(!state.split_timeline_clip_at_time(c1, 0.02));
+        state.toggle_track_locked(0);
+        assert!(!state.split_timeline_clip_at_time(c1, 1.0));
+        state.toggle_track_locked(0);
+
+        // Add an overlay clip on track 1 spanning [3.0 .. 10.0] to verify multi-track directional select.
+        let ov_id = state
+            .add_media_to_timeline_on_track(vid, 0.0, 0.35, 1, 3.0, false, "19:10:02".to_owned())
+            .expect("overlay clip");
+
+        // 4. `Select leftward` (`[`, `selectForwardSegments`): `start_secs < cursor_time` across all unlocked tracks.
+        // At t = 3.5s: c1 [0..2], mid [2..4], ov [3..10] all have start < 3.5; right [4..20] does not.
+        let left_hits = state.select_timeline_clips_leftward(3.5);
+        assert_eq!(left_hits, vec![c1, mid_id, ov_id]);
+        assert_eq!(state.selected_timeline_clip_ids_effective(), vec![c1, mid_id, ov_id]);
+
+        // At t = 1.5s: only c1 [0..2] has start < 1.5.
+        let left_one = state.select_timeline_clips_leftward(1.5);
+        assert_eq!(left_one, vec![c1]);
+
+        // 5. `Select rightward` (`]`, `selectBackwardSegments`): `end_secs() > cursor_time` across all unlocked tracks.
+        // At t = 3.5s: mid [2..4], right [4..20], ov [3..10] all have end > 3.5; c1 [0..2] does not.
+        let right_hits = state.select_timeline_clips_rightward(3.5);
+        assert_eq!(right_hits, vec![mid_id, right_id, ov_id]);
+
+        // Locked overlay track is excluded from both leftward and rightward selection.
+        state.toggle_track_locked(1);
+        assert_eq!(state.select_timeline_clips_rightward(3.5), vec![mid_id, right_id]);
+        assert_eq!(state.select_timeline_clips_leftward(3.5), vec![c1, mid_id]);
+        state.toggle_track_locked(1);
+
+        // 6. Group horizontal shift moves rightward selection cleanly without overlapping c1 [0..2].
+        assert!(state.shift_timeline_clips_horizontally(&[mid_id, right_id, ov_id], 1.5));
+        let mid_after = state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap();
+        let right_after = state.timeline_clips.iter().find(|c| c.id == right_id).unwrap();
+        assert!((mid_after.start_secs - 3.5).abs() < 1e-6);
+        assert!((right_after.start_secs - 5.5).abs() < 1e-6);
+        // Shifting left by -5.0 clamps cleanly at c1's end (2.0s) so mid never overlaps c1!
+        assert!(state.shift_timeline_clips_horizontally(&[mid_id, right_id, ov_id], -5.0));
+        let mid_clamped = state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap();
+        assert!((mid_clamped.start_secs - 2.0).abs() < 1e-6);
     }
 }
