@@ -754,9 +754,9 @@ impl EditorWorkspaceState {
             credits_balance: 500,
             player_title: "Player-Timeline 01".to_owned(),
             is_playing: false,
-            left_column_ratio: 0.678,
-            media_details_ratio: 0.551,
-            top_timeline_ratio: 0.542,
+            left_column_ratio: 0.6787,
+            media_details_ratio: 0.5609,
+            top_timeline_ratio: 0.5426,
         }
     }
 
@@ -1717,11 +1717,12 @@ impl EditorWorkspaceState {
         true
     }
 
-    /// Resets the panel split ratios for the active layout mode back to CapCut 9.9 defaults.
+    /// Resets the panel split ratios for the active layout mode back to CapCut 10.0 defaults
+    /// (`1268×650`: `Media 470px`, `Details 368px`, `Player 400px`, `Top 325px`, `Timeline 274px`).
     pub fn reset_current_layout(&mut self) {
-        self.left_column_ratio = 0.678;
-        self.media_details_ratio = 0.551;
-        self.top_timeline_ratio = 0.542;
+        self.left_column_ratio = 0.6787;
+        self.media_details_ratio = 0.5609;
+        self.top_timeline_ratio = 0.5426;
     }
 
     /// Returns whether the given left-tree group is currently expanded.
@@ -1779,10 +1780,10 @@ impl EditorPalette {
     pub const TITLEBAR_PILL_BG: Rgb = Rgb::new(0x4F, 0x4F, 0x4F);
     /// Titlebar right secondary pills hover fill (`LVColor.Fill_Button_Level4`, `#5C5C60`).
     pub const TITLEBAR_PILL_HOVER: Rgb = Rgb::new(0x5C, 0x5C, 0x60);
-    /// Modify footer button fill (`VETextButton_secondary1`, `#48484C`).
-    pub const MODIFY_BTN_BG: Rgb = Rgb::new(0x48, 0x48, 0x4C);
-    /// Modify footer button hover fill (`#55555A`).
-    pub const MODIFY_BTN_HOVER: Rgb = Rgb::new(0x55, 0x55, 0x5A);
+    /// Modify footer button fill (`ProjectConfigView.qml` `VETextButton_secondary1`, `#4F4F4F`).
+    pub const MODIFY_BTN_BG: Rgb = Rgb::new(0x4F, 0x4F, 0x4F);
+    /// Modify footer button hover fill (`#5C5C60`).
+    pub const MODIFY_BTN_HOVER: Rgb = Rgb::new(0x5C, 0x5C, 0x60);
     /// CapCut primary cyan (`LVColor.Brand_Primary_Default`, `#00C1CD`).
     pub const BRAND_CYAN: Rgb = Rgb::new(0x00, 0xC1, 0xCD);
     /// CapCut primary cyan hover (`LVColor.Brand_Primary_Hover`, `#19CED9`).
@@ -1803,9 +1804,9 @@ impl EditorPalette {
     pub const DIVIDER_LINE: Rgb = Rgb::new(0x34, 0x34, 0x38);
     /// AI tool card border (`GenAiButton.qml: "#3E3E42"`).
     pub const CARD_BORDER: Rgb = Rgb::new(0x3E, 0x3E, 0x42);
-    /// Tree group row background (`#303032`) and active pill (`#343438`).
-    pub const TREE_GROUP_BG: Rgb = Rgb::new(0x30, 0x30, 0x32);
-    pub const TREE_ACTIVE_BG: Rgb = Rgb::new(0x33, 0x33, 0x37);
+    /// Tree group row background & active child pill (`#3B3B3B`, measured from CapCut 10.0).
+    pub const TREE_GROUP_BG: Rgb = Rgb::new(0x3B, 0x3B, 0x3B);
+    pub const TREE_ACTIVE_BG: Rgb = Rgb::new(0x3B, 0x3B, 0x3B);
 }
 
 /// CapCut Desktop 9.9 Editor geometry metrics (`MainWindow.qml` + panel QMLs).
@@ -1819,8 +1820,8 @@ impl EditorLayoutMetrics {
     pub const TITLEBAR_HEIGHT: f32 = 36.0;
     /// Outer margin around the docked editor panel grid (`MainWindow.qml`: `8px`).
     pub const OUTER_MARGIN: f32 = 8.0;
-    /// Gap between docked panels (`DockWidgetFrame` splitter gutter: `6px`).
-    pub const PANEL_GAP: f32 = 6.0;
+    /// Gap between docked panels (`DockWidgetFrame.qml` `contentsMargin: 1` × 2 + `5px` splitter = `7px`).
+    pub const PANEL_GAP: f32 = 7.0;
     /// Docked panel corner radius (`8px` across Media, Details, Timeline, Player).
     pub const PANEL_RADIUS: u8 = 8;
     /// Top header strip height inside Media tabs, Details header, and Player header (`42px`).

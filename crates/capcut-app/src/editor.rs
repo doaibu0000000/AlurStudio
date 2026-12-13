@@ -3310,25 +3310,30 @@ fn show_media_panel(
         body_rect.max,
     );
 
-    // Hairline vertical divider between left tree and right content (`#0E0E10` measured from CapCut 9.9).
+    // Hairline vertical divider between left tree and right content (`#070709` measured 1:1 from CapCut 10.0).
     ui.painter().rect_filled(
         Rect::from_min_size(
             Pos2::new(tree_rect.max.x, body_rect.min.y),
             Vec2::new(1.0, body_rect.height()),
         ),
         CornerRadius::ZERO,
-        Color32::from_rgb(0x0E, 0x0E, 0x10),
+        Color32::from_rgb(0x07, 0x07, 0x09),
     );
 
-    // Left Tree Accordion (`Import ^` -> Media / Timeline / Subprojects; `Yours v`; `Generate v [AI]`; `Spaces v`; `Library v`; `Dreamina v`).
+    // Left Tree Accordion (`Import ^` -> Media / Timeline / Subprojects; `Yours v`; `Generate v [AI]`;
+    // `Spaces v`; `Library v`; `Dreamina v`). Measured 1:1 from CapCut 10.0 at `1268×650`:
+    // top margin `15px`, uniform `24px` pill height + `8px` gap (`32px` pitch) for all group & child
+    // items (`relY = 15, 47, 79, 111, 143, 175, 207, 239, 271`), `#3B3B3B` pill fill on groups &
+    // selected child (`Media`), clipping `Dreamina` cleanly at `relY = 282` (`12px` visible).
     let panel_bg = rgb(EditorPalette::PANEL_BG);
-    let mut tree_content_h = 10.0;
+    let mut tree_row_count: usize = 0;
     for g in MediaTreeGroup::ALL {
-        tree_content_h += 28.0 + 6.0;
+        tree_row_count += 1;
         if state.is_group_expanded(g) {
-            tree_content_h += (g.children().len() as f32) * 26.0 + 4.0;
+            tree_row_count += g.children().len();
         }
     }
+    let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0;
     let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -3341,13 +3346,13 @@ fn show_media_panel(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 8.0 - ui_state.media_tree_scroll_y).round();
+        let mut y = (tree_rect.min.y + 15.0 - ui_state.media_tree_scroll_y).round();
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
 
         for group in MediaTreeGroup::ALL {
             let expanded = state.is_group_expanded(group);
-            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 26.0));
+            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
             let hit = group_rect.intersect(tree_rect);
             let resp = if hit.is_positive() {
                 ui.interact(hit, egui::Id::NULL.with(("ed_tgrp", group as usize)), Sense::click())
@@ -3370,7 +3375,7 @@ fn show_media_panel(
                 }
             }
             let group_bg = if resp.hovered() {
-                Color32::from_rgb(0x39, 0x39, 0x3E)
+                Color32::from_rgb(0x45, 0x45, 0x48)
             } else {
                 rgb(EditorPalette::TREE_GROUP_BG)
             };
@@ -3405,7 +3410,7 @@ fn show_media_panel(
                     Color32::from_rgb(0x8E, 0x8E, 0x94)
                 },
             );
-            // Cyan `AI` corner badge on `Generate` (matching Image 2!).
+            // Cyan `AI` corner badge on `Generate`.
             if group.has_ai_badge() {
                 let badge = Rect::from_min_size(
                     Pos2::new((group_rect.max.x - 14.0).round(), (group_rect.min.y - 3.0).round()),
@@ -3421,7 +3426,7 @@ fn show_media_panel(
                     Color32::from_rgb(0x0B, 0x18, 0x1A),
                 );
             }
-            y += 30.0;
+            y += 32.0;
 
             if expanded {
                 for &child in group.children() {
@@ -3439,7 +3444,15 @@ fn show_media_panel(
                     if cresp.clicked() {
                         state.selected_tree_child = child;
                     }
-                    let cbg = if cresp.hovered() {
+                    let cbg = if selected {
+                        let c = if cresp.hovered() {
+                            Color32::from_rgb(0x45, 0x45, 0x48)
+                        } else {
+                            rgb(EditorPalette::TREE_ACTIVE_BG)
+                        };
+                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                        c
+                    } else if cresp.hovered() {
                         let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
                         ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
                         c
@@ -3476,18 +3489,15 @@ fn show_media_panel(
                         cfg,
                         cbg,
                     );
-                    y += 26.0;
+                    y += 32.0;
                 }
-                y += 4.0;
-            } else {
-                y += 2.0;
             }
         }
     });
 
-    // --- 1C. Right Content Area (`LocalMediaImport2.qml`: Import dropzone + "No media?" + 3 cards) ---
-    let pad_x = 13.0;
-    let pad_top = 13.0;
+    // --- 1C. Right Content Area (`LocalMediaImport2.qml`: 12px padding -> 325×161 dropzone + 18px divider + 80px 3 cards) ---
+    let pad_x = 12.0;
+    let pad_top = 12.0;
     let pad_bot = 12.0;
     let inner = Rect::from_min_max(
         Pos2::new(content_rect.min.x + pad_x + 1.0, content_rect.min.y + pad_top),
@@ -5207,14 +5217,15 @@ fn show_media_panel(
     } else if state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
     {
-        // Bottom 3 AI tool cards (`GenAiButton.qml`: height 80, spacing 7, bottomMargin 12).
+        // Bottom 3 AI tool cards (`GenAiButton.qml`: height 80, spacing 7, bottomMargin 12)
+        // + 18px `"No media? Create with these tools"` divider -> exact `325×161` Import dropzone.
         let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
         let cards_top = (inner.max.y - card_h).round();
-        let divider_h = 24.0;
-        let divider_top = (cards_top - divider_h - 8.0).round();
+        let divider_h = 18.0;
+        let divider_top = (cards_top - divider_h).round();
         let import_rect = Rect::from_min_max(
             inner.min,
-            Pos2::new(inner.max.x, (divider_top - 6.0).max(inner.min.y + 60.0)),
+            Pos2::new(inner.max.x, divider_top.max(inner.min.y + 60.0)),
         );
 
         // Large Import dropzone (`LocalMediaImport2.qml`: radius 8, `#3B3B3B` fill + subtle dashed edge).
@@ -5428,10 +5439,10 @@ fn show_media_panel(
         let is_subprojects = state.selected_tree_child == MediaTreeChild::Subprojects;
         let card_h = 80.0_f32.min((inner.height() * 0.35).max(58.0)).round();
         let cards_top = (inner.max.y - card_h).round();
-        let divider_top = (cards_top - 24.0 - 8.0).round();
+        let divider_top = (cards_top - 18.0).round();
         let import_rect = Rect::from_min_max(
             inner.min,
-            Pos2::new(inner.max.x, (divider_top - 6.0).max(inner.min.y + 60.0)),
+            Pos2::new(inner.max.x, divider_top.max(inner.min.y + 60.0)),
         );
         let imp_resp = ui.interact(
             import_rect,
@@ -5930,10 +5941,10 @@ fn show_details_body(
         rgb(EditorPalette::PANEL_HEADER_BG),
     );
 
-    // `Modify` button (`width: 72`, `height: 22`, `rightMargin: 12`, `VETextButton_secondary1`).
+    // `Modify` button (`ProjectConfigView.qml:295-300`: `width: 72`, `height: 20`, `rightMargin: 12`, `#4F4F4F`).
     let mod_rect = Rect::from_min_size(
-        Pos2::new((footer_rect.max.x - 12.0 - 72.0).round(), (footer_rect.center().y - 11.0).round()),
-        Vec2::new(72.0, 22.0),
+        Pos2::new((footer_rect.max.x - 12.0 - 72.0).round(), (footer_rect.center().y - 10.0).round()),
+        Vec2::new(72.0, 20.0),
     );
     let mod_resp = ui.interact(mod_rect, egui::Id::NULL.with("ed_details_modify"), Sense::click());
     let mod_bg = if mod_resp.hovered() {
@@ -5970,9 +5981,9 @@ fn show_details_body(
         rgb(EditorPalette::TEXT_SECONDARY),
         rgb(EditorPalette::PANEL_BG),
     );
-    let total_rows_h = 16.0
+    let total_rows_h = 15.0
         + 16.0 + 16.0 // Name
-        + (path_lines.len().max(1) as f32 * 15.0) + 16.0 // Path
+        + (path_lines.len().max(1) as f32 * 14.0) + 16.0 // Path
         + 16.0 + 16.0 // Imported media
         + 16.0 + 16.0 // Arrange layers
         + 16.0 + 16.0 // Proxy
@@ -5998,7 +6009,7 @@ fn show_details_body(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
         ui.set_clip_rect(list_rect);
-        let mut y = (list_rect.min.y + 16.0 - ui_state.details_scroll_y).round();
+        let mut y = (list_rect.min.y + 15.0 - ui_state.details_scroll_y).round();
 
         // Helper for single-line detail row with optional `?` tooltip icon.
         let paint_row = |ui: &mut egui::Ui,
@@ -6066,7 +6077,7 @@ fn show_details_body(
         for (li, line) in path_lines.iter().enumerate() {
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(val_x, (y + 8.0 + (li as f32) * 15.0).round()),
+                Pos2::new(val_x, (y + 8.0 + (li as f32) * 14.0).round()),
                 line,
                 11.5,
                 CtWeight::Regular,
@@ -6074,7 +6085,7 @@ fn show_details_body(
                 bg,
             );
         }
-        y += (path_lines.len().max(1) as f32) * 15.0 + 17.0;
+        y += (path_lines.len().max(1) as f32) * 14.0 + 16.0;
 
         paint_row(ui, cleartype_text, "Imported media:", &state.details.imported_media, None, &mut y);
         paint_row(
@@ -6094,16 +6105,16 @@ fn show_details_body(
             &mut y,
         );
 
-        // `LVColor.Line_Level2` 1px separator (`ProjectConfigView.qml` line 105).
+        // `LVColor.Line_Level2` 1px separator (`ProjectConfigView.qml` line 105, `#373737` at `relY = 202`).
         ui.painter().rect_filled(
             Rect::from_min_size(
-                Pos2::new(left_x, (y - 4.0).round()),
+                Pos2::new(left_x, (y + 1.0).round()),
                 Vec2::new((list_rect.width() - 24.0).max(10.0), 1.0),
             ),
             CornerRadius::ZERO,
-            rgb(EditorPalette::DIVIDER_LINE),
+            Color32::from_rgb(0x37, 0x37, 0x37),
         );
-        y += 13.0;
+        y += 17.0;
 
         paint_row(ui, cleartype_text, "Aspect ratio:", &state.details.aspect_ratio, None, &mut y);
         paint_row(ui, cleartype_text, "Resolution:", &state.details.resolution, None, &mut y);
@@ -13342,12 +13353,16 @@ mod tests {
         assert!((rects.timeline.min.y - rects.media.max.y - EditorLayoutMetrics::PANEL_GAP).abs() < 1.0);
         assert!((rects.timeline.max.y - grid.max.y).abs() < 1.0);
 
-        // Exact CapCut 1268x650 initial proportions: Media 462px (shows 9 tabs through Adjus...),
-        // Details 377px, Player 401px, top panel row 325px.
-        assert_eq!(rects.media.width(), 462.0);
-        assert_eq!(rects.details.width(), 377.0);
-        assert_eq!(rects.player.width(), 401.0);
+        // Exact CapCut 10.0 1268x650 initial proportions (`DockWidgetFrame.qml` 7px gap):
+        // Media 470px (shows 9 tabs through Adjustm + >), Details 368px, Player 400px,
+        // top panel row 325px, Timeline 845×274px.
+        assert_eq!(EditorLayoutMetrics::PANEL_GAP, 7.0);
+        assert_eq!(rects.media.width(), 470.0);
+        assert_eq!(rects.details.width(), 368.0);
+        assert_eq!(rects.player.width(), 400.0);
         assert_eq!(rects.media.height(), 325.0);
+        assert_eq!(rects.timeline.width(), 845.0);
+        assert_eq!(rects.timeline.height(), 274.0);
     }
 
     #[test]
@@ -13380,7 +13395,9 @@ mod tests {
         // Reset restores defaults cleanly.
         state.left_column_ratio = 0.55;
         state.reset_current_layout();
-        assert!((state.left_column_ratio - 0.678).abs() < 1e-5);
+        assert!((state.left_column_ratio - 0.6787).abs() < 1e-5);
+        assert!((state.media_details_ratio - 0.5609).abs() < 1e-5);
+        assert!((state.top_timeline_ratio - 0.5426).abs() < 1e-5);
     }
 
     #[test]
