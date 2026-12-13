@@ -2873,6 +2873,270 @@ fn paint_tab_scroll_page_btn(
     resp.clicked()
 }
 
+/// CapCut 10.0 `LocalMediaImport2.qml:964-1054` (`roughCutEnter`) + `AIClipperStatusBar.qml` +
+/// `AIClipperGradientButton.qml` exact REA metrics and colors.
+const AI_CLIPPER_CONTAINER_HEIGHT: f32 = 41.0;
+const AI_CLIPPER_TOP_DIVIDER_HEIGHT: f32 = 2.0;
+const AI_CLIPPER_DIVIDER_COLOR: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+const AI_CLIPPER_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+const AI_CLIPPER_DESC_FG: Color32 = Color32::from_rgb(0x98, 0x98, 0x98);
+const AI_CLIPPER_BUTTON_HEIGHT: f32 = 22.0;
+const AI_CLIPPER_BUTTON_MIN_WIDTH: f32 = 67.0;
+const AI_CLIPPER_BUTTON_HPAD: f32 = 6.0;
+const AI_CLIPPER_BUTTON_RADIUS: f32 = 4.0;
+const AI_CLIPPER_FREE_BADGE_HEIGHT: f32 = 11.0;
+const AI_CLIPPER_FREE_BADGE_MIN_WIDTH: f32 = 21.0;
+const AI_CLIPPER_FREE_BADGE_RADIUS: f32 = 3.0;
+
+const AI_CLIPPER_BUTTON_GRADIENT: [(f32, Color32); 5] = [
+    (0.00, Color32::from_rgb(0x57, 0xD5, 0xFF)), // #57D5FF
+    (0.25, Color32::from_rgb(0x34, 0xDB, 0xFB)), // #34DBFB
+    (0.50, Color32::from_rgb(0x00, 0xE1, 0xEC)), // #00E1EC
+    (0.75, Color32::from_rgb(0x00, 0xE5, 0xDB)), // #00E5DB
+    (1.00, Color32::from_rgb(0x18, 0xE9, 0xC7)), // #18E9C7
+];
+
+const AI_CLIPPER_FREE_BADGE_GRADIENT: [(f32, Color32); 2] = [
+    (0.00, Color32::from_rgb(0xA8, 0x75, 0xFF)), // #A875FF
+    (1.00, Color32::from_rgb(0x6D, 0x8C, 0xFF)), // #6D8CFF
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AiClipperBarLayout {
+    container_rect: Rect,
+    top_divider_rect: Rect,
+    bar_rect: Rect,
+    fill_rect: Rect,
+    icon_rect: Rect,
+    title_pos: Pos2,
+    desc_bounds: Rect,
+    start_btn_rect: Rect,
+    free_badge_rect: Rect,
+}
+
+fn compute_ai_clipper_bar_layout(
+    content_rect: Rect,
+    min_top_y: f32,
+    title_w: f32,
+    btn_text_w: f32,
+    free_text_w: f32,
+) -> AiClipperBarLayout {
+    let container_top = (content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT)
+        .max(min_top_y)
+        .round();
+    let container_rect = Rect::from_min_max(
+        Pos2::new(content_rect.min.x + 1.0, container_top),
+        content_rect.max,
+    );
+    let top_divider_rect = Rect::from_min_size(
+        container_rect.min,
+        Vec2::new(container_rect.width(), AI_CLIPPER_TOP_DIVIDER_HEIGHT),
+    );
+    // `AIClipperStatusBar` (`height: 40`, anchored below `1px` `aicutSeperator`).
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(container_rect.min.x, container_rect.min.y + 1.0),
+        container_rect.max,
+    );
+    let fill_rect = Rect::from_min_max(
+        Pos2::new(
+            container_rect.min.x,
+            container_rect.min.y + AI_CLIPPER_TOP_DIVIDER_HEIGHT,
+        ),
+        container_rect.max,
+    );
+    let bar_cy = bar_rect.center().y.round();
+    let icon_rect = Rect::from_min_size(
+        Pos2::new((bar_rect.min.x + 12.0).round(), (bar_cy - 10.0).round()),
+        Vec2::splat(20.0),
+    );
+    let title_pos = Pos2::new((icon_rect.max.x + 4.0).round(), bar_cy);
+
+    let btn_w = (btn_text_w + AI_CLIPPER_BUTTON_HPAD * 2.0)
+        .ceil()
+        .max(AI_CLIPPER_BUTTON_MIN_WIDTH);
+    let btn_top = (bar_rect.min.y + ((bar_rect.height() - AI_CLIPPER_BUTTON_HEIGHT) * 0.5).floor())
+        .round();
+    let start_btn_rect = Rect::from_min_size(
+        Pos2::new((bar_rect.max.x - 12.0 - btn_w).round(), btn_top),
+        Vec2::new(btn_w, AI_CLIPPER_BUTTON_HEIGHT),
+    );
+
+    let badge_w = (free_text_w + 6.0)
+        .ceil()
+        .max(AI_CLIPPER_FREE_BADGE_MIN_WIDTH);
+    let free_badge_rect = Rect::from_min_size(
+        Pos2::new(
+            (bar_rect.max.x - 12.0 - badge_w).round(),
+            (bar_rect.min.y + 5.0).round(),
+        ),
+        Vec2::new(badge_w, AI_CLIPPER_FREE_BADGE_HEIGHT),
+    );
+
+    let desc_min_x = (title_pos.x + title_w + 16.0).round();
+    let desc_max_x = (start_btn_rect.min.x - 16.0).round().max(desc_min_x);
+    let desc_bounds = Rect::from_min_max(
+        Pos2::new(desc_min_x, bar_rect.min.y),
+        Pos2::new(desc_max_x, bar_rect.max.y),
+    );
+
+    AiClipperBarLayout {
+        container_rect,
+        top_divider_rect,
+        bar_rect,
+        fill_rect,
+        icon_rect,
+        title_pos,
+        desc_bounds,
+        start_btn_rect,
+        free_badge_rect,
+    }
+}
+
+fn sample_vertical_gradient(stops: &[(f32, Color32)], t: f32) -> Color32 {
+    if stops.is_empty() {
+        return Color32::TRANSPARENT;
+    }
+    let t = t.clamp(0.0, 1.0);
+    if t <= stops[0].0 {
+        return stops[0].1;
+    }
+    for pair in stops.windows(2) {
+        let (t0, c0) = pair[0];
+        let (t1, c1) = pair[1];
+        if t <= t1 {
+            let f = if (t1 - t0).abs() > 1e-6 {
+                ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let lerp = |a: u8, b: u8| -> u8 {
+                (a as f32 + (b as f32 - a as f32) * f).round().clamp(0.0, 255.0) as u8
+            };
+            return Color32::from_rgb(
+                lerp(c0.r(), c1.r()),
+                lerp(c0.g(), c1.g()),
+                lerp(c0.b(), c1.b()),
+            );
+        }
+    }
+    stops[stops.len() - 1].1
+}
+
+fn composite_white_overlay(base: Color32, alpha: u8) -> Color32 {
+    let a = alpha as f32 / 255.0;
+    let blend = |c: u8| -> u8 { (c as f32 * (1.0 - a) + 255.0 * a).round().clamp(0.0, 255.0) as u8 };
+    Color32::from_rgb(blend(base.r()), blend(base.g()), blend(base.b()))
+}
+
+fn paint_vertical_gradient_rounded_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    stops: &[(f32, Color32)],
+    ppp: f32,
+) {
+    if !rect.is_positive() || stops.is_empty() {
+        return;
+    }
+    let h = rect.height().max(1e-3);
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+
+    // Collect every Y coordinate needed for smooth quarter-circle corners and exact multi-stop bands.
+    let mut ys: Vec<f32> = Vec::with_capacity(32 + stops.len());
+    ys.push(rect.min.y);
+    ys.push(rect.max.y);
+    if r > 0.0 {
+        let steps = 12_usize;
+        for i in 0..=steps {
+            let angle = (i as f32 / steps as f32) * std::f32::consts::FRAC_PI_2;
+            let off = r * (1.0 - angle.sin());
+            ys.push(rect.min.y + off);
+            ys.push(rect.max.y - off);
+        }
+    }
+    for &(stop_t, _) in stops {
+        ys.push(rect.min.y + stop_t.clamp(0.0, 1.0) * h);
+    }
+    ys.sort_by(|a, b| a.total_cmp(b));
+    let mut uniq_ys: Vec<f32> = Vec::with_capacity(ys.len());
+    for y in ys {
+        if uniq_ys.last().is_none_or(|&prev| (y - prev).abs() > 1e-3) {
+            uniq_ys.push(y);
+        }
+    }
+
+    let x_inset = |y: f32| -> f32 {
+        if r <= 0.0 {
+            0.0
+        } else if y < rect.min.y + r {
+            let dy = (rect.min.y + r - y).clamp(0.0, r);
+            r - (r * r - dy * dy).max(0.0).sqrt()
+        } else if y > rect.max.y - r {
+            let dy = (y - (rect.max.y - r)).clamp(0.0, r);
+            r - (r * r - dy * dy).max(0.0).sqrt()
+        } else {
+            0.0
+        }
+    };
+
+    let mut mesh = egui::Mesh::default();
+    let mut prev_pair: Option<(u32, u32)> = None;
+    for &y in &uniq_ys {
+        let inset = x_inset(y);
+        let lx = rect.min.x + inset;
+        let rx = rect.max.x - inset;
+        let t = ((y - rect.min.y) / h).clamp(0.0, 1.0);
+        let col = sample_vertical_gradient(stops, t);
+        let l_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(Pos2::new(lx, y), col);
+        let r_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(Pos2::new(rx, y), col);
+        if let Some((pl, pr)) = prev_pair {
+            mesh.add_triangle(pl, pr, r_idx);
+            mesh.add_triangle(pl, r_idx, l_idx);
+        }
+        prev_pair = Some((l_idx, r_idx));
+    }
+
+    // Smooth subpixel AA fringe strictly along the 4 curved corner arcs (tapering to 0 at straight
+    // integer-aligned horizontal/vertical edges so top/bottom/sides remain razor crisp).
+    if r > 0.5 {
+        let feather = 0.55 / ppp.max(1.0);
+        let corner_specs = [
+            (Pos2::new(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0_f32),
+            (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0_f32, std::f32::consts::FRAC_PI_2),
+            (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+            (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+        ];
+        let arc_steps = 12_usize;
+        for (center, a0, a1) in corner_specs {
+            let mut prev_arc: Option<(u32, u32)> = None;
+            for s in 0..=arc_steps {
+                let f = s as f32 / arc_steps as f32;
+                let a = a0 + (a1 - a0) * f;
+                let nx = a.cos();
+                let ny = a.sin();
+                let diag = (2.0 * nx.abs() * ny.abs()).clamp(0.0, 1.0);
+                let p_on = Pos2::new(center.x + r * nx, center.y + r * ny);
+                let p_out = Pos2::new(p_on.x + nx * feather * diag, p_on.y + ny * feather * diag);
+                let t = ((p_on.y - rect.min.y) / h).clamp(0.0, 1.0);
+                let col = sample_vertical_gradient(stops, t);
+                let in_idx = mesh.vertices.len() as u32;
+                mesh.colored_vertex(p_on, col);
+                let out_idx = mesh.vertices.len() as u32;
+                mesh.colored_vertex(p_out, Color32::TRANSPARENT);
+                if let Some((pi, po)) = prev_arc {
+                    mesh.add_triangle(pi, po, out_idx);
+                    mesh.add_triangle(pi, out_idx, in_idx);
+                }
+                prev_arc = Some((in_idx, out_idx));
+            }
+        }
+    }
+
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Panel 1: Top-Left Media / Material Browser (`NewTabPanel.qml` + `NewMediaInspector.qml` + `LocalMediaImport2.qml`).
 fn show_media_panel(
     ui: &mut egui::Ui,
@@ -3682,10 +3946,14 @@ fn show_media_panel(
             panel_bg,
         );
 
-        // Bottom 41px `AI clipper` bar (`roughCutEnter`, `LocalMediaImport2.qml:964`).
-        let clipper_h = 41.0;
+        // Bottom 41px `AI clipper` bar (`roughCutEnter`, `LocalMediaImport2.qml:964-1054` +
+        // `AIClipperStatusBar.qml`). Starts 1px right of `tree_rect.max.x` so the vertical sidebar
+        // divider (`#0E0E10`) runs unbroken all the way to the bottom of the Media panel.
         let clipper_rect = Rect::from_min_max(
-            Pos2::new(content_rect.min.x, (content_rect.max.y - clipper_h).max(all_y + 20.0)),
+            Pos2::new(
+                content_rect.min.x + 1.0,
+                (content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT).max(all_y + 20.0).round(),
+            ),
             content_rect.max,
         );
 
@@ -4463,107 +4731,283 @@ fn show_media_panel(
             }
         }
 
-        // Paint the 41px `AI clipper` footer bar (`roughCutEnter`).
-        let clipper_bg = rgb(EditorPalette::PANEL_HEADER_BG);
+        // Paint CapCut 10.0 `roughCutEnter` (`LocalMediaImport2.qml:964-1080`) +
+        // `AIClipperStatusBar.qml` (`41px` total: `2px` `#1C1C1C` top separator + `39px` `#303030`
+        // body with square corners, `20×20` `ai_clipper.svg`, horizontal gradient `"AI clipper"`,
+        // right-aligned `#80FFFFFF` elided hint + hover tooltip, vertical 5-stop cyan-mint
+        // `"Start clipping"` button, and vertical `#A875FF -> #6D8CFF` `"Try free"` pill).
+        let title_measure_w = cleartype_text.measure_width(
+            ui,
+            "AI clipper",
+            12.0,
+            CtWeight::Medium,
+            Color32::from_rgb(0x00, 0xE1, 0xEC),
+            AI_CLIPPER_BG,
+        );
+        let btn_text_w = cleartype_text.measure_width(
+            ui,
+            "Start clipping",
+            12.0,
+            CtWeight::Medium,
+            Color32::BLACK,
+            Color32::from_rgb(0x00, 0xE1, 0xEC),
+        );
+        let free_text_w = cleartype_text.measure_width(
+            ui,
+            "Try free",
+            8.0,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            Color32::from_rgb(0x8B, 0x80, 0xFF),
+        );
+        let clipper_layout = compute_ai_clipper_bar_layout(
+            content_rect,
+            all_y + 20.0,
+            title_measure_w,
+            btn_text_w,
+            free_text_w,
+        );
+
+        // Background bar interaction (`z: -1`, `AIClipperStatusBar.qml:100-108`) registered before
+        // the button so `"Start clipping"` wins hit-testing and `PointingHand` cursor on top.
+        let bar_resp = ui.interact(
+            clipper_layout.bar_rect,
+            egui::Id::NULL.with("ed_ai_clipper_bar"),
+            Sense::click(),
+        );
+        let start_resp = ui.interact(
+            clipper_layout.start_btn_rect,
+            egui::Id::NULL.with("ed_ai_clipper_start"),
+            Sense::click(),
+        );
+
+        // Top 2px `#1C1C1C` divider (`1px` `aicutSeperator` + `1px` `AIClipperStatusBar` border)
+        // + `#303030` bar fill (`radius: 0`).
         ui.painter().rect_filled(
-            Rect::from_min_size(clipper_rect.min, Vec2::new(clipper_rect.width(), 1.0)),
+            clipper_layout.top_divider_rect,
             CornerRadius::ZERO,
-            Color32::from_rgb(0x1C, 0x1C, 0x1E),
+            AI_CLIPPER_DIVIDER_COLOR,
         );
         ui.painter().rect_filled(
-            Rect::from_min_max(Pos2::new(clipper_rect.min.x, clipper_rect.min.y + 1.0), clipper_rect.max),
-            CornerRadius { nw: 0, ne: 0, sw: 0, se: EditorLayoutMetrics::PANEL_RADIUS },
-            clipper_bg,
+            clipper_layout.fill_rect,
+            CornerRadius::ZERO,
+            AI_CLIPPER_BG,
         );
-        let clip_cy = (clipper_rect.center().y + 1.0).round();
+
+        // Left group: `20×20` `ai_clipper.svg` + `4px` spacing + horizontal gradient `"AI clipper"`.
         ui.painter().image(
             editor_icons.ai_clipper.id(),
-            Rect::from_center_size(Pos2::new((clipper_rect.min.x + 17.0).round(), clip_cy), Vec2::splat(14.0)),
+            clipper_layout.icon_rect,
             uv,
             Color32::WHITE,
         );
-        cleartype_text.paint_left_center_w(
+        let rendered_title_w = cleartype_text.paint_left_center_ai_clipper(
             ui,
-            Pos2::new((clipper_rect.min.x + 28.0).round(), clip_cy),
+            clipper_layout.title_pos,
             "AI clipper",
-            11.0,
+            12.0,
             CtWeight::Medium,
-            rgb(EditorPalette::BRAND_CYAN),
-            clipper_bg,
+            AI_CLIPPER_BG,
         );
 
-        let start_btn_rect = Rect::from_min_size(
-            Pos2::new((clipper_rect.max.x - 10.0 - 82.0).round(), (clip_cy - 12.0).round()),
-            Vec2::new(82.0, 24.0),
-        );
-        let start_resp = ui.interact(start_btn_rect, egui::Id::NULL.with("ed_ai_clipper_start"), Sense::click());
-        let start_bg = if start_resp.hovered() {
+        // Right CTA button: `AIClipperGradientButton.qml` (`h=22`, `r=4`, 5-stop vertical gradient,
+        // `#33FFFFFF` hover / `#99FFFFFF` pressed overlay, `#000000` 12px Medium centered text).
+        let start_pressed = start_resp.is_pointer_button_down_on();
+        let start_hovered = start_resp.hovered();
+        if start_hovered || start_pressed {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        }
+        let ppp = ui.ctx().pixels_per_point().max(1.0);
+        paint_vertical_gradient_rounded_rect(
+            ui.painter(),
+            clipper_layout.start_btn_rect,
+            AI_CLIPPER_BUTTON_RADIUS,
+            &AI_CLIPPER_BUTTON_GRADIENT,
+            ppp,
+        );
+        let btn_overlay_alpha: u8 = if start_pressed {
+            0x99
+        } else if start_hovered {
+            0x33
         } else {
-            rgb(EditorPalette::BRAND_CYAN)
+            0x00
         };
-        ui.painter().rect_filled(start_btn_rect, CornerRadius::same(4), start_bg);
-        cleartype_text.paint_center_w(
+        if btn_overlay_alpha > 0 {
+            ui.painter().rect_filled(
+                clipper_layout.start_btn_rect,
+                CornerRadius::same(AI_CLIPPER_BUTTON_RADIUS as u8),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, btn_overlay_alpha),
+            );
+        }
+        let btn_h = clipper_layout.start_btn_rect.height().max(1.0);
+        let btn_bg_tag: u64 = match btn_overlay_alpha {
+            0x99 => 0xA1C1_0003,
+            0x33 => 0xA1C1_0002,
+            _ => 0xA1C1_0001,
+        };
+        cleartype_text.paint_center_w_bg_fn(
             ui,
-            start_btn_rect.center(),
+            clipper_layout.start_btn_rect.center(),
+            Pos2::new(clipper_layout.start_btn_rect.width() * 0.5, btn_h * 0.5),
             "Start clipping",
-            10.5,
-            CtWeight::SemiBold,
-            Color32::from_rgb(0x12, 0x12, 0x14),
-            start_bg,
+            12.0,
+            CtWeight::Medium,
+            Color32::BLACK,
+            0xFF,
+            btn_bg_tag,
+            move |_rx, ry| {
+                let base = sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, (ry / btn_h).clamp(0.0, 1.0));
+                if btn_overlay_alpha > 0 {
+                    composite_white_overlay(base, btn_overlay_alpha)
+                } else {
+                    base
+                }
+            },
         );
-        let badge_rect = Rect::from_min_size(
-            Pos2::new((start_btn_rect.max.x - 35.0).round(), (start_btn_rect.min.y - 5.0).round()),
-            Vec2::new(36.0, 12.0),
+
+        // `"Try free"` pill badge (`AIClipperStatusBar.qml:503-525`): `topMargin: 5`, `rightMargin: 12`
+        // (flush with `"Start clipping"` right edge), `r=3`, vertical `#A875FF -> #6D8CFF`,
+        // `#E6FFFFFF` 8px SemiBold centered text.
+        paint_vertical_gradient_rounded_rect(
+            ui.painter(),
+            clipper_layout.free_badge_rect,
+            AI_CLIPPER_FREE_BADGE_RADIUS,
+            &AI_CLIPPER_FREE_BADGE_GRADIENT,
+            ppp,
         );
-        let badge_bg = Color32::from_rgb(0xD8, 0x4A, 0x9B);
-        ui.painter().rect_filled(badge_rect, CornerRadius::same(6), badge_bg);
-        cleartype_text.paint_center_w(
+        let badge_h = clipper_layout.free_badge_rect.height().max(1.0);
+        cleartype_text.paint_center_w_bg_fn(
             ui,
-            badge_rect.center(),
+            clipper_layout.free_badge_rect.center(),
+            Pos2::new(clipper_layout.free_badge_rect.width() * 0.5, badge_h * 0.5),
             "Try free",
-            7.5,
+            8.0,
             CtWeight::SemiBold,
             Color32::WHITE,
-            badge_bg,
+            0xE6,
+            0xA1C1_0010,
+            move |_rx, ry| {
+                sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, (ry / badge_h).clamp(0.0, 1.0))
+            },
         );
-        if start_resp.clicked() {
+
+        if start_resp.clicked() || bar_resp.clicked() {
             ui_state.show_toast("AI clipper ready for selected media", now);
         }
 
-        // Middle prompt: `"1 items selected"` when selected, else `"Select media to get st..."`.
-        let status_fg = rgb(EditorPalette::TEXT_MUTED);
-        let avail_status_w = (start_btn_rect.min.x - 8.0 - (clipper_rect.min.x + 86.0)).max(20.0);
+        // Middle description (`AIClipperStatusBar.qml:318-371`): 11px Regular `#80FFFFFF` over
+        // `#303030` (`#989898`), right-aligned inside `descriptionBox` (`16px` gap on both sides),
+        // `ElideRight` (`...`) with hover tooltip when truncated.
+        let desc_min_x = (clipper_layout.title_pos.x + rendered_title_w + 16.0).round();
+        let desc_max_x = (clipper_layout.start_btn_rect.min.x - 16.0).round().max(desc_min_x);
+        let avail_status_w = (desc_max_x - desc_min_x).max(0.0);
         let raw_status = if state.selected_media_id.is_some() {
             "1 items selected"
         } else {
             "Select media to get started"
         };
-        let disp_status = if cleartype_text.measure_width(ui, raw_status, 10.0, CtWeight::Regular, status_fg, clipper_bg) <= avail_status_w {
-            raw_status.to_owned()
-        } else {
-            let mut s = String::new();
-            for ch in raw_status.chars() {
-                let cand = format!("{s}{ch}...");
-                if cleartype_text.measure_width(ui, &cand, 10.0, CtWeight::Regular, status_fg, clipper_bg) > avail_status_w {
-                    break;
+        if avail_status_w >= 12.0 {
+            let full_w = cleartype_text.measure_width(
+                ui,
+                raw_status,
+                11.0,
+                CtWeight::Regular,
+                AI_CLIPPER_DESC_FG,
+                AI_CLIPPER_BG,
+            );
+            let (disp_status, truncated) = if full_w <= avail_status_w {
+                (raw_status.to_owned(), false)
+            } else {
+                let mut s = String::new();
+                for ch in raw_status.chars() {
+                    let cand = format!("{s}{ch}...");
+                    if cleartype_text.measure_width(
+                        ui,
+                        &cand,
+                        11.0,
+                        CtWeight::Regular,
+                        AI_CLIPPER_DESC_FG,
+                        AI_CLIPPER_BG,
+                    ) > avail_status_w
+                    {
+                        break;
+                    }
+                    s.push(ch);
                 }
-                s.push(ch);
+                (format!("{s}..."), true)
+            };
+            let sw = cleartype_text.measure_width(
+                ui,
+                &disp_status,
+                11.0,
+                CtWeight::Regular,
+                AI_CLIPPER_DESC_FG,
+                AI_CLIPPER_BG,
+            );
+            let sx = (desc_max_x - sw).max(desc_min_x).round();
+            let clip_cy = clipper_layout.bar_rect.center().y.round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(sx, clip_cy),
+                &disp_status,
+                11.0,
+                CtWeight::Regular,
+                AI_CLIPPER_DESC_FG,
+                AI_CLIPPER_BG,
+            );
+
+            // `LVToolTip` (`AIClipperStatusBar.qml:361-368`): shown 4px above description when truncated & hovered.
+            if truncated {
+                let desc_hit = Rect::from_min_size(
+                    Pos2::new(sx, (clip_cy - 8.0).round()),
+                    Vec2::new(sw.min(avail_status_w), 16.0),
+                );
+                let hovered_desc = ui.input(|i| {
+                    i.pointer
+                        .hover_pos()
+                        .is_some_and(|p| desc_hit.contains(p))
+                });
+                if hovered_desc {
+                    let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
+                    let tip_w = cleartype_text.measure_width(
+                        ui,
+                        raw_status,
+                        10.0,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        tip_bg,
+                    ) + 12.0;
+                    let screen = ui.ctx().content_rect();
+                    let tip_x = (desc_hit.center().x - tip_w * 0.5)
+                        .clamp(screen.min.x + 6.0, (screen.max.x - tip_w - 6.0).max(screen.min.x + 6.0))
+                        .round();
+                    let tip_y = (desc_hit.min.y - 4.0 - 20.0).round();
+                    egui::Area::new(egui::Id::NULL.with("ed_ai_clipper_desc_tip"))
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(Pos2::new(tip_x, tip_y))
+                        .interactable(false)
+                        .show(ui.ctx(), |ui| {
+                            let (tr, _) = ui.allocate_exact_size(Vec2::new(tip_w, 20.0), Sense::hover());
+                            ui.painter().rect(
+                                tr,
+                                CornerRadius::same(4),
+                                tip_bg,
+                                Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
+                                StrokeKind::Inside,
+                            );
+                            cleartype_text.paint_center_w(
+                                ui,
+                                tr.center(),
+                                raw_status,
+                                10.0,
+                                CtWeight::Regular,
+                                Color32::WHITE,
+                                tip_bg,
+                            );
+                        });
+                }
             }
-            format!("{s}...")
-        };
-        let sw = cleartype_text.measure_width(ui, &disp_status, 10.0, CtWeight::Regular, status_fg, clipper_bg);
-        let sx = (start_btn_rect.min.x - 10.0 - sw).max(clipper_rect.min.x + 86.0).round();
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(sx, clip_cy),
-            &disp_status,
-            10.0,
-            CtWeight::Regular,
-            status_fg,
-            clipper_bg,
-        );
+        }
 
         // Popups: `+ Import` (`From device` / `From library`), `Sort v`, and `Filter v`.
         if ui_state.media_import_menu_open && !ui_state.media_search_open {
@@ -14323,5 +14767,51 @@ mod tests {
         assert_eq!(collect_marquee_hit_clip_ids(box_ul, &clips, false, &[]), vec![1, 2]);
         // Additive (`Ctrl`) preserves existing selection `[1]` while adding newly intersected `[2, 3]`.
         assert_eq!(collect_marquee_hit_clip_ids(box_dr, &clips, true, &[1]), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn ai_clipper_footer_bar_matches_capcut_10_qml_and_rea() {
+        // Exact CapCut 10.0 `LocalMediaImport2.qml:964-1054` (`roughCutEnter`) +
+        // `AIClipperStatusBar.qml` + `AIClipperGradientButton.qml` + pixel verification (`336×40` bar).
+        let content_rect = Rect::from_min_max(Pos2::new(7.0, 100.0), Pos2::new(344.0, 351.0));
+        let layout = compute_ai_clipper_bar_layout(content_rect, 150.0, 51.0, 75.0, 29.0);
+
+        // Starts 1px right of vertical sidebar divider (`x=8..344`, width=336), total container 41px.
+        assert_eq!(layout.container_rect.min.x, 8.0);
+        assert_eq!(layout.container_rect.width(), 336.0);
+        assert_eq!(layout.container_rect.height(), 41.0);
+        // Combined 2px `#1C1C1C` top separator (`1px` `aicutSeperator` + `1px` `AIClipperStatusBar` border).
+        assert_eq!(layout.top_divider_rect.height(), 2.0);
+        assert_eq!(layout.bar_rect.height(), 40.0);
+        assert_eq!(layout.fill_rect.height(), 39.0);
+        assert_eq!(AI_CLIPPER_DIVIDER_COLOR, Color32::from_rgb(0x1C, 0x1C, 0x1C));
+        assert_eq!(AI_CLIPPER_BG, Color32::from_rgb(0x30, 0x30, 0x30));
+
+        // Left group: `12px` leftMargin, `20×20` icon, `4px` spacing -> title at `relX = 36`.
+        assert_eq!(layout.icon_rect.min.x - layout.bar_rect.min.x, 12.0);
+        assert_eq!(layout.icon_rect.size(), Vec2::splat(20.0));
+        assert_eq!(layout.title_pos.x - layout.bar_rect.min.x, 36.0);
+
+        // Right CTA button (`AIClipperGradientButton`): `h=22`, `r=4`, `rightMargin=12`, `relY=9`.
+        assert_eq!(layout.start_btn_rect.size(), Vec2::new(87.0, 22.0));
+        assert_eq!(layout.bar_rect.max.x - layout.start_btn_rect.max.x, 12.0);
+        assert_eq!(layout.start_btn_rect.min.y - layout.bar_rect.min.y, 9.0);
+
+        // `"Try free"` pill badge: `topMargin=5`, `rightMargin=12` (flush with button right edge!), `35×11`, `r=3`.
+        assert_eq!(layout.free_badge_rect.size(), Vec2::new(35.0, 11.0));
+        assert_eq!(layout.free_badge_rect.max.x, layout.start_btn_rect.max.x);
+        assert_eq!(layout.free_badge_rect.min.y - layout.bar_rect.min.y, 5.0);
+
+        // Middle description box sits with exact `16px` spacing on both sides (`relX=103..221`).
+        assert_eq!(layout.desc_bounds.min.x - layout.bar_rect.min.x, 103.0);
+        assert_eq!(layout.start_btn_rect.min.x - layout.desc_bounds.max.x, 16.0);
+
+        // Exact 5-stop button gradient & 2-stop `"Try free"` gradient endpoints + hover/press overlays.
+        assert_eq!(sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, 0.0), Color32::from_rgb(0x57, 0xD5, 0xFF));
+        assert_eq!(sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, 0.5), Color32::from_rgb(0x00, 0xE1, 0xEC));
+        assert_eq!(sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, 1.0), Color32::from_rgb(0x18, 0xE9, 0xC7));
+        assert_eq!(sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, 0.0), Color32::from_rgb(0xA8, 0x75, 0xFF));
+        assert_eq!(sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, 1.0), Color32::from_rgb(0x6D, 0x8C, 0xFF));
+        assert_eq!(composite_white_overlay(Color32::from_rgb(0x00, 0xE1, 0xEC), 0x33), Color32::from_rgb(0x33, 0xE7, 0xF0));
     }
 }
