@@ -2,6 +2,7 @@
 //! media import (`<5ms` pure-Rust MP4 header + Win32 Shell cached thumbnail, followed by parallel
 //! background raw-RGBA keyframe, filmstrip, and PCM audio waveform enrichment).
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use capcut_core::editor::MediaAssetKind;
+use capcut_core::editor::{normalize_media_path_key, MediaAssetKind};
 use eframe::egui;
 
 #[cfg(target_os = "windows")]
@@ -19,10 +20,13 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static NEXT_IMPORT_JOB_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_IMPORT_BATCH_ID: AtomicU64 = AtomicU64::new(1);
 static OPEN_DIALOG_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Instant registration payload emitted milliseconds after clicking `Open` or dropping files.
 pub struct InstantMediaFile {
+    pub batch_id: u64,
+    pub batch_total: usize,
     pub job_id: u64,
     pub path: String,
     pub file_name: String,
@@ -39,6 +43,14 @@ pub struct InstantMediaFile {
 pub enum MediaImportEvent {
     /// Stage 1 (`<5ms`): Card appears immediately in Media bin + Player previews right away.
     Added(InstantMediaFile),
+    /// Duplicate path already present in the Media bin (`VECreator.dll` `0x182d80ae0..0x182d80e6e`):
+    /// skips duplicate card creation and background decoding while refreshing selection & Auto saved.
+    AlreadyImported {
+        batch_id: u64,
+        batch_total: usize,
+        path: String,
+        saved_hms: String,
+    },
     /// Stage 2a: Exact `ffprobe` metadata refinement (non-MP4 containers or missing fields).
     Metadata {
         job_id: u64,
@@ -65,8 +77,13 @@ pub enum MediaImportEvent {
 }
 
 /// Opens the native Windows `"Select a media resource"` file dialog on a background thread and
-/// streams selected files into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel background).
-pub fn open_media_file_dialog_async(tx: mpsc::Sender<MediaImportEvent>, ctx: egui::Context) {
+/// streams selected files into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel background),
+/// deduplicating any paths already listed in `existing_path_keys` (`VECreator.dll` `0x182d80ae0`).
+pub fn open_media_file_dialog_async(
+    tx: mpsc::Sender<MediaImportEvent>,
+    ctx: egui::Context,
+    existing_path_keys: Vec<String>,
+) {
     if OPEN_DIALOG_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -81,14 +98,16 @@ pub fn open_media_file_dialog_async(tx: mpsc::Sender<MediaImportEvent>, ctx: egu
         OPEN_DIALOG_ACTIVE.store(false, Ordering::SeqCst);
 
         if !paths.is_empty() {
-            ingest_media_paths_staged(paths, tx, ctx);
+            ingest_media_paths_staged(paths, existing_path_keys, tx, ctx);
         }
     });
 }
 
-/// Streams dropped/pre-selected file paths into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel).
+/// Streams dropped/pre-selected file paths into `tx` in realtime (Stage 1 `<5ms`, Stage 2 parallel),
+/// skipping decode work for paths already listed in `existing_path_keys`.
 pub fn load_media_paths_async(
     paths: Vec<PathBuf>,
+    existing_path_keys: Vec<String>,
     tx: mpsc::Sender<MediaImportEvent>,
     ctx: egui::Context,
 ) {
@@ -96,23 +115,60 @@ pub fn load_media_paths_async(
         return;
     }
     std::thread::spawn(move || {
-        ingest_media_paths_staged(paths, tx, ctx);
+        ingest_media_paths_staged(paths, existing_path_keys, tx, ctx);
     });
+}
+
+/// Partitions incoming file paths into unique entries (preserving first-seen order) and tags each
+/// with whether its normalized key is already present in `existing_path_keys`.
+fn dedup_import_batch_paths(
+    paths: Vec<PathBuf>,
+    existing_path_keys: &[String],
+) -> Vec<(PathBuf, String, bool)> {
+    let existing_set: HashSet<&str> = existing_path_keys.iter().map(String::as_str).collect();
+    let mut seen_in_batch: HashSet<String> = HashSet::with_capacity(paths.len());
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path_str = path.to_string_lossy().replace('\\', "/");
+        let key = normalize_media_path_key(&path_str);
+        if key.is_empty() || !seen_in_batch.insert(key.clone()) {
+            continue;
+        }
+        let already_exists = existing_set.contains(key.as_str());
+        out.push((path, path_str, already_exists));
+    }
+    out
 }
 
 fn ingest_media_paths_staged(
     paths: Vec<PathBuf>,
+    existing_path_keys: Vec<String>,
     tx: mpsc::Sender<MediaImportEvent>,
     ctx: egui::Context,
 ) {
+    let deduped = dedup_import_batch_paths(paths, &existing_path_keys);
+    if deduped.is_empty() {
+        return;
+    }
+    let batch_id = NEXT_IMPORT_BATCH_ID.fetch_add(1, Ordering::Relaxed);
+    let batch_total = deduped.len();
     let saved_hms = local_time_hms();
     let mut jobs: Vec<(u64, PathBuf, MediaAssetKind, f64, u32, u32, bool)> =
-        Vec::with_capacity(paths.len());
+        Vec::with_capacity(deduped.len());
 
     // Stage 1: instant pure-Rust header + Win32 Shell cached thumbnail (`<5ms` per file).
-    for path in paths {
+    for (path, path_str, already_exists) in deduped {
+        if already_exists {
+            let _ = tx.send(MediaImportEvent::AlreadyImported {
+                batch_id,
+                batch_total,
+                path: path_str,
+                saved_hms: saved_hms.clone(),
+            });
+            ctx.request_repaint();
+            continue;
+        }
         let job_id = NEXT_IMPORT_JOB_ID.fetch_add(1, Ordering::Relaxed);
-        let path_str = path.to_string_lossy().replace('\\', "/");
         let file_name = path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
@@ -172,6 +228,8 @@ fn ingest_media_paths_staged(
         }
 
         let _ = tx.send(MediaImportEvent::Added(InstantMediaFile {
+            batch_id,
+            batch_total,
             job_id,
             path: path_str,
             file_name,
@@ -1335,5 +1393,21 @@ mod tests {
         assert_eq!(folded.len(), 2);
         assert!((folded[0] - 0.50).abs() < 1e-4);
         assert!((folded[1] - 0.75).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dedup_import_batch_paths_skips_already_imported_and_in_batch_duplicates() {
+        let existing = vec![normalize_media_path_key(
+            r"C:\Users\agung\Downloads\1212_jernih_hd_1080p.mp4",
+        )];
+        let incoming = vec![
+            PathBuf::from(r"c:\users\agung\downloads\1212_JERNIH_HD_1080P.MP4"),
+            PathBuf::from(r"C:\Users\agung\Downloads\kalo_kamu.mp4"),
+            PathBuf::from("C:/Users/agung/Downloads/kalo_kamu.mp4"),
+        ];
+        let deduped = dedup_import_batch_paths(incoming, &existing);
+        assert_eq!(deduped.len(), 2);
+        assert!(deduped[0].2, "existing path must be flagged already_exists=true");
+        assert!(!deduped[1].2, "new unique path must be flagged already_exists=false");
     }
 }
