@@ -1737,8 +1737,8 @@ fn show_shortcuts_alert_modal(
     let sub_fg = Color32::from_rgb(0x9E, 0x9E, 0x9E);
     let wrapped_lines = wrap_text_lines(ui, cleartype_text, &subtext, 11.5, CtWeight::Regular, sub_fg, modal_bg, body_w);
     let sub_h = (wrapped_lines.len().max(1) as f32) * 15.0;
-    // Top 16 + 44 icon + 14 gap + 20 title + 8 gap + sub_h + 16 gap + 24 buttons + 16 bottom
-    let modal_h = (16.0 + 44.0 + 14.0 + 20.0 + 8.0 + sub_h + 16.0 + 24.0 + 16.0).round();
+    // Top 20 + 52 icon + 16 gap + 20 title + 8 gap + sub_h + 16 gap + 24 buttons + 16 bottom
+    let modal_h = (20.0 + 52.0 + 16.0 + 20.0 + 8.0 + sub_h + 16.0 + 24.0 + 16.0).round();
     let modal_pos = Pos2::new(
         (parent_rect.center().x - modal_w * 0.5).round(),
         (parent_rect.center().y - modal_h * 0.5).round(),
@@ -1769,11 +1769,11 @@ fn show_shortcuts_alert_modal(
 
             // Yellow warning triangle emblem (`AlertDialogIcon` centered at top) with
             // rounded corners, white `!`, and bottom-right rounded-square app badge.
-            let icon_center = Pos2::new(rect.center().x.round(), (rect.min.y + 16.0 + 22.0).round());
+            let icon_center = Pos2::new(rect.center().x.round(), (rect.min.y + 20.0 + 26.0).round());
             let tri_pts_raw = [
-                Pos2::new(icon_center.x, icon_center.y - 22.0),
-                Pos2::new(icon_center.x + 24.5, icon_center.y + 18.5),
-                Pos2::new(icon_center.x - 24.5, icon_center.y + 18.5),
+                Pos2::new(icon_center.x, icon_center.y - 25.0),
+                Pos2::new(icon_center.x + 28.0, icon_center.y + 21.0),
+                Pos2::new(icon_center.x - 28.0, icon_center.y + 21.0),
             ];
             let mut rounded_tri = Vec::with_capacity(24);
             let corner_r = 4.5_f32;
@@ -1825,7 +1825,7 @@ fn show_shortcuts_alert_modal(
             );
 
             // Title (`LVFont.H5Headline16` centered white).
-            let title_y = (rect.min.y + 16.0 + 44.0 + 14.0 + 10.0).round();
+            let title_y = (rect.min.y + 20.0 + 52.0 + 16.0 + 10.0).round();
             cleartype_text.paint_center_w(
                 ui,
                 Pos2::new(rect.center().x.round(), title_y),
