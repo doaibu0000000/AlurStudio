@@ -353,6 +353,167 @@ impl ProjectDetails {
     }
 }
 
+/// The 9 track/clip categories configurable inside CapCut 10.0 `GlobalLinkageSettingDialog.qml`
+/// (`LinkageSettingModel` in `VECreator.dll` `0x18166c440..0x18166d0b0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LinkageItemKind {
+    Text,
+    Effects,
+    Stickers,
+    Filters,
+    Adjust,
+    Overlay,
+    Audio,
+    SoundEffects,
+    TextToSpeech,
+}
+
+impl LinkageItemKind {
+    /// Exact CapCut 10.0 9-item display order (`4 + 4 + 1` grid in `GlobalLinkageSettingDialog.qml`).
+    pub const ALL: [Self; 9] = [
+        Self::Text,
+        Self::Effects,
+        Self::Stickers,
+        Self::Filters,
+        Self::Adjust,
+        Self::Overlay,
+        Self::Audio,
+        Self::SoundEffects,
+        Self::TextToSpeech,
+    ];
+
+    /// Stable `linkage_id` string from `LinkageSettingModel` (`VECreator.dll` `0x18166c454..0x18166cf56`).
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Effects => "effect",
+            Self::Stickers => "sticker",
+            Self::Filters => "filter",
+            Self::Adjust => "adjust",
+            Self::Overlay => "vice",
+            Self::Audio => "music",
+            Self::SoundEffects => "sound",
+            Self::TextToSpeech => "tts",
+        }
+    }
+
+    /// English display label (`pc_maintrack_linkage_panel_cliptype_*`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Text => "Text",
+            Self::Effects => "Effects",
+            Self::Stickers => "Stickers",
+            Self::Filters => "Filters",
+            Self::Adjust => "Adjust",
+            Self::Overlay => "Overlay",
+            Self::Audio => "Audio",
+            Self::SoundEffects => "Sound effects",
+            Self::TextToSpeech => "Text to speech",
+        }
+    }
+}
+
+/// Per-category main-track linkage toggles (`GlobalLinkageSettingDialog.qml`).
+///
+/// Matches CapCut 10.0 defaults: `Text`, `Effects`, `Stickers`, `Filters`, `Adjust`,
+/// `Sound effects`, and `Text to speech` enabled; `Overlay` and `Audio` unchecked by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MainTrackLinkageSettings {
+    pub text: bool,
+    pub effects: bool,
+    pub stickers: bool,
+    pub filters: bool,
+    pub adjust: bool,
+    pub overlay: bool,
+    pub audio: bool,
+    pub sound_effects: bool,
+    pub text_to_speech: bool,
+}
+
+impl Default for MainTrackLinkageSettings {
+    fn default() -> Self {
+        Self {
+            text: true,
+            effects: true,
+            stickers: true,
+            filters: true,
+            adjust: true,
+            overlay: false,
+            audio: false,
+            sound_effects: true,
+            text_to_speech: true,
+        }
+    }
+}
+
+impl MainTrackLinkageSettings {
+    #[must_use]
+    pub const fn get(self, kind: LinkageItemKind) -> bool {
+        match kind {
+            LinkageItemKind::Text => self.text,
+            LinkageItemKind::Effects => self.effects,
+            LinkageItemKind::Stickers => self.stickers,
+            LinkageItemKind::Filters => self.filters,
+            LinkageItemKind::Adjust => self.adjust,
+            LinkageItemKind::Overlay => self.overlay,
+            LinkageItemKind::Audio => self.audio,
+            LinkageItemKind::SoundEffects => self.sound_effects,
+            LinkageItemKind::TextToSpeech => self.text_to_speech,
+        }
+    }
+
+    pub fn set(&mut self, kind: LinkageItemKind, enabled: bool) {
+        match kind {
+            LinkageItemKind::Text => self.text = enabled,
+            LinkageItemKind::Effects => self.effects = enabled,
+            LinkageItemKind::Stickers => self.stickers = enabled,
+            LinkageItemKind::Filters => self.filters = enabled,
+            LinkageItemKind::Adjust => self.adjust = enabled,
+            LinkageItemKind::Overlay => self.overlay = enabled,
+            LinkageItemKind::Audio => self.audio = enabled,
+            LinkageItemKind::SoundEffects => self.sound_effects = enabled,
+            LinkageItemKind::TextToSpeech => self.text_to_speech = enabled,
+        }
+    }
+
+    pub fn toggle(&mut self, kind: LinkageItemKind) {
+        self.set(kind, !self.get(kind));
+    }
+
+    #[must_use]
+    pub fn selected_count(self) -> usize {
+        LinkageItemKind::ALL
+            .into_iter()
+            .filter(|&k| self.get(k))
+            .count()
+    }
+
+    #[must_use]
+    pub fn all_selected(self) -> bool {
+        self.selected_count() == LinkageItemKind::ALL.len()
+    }
+
+    #[must_use]
+    pub fn none_selected(self) -> bool {
+        self.selected_count() == 0
+    }
+
+    pub fn set_all(&mut self, enabled: bool) {
+        for kind in LinkageItemKind::ALL {
+            self.set(kind, enabled);
+        }
+    }
+
+    /// Tri-state `Select all` toggle (`GlobalLinkageSettingDialog.qml` `ButtonGroup`):
+    /// if all 9 are checked -> uncheck all; if unchecked or partially checked -> check all 9.
+    pub fn toggle_select_all(&mut self) {
+        let target = !self.all_selected();
+        self.set_all(target);
+    }
+}
+
 /// Timeline toggle & zoom state (`MainTimeLineToolBar.qml`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineToolState {
@@ -360,6 +521,7 @@ pub struct TimelineToolState {
     pub main_track_magnet: bool,
     pub auto_snapping: bool,
     pub linkage: bool,
+    pub linkage_settings: MainTrackLinkageSettings,
     pub preview_axis: bool,
     pub zoom_level: f32,
     pub playhead_fraction: f32,
@@ -372,6 +534,7 @@ impl Default for TimelineToolState {
             main_track_magnet: true,
             auto_snapping: true,
             linkage: true,
+            linkage_settings: MainTrackLinkageSettings::default(),
             preview_axis: false,
             zoom_level: 0.35,
             playhead_fraction: 0.0,
@@ -1904,9 +2067,10 @@ impl EditorWorkspaceState {
     }
 
     /// Deletes all currently selected unlocked Timeline clips as a single undoable edit, compacts
-    /// the main track when magnet is ON, and collapses any overlay tracks left completely empty.
+    /// the main track when magnet is ON, collapses any overlay tracks left completely empty, and
+    /// deletes/shifts linked overlay clips when `linkage && linkage_settings.overlay` is enabled.
     pub fn delete_selected_timeline_clip(&mut self) -> bool {
-        let removable: Vec<u64> = self
+        let mut removable: Vec<u64> = self
             .selected_timeline_clip_ids_effective()
             .into_iter()
             .filter(|id| {
@@ -1919,6 +2083,42 @@ impl EditorWorkspaceState {
         if removable.is_empty() {
             return false;
         }
+        let link_overlays = self.timeline.linkage && self.timeline.linkage_settings.overlay;
+        let main_before: Vec<(u64, f64, f64)> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(|c| (c.id, c.start_secs, c.end_secs()))
+            .collect();
+        let deleted_main_spans: Vec<(f64, f64)> = main_before
+            .iter()
+            .filter(|(id, _, _)| removable.contains(id))
+            .map(|&(_, s, e)| (s, e))
+            .collect();
+        if link_overlays && !deleted_main_spans.is_empty() {
+            let linked_ov: Vec<u64> = self
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index > 0 && !self.is_track_locked(c.track_index))
+                .filter(|c| {
+                    deleted_main_spans
+                        .iter()
+                        .any(|&(ms, me)| c.start_secs >= ms - 1e-4 && c.start_secs < me - 1e-4)
+                })
+                .map(|c| c.id)
+                .collect();
+            for oid in linked_ov {
+                if !removable.contains(&oid) {
+                    removable.push(oid);
+                }
+            }
+        }
+        let overlay_parents: Vec<(u64, u64, f64)> = if link_overlays {
+            self.collect_linked_overlay_parents(&main_before)
+        } else {
+            Vec::new()
+        };
+
         let mut removed_main = false;
         let mut removed_overlay = false;
         for c in &self.timeline_clips {
@@ -1935,6 +2135,9 @@ impl EditorWorkspaceState {
         self.timeline_clips.retain(|c| !removable.contains(&c.id));
         if removed_main && self.timeline.main_track_magnet {
             self.compact_main_track();
+            if link_overlays {
+                self.apply_linked_overlay_shifts(&overlay_parents);
+            }
         }
         if removed_overlay {
             self.compact_empty_overlay_tracks();
@@ -2489,6 +2692,19 @@ impl EditorWorkspaceState {
         }
         let dur = self.timeline_clips[idx].duration_secs();
         let target_start = new_start_secs.max(0.0);
+        let link_overlays =
+            old_track == 0 && self.timeline.linkage && self.timeline.linkage_settings.overlay;
+        let overlay_parents: Vec<(u64, u64, f64)> = if link_overlays {
+            let main_before: Vec<(u64, f64, f64)> = self
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0)
+                .map(|c| (c.id, c.start_secs, c.end_secs()))
+                .collect();
+            self.collect_linked_overlay_parents(&main_before)
+        } else {
+            Vec::new()
+        };
 
         if insert_new_track && new_track_index > 0 {
             for c in &mut self.timeline_clips {
@@ -2511,6 +2727,9 @@ impl EditorWorkspaceState {
             if old_track == 0 && self.timeline.main_track_magnet {
                 self.compact_main_track();
             }
+            if link_overlays {
+                self.apply_linked_overlay_shifts(&overlay_parents);
+            }
             self.sync_overlay_tracks();
             return true;
         }
@@ -2529,6 +2748,9 @@ impl EditorWorkspaceState {
             }
             if old_track == 0 && self.timeline.main_track_magnet {
                 self.compact_main_track();
+            }
+            if link_overlays {
+                self.apply_linked_overlay_shifts(&overlay_parents);
             }
             self.sync_overlay_tracks();
             return true;
@@ -2565,6 +2787,9 @@ impl EditorWorkspaceState {
             }
             self.timeline_clips = main_clips;
             self.timeline_clips.extend(other_clips);
+            if link_overlays {
+                self.apply_linked_overlay_shifts(&overlay_parents);
+            }
             return true;
         }
 
@@ -2575,7 +2800,45 @@ impl EditorWorkspaceState {
             c.track_index = 0;
             c.start_secs = target_start;
         }
+        if link_overlays {
+            self.apply_linked_overlay_shifts(&overlay_parents);
+        }
         true
+    }
+
+    fn collect_linked_overlay_parents(
+        &self,
+        main_before: &[(u64, f64, f64)],
+    ) -> Vec<(u64, u64, f64)> {
+        self.timeline_clips
+            .iter()
+            .filter(|c| c.track_index > 0 && !self.is_track_locked(c.track_index))
+            .filter_map(|ov| {
+                main_before
+                    .iter()
+                    .find(|&&(_, ms, me)| ov.start_secs >= ms - 1e-4 && ov.start_secs < me - 1e-4)
+                    .map(|&(mid, ms, _)| (ov.id, mid, ms))
+            })
+            .collect()
+    }
+
+    fn apply_linked_overlay_shifts(&mut self, parents: &[(u64, u64, f64)]) {
+        for &(ov_id, main_id, old_main_start) in parents {
+            let Some(new_main_start) = self
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == main_id)
+                .map(|c| c.start_secs)
+            else {
+                continue;
+            };
+            let delta = new_main_start - old_main_start;
+            if delta.abs() > 1e-6 {
+                if let Some(ov) = self.timeline_clips.iter_mut().find(|c| c.id == ov_id) {
+                    ov.start_secs = (ov.start_secs + delta).max(0.0);
+                }
+            }
+        }
     }
 
     fn compact_main_track(&mut self) {
@@ -3558,5 +3821,79 @@ mod tests {
         assert_eq!(state.next_marker_after(0.0), Some(2.0));
         assert_eq!(state.next_marker_after(2.0), Some(8.0));
         assert_eq!(state.prev_marker_before(8.0), Some(2.0));
+    }
+
+    #[test]
+    fn main_track_linkage_settings_defaults_select_all_and_overlay_behavior_match_capcut_rea() {
+        // 1. Exact CapCut 10.0 `GlobalLinkageSettingDialog.qml` defaults: 7/9 checked
+        // (`Overlay` and `Audio` unchecked by default -> indeterminate `Select all`).
+        let mut settings = MainTrackLinkageSettings::default();
+        assert_eq!(settings.selected_count(), 7);
+        assert!(!settings.all_selected());
+        assert!(!settings.none_selected());
+        assert!(settings.get(LinkageItemKind::Text));
+        assert!(settings.get(LinkageItemKind::Effects));
+        assert!(settings.get(LinkageItemKind::Stickers));
+        assert!(settings.get(LinkageItemKind::Filters));
+        assert!(settings.get(LinkageItemKind::Adjust));
+        assert!(!settings.get(LinkageItemKind::Overlay));
+        assert!(!settings.get(LinkageItemKind::Audio));
+        assert!(settings.get(LinkageItemKind::SoundEffects));
+        assert!(settings.get(LinkageItemKind::TextToSpeech));
+
+        // Tri-state `Select all` cycle: partial (7/9) -> all (9/9) -> none (0/9) -> all (9/9).
+        settings.toggle_select_all();
+        assert!(settings.all_selected());
+        settings.toggle_select_all();
+        assert!(settings.none_selected());
+        settings.toggle_select_all();
+        assert!(settings.all_selected());
+
+        // 2. Functional overlay linkage on move & delete when `linkage && linkage_settings.overlay`.
+        let mut state = EditorWorkspaceState::new_project("LinkTest", "C:/Drafts");
+        let mid = state.add_imported_media(
+            "C:/Videos/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            10.0,
+            1080,
+            1920,
+            30.0,
+            "17:20:00".to_owned(),
+        );
+        let m1 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "17:20:01".to_owned())
+            .unwrap();
+        let m2 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 10.0, false, "17:20:02".to_owned())
+            .unwrap();
+        let ov1 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 0.4, 1, 2.0, true, "17:20:03".to_owned())
+            .unwrap();
+        let ov2 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 0.4, 1, 13.0, false, "17:20:04".to_owned())
+            .unwrap();
+
+        // With default `overlay = false`, reordering m1 after m2 leaves ov1 & ov2 stationary.
+        assert!(!state.timeline.linkage_settings.overlay);
+        assert!(state.move_timeline_clip(m1, 0, 18.0, false));
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 2.0).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 13.0).abs() < 1e-4);
+        // Move m1 back to start (`0..10`), m2 to `10..20`.
+        assert!(state.move_timeline_clip(m1, 0, 0.0, false));
+
+        // Turn on `Overlay` linkage: moving m1 after m2 shifts ov1 (+10s -> 12.0) and ov2 (-10s -> 3.0)!
+        state.timeline.linkage = true;
+        state.timeline.linkage_settings.overlay = true;
+        assert!(state.move_timeline_clip(m1, 0, 18.0, false));
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 12.0).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 3.0).abs() < 1e-4);
+
+        // Deleting m2 (now at `0..10`) deletes linked ov2 (at `3.0`) AND ripples m1 (`10->0`) + ov1 (`12->2`)!
+        state.select_single_timeline_clip(m2);
+        assert!(state.delete_selected_timeline_clip());
+        assert!(state.timeline_clips.iter().all(|c| c.id != m2 && c.id != ov2));
+        assert!((state.timeline_clips.iter().find(|c| c.id == m1).unwrap().start_secs - 0.0).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 2.0).abs() < 1e-4);
     }
 }

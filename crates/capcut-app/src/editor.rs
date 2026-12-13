@@ -8,9 +8,9 @@ use std::sync::mpsc;
 use capcut_core::APP_NAME;
 use capcut_core::editor::{
     AudioWaveformSize, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState,
-    ImportedMediaAsset, MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup,
-    ProjectInspectorTab, TimelineClip, TimelineSelectTool, TrackHeightMode, VideoInspectorTab,
-    VideoTransform,
+    ImportedMediaAsset, MainTrackLinkageSettings, MediaAssetKind, MediaMainTab, MediaTreeChild,
+    MediaTreeGroup, ProjectInspectorTab, TimelineClip, TimelineSelectTool, TrackHeightMode,
+    VideoInspectorTab, VideoTransform,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{
@@ -191,6 +191,11 @@ pub struct EditorUiState {
     pub shortcuts_dialog_open: bool,
     pub shortcuts_state: crate::shortcuts_dialog::ShortcutsState,
     pub shortcuts_draft: Option<crate::shortcuts_dialog::ShortcutsDialogDraft>,
+    /// CapCut 10.0 `GlobalLinkageSettingDialog.qml` modal visibility, staged draft toggles, and
+    /// cached `36×28` Overlay preview filmstrip tile (`frame_image.png`).
+    pub linkage_dialog_open: bool,
+    pub linkage_dialog_draft: Option<MainTrackLinkageSettings>,
+    pub linkage_overlay_frame_tex: Option<egui::TextureHandle>,
     pub editing_title: bool,
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
@@ -952,7 +957,9 @@ pub fn show_editor_workspace(
 
     // Reset per-frame CapCut REA deselection tracking before rendering titlebar/popups/panels.
     ui_state.media_click_deselect_requested = false;
-    ui_state.media_click_over_popup = ui_state.modify_dialog_open || ui_state.shortcuts_dialog_open;
+    ui_state.media_click_over_popup = ui_state.modify_dialog_open
+        || ui_state.shortcuts_dialog_open
+        || ui_state.linkage_dialog_open;
 
     let mut command: Option<EditorCommand> = None;
 
@@ -1156,6 +1163,31 @@ pub fn show_editor_workspace(
             cleartype_text,
             sc_now,
         );
+    }
+    if ui_state.linkage_dialog_open {
+        let draft = ui_state
+            .linkage_dialog_draft
+            .get_or_insert(state.timeline.linkage_settings);
+        match crate::linkage_dialog::show_linkage_settings_dialog(
+            ui,
+            full,
+            draft,
+            &mut ui_state.linkage_overlay_frame_tex,
+            editor_icons,
+            cleartype_text,
+        ) {
+            crate::linkage_dialog::LinkageDialogOutcome::Open => {}
+            crate::linkage_dialog::LinkageDialogOutcome::Confirmed => {
+                if let Some(committed) = ui_state.linkage_dialog_draft.take() {
+                    state.timeline.linkage_settings = committed;
+                }
+                ui_state.linkage_dialog_open = false;
+            }
+            crate::linkage_dialog::LinkageDialogOutcome::Canceled => {
+                ui_state.linkage_dialog_draft = None;
+                ui_state.linkage_dialog_open = false;
+            }
+        }
     }
 
     // CapCut 9.9 REA deselection rules (`VECreator.dll` `ResourceGlobalSelect::unselectResources`
@@ -1552,6 +1584,7 @@ fn poll_media_imports_and_playback(
     if !ui_state.editing_title
         && !ui_state.modify_dialog_open
         && !ui_state.shortcuts_dialog_open
+        && !ui_state.linkage_dialog_open
         && !ui.ctx().egui_wants_keyboard_input()
     {
         dispatch_editor_shortcuts(ui, state, ui_state);
@@ -7358,6 +7391,7 @@ fn show_timeline_panel(
     if !ui_state.editing_title
         && !ui_state.modify_dialog_open
         && !ui_state.shortcuts_dialog_open
+        && !ui_state.linkage_dialog_open
         && !ui.ctx().egui_wants_keyboard_input()
         && !state.timeline_clips.is_empty()
     {
@@ -7385,7 +7419,7 @@ fn show_timeline_panel(
     }
     if ui_state.linkage_menu_open {
         let anchor = right_tb.linkage_main.union(right_tb.linkage_arrow);
-        show_linkage_menu_popup(ui, anchor, ui_state, cleartype_text, now);
+        show_linkage_menu_popup(ui, anchor, state, ui_state, cleartype_text);
     }
     if ui_state.preview_axis_menu_open {
         let anchor = right_tb.preview_main.union(right_tb.preview_arrow);
@@ -12855,10 +12889,10 @@ fn paint_timeline_split_switch(
     }
 
     // Right 13×24 dropdown chevron cap (`QUIButton`, `leftMargin: 1`, `checkedMaskColor: #141414`).
-    let arrow_bg = if arrow_hov || menu_open {
+    let arrow_bg = if checked {
+        Some(if arrow_hov { hover_bg } else { checked_bg })
+    } else if arrow_hov || menu_open {
         Some(hover_bg)
-    } else if checked {
-        Some(checked_bg)
     } else {
         None
     };
@@ -12913,15 +12947,16 @@ fn paint_timeline_zoom_slider(ui: &mut egui::Ui, rect: Rect, zoom_level: &mut f3
     ui.painter().rect_filled(thumb_rect, CornerRadius::same(3), Color32::WHITE);
 }
 
-/// Compact popup for `Linkage` chevron (`MainTimeLineToolBar.qml` `customLinkageMenu`).
+/// Compact popup for `Linkage` chevron (`MainTimeLineToolBar.qml:991` `customLinkageMenu` ->
+/// `LVPopupMenu.qml`, measured `182×36`, `r=8`, `28px` row, `22px` left text inset).
 fn show_linkage_menu_popup(
     ui: &egui::Ui,
     anchor: Rect,
+    state: &EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
-    now: f64,
 ) {
-    let popup_size = Vec2::new(178.0, 34.0);
+    let popup_size = Vec2::new(182.0, 36.0);
     let popup_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round());
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let mut close = false;
@@ -12936,7 +12971,7 @@ fn show_linkage_menu_popup(
             paint_lv_menu_surface(ui.painter(), rect, 8);
             let row = Rect::from_min_size(
                 Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0),
-                Vec2::new(rect.width() - 8.0, 26.0),
+                Vec2::new(rect.width() - 8.0, 28.0),
             );
             let resp = ui.interact(row, egui::Id::NULL.with("ed_tl_link_settings"), Sense::click());
             let rbg = if resp.hovered() {
@@ -12949,7 +12984,7 @@ fn show_linkage_menu_popup(
             };
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(row.min.x + 14.0, row.center().y.round()),
+                Pos2::new(rect.min.x + 22.0, row.center().y.round()),
                 "Linkage settings",
                 11.5,
                 CtWeight::Regular,
@@ -12957,7 +12992,8 @@ fn show_linkage_menu_popup(
                 rbg,
             );
             if resp.clicked() {
-                ui_state.show_toast("Main track linkage settings", now);
+                ui_state.linkage_dialog_draft = Some(state.timeline.linkage_settings);
+                ui_state.linkage_dialog_open = true;
                 close = true;
             }
         });
@@ -15516,6 +15552,7 @@ fn update_player_edit_control_interaction(
         || ui_state.menu_open
         || ui_state.modify_dialog_open
         || ui_state.shortcuts_dialog_open
+        || ui_state.linkage_dialog_open
         || ui_state.playhead_scrubbing
         || ui_state.dragging_media_id.is_some()
         || ui_state.dragging_timeline_clip.is_some()

@@ -13,6 +13,7 @@ mod inspector_ai;
 mod inspector_animation;
 mod inspector_audio;
 mod inspector_speed;
+mod linkage_dialog;
 mod media_import;
 mod media_playback;
 mod project_inspector;
