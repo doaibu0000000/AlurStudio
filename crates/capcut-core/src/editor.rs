@@ -988,8 +988,9 @@ impl EditorWorkspaceState {
     /// (`VECreator.dll` `0x1827a063b..0x1827a09ad`) + `lvve::DraftUpdate::insert_segment`
     /// (`videoeditor.dll` `0x1810e1110`):
     /// - Empty timeline or (`main_track_magnet` ON and Main Track unlocked): inserts on Main Track
-    ///   (`track_index = 0`) at `timeline_playhead_secs` using the clip-midpoint seam rule,
-    ///   ripple-compacts Main Track, and preserves linked overlay positions when `linkage` is ON.
+    ///   (`track_index = 0`) at `timeline_playhead_secs` using the clip-midpoint seam rule and
+    ///   ripple-compacts Main Track while keeping overlay tracks (`track_index >= 1`) stationary
+    ///   (CapCut `videoeditor.dll` `addVideo` does not invoke `LinkageConsumer`).
     /// - Free-layer mode (`!main_track_magnet`) or locked Main Track: places at
     ///   `timeline_playhead_secs` on the lowest unlocked video track without overlap (or creates a
     ///   new overlay track above).
@@ -1109,10 +1110,11 @@ impl EditorWorkspaceState {
 
         if effective_track == 0 && self.timeline.main_track_magnet && !was_empty {
             // Exact CapCut 10.0 `lvve::DraftUpdate::insert_segment` (`videoeditor.dll` `0x1810e1110`)
-            // + `adjust_track_target_start_time` (`0x181110220`) + `LinkageEngine`:
+            // + `adjust_track_target_start_time` (`0x181110220`):
             // find the first Main Track clip whose midpoint (`start + dur * 0.5`) is `>= target_start`
-            // (or append if `target_start >= last.end`), ripple-compact Main Track from `0.0`, and
-            // shift linked overlay clips whose owner clip moved right.
+            // (or append if `target_start >= last.end`) and ripple-compact Main Track from `0.0`.
+            // Overlay tracks (`track_index >= 1`) stay stationary even when `linkage` is ON,
+            // matching CapCut 10.0 (`videoeditor.dll` has no `LinkageConsumer` for `addVideo`).
             let target_start = start_secs.max(0.0);
             let mut main_clips: Vec<TimelineClip> = Vec::new();
             let mut other_clips: Vec<TimelineClip> = Vec::new();
@@ -1136,7 +1138,6 @@ impl EditorWorkspaceState {
             } else {
                 0
             };
-            let shifted_old_start = main_clips.get(insert_pos).map(|c| c.start_secs);
             let new_clip = TimelineClip {
                 id: clip_id,
                 media_id,
@@ -1147,22 +1148,12 @@ impl EditorWorkspaceState {
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
             };
-            let new_clip_dur = new_clip.duration_secs();
             main_clips.insert(insert_pos, new_clip);
 
             let mut cursor = 0.0;
             for c in &mut main_clips {
                 c.start_secs = cursor;
                 cursor = c.end_secs();
-            }
-            if self.timeline.linkage {
-                if let Some(shift_from) = shifted_old_start {
-                    for c in &mut other_clips {
-                        if c.start_secs >= shift_from - 1e-4 {
-                            c.start_secs += new_clip_dur;
-                        }
-                    }
-                }
             }
             self.timeline_clips = main_clips;
             self.timeline_clips.extend(other_clips);
@@ -2248,10 +2239,12 @@ mod tests {
     }
 
     #[test]
-    fn click_add_to_track_inserts_at_playhead_midpoint_and_preserves_linkage_matching_capcut_rea() {
+    fn click_add_to_track_inserts_at_playhead_and_keeps_overlays_pinned_matching_capcut_rea() {
         // Mirrors exact CapCut 10.0 `MainTimeLineCanvasUtilsModelImpl::clickResourcesAdd`
         // (`VECreator.dll` `0x1827a063b..0x1827a09ad`) + `lvve::DraftUpdate::insert_segment`
-        // (`videoeditor.dll` `0x1810e1110`) + `adjust_track_target_start_time` (`0x181110220`).
+        // (`videoeditor.dll` `0x1810e1110`) + `adjust_track_target_start_time` (`0x181110220`):
+        // Main Track clips ripple-insert around the playhead midpoint, while overlay tracks stay
+        // pinned at their timestamps even when `linkage` is ON.
         let mut state = EditorWorkspaceState::new_project("1213 (1)", "C:/Drafts");
         let mid = state.add_imported_media(
             "C:/Videos/1212_jernih_hd_1080p.mp4".to_owned(),
@@ -2286,49 +2279,58 @@ mod tests {
         };
         assert_eq!(main_order(&state), vec![(c2, 0.0), (c1, 20.2)]);
 
-        // 3. Move playhead to `40.4` (end) -> `+` appends C3 at `40.4..60.6`, selects C3, playhead stays `40.4`.
-        state.timeline_playhead_secs = 40.4;
+        // 3. Overlay at `0.0` with `linkage = true`: clicking `+` at `playhead = 0.0` TWICE
+        //    ripple-shifts Main Track right, while Track 1 overlay stays pinned at `0.0`!
+        assert!(state.timeline.linkage);
+        let ov_zero = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 0.0, true, "09:48:10".to_owned())
+            .unwrap();
+        state.timeline_playhead_secs = 0.0;
+        let c_head1 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:48:12".to_owned()).unwrap();
+        let c_head2 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:48:14".to_owned()).unwrap();
+        assert_eq!(state.selected_timeline_clip_id, Some(c_head2));
+        assert_eq!(
+            main_order(&state),
+            vec![(c_head2, 0.0), (c_head1, 20.2), (c2, 40.4), (c1, 60.6)]
+        );
+        let ov_zero_clip = state.timeline_clips.iter().find(|c| c.id == ov_zero).unwrap();
+        assert!(
+            (ov_zero_clip.start_secs - 0.0).abs() < 1e-4,
+            "Track 1 overlay at 0.0 must stay pinned when `+` inserts on Main Track even with linkage ON"
+        );
+
+        // 4. Move playhead to `80.8` (end) -> `+` appends C3 at `80.8..101.0`, selects C3, playhead stays `80.8`.
+        state.timeline_playhead_secs = 80.8;
         let c3 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:21".to_owned()).unwrap();
         assert_eq!(state.selected_timeline_clip_id, Some(c3));
-        assert!((state.timeline_playhead_secs - 40.4).abs() < 1e-6);
-        assert_eq!(main_order(&state), vec![(c2, 0.0), (c1, 20.2), (c3, 40.4)]);
+        assert!((state.timeline_playhead_secs - 80.8).abs() < 1e-6);
+        assert_eq!(
+            main_order(&state),
+            vec![(c_head2, 0.0), (c_head1, 20.2), (c2, 40.4), (c1, 60.6), (c3, 80.8)]
+        );
 
-        // 4. Drag overlay C4 onto Track 1 (`0..20.2`), move playhead to seam `20.2`, click `+`:
-        //    C5 inserts on Main Track at `20.2..40.4`, shifts C1 (`40.4`) & C3 (`60.6`),
-        //    overlay C4 (`start = 0.0 < 20.2`) stays pinned at `0.0`, C5 is selected, playhead stays `20.2`.
-        let ov_left = state
-            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 0.0, true, "09:25:26".to_owned())
-            .unwrap();
-        let ov_right = state
+        // 5. Seam & midpoint insertion (`0x1810e1110`): playhead at `20.2` inserts at index 1 (`20.2`),
+        //    playhead at `15.0` (`> 10.1` midpoint of clip 0) also inserts AFTER clip 0 (at index 1),
+        //    while overlays stay pinned at their exact start times.
+        let ov_mid = state
             .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 25.0, false, "09:25:26".to_owned())
             .unwrap();
-        state.timeline_playhead_secs = 20.2;
+        state.timeline_playhead_secs = 15.0;
         let c5 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:29".to_owned()).unwrap();
         assert_eq!(state.selected_timeline_clip_id, Some(c5));
-        assert!((state.timeline_playhead_secs - 20.2).abs() < 1e-6);
         assert_eq!(
             main_order(&state),
-            vec![(c2, 0.0), (c5, 20.2), (c1, 40.4), (c3, 60.6)]
+            vec![
+                (c_head2, 0.0),
+                (c5, 20.2),
+                (c_head1, 40.4),
+                (c2, 60.6),
+                (c1, 80.8),
+                (c3, 101.0),
+            ]
         );
-        let ov_left_clip = state.timeline_clips.iter().find(|c| c.id == ov_left).unwrap();
-        let ov_right_clip = state.timeline_clips.iter().find(|c| c.id == ov_right).unwrap();
-        assert!((ov_left_clip.start_secs - 0.0).abs() < 1e-4, "overlay left of seam must stay at 0.0");
-        assert!(
-            (ov_right_clip.start_secs - 45.2).abs() < 1e-4,
-            "linked overlay anchored to shifted Main Track clip must shift +20.2s"
-        );
-
-        // 5. Midpoint seam rule (`0x1810e1110`): playhead > midpoint of C2 (`15.0 > 10.1`) inserts AFTER C2
-        //    (at index 1, `20.2`), while `linkage = false` leaves overlays stationary.
-        state.timeline.linkage = false;
-        state.timeline_playhead_secs = 15.0;
-        let c6 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:35".to_owned()).unwrap();
-        assert_eq!(
-            main_order(&state),
-            vec![(c2, 0.0), (c6, 20.2), (c5, 40.4), (c1, 60.6), (c3, 80.8)]
-        );
-        let ov_right_unlinked = state.timeline_clips.iter().find(|c| c.id == ov_right).unwrap();
-        assert!((ov_right_unlinked.start_secs - 45.2).abs() < 1e-4);
+        let ov_mid_clip = state.timeline_clips.iter().find(|c| c.id == ov_mid).unwrap();
+        assert!((ov_mid_clip.start_secs - 25.0).abs() < 1e-4, "overlay must stay pinned on addVideo");
 
         // 6. Free-layer mode (`main_track_magnet = false`): `+` places at playhead on lowest free track.
         state.timeline.main_track_magnet = false;
