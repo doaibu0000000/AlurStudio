@@ -554,6 +554,23 @@ impl TimelineToolState {
     pub fn zoom_fit(&mut self) {
         self.zoom_level = 0.35;
     }
+
+    /// Computes CapCut 10.0 `quicklyAdjustZoomFit` (`Shift+Z`) zoom level (`0.0..=1.0`) so the
+    /// full timeline duration fits cleanly inside the visible timeline viewport width.
+    #[must_use]
+    pub fn compute_zoom_fit_level(
+        duration_secs: f64,
+        viewport_w: f32,
+        time_left_margin: f32,
+    ) -> f32 {
+        if duration_secs <= 1e-4 {
+            return 0.35;
+        }
+        // Leave `24px` trailing right margin so the end edge of the last clip stays clearly visible.
+        let avail_w = (viewport_w - time_left_margin.max(0.0) - 24.0).max(40.0);
+        let target_pps = avail_w / (duration_secs as f32).max(0.1);
+        (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(0.0, 1.0)
+    }
 }
 
 /// Kind of imported local media asset.
@@ -2331,12 +2348,32 @@ impl EditorWorkspaceState {
 
         let clip_id = self.timeline_clips[idx].id;
         let track_index = self.timeline_clips[idx].track_index;
+        let link_overlays =
+            track_index == 0 && self.timeline.main_track_magnet && self.timeline.linkage && self.timeline.linkage_settings.overlay;
+        let main_before: Vec<(u64, f64, f64)> = if link_overlays {
+            self.timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0)
+                .map(|c| (c.id, c.start_secs, c.end_secs()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let overlay_parents = if link_overlays {
+            self.collect_linked_overlay_parents(&main_before)
+        } else {
+            Vec::new()
+        };
+
         let split_src = self.timeline_clips[idx].trim_in_secs + (t - self.timeline_clips[idx].start_secs);
         if delete_left {
             self.timeline_clips[idx].trim_in_secs = split_src;
             self.timeline_clips[idx].start_secs = t;
             if track_index == 0 && self.timeline.main_track_magnet {
                 self.compact_main_track();
+                if link_overlays {
+                    self.apply_linked_overlay_shifts(&overlay_parents);
+                }
             }
             if let Some(c) = self.timeline_clips.iter().find(|c| c.id == clip_id) {
                 self.timeline_playhead_secs = c.start_secs;
@@ -2345,6 +2382,9 @@ impl EditorWorkspaceState {
             self.timeline_clips[idx].trim_out_secs = split_src;
             if track_index == 0 && self.timeline.main_track_magnet {
                 self.compact_main_track();
+                if link_overlays {
+                    self.apply_linked_overlay_shifts(&overlay_parents);
+                }
             }
         }
         self.select_single_timeline_clip(clip_id);
@@ -2633,6 +2673,24 @@ impl EditorWorkspaceState {
         if self.is_track_locked(clip_track) {
             return false;
         }
+        let link_overlays = clip_track == 0
+            && self.timeline.main_track_magnet
+            && self.timeline.linkage
+            && self.timeline.linkage_settings.overlay;
+        let main_before: Vec<(u64, f64, f64)> = if link_overlays {
+            self.timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0)
+                .map(|c| (c.id, c.start_secs, c.end_secs()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let overlay_parents = if link_overlays {
+            self.collect_linked_overlay_parents(&main_before)
+        } else {
+            Vec::new()
+        };
         let media_id = self.timeline_clips[idx].media_id;
         let max_src = self
             .media_by_id(media_id)
@@ -2659,10 +2717,9 @@ impl EditorWorkspaceState {
             clip.trim_out_secs = new_out;
         }
         if clip_track == 0 && self.timeline.main_track_magnet {
-            let mut cursor = 0.0;
-            for c in self.timeline_clips.iter_mut().filter(|c| c.track_index == 0) {
-                c.start_secs = cursor;
-                cursor = c.end_secs();
+            self.compact_main_track();
+            if link_overlays {
+                self.apply_linked_overlay_shifts(&overlay_parents);
             }
         }
         let total = self.timeline_duration_secs();
@@ -2842,11 +2899,116 @@ impl EditorWorkspaceState {
     }
 
     fn compact_main_track(&mut self) {
+        let mut main_order: Vec<(u64, f64)> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(|c| (c.id, c.start_secs))
+            .collect();
+        main_order.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let mut cursor = 0.0;
-        for c in self.timeline_clips.iter_mut().filter(|c| c.track_index == 0) {
-            c.start_secs = cursor;
-            cursor = c.end_secs();
+        for (id, _) in main_order {
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == id) {
+                c.start_secs = cursor;
+                cursor = c.end_secs();
+            }
         }
+    }
+
+    /// Toggles `Main track magnet (P)` matching CapCut 10.0 (`en.po` locked-track guards + instant
+    /// magnetic gap compaction when re-enabled `OFF -> ON`, including linked overlay shifts).
+    pub fn toggle_main_track_magnet(&mut self) -> Result<bool, &'static str> {
+        if self.is_track_locked(0) {
+            return Err(if self.timeline.main_track_magnet {
+                "Main track is locked. Couldn't turn off main track magnet."
+            } else {
+                "Main track is locked. Couldn't turn on main track magnet."
+            });
+        }
+        let next = !self.timeline.main_track_magnet;
+        self.timeline.main_track_magnet = next;
+        if next {
+            let mut main_clips: Vec<(u64, f64, f64)> = self
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0)
+                .map(|c| (c.id, c.start_secs, c.end_secs()))
+                .collect();
+            main_clips.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+            let mut cursor = 0.0;
+            let has_gap = main_clips.iter().any(|&(_, start, end)| {
+                let gap = (start - cursor).abs() > 1e-4;
+                cursor = cursor + (end - start);
+                gap
+            });
+            if has_gap {
+                self.timeline_undo_stack.push(self.timeline_clips.clone());
+                self.timeline_redo_stack.clear();
+                let link_overlays = self.timeline.linkage && self.timeline.linkage_settings.overlay;
+                let overlay_parents = if link_overlays {
+                    self.collect_linked_overlay_parents(&main_clips)
+                } else {
+                    Vec::new()
+                };
+                self.compact_main_track();
+                if link_overlays {
+                    self.apply_linked_overlay_shifts(&overlay_parents);
+                }
+                let total = self.timeline_duration_secs();
+                if self.timeline_playhead_secs > total {
+                    self.timeline_playhead_secs = total;
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    /// Fits the Timeline horizontal zoom (`quicklyAdjustZoomFit`, `Shift+Z`) so the full timeline
+    /// duration spans cleanly inside `viewport_w`.
+    pub fn zoom_fit_to_viewport(&mut self, viewport_w: f32, time_left_margin: f32) {
+        let total = self.timeline_duration_secs();
+        self.timeline.zoom_level =
+            TimelineToolState::compute_zoom_fit_level(total, viewport_w, time_left_margin);
+    }
+
+    /// Imports a freshly recorded Voiceover `.wav` file and places it onto the lowest free
+    /// non-overlapping track above the Main Track starting at `start_secs`.
+    pub fn add_recorded_voiceover(
+        &mut self,
+        path: String,
+        file_name: String,
+        duration_secs: f64,
+        start_secs: f64,
+        timestamp_label: String,
+    ) -> Option<(u64, u64)> {
+        let dur = duration_secs.max(0.1);
+        let media_id = self.add_imported_media(
+            path,
+            file_name,
+            MediaAssetKind::Audio,
+            dur,
+            0,
+            0,
+            30.0,
+            timestamp_label.clone(),
+        );
+        let start = start_secs.max(0.0);
+        let mut track_idx = 1usize;
+        while self.is_track_locked(track_idx)
+            || self.has_overlap_on_track(track_idx, start, dur, None)
+        {
+            track_idx += 1;
+        }
+        let clip_id = self.add_media_to_timeline_on_track(
+            media_id,
+            0.0,
+            1.0,
+            track_idx,
+            start,
+            false,
+            timestamp_label,
+        )?;
+        Some((media_id, clip_id))
     }
 
     /// Collapses empty overlay tracks and clamps the playhead after an intra-timeline clip drag ends.
@@ -3895,5 +4057,88 @@ mod tests {
         assert!(state.timeline_clips.iter().all(|c| c.id != m2 && c.id != ov2));
         assert!((state.timeline_clips.iter().find(|c| c.id == m1).unwrap().start_secs - 0.0).abs() < 1e-4);
         assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn right_toolbar_magnet_lock_gap_close_trim_linkage_zoom_fit_and_voiceover_work() {
+        let mut state = EditorWorkspaceState::new_project("RightTbAudit", "C:/Projects");
+        let mid = state.add_imported_media(
+            "C:/Videos/sample.mp4".to_owned(),
+            "sample.mp4".to_owned(),
+            MediaAssetKind::Video,
+            10.0,
+            1920,
+            1080,
+            30.0,
+            "18:10:00".to_owned(),
+        );
+        let m1 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "18:10:01".to_owned())
+            .unwrap();
+        let m2 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 10.0, false, "18:10:02".to_owned())
+            .unwrap();
+        let ov2 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 0.3, 1, 12.0, true, "18:10:03".to_owned())
+            .unwrap();
+
+        // 1. Locked Main Track blocks toggling Main track magnet with exact CapCut 10.0 toast message.
+        state.toggle_track_locked(0);
+        assert_eq!(
+            state.toggle_main_track_magnet(),
+            Err("Main track is locked. Couldn't turn off main track magnet.")
+        );
+        assert!(state.timeline.main_track_magnet);
+        state.toggle_track_locked(0);
+
+        // 2. Turning magnet OFF -> moving m2 to leave a 5s gap -> turning magnet back ON closes gap
+        //    AND shifts linked overlay ov2 by the exact -5s delta!
+        assert_eq!(state.toggle_main_track_magnet(), Ok(false));
+        assert!(state.move_timeline_clip(m2, 0, 15.0, false));
+        assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 15.0).abs() < 1e-4);
+        state.timeline_clips.iter_mut().find(|c| c.id == ov2).unwrap().start_secs = 17.0;
+        state.timeline.linkage = true;
+        state.timeline.linkage_settings.overlay = true;
+        assert_eq!(state.toggle_main_track_magnet(), Ok(true));
+        assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 10.0).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 12.0).abs() < 1e-4);
+
+        // 3. Trimming m1's right edge shorter by 4s compacts m2 (`10 -> 6`) and linked ov2 (`12 -> 8`).
+        assert!(state.trim_timeline_clip(m1, false, -4.0));
+        assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 6.0).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 8.0).abs() < 1e-4);
+
+        // 4. Delete right (W) inside m1 ripples m2 and linked ov2 cleanly.
+        state.timeline_playhead_secs = 3.0;
+        state.select_single_timeline_clip(m1);
+        assert!(state.delete_right_of_playhead());
+        assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 3.0).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 5.0).abs() < 1e-4);
+
+        // 5. Dynamic `zoom_fit_to_viewport` computes lower zoom for long timelines and higher for short ones.
+        let z_short = TimelineToolState::compute_zoom_fit_level(5.0, 900.0, 14.0);
+        let z_long = TimelineToolState::compute_zoom_fit_level(180.0, 900.0, 14.0);
+        assert!(z_short > z_long);
+        state.zoom_fit_to_viewport(900.0, 14.0);
+        let expected_z = TimelineToolState::compute_zoom_fit_level(state.timeline_duration_secs(), 900.0, 14.0);
+        assert!((state.timeline.zoom_level - expected_z).abs() < 1e-5);
+
+        // 6. Recorded Voiceover `.wav` lands cleanly on a non-overlapping track as `MediaAssetKind::Audio`.
+        let (vo_mid, vo_cid) = state
+            .add_recorded_voiceover(
+                "C:/Projects/voiceover_001.wav".to_owned(),
+                "voiceover_001.wav".to_owned(),
+                4.5,
+                5.0,
+                "18:10:10".to_owned(),
+            )
+            .expect("voiceover added");
+        let vo_asset = state.media_by_id(vo_mid).unwrap();
+        assert_eq!(vo_asset.kind, MediaAssetKind::Audio);
+        let vo_clip = state.timeline_clips.iter().find(|c| c.id == vo_cid).unwrap();
+        assert!(vo_clip.track_index >= 1);
+        assert!((vo_clip.start_secs - 5.0).abs() < 1e-4);
+        // Should avoid overlapping ov2 on track 1 at `5.0..8.0` -> placed on track 2!
+        assert_eq!(vo_clip.track_index, 2);
     }
 }

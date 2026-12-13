@@ -1476,6 +1476,49 @@ fn run_video_decode_loop(
 }
 
 #[cfg(target_os = "windows")]
+mod winmm_waveout {
+    #[repr(C, packed)]
+    pub struct WaveFormatEx {
+        pub w_format_tag: u16,
+        pub n_channels: u16,
+        pub n_samples_per_sec: u32,
+        pub n_avg_bytes_per_sec: u32,
+        pub n_block_align: u16,
+        pub w_bits_per_sample: u16,
+        pub cb_size: u16,
+    }
+
+    #[repr(C)]
+    pub struct WaveHdr {
+        pub lp_data: *mut u8,
+        pub dw_buffer_length: u32,
+        pub dw_bytes_recorded: u32,
+        pub dw_user: usize,
+        pub dw_flags: u32,
+        pub dw_loops: u32,
+        pub lp_next: *mut WaveHdr,
+        pub reserved: usize,
+    }
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        pub fn waveOutOpen(
+            phwo: *mut isize,
+            u_device_id: u32,
+            pwfx: *const WaveFormatEx,
+            dw_callback: usize,
+            dw_instance: usize,
+            fdw_open: u32,
+        ) -> u32;
+        pub fn waveOutPrepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        pub fn waveOutWrite(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        pub fn waveOutUnprepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+        pub fn waveOutReset(hwo: isize) -> u32;
+        pub fn waveOutClose(hwo: isize) -> u32;
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 fn run_audio_playback_loop(
     path: &str,
@@ -1488,45 +1531,10 @@ fn run_audio_playback_loop(
     shared: &Mutex<PlaybackShared>,
     ctx: &egui::Context,
 ) {
-    #[repr(C, packed)]
-    struct WaveFormatEx {
-        w_format_tag: u16,
-        n_channels: u16,
-        n_samples_per_sec: u32,
-        n_avg_bytes_per_sec: u32,
-        n_block_align: u16,
-        w_bits_per_sample: u16,
-        cb_size: u16,
-    }
-
-    #[repr(C)]
-    struct WaveHdr {
-        lp_data: *mut u8,
-        dw_buffer_length: u32,
-        dw_bytes_recorded: u32,
-        dw_user: usize,
-        dw_flags: u32,
-        dw_loops: u32,
-        lp_next: *mut WaveHdr,
-        reserved: usize,
-    }
-
-    #[link(name = "winmm")]
-    unsafe extern "system" {
-        fn waveOutOpen(
-            phwo: *mut isize,
-            u_device_id: u32,
-            pwfx: *const WaveFormatEx,
-            dw_callback: usize,
-            dw_instance: usize,
-            fdw_open: u32,
-        ) -> u32;
-        fn waveOutPrepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutWrite(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutUnprepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutReset(hwo: isize) -> u32;
-        fn waveOutClose(hwo: isize) -> u32;
-    }
+    use winmm_waveout::{
+        WaveFormatEx, WaveHdr, waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset,
+        waveOutUnprepareHeader, waveOutWrite,
+    };
 
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WAVE_FORMAT_PCM: u16 = 1;
@@ -2613,45 +2621,10 @@ fn run_timeline_audio_mixer_loop(
     shared: &Mutex<TimelineAudioShared>,
     ctx: &egui::Context,
 ) {
-    #[repr(C, packed)]
-    struct WaveFormatEx {
-        w_format_tag: u16,
-        n_channels: u16,
-        n_samples_per_sec: u32,
-        n_avg_bytes_per_sec: u32,
-        n_block_align: u16,
-        w_bits_per_sample: u16,
-        cb_size: u16,
-    }
-
-    #[repr(C)]
-    struct WaveHdr {
-        lp_data: *mut u8,
-        dw_buffer_length: u32,
-        dw_bytes_recorded: u32,
-        dw_user: usize,
-        dw_flags: u32,
-        dw_loops: u32,
-        lp_next: *mut WaveHdr,
-        reserved: usize,
-    }
-
-    #[link(name = "winmm")]
-    unsafe extern "system" {
-        fn waveOutOpen(
-            phwo: *mut isize,
-            u_device_id: u32,
-            pwfx: *const WaveFormatEx,
-            dw_callback: usize,
-            dw_instance: usize,
-            fdw_open: u32,
-        ) -> u32;
-        fn waveOutPrepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutWrite(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutUnprepareHeader(hwo: isize, pwh: *mut WaveHdr, cbwh: u32) -> u32;
-        fn waveOutReset(hwo: isize) -> u32;
-        fn waveOutClose(hwo: isize) -> u32;
-    }
+    use winmm_waveout::{
+        WaveFormatEx, WaveHdr, waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset,
+        waveOutUnprepareHeader, waveOutWrite,
+    };
 
     const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
     const WAVE_FORMAT_PCM: u16 = 1;
@@ -2928,6 +2901,224 @@ fn run_timeline_audio_mixer_loop(
     _ctx: &egui::Context,
 ) {
 }
+
+// ---------------------------------------------------------------------------
+// 5. Coalesced Hover-Audio Scrub Grain Player (Preview Axis `video and audio`)
+// ---------------------------------------------------------------------------
+
+struct AudioScrubReq {
+    path: String,
+    src_secs: f64,
+    gain: f32,
+}
+
+/// Non-blocking single-slot audio scrub grain worker used by CapCut 10.0 `Preview axis` when
+/// `"Preview video and audio"` (`CommandDefine.Type.previewImageAudio`) is active.
+/// Coalesces rapid hover movements into the latest slot so UI never blocks or queues up.
+pub struct AudioScrubWorker {
+    pending: Arc<(Mutex<(Option<AudioScrubReq>, bool)>, Condvar)>,
+    started: bool,
+}
+
+impl Default for AudioScrubWorker {
+    fn default() -> Self {
+        Self {
+            pending: Arc::new((Mutex::new((None, false)), Condvar::new())),
+            started: false,
+        }
+    }
+}
+
+impl AudioScrubWorker {
+    /// Queues (or coalesces) a clickless 60ms stereo audio scrub grain at `src_secs`.
+    pub fn request_grain(&mut self, path: String, src_secs: f64, gain: f32) {
+        if gain <= 1e-4 {
+            return;
+        }
+        if !self.started {
+            self.started = true;
+            let shared = Arc::clone(&self.pending);
+            let _ = std::thread::Builder::new()
+                .name("alurstudio-audio-scrub".into())
+                .spawn(move || run_audio_scrub_worker(shared));
+        }
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut guard) = lock.lock() {
+            guard.0 = Some(AudioScrubReq {
+                path,
+                src_secs: src_secs.max(0.0),
+                gain: gain.clamp(0.0, 2.0),
+            });
+            cvar.notify_one();
+        }
+    }
+
+    /// Discards any pending unplayed audio scrub request (e.g. when leaving timeline or switching to video-only).
+    pub fn clear(&self) {
+        let (lock, _) = &*self.pending;
+        if let Ok(mut guard) = lock.lock() {
+            guard.0 = None;
+        }
+    }
+}
+
+impl Drop for AudioScrubWorker {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.pending;
+        if let Ok(mut guard) = lock.lock() {
+            guard.0 = None;
+            guard.1 = true;
+            cvar.notify_one();
+        }
+    }
+}
+
+/// Applies a smooth 6ms linear fade-in & fade-out envelope plus gain to stereo 16-bit PCM bytes
+/// so short hover-scrub grains never produce speaker pops or clicks.
+fn shape_audio_scrub_grain(pcm: &mut [u8], gain: f32, sample_rate: u32) {
+    let total_frames = pcm.len() / 4;
+    if total_frames == 0 {
+        return;
+    }
+    let fade_frames = ((sample_rate as usize) * 6 / 1000).min(total_frames / 2).max(1);
+    for frame in 0..total_frames {
+        let env = if frame < fade_frames {
+            (frame as f32) / (fade_frames as f32)
+        } else if frame + fade_frames >= total_frames {
+            ((total_frames - 1 - frame) as f32) / (fade_frames as f32)
+        } else {
+            1.0
+        };
+        let scale = (gain * env).clamp(0.0, 1.5);
+        for ch in 0..2 {
+            let off = frame * 4 + ch * 2;
+            let s = i16::from_le_bytes([pcm[off], pcm[off + 1]]) as f32;
+            let out = (s * scale).clamp(-30_000.0, 30_000.0).round() as i16;
+            let b = out.to_le_bytes();
+            pcm[off] = b[0];
+            pcm[off + 1] = b[1];
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn run_audio_scrub_worker(shared: Arc<(Mutex<(Option<AudioScrubReq>, bool)>, Condvar)>) {
+    use winmm_waveout::{
+        WaveFormatEx, WaveHdr, waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset,
+        waveOutUnprepareHeader, waveOutWrite,
+    };
+
+    const SAMPLE_RATE: u32 = 44_100;
+    const WAVE_FORMAT_PCM: u16 = 1;
+    const WAVE_MAPPER: u32 = u32::MAX;
+    const WHDR_DONE: u32 = 0x0000_0001;
+
+    let fmt = WaveFormatEx {
+        w_format_tag: WAVE_FORMAT_PCM,
+        n_channels: 2,
+        n_samples_per_sec: SAMPLE_RATE,
+        n_avg_bytes_per_sec: SAMPLE_RATE * 4,
+        n_block_align: 4,
+        w_bits_per_sample: 16,
+        cb_size: 0,
+    };
+    let mut hwo: isize = 0;
+    // SAFETY: `fmt` and `hwo` are valid stack-allocated structs for `waveOutOpen`.
+    if unsafe { waveOutOpen(&mut hwo, WAVE_MAPPER, &fmt, 0, 0, 0) } != 0 || hwo == 0 {
+        return;
+    }
+    let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+
+    let (lock, cvar) = &*shared;
+    loop {
+        let req = {
+            let Ok(mut guard) = lock.lock() else {
+                break;
+            };
+            while guard.0.is_none() && !guard.1 {
+                guard = match cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+            if guard.1 {
+                break;
+            }
+            guard.0.take()
+        };
+        let Some(req) = req else {
+            continue;
+        };
+        let out = hidden_ffmpeg()
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                &format!("{:.3}", req.src_secs),
+                "-i",
+                &req.path,
+                "-t",
+                "0.060",
+                "-vn",
+                "-sn",
+                "-dn",
+                "-f",
+                "s16le",
+                "-ac",
+                "2",
+                "-ar",
+                "44100",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        let Ok(out) = out else {
+            continue;
+        };
+        let mut pcm = out.stdout;
+        let usable = (pcm.len() / 4) * 4;
+        if usable < 256 {
+            continue;
+        }
+        pcm.truncate(usable);
+        shape_audio_scrub_grain(&mut pcm, req.gain, SAMPLE_RATE);
+
+        let mut hdr = WaveHdr {
+            lp_data: pcm.as_mut_ptr(),
+            dw_buffer_length: pcm.len() as u32,
+            dw_bytes_recorded: 0,
+            dw_user: 0,
+            dw_flags: 0,
+            dw_loops: 0,
+            lp_next: std::ptr::null_mut(),
+            reserved: 0,
+        };
+        // SAFETY: `pcm` and `hdr` stay alive on stack until `WHDR_DONE` or `waveOutReset`.
+        unsafe {
+            if waveOutPrepareHeader(hwo, &mut hdr, hdr_size) == 0 {
+                let _ = waveOutWrite(hwo, &mut hdr, hdr_size);
+                let deadline = Instant::now() + Duration::from_millis(85);
+                while (hdr.dw_flags & WHDR_DONE) == 0 && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if (hdr.dw_flags & WHDR_DONE) == 0 {
+                    let _ = waveOutReset(hwo);
+                }
+                let _ = waveOutUnprepareHeader(hwo, &mut hdr, hdr_size);
+            }
+        }
+    }
+    // SAFETY: flush and close `waveOut` handle cleanly on exit.
+    unsafe {
+        let _ = waveOutReset(hwo);
+        let _ = waveOutClose(hwo);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_audio_scrub_worker(_shared: Arc<(Mutex<(Option<AudioScrubReq>, bool)>, Condvar)>) {}
 
 #[cfg(test)]
 mod tests {
