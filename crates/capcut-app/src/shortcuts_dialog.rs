@@ -1767,24 +1767,42 @@ fn show_shortcuts_alert_modal(
                 StrokeKind::Inside,
             );
 
-            // Warning circle emblem (`AlertDialogIcon` centered at top).
+            // Yellow warning triangle emblem (`AlertDialogIcon` centered at top) with
+            // white `!` and bottom-right rounded-square app badge, matching CapCut 10.0.
             let icon_center = Pos2::new(rect.center().x.round(), (rect.min.y + 16.0 + 22.0).round());
-            ui.painter()
-                .circle_filled(icon_center, 20.0, Color32::from_rgb(0x3D, 0x32, 0x18));
-            ui.painter().circle_stroke(
-                icon_center,
-                20.0,
-                Stroke::new(1.5, Color32::from_rgb(0xF5, 0xA6, 0x23)),
-            );
+            let tri_top = Pos2::new(icon_center.x, icon_center.y - 19.0);
+            let tri_bl = Pos2::new(icon_center.x - 21.0, icon_center.y + 17.0);
+            let tri_br = Pos2::new(icon_center.x + 21.0, icon_center.y + 17.0);
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![tri_top, tri_br, tri_bl],
+                Color32::from_rgb(0xF5, 0xB8, 0x18),
+                Stroke::new(2.0, Color32::from_rgb(0xFF, 0xE6, 0x99)),
+            ));
+            // White `!` inside triangle
             ui.painter().rect_filled(
-                Rect::from_center_size(Pos2::new(icon_center.x, icon_center.y - 3.5), Vec2::new(3.0, 12.0)),
+                Rect::from_center_size(Pos2::new(icon_center.x, icon_center.y - 1.5), Vec2::new(3.2, 12.0)),
                 CornerRadius::same(1),
-                Color32::from_rgb(0xF5, 0xA6, 0x23),
+                Color32::WHITE,
             );
             ui.painter().circle_filled(
-                Pos2::new(icon_center.x, icon_center.y + 7.5),
-                1.9,
-                Color32::from_rgb(0xF5, 0xA6, 0x23),
+                Pos2::new(icon_center.x, icon_center.y + 9.5),
+                2.0,
+                Color32::WHITE,
+            );
+            // Bottom-right white rounded-square badge
+            let badge_rect = Rect::from_min_size(
+                Pos2::new(icon_center.x + 6.0, icon_center.y + 2.0),
+                Vec2::splat(20.0),
+            );
+            ui.painter().rect_filled(badge_rect, CornerRadius::same(5), Color32::WHITE);
+            cleartype_text.paint_center_w(
+                ui,
+                badge_rect.center(),
+                "A",
+                12.0,
+                CtWeight::Bold,
+                Color32::from_rgb(0x14, 0x14, 0x16),
+                Color32::WHITE,
             );
 
             // Title (`LVFont.H5Headline16` centered white).
