@@ -933,7 +933,14 @@ fn rasterize_icon_rect_impl(
     linear_color: bool,
 ) -> ColorImage {
     let supersample = if linear_color {
-        if out_w.max(out_h) <= 48 { 8 } else { 4 }
+        let max_dim = out_w.max(out_h);
+        if max_dim <= 48 {
+            8
+        } else if max_dim >= 256 {
+            2
+        } else {
+            4
+        }
     } else {
         (128 / out_w.max(out_h)).max(4)
     };
@@ -973,8 +980,18 @@ fn rasterize_icon_rect_impl(
             DrawOp::FillEvenOdd { path, color } => {
                 let subpaths = parse_and_flatten(path, scale_x, scale_y);
                 let edges = collect_edges(&subpaths);
+                if edges.is_empty() {
+                    continue;
+                }
+                let (mut y_lo, mut y_hi) = (f32::INFINITY, f32::NEG_INFINITY);
+                for &(_, ey0, _, ey1) in &edges {
+                    y_lo = y_lo.min(ey0.min(ey1));
+                    y_hi = y_hi.max(ey0.max(ey1));
+                }
+                let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
+                let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
                 let mut xs: Vec<f32> = Vec::with_capacity(32);
-                for y in 0..grid_h {
+                for y in y_start..y_end {
                     let sy = y as f32 + 0.5;
                     xs.clear();
                     for &(x0, y0, x1, y1) in &edges {
@@ -1006,8 +1023,18 @@ fn rasterize_icon_rect_impl(
             DrawOp::FillNonZero { path, color } => {
                 let subpaths = parse_and_flatten(path, scale_x, scale_y);
                 let edges = collect_edges(&subpaths);
+                if edges.is_empty() {
+                    continue;
+                }
+                let (mut y_lo, mut y_hi) = (f32::INFINITY, f32::NEG_INFINITY);
+                for &(_, ey0, _, ey1) in &edges {
+                    y_lo = y_lo.min(ey0.min(ey1));
+                    y_hi = y_hi.max(ey0.max(ey1));
+                }
+                let y_start = (y_lo.floor().max(0.0) as usize).min(grid_h);
+                let y_end = (y_hi.ceil().max(0.0) as usize).min(grid_h);
                 let mut xs: Vec<(f32, i32)> = Vec::with_capacity(32);
-                for y in 0..grid_h {
+                for y in y_start..y_end {
                     let sy = y as f32 + 0.5;
                     xs.clear();
                     for &(x0, y0, x1, y1) in &edges {
