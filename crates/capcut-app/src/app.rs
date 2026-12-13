@@ -110,7 +110,9 @@ impl AlurStudioApp {
             promo_slide: 0,
             home_state: home::HomeWorkspaceState::default(),
             editor_state,
-            editor_ui: editor::EditorUiState::default(),
+            editor_ui: editor::EditorUiState::with_shortcuts(
+                crate::shortcuts_dialog::ShortcutsState::load_or_default(),
+            ),
             suite_textures,
             sidebar_icons,
             editor_icons,
@@ -123,7 +125,8 @@ impl AlurStudioApp {
     fn open_new_editor_project(&mut self, ui: &egui::Ui, is_maximized: bool) {
         self.editor_state =
             EditorWorkspaceState::new_project(default_draft_name(), default_projects_root());
-        self.editor_ui = editor::EditorUiState::default();
+        let preserved_shortcuts = self.editor_ui.shortcuts_state.clone();
+        self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
         self.header_state.clear_utility();
         self.screen = AppScreen::Editor;
 
@@ -157,7 +160,8 @@ impl AlurStudioApp {
 
     fn return_to_home(&mut self, ui: &egui::Ui, is_maximized: bool) {
         self.screen = AppScreen::Home;
-        self.editor_ui = editor::EditorUiState::default();
+        let preserved_shortcuts = self.editor_ui.shortcuts_state.clone();
+        self.editor_ui = editor::EditorUiState::with_shortcuts(preserved_shortcuts);
 
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = rgb(Palette::BG_WINDOW);
@@ -837,14 +841,26 @@ impl eframe::App for AlurStudioApp {
                         );
                     });
 
-                // Keyboard shortcuts matching `MainWindow.qml` (`Ctrl+W` -> Back to home, `Ctrl+N` -> New project).
+                // Dynamic app-level shortcuts read from `editor_ui.shortcuts_state`
+                // (`ba_new_project` `Ctrl+N`, `ba_back_to_edit` `Ctrl+Alt+Q`, `ba_quit` `Ctrl+Q`, plus `Ctrl+W` Back to home).
                 if !self.editor_ui.editing_title
                     && !self.editor_ui.modify_dialog_open
                     && !self.editor_ui.shortcuts_dialog_open
+                    && !ui.ctx().egui_wants_keyboard_input()
                 {
-                    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::W)) {
+                    let sc = &self.editor_ui.shortcuts_state;
+                    let (is_quit, is_back_home, is_new_proj) = ui.input(|i| {
+                        let quit = sc.matches_pressed(i, "ba_quit");
+                        let back = sc.matches_pressed(i, "ba_back_to_edit")
+                            || (i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(egui::Key::W));
+                        let new_p = sc.matches_pressed(i, "ba_new_project");
+                        (quit, back, new_p)
+                    });
+                    if is_quit {
+                        ui.send_viewport_cmd(ViewportCommand::Close);
+                    } else if is_back_home {
                         cmd = Some(editor::EditorCommand::BackToHome);
-                    } else if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::N)) {
+                    } else if is_new_proj {
                         cmd = Some(editor::EditorCommand::NewProject);
                     }
                 }
