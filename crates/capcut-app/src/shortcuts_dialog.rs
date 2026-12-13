@@ -1825,7 +1825,7 @@ fn show_shortcuts_alert_modal(
             );
 
             // Title (`LVFont.H5Headline16` centered white).
-            let title_y = (rect.min.y + 20.0 + 52.0 + 16.0 + 10.0).round();
+            let title_y = (rect.min.y + 20.0 + 52.0 + 22.0 + 10.0).round();
             cleartype_text.paint_center_w(
                 ui,
                 Pos2::new(rect.center().x.round(), title_y),
@@ -1837,7 +1837,7 @@ fn show_shortcuts_alert_modal(
             );
 
             // Subtext lines (`LVFont.ButtonRegular11` `#9E9E9E` centered).
-            let mut line_y = title_y + 18.0 + 7.0;
+            let mut line_y = title_y + 18.0 + 5.0;
             for line in &wrapped_lines {
                 cleartype_text.paint_center_w(
                     ui,
