@@ -54,6 +54,123 @@ pub struct ModifyDialogDraft {
     pub open_combo: Option<&'static str>,
 }
 
+/// Active CapCut 10.0 `PlayerSafeAreaViewModel` social media safe-area preview mode
+/// (`PlayerSafeArea.qml` + `VECreator.dll` `0x242ab61`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerSocialSafeArea {
+    #[default]
+    None,
+    TikTok,
+    YouTubeShorts,
+    InstagramReels,
+}
+
+/// Active CapCut 10.0 `VEPlayerViewModel` playback preview quality mode
+/// (`ControlItem.qml:279-316` + `VECreator.dll` `0x22da4b2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerPlaybackQuality {
+    #[default]
+    Full,
+    High,
+    Medium,
+    Low,
+}
+
+impl PlayerPlaybackQuality {
+    const ALL: [Self; 4] = [Self::Full, Self::High, Self::Medium, Self::Low];
+
+    const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
+        }
+    }
+
+    const fn menu_title(self) -> &'static str {
+        match self {
+            Self::Full => "Full quality",
+            Self::High => "High quality",
+            Self::Medium => "Medium quality",
+            Self::Low => "Low quality",
+        }
+    }
+
+    const fn menu_subtext(self) -> &'static str {
+        match self {
+            Self::Full => "Original video resolution",
+            Self::High => "Smooth playback, no impact on exported video",
+            Self::Medium => "Smoother playback, no impact on exported video",
+            Self::Low => "Smoothest playback, no impact on exported video",
+        }
+    }
+
+    const fn scale_factor(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::High => 0.75,
+            Self::Medium => 0.5,
+            Self::Low => 0.25,
+        }
+    }
+}
+
+/// CapCut 10.0 `ControlItem.qml:371-375` Player zoom percentage (`50%..=400%`, default `100%`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerZoomPct(f32);
+
+impl Default for PlayerZoomPct {
+    fn default() -> Self {
+        Self(100.0)
+    }
+}
+
+impl PlayerZoomPct {
+    pub const MIN: f32 = 50.0;
+    pub const BASE: f32 = 100.0;
+    pub const MAX: f32 = 400.0;
+    pub const BUTTON_STEP: f32 = 10.0;
+    pub const SNAP_RANGE: f32 = 5.0;
+
+    #[must_use]
+    pub fn get(self) -> f32 {
+        self.0.clamp(Self::MIN, Self::MAX)
+    }
+
+    #[must_use]
+    pub fn factor(self) -> f32 {
+        self.get() / 100.0
+    }
+
+    pub fn set(&mut self, pct: f32) {
+        self.0 = pct.clamp(Self::MIN, Self::MAX);
+    }
+
+    /// CapCut `ControlItem.qml:424-427, 500-503` button/shortcut step (`±10%`, snapping to `100%`
+    /// when within `±5%` of `100%`).
+    pub fn step(&mut self, delta: f32) {
+        let mut next = self.get() + delta;
+        if (next - Self::BASE).abs() <= Self::SNAP_RANGE {
+            next = Self::BASE;
+        }
+        self.set(next);
+    }
+
+    pub fn reset(&mut self) {
+        self.0 = Self::BASE;
+    }
+}
+
+/// Which Player bottom control bar popup is currently open (mutually exclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerBarPopup {
+    SafeArea,
+    PlaybackQuality,
+    ZoomSlider,
+    AspectRatio,
+}
+
 #[derive(Default)]
 pub struct EditorUiState {
     pub menu_open: bool,
@@ -182,6 +299,16 @@ pub struct EditorUiState {
     pub shuttle_speed: f32,
     /// Tracks Editor window fullscreen toggle state for `Ctrl+Shift+F` / `Ctrl+F` / `Esc`.
     pub fullscreen_active: bool,
+    /// Active CapCut 10.0 Social Media Preview safe-area overlay (`PlayerSafeAreaViewModel`).
+    pub player_safe_area: PlayerSocialSafeArea,
+    /// Operator 5% / 10% title/action safe-area white guide frame (`PlayerSafeArea.qml:40-63`).
+    pub player_operator_safe_area: bool,
+    /// Active CapCut 10.0 Player playback quality (`previewQualityInfo`: Full / High / Medium / Low).
+    pub player_quality: PlayerPlaybackQuality,
+    /// Active CapCut 10.0 Player zoom percentage (`50%..=400%`, default `100%`).
+    pub player_zoom: PlayerZoomPct,
+    /// Currently open popup attached to the Player bottom control bar (mutually exclusive).
+    pub player_bar_popup: Option<PlayerBarPopup>,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -9459,6 +9586,21 @@ fn dispatch_editor_shortcuts(
         ui.send_viewport_cmd(ViewportCommand::Fullscreen(ui_state.fullscreen_active));
         return;
     }
+    if pressed("pl_zoom_in") {
+        ui_state.player_zoom.step(PlayerZoomPct::BUTTON_STEP);
+        ui_state.show_toast(format!("Zoom {:.0}%", ui_state.player_zoom.get()), now);
+        return;
+    }
+    if pressed("pl_zoom_out") {
+        ui_state.player_zoom.step(-PlayerZoomPct::BUTTON_STEP);
+        ui_state.show_toast(format!("Zoom {:.0}%", ui_state.player_zoom.get()), now);
+        return;
+    }
+    if pressed("pl_zoom_fit") {
+        ui_state.player_zoom.reset();
+        ui_state.show_toast("Zoom 100%", now);
+        return;
+    }
     if pressed("ba_exit_full_screen") && ui_state.fullscreen_active {
         ui_state.fullscreen_active = false;
         ui.send_viewport_cmd(ViewportCommand::Fullscreen(false));
@@ -12817,6 +12959,188 @@ fn compute_player_frame_rect(
     (rect, (draw_w_px, draw_h_px))
 }
 
+/// Applies CapCut `Player.qml` `videoEntity.scale(zoomValue)` (`0.5..=4.0`) to the `100%` fitted
+/// Player composition rect around `canvas_rect.center()`, snapped to physical display pixels.
+fn compute_player_frame_rect_zoomed(
+    canvas_rect: Rect,
+    src_w: f32,
+    src_h: f32,
+    zoom_factor: f32,
+    ppp: f32,
+) -> (Rect, (u32, u32)) {
+    let (base_rect, base_phys) = compute_player_frame_rect(canvas_rect, src_w, src_h, ppp);
+    let z = zoom_factor.clamp(0.5, 4.0);
+    if (z - 1.0).abs() < 1e-4 {
+        return (base_rect, base_phys);
+    }
+    let scaled_w_px = ((((base_phys.0 as f32) * z).round() as u32).max(2) / 2) * 2;
+    let scaled_h_px = ((((base_phys.1 as f32) * z).round() as u32).max(2) / 2) * 2;
+    let min_x_px = (canvas_rect.center().x * ppp - (scaled_w_px as f32) * 0.5).round();
+    let min_y_px = (canvas_rect.center().y * ppp - (scaled_h_px as f32) * 0.5).round();
+    let rect = Rect::from_min_size(
+        Pos2::new(min_x_px / ppp, min_y_px / ppp),
+        Vec2::new((scaled_w_px as f32) / ppp, (scaled_h_px as f32) / ppp),
+    );
+    // Keep decode target capped sensibly so 400% zoom remains crisp without excessive decode cost.
+    let decode_w = scaled_w_px.min(2048) & !1;
+    let decode_h = scaled_h_px.min(2048) & !1;
+    (rect, (decode_w.max(2), decode_h.max(2)))
+}
+
+/// Fits a media frame `(src_w, src_h)` centered inside composition canvas `base_rect` without
+/// stretching when `state.details.aspect_ratio` overrides the original clip aspect ratio.
+fn fit_media_rect_in_canvas(base_rect: Rect, src_w: f32, src_h: f32) -> Rect {
+    if src_w <= 0.0 || src_h <= 0.0 || !base_rect.is_positive() {
+        return base_rect;
+    }
+    let scale = (base_rect.width() / src_w).min(base_rect.height() / src_h);
+    Rect::from_center_size(
+        base_rect.center(),
+        Vec2::new(src_w * scale, src_h * scale),
+    )
+}
+
+/// Scales the Player decode resolution according to CapCut's `Playback quality` setting
+/// (`Full = 100%`, `High = 75%`, `Medium = 50%`, `Low = 25%`; never affects export).
+fn apply_playback_quality_dims(phys: (u32, u32), quality: PlayerPlaybackQuality) -> (u32, u32) {
+    let f = quality.scale_factor();
+    if (f - 1.0).abs() < 1e-4 {
+        return phys;
+    }
+    let min_w = phys.0.min(64).max(2);
+    let min_h = phys.1.min(64).max(2);
+    let w = ((((phys.0 as f32) * f).round() as u32).max(min_w) / 2) * 2;
+    let h = ((((phys.1 as f32) * f).round() as u32).max(min_h) / 2) * 2;
+    (w.max(2), h.max(2))
+}
+
+/// Exact CapCut 10.0 `VEPlayerViewModel::canvasInfoLabel` (`VECreator.dll` `0x22d11b5` + `en.po`).
+fn player_canvas_ratio_badge_label(aspect_ratio: &str) -> &'static str {
+    match aspect_ratio {
+        "Original" | "Adapted" => "Ratio",
+        "Custom" | "Customized" => "Custom",
+        "16:9" => "16:9",
+        "4:3" => "4:3",
+        "2.35:1" => "2.35",
+        "2:1" => "2:1",
+        "1.85:1" => "1.85",
+        "9:16" => "9:16",
+        "3:4" => "3:4",
+        "5.8-inch" => "5.8\"",
+        "1:1" => "1:1",
+        _ => "Ratio",
+    }
+}
+
+/// CapCut 10.0 `Player.qml:623` + `ControlItem.qml:102-617` exact right-side control bar metrics.
+const PLAYER_CONTROL_RIGHT_MARGIN: f32 = 8.0;
+const PLAYER_CONTROL_ROW_SPACING: f32 = 8.0;
+const PLAYER_SAFE_AREA_BTN_SIZE: f32 = 24.0;
+const PLAYER_BADGE_FONT_PX: f32 = 10.0;
+const PLAYER_BADGE_HEIGHT: f32 = 12.0;
+const PLAYER_BADGE_PAD_X: f32 = 4.0;
+const PLAYER_SCALE_BTN_SIZE: f32 = 28.0;
+const PLAYER_VLINE_WIDTH: f32 = 1.0;
+const PLAYER_VLINE_HEIGHT: f32 = 8.0;
+const PLAYER_FULLSCREEN_BTN_SIZE: f32 = 14.0;
+/// `ControlItem.qml:588` (`LVColor.Black4`), verified pixel-exact `#29292D` in CapCut 10.0.
+const PLAYER_VLINE_COLOR: Color32 = Color32::from_rgb(0x29, 0x29, 0x2D);
+/// `ControlItem.qml:284, 536` (`opacity: 0.2` of `#E0E0E0` over `#262626` -> `#4B4B4B`).
+const PLAYER_BADGE_DISABLED_FG: Color32 = Color32::from_rgb(0x4B, 0x4B, 0x4B);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayerRightControlsLayout {
+    safe_area_rect: Option<Rect>,
+    quality_rect: Rect,
+    zoom_rect: Rect,
+    ratio_rect: Rect,
+    vline_rect: Rect,
+    fullscreen_rect: Rect,
+}
+
+impl PlayerRightControlsLayout {
+    fn leftmost_x(&self) -> f32 {
+        self.safe_area_rect
+            .map_or(self.quality_rect.min.x, |r| r.min.x)
+    }
+}
+
+/// Computes exact horizontal & vertical rectangles for the 5 right-side CapCut 10.0 Player bar
+/// controls (`ControlItem.qml:199-617`: `safeAreaBtn`, `previewQualityInfo`, `scale`,
+/// `canvasInfo`, `vLine`, `fullScreen`) with exact `spacing: 8` and `rightMargin: 8`.
+fn compute_player_right_controls_layout(
+    ctrl_rect: Rect,
+    show_safe_area: bool,
+    quality_text_w: f32,
+    ratio_text_w: f32,
+) -> PlayerRightControlsLayout {
+    let cy = ctrl_rect.center().y.round();
+    let mut right = (ctrl_rect.max.x - PLAYER_CONTROL_RIGHT_MARGIN).round();
+
+    let fullscreen_rect = Rect::from_min_size(
+        Pos2::new(
+            right - PLAYER_FULLSCREEN_BTN_SIZE,
+            (cy - PLAYER_FULLSCREEN_BTN_SIZE * 0.5).round(),
+        ),
+        Vec2::splat(PLAYER_FULLSCREEN_BTN_SIZE),
+    );
+    right = fullscreen_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
+
+    let vline_rect = Rect::from_min_size(
+        Pos2::new(
+            right - PLAYER_VLINE_WIDTH,
+            (cy - PLAYER_VLINE_HEIGHT * 0.5).round(),
+        ),
+        Vec2::new(PLAYER_VLINE_WIDTH, PLAYER_VLINE_HEIGHT),
+    );
+    right = vline_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
+
+    let ratio_w = (ratio_text_w + PLAYER_BADGE_PAD_X).round().max(18.0);
+    let ratio_rect = Rect::from_min_size(
+        Pos2::new(right - ratio_w, (cy - PLAYER_BADGE_HEIGHT * 0.5).round()),
+        Vec2::new(ratio_w, PLAYER_BADGE_HEIGHT),
+    );
+    right = ratio_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
+
+    let zoom_rect = Rect::from_min_size(
+        Pos2::new(
+            right - PLAYER_SCALE_BTN_SIZE,
+            (cy - PLAYER_SCALE_BTN_SIZE * 0.5).round(),
+        ),
+        Vec2::splat(PLAYER_SCALE_BTN_SIZE),
+    );
+    right = zoom_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
+
+    let quality_w = (quality_text_w + PLAYER_BADGE_PAD_X).round().max(18.0);
+    let quality_rect = Rect::from_min_size(
+        Pos2::new(
+            right - quality_w,
+            (cy - PLAYER_BADGE_HEIGHT * 0.5).round(),
+        ),
+        Vec2::new(quality_w, PLAYER_BADGE_HEIGHT),
+    );
+    right = quality_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
+
+    let safe_area_rect = show_safe_area.then(|| {
+        Rect::from_min_size(
+            Pos2::new(
+                right - PLAYER_SAFE_AREA_BTN_SIZE,
+                (cy - PLAYER_SAFE_AREA_BTN_SIZE * 0.5).round(),
+            ),
+            Vec2::splat(PLAYER_SAFE_AREA_BTN_SIZE),
+        )
+    });
+
+    PlayerRightControlsLayout {
+        safe_area_rect,
+        quality_rect,
+        zoom_rect,
+        ratio_rect,
+        vline_rect,
+        fullscreen_rect,
+    }
+}
+
 /// CapCut 10.0 `Player.qml:622` + `ControlItem.qml:124-188` + `FusionUI.dll` REA metrics & colors
 /// for the Player bottom-left timecode (`00:00:16:12 / 00:01:20:24`) and audio meter gap.
 const PLAYER_TIMECODE_LEFT_MARGIN: f32 = 8.0;
@@ -12935,10 +13259,13 @@ fn show_player_panel(
     );
     if menu_resp.clicked() {
         ui_state.player_menu_open = !ui_state.player_menu_open;
+        if ui_state.player_menu_open {
+            ui_state.player_bar_popup = None;
+        }
     }
 
     if ui_state.player_menu_open {
-        show_player_menu_popup(ui, menu_rect, ui_state, cleartype_text, now);
+        show_player_menu_popup(ui, menu_rect, ui_state, editor_icons, cleartype_text, now);
     }
 
     // Bottom Player Transport Bar (`ControlItem.qml`: `height: 36`).
@@ -12968,6 +13295,8 @@ fn show_player_panel(
             .map(|(c, a)| (c.clone(), a.clone()))
     }).flatten();
     let has_timeline = !state.timeline_clips.is_empty();
+    let zoom_factor = ui_state.player_zoom.factor();
+    let mut timeline_canvas_is_portrait = false;
 
     if let Some(ref asset) = selected_asset {
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
@@ -12985,8 +13314,9 @@ fn show_player_panel(
         };
         if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
-            let (frame_rect, frame_phys) =
-                compute_player_frame_rect(canvas_rect, src_w, src_h, ppp);
+            let (frame_rect, raw_phys) =
+                compute_player_frame_rect_zoomed(canvas_rect, src_w, src_h, zoom_factor, ppp);
+            let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
             ui_state.player_target_phys_size = frame_phys;
 
             if asset.kind == MediaAssetKind::Video {
@@ -12995,8 +13325,8 @@ fn show_player_panel(
                     .ensure_cached(asset, frame_phys, ui.ctx().clone());
             }
 
-            // When paused on a video, automatically decode a crisp 1:1 Lanczos-3 frame at the exact
-            // Player physical pixel size (eliminates double-resampling & resize blur).
+            // When paused on a video, automatically decode a crisp Lanczos-3 frame at the exact
+            // Player physical pixel size (scaled by active `Playback quality` setting).
             if asset.kind == MediaAssetKind::Video && !state.is_playing {
                 let target_phys = media_playback::compute_viewport_playback_dimensions(
                     asset.width,
@@ -13032,8 +13362,18 @@ fn show_player_panel(
                 .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
                 .or_else(|| ui_state.media_textures.get(&asset.id));
             if let Some(tex) = preview_tex {
-                ui.painter().rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
-                ui.painter().image(tex.id(), frame_rect, uv, Color32::WHITE);
+                let canvas_painter = ui.painter().with_clip_rect(canvas_rect);
+                canvas_painter.rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
+                canvas_painter.image(tex.id(), frame_rect, uv, Color32::WHITE);
+                if ui_state.player_operator_safe_area {
+                    paint_player_safe_area_overlay(
+                        &canvas_painter,
+                        frame_rect,
+                        canvas_rect,
+                        true,
+                        PlayerSocialSafeArea::None,
+                    );
+                }
             }
         }
     } else if has_timeline {
@@ -13061,17 +13401,22 @@ fn show_player_panel(
             },
             |(w, h)| (w as f32, h as f32),
         );
+        timeline_canvas_is_portrait = canvas_h > canvas_w && canvas_w > 0.0;
         if canvas_w > 0.0 && canvas_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
-            let (base_rect, frame_phys) =
-                compute_player_frame_rect(canvas_rect, canvas_w, canvas_h, ppp);
+            let (base_rect, raw_phys) =
+                compute_player_frame_rect_zoomed(canvas_rect, canvas_w, canvas_h, zoom_factor, ppp);
+            let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
             ui_state.player_target_phys_size = frame_phys;
+            let visible_canvas_clip = base_rect.intersect(canvas_rect);
 
             // Black composition viewport canvas (`base_rect`), shown even in empty gaps or when hidden.
-            ui.painter().rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
+            let canvas_painter = ui.painter().with_clip_rect(canvas_rect);
+            canvas_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
 
             if let Some((ref clip, ref asset)) = active_timeline {
                 let src_w = if asset.width > 0 { asset.width as f32 } else { canvas_w };
+                let src_h = if asset.height > 0 { asset.height as f32 } else { canvas_h };
                 let src_time = timeline_clip_source_secs(
                     clip.start_secs,
                     clip.trim_in_secs,
@@ -13149,11 +13494,30 @@ fn show_player_panel(
                     .as_ref()
                     .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
                     .or_else(|| ui_state.media_textures.get(&asset.id));
-                let draw_rect = apply_video_transform_rect(base_rect, src_w, &clip.transform);
+                let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
+                let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
                 if let Some(tex) = preview_tex {
-                    let clip_painter = ui.painter().with_clip_rect(base_rect);
-                    clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                    if visible_canvas_clip.is_positive() {
+                        let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
+                        clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                    }
                 }
+            }
+
+            // CapCut `PlayerSafeArea.qml`: operator 5%/10% safe frame and portrait social-media HUD mask.
+            let active_social = if timeline_canvas_is_portrait {
+                ui_state.player_safe_area
+            } else {
+                PlayerSocialSafeArea::None
+            };
+            if ui_state.player_operator_safe_area || active_social != PlayerSocialSafeArea::None {
+                paint_player_safe_area_overlay(
+                    &canvas_painter,
+                    base_rect,
+                    canvas_rect,
+                    ui_state.player_operator_safe_area,
+                    active_social,
+                );
             }
 
             // CapCut `Player.qml` selected-clip transform bounding box (`1px #FFFFFF` + 4 circular
@@ -13174,12 +13538,13 @@ fn show_player_panel(
                 })
                 .max_by_key(|c| (c.track_index, c.id));
             if let Some(sel) = active_selected {
-                let sel_src_w = state
+                let (sel_src_w, sel_src_h) = state
                     .media_by_id(sel.media_id)
-                    .filter(|a| a.width > 0)
-                    .map_or(canvas_w, |a| a.width as f32);
+                    .filter(|a| a.width > 0 && a.height > 0)
+                    .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
+                let sel_fit = fit_media_rect_in_canvas(base_rect, sel_src_w, sel_src_h);
                 let sel_draw_rect =
-                    apply_video_transform_rect(base_rect, sel_src_w, &sel.transform);
+                    apply_video_transform_rect(sel_fit, sel_src_w, &sel.transform);
                 let box_painter = ui.painter().with_clip_rect(canvas_rect.expand(4.0));
                 box_painter.rect_stroke(
                     sel_draw_rect,
@@ -13312,8 +13677,39 @@ fn show_player_panel(
         }
     }
 
-    // Centered Play/Pause button (`ControlItem.qml`: `28×28`, active white when previewing media or Timeline).
-    let play_cx = ctrl_rect.center().x.max(meter_x + 28.0).round();
+    // Right-side CapCut 10.0 Player controls (`ControlItem.qml:199-617`):
+    // `[Social Safe Area (portrait)]` `[Full]` `[🔍]` `[Ratio]` `|` `[⛶]`
+    let show_safe_area = has_timeline && selected_asset.is_none() && timeline_canvas_is_portrait;
+    let quality_label = ui_state.player_quality.badge_label();
+    let ratio_label = player_canvas_ratio_badge_label(&state.details.aspect_ratio);
+    let badge_enabled_fg = PLAYER_TIMECODE_TOTAL_FG; // `LVColor.Text_Primary` `#E0E0E0`
+    let quality_text_w = cleartype_text.measure_width(
+        ui,
+        quality_label,
+        PLAYER_BADGE_FONT_PX,
+        CtWeight::Regular,
+        badge_enabled_fg,
+        panel_bg,
+    );
+    let ratio_text_w = cleartype_text.measure_width(
+        ui,
+        ratio_label,
+        PLAYER_BADGE_FONT_PX,
+        CtWeight::Regular,
+        badge_enabled_fg,
+        panel_bg,
+    );
+    let right_layout = compute_player_right_controls_layout(
+        ctrl_rect,
+        show_safe_area,
+        quality_text_w,
+        ratio_text_w,
+    );
+
+    // Centered Play/Pause button (`ControlItem.qml:619-654`: `28×28`, centered between left meter & right strip).
+    let play_min_x = meter_x + 28.0;
+    let play_max_x = (right_layout.leftmost_x() - 18.0).max(play_min_x);
+    let play_cx = ctrl_rect.center().x.clamp(play_min_x, play_max_x).round();
     let play_rect = Rect::from_center_size(Pos2::new(play_cx, cy), Vec2::splat(26.0));
     let play_resp = ui.interact(play_rect, egui::Id::NULL.with("ed_player_play"), Sense::click());
     if play_resp.hovered() {
@@ -13343,17 +13739,947 @@ fn show_player_panel(
             toggle_timeline_playback(state, ui_state, ui.ctx());
         }
     }
+
+    let window_rect = ui.ctx().content_rect();
+    let mut hover_tip: Option<(Pos2, &'static str)> = None;
+    let disabled_icon_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 51); // `opacity: 0.2`
+
+    // 1. Social media safe-area preview (`ControlItem.qml:199-253`: `24×24`, `off_tiktok` / `on_*`).
+    if let Some(safe_rect) = right_layout.safe_area_rect {
+        let safe_resp = ui.interact(safe_rect, egui::Id::NULL.with("ed_player_safe_area"), Sense::click());
+        let safe_open = ui_state.player_bar_popup == Some(PlayerBarPopup::SafeArea);
+        if safe_resp.hovered() || safe_open {
+            if safe_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                if !safe_open {
+                    hover_tip = Some((Pos2::new(safe_rect.center().x, safe_rect.min.y - 6.0), "Social media preview"));
+                }
+            }
+            ui.painter().rect_filled(
+                safe_rect,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            );
+        }
+        let safe_tex = match ui_state.player_safe_area {
+            PlayerSocialSafeArea::None => &editor_icons.player_safe_off_tiktok,
+            PlayerSocialSafeArea::TikTok => &editor_icons.player_safe_on_tiktok,
+            PlayerSocialSafeArea::YouTubeShorts => &editor_icons.player_safe_on_youtube,
+            PlayerSocialSafeArea::InstagramReels => &editor_icons.player_safe_on_instagram,
+        };
+        ui.painter().image(safe_tex.id(), safe_rect, uv, Color32::WHITE);
+        if safe_resp.clicked() {
+            ui_state.player_menu_open = false;
+            ui_state.player_bar_popup = if safe_open { None } else { Some(PlayerBarPopup::SafeArea) };
+        }
+    }
+
+    // 2. Playback quality badge (`ControlItem.qml:279-316`: `[Full]`, `1px` border, `radius: 1`, `10px`).
+    let quality_enabled = active_transport;
+    let quality_hit = right_layout.quality_rect.expand2(Vec2::new(2.0, 4.0));
+    let quality_resp = ui.interact(quality_hit, egui::Id::NULL.with("ed_player_quality"), Sense::click());
+    let quality_open = ui_state.player_bar_popup == Some(PlayerBarPopup::PlaybackQuality);
+    let quality_fg = if quality_enabled {
+        badge_enabled_fg
+    } else {
+        PLAYER_BADGE_DISABLED_FG
+    };
+    if quality_resp.hovered() {
+        if quality_enabled {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if !quality_open {
+            hover_tip = Some((
+                Pos2::new(right_layout.quality_rect.center().x, right_layout.quality_rect.min.y - 6.0),
+                "Playback quality",
+            ));
+        }
+    }
+    ui.painter().rect_stroke(
+        right_layout.quality_rect,
+        CornerRadius::same(1),
+        Stroke::new(1.0, quality_fg),
+        StrokeKind::Inside,
+    );
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(
+            right_layout.quality_rect.center().x.round(),
+            right_layout.quality_rect.center().y.round(),
+        ),
+        quality_label,
+        PLAYER_BADGE_FONT_PX,
+        CtWeight::Regular,
+        quality_fg,
+        panel_bg,
+    );
+    if quality_resp.clicked() && quality_enabled {
+        ui_state.player_menu_open = false;
+        ui_state.player_bar_popup = if quality_open {
+            None
+        } else {
+            Some(PlayerBarPopup::PlaybackQuality)
+        };
+    }
+
+    // 3. Player zoom button (`ControlItem.qml:318-519`: `28×28`, `magnification_disable`/`enable`).
+    let zoom_enabled = active_transport;
+    let zoom_resp = ui.interact(right_layout.zoom_rect, egui::Id::NULL.with("ed_player_zoom"), Sense::click());
+    let zoom_open = ui_state.player_bar_popup == Some(PlayerBarPopup::ZoomSlider);
+    if zoom_resp.hovered() {
+        if zoom_enabled {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if !zoom_open {
+            hover_tip = Some((
+                Pos2::new(right_layout.zoom_rect.center().x, right_layout.zoom_rect.min.y - 4.0),
+                "Zoom",
+            ));
+        }
+    }
+    let zoom_tex = if zoom_open {
+        &editor_icons.player_scale_enable
+    } else {
+        &editor_icons.player_scale_disable
+    };
+    ui.painter().image(
+        zoom_tex.id(),
+        right_layout.zoom_rect,
+        uv,
+        if zoom_enabled { Color32::WHITE } else { disabled_icon_tint },
+    );
+    if zoom_resp.clicked() && zoom_enabled {
+        ui_state.player_menu_open = false;
+        ui_state.player_bar_popup = if zoom_open { None } else { Some(PlayerBarPopup::ZoomSlider) };
+    }
+
+    // 4. Canvas aspect ratio badge (`ControlItem.qml:521-581`: `[Ratio]`, `1px` border, `radius: 1`, `10px`).
+    let ratio_enabled = has_timeline && selected_asset.is_none();
+    let ratio_hit = right_layout.ratio_rect.expand2(Vec2::new(2.0, 4.0));
+    let ratio_resp = ui.interact(ratio_hit, egui::Id::NULL.with("ed_player_ratio"), Sense::click());
+    let ratio_open = ui_state.player_bar_popup == Some(PlayerBarPopup::AspectRatio);
+    let ratio_fg = if ratio_enabled {
+        badge_enabled_fg
+    } else {
+        PLAYER_BADGE_DISABLED_FG
+    };
+    if ratio_resp.hovered() {
+        if ratio_enabled {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if !ratio_open {
+            hover_tip = Some((
+                Pos2::new(right_layout.ratio_rect.center().x, right_layout.ratio_rect.min.y - 6.0),
+                "Aspect ratio",
+            ));
+        }
+    }
+    ui.painter().rect_stroke(
+        right_layout.ratio_rect,
+        CornerRadius::same(1),
+        Stroke::new(1.0, ratio_fg),
+        StrokeKind::Inside,
+    );
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(
+            right_layout.ratio_rect.center().x.round(),
+            right_layout.ratio_rect.center().y.round(),
+        ),
+        ratio_label,
+        PLAYER_BADGE_FONT_PX,
+        CtWeight::Regular,
+        ratio_fg,
+        panel_bg,
+    );
+    if ratio_resp.clicked() && ratio_enabled {
+        ui_state.player_menu_open = false;
+        ui_state.player_bar_popup = if ratio_open { None } else { Some(PlayerBarPopup::AspectRatio) };
+    }
+
+    // 5. Vertical separator (`ControlItem.qml:583-590`: `1×8` `LVColor.Black4` `#29292D`).
+    ui.painter().rect_filled(right_layout.vline_rect, CornerRadius::ZERO, PLAYER_VLINE_COLOR);
+
+    // 6. Fullscreen toggle button (`ControlItem.qml:591-616`: `14×14`, `fullscreen.svg`).
+    let fs_enabled = active_transport;
+    let fs_hit = right_layout.fullscreen_rect.expand(4.0);
+    let fs_resp = ui.interact(fs_hit, egui::Id::NULL.with("ed_player_fullscreen"), Sense::click());
+    if fs_resp.hovered() {
+        if fs_enabled {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        hover_tip = Some((
+            Pos2::new(
+                right_layout.fullscreen_rect.center().x,
+                right_layout.fullscreen_rect.min.y - 6.0,
+            ),
+            "Full screen",
+        ));
+    }
+    ui.painter().image(
+        editor_icons.player_fullscreen.id(),
+        right_layout.fullscreen_rect,
+        uv,
+        if fs_enabled { Color32::WHITE } else { disabled_icon_tint },
+    );
+    if fs_resp.clicked() && fs_enabled {
+        ui_state.player_bar_popup = None;
+        ui_state.fullscreen_active = !ui_state.fullscreen_active;
+        ui.send_viewport_cmd(ViewportCommand::Fullscreen(ui_state.fullscreen_active));
+    }
+
+    if let Some((tip_pos, tip_text)) = hover_tip {
+        paint_instant_lv_tooltip(ui, tip_pos, window_rect, tip_text, cleartype_text);
+    }
+
+    // Active Player bottom bar popup (`SafeArea`, `PlaybackQuality`, `ZoomSlider`, `AspectRatio`).
+    match ui_state.player_bar_popup {
+        Some(PlayerBarPopup::SafeArea) => {
+            if let Some(safe_rect) = right_layout.safe_area_rect {
+                show_player_safe_area_popup(
+                    ui,
+                    safe_rect,
+                    window_rect,
+                    ui_state,
+                    editor_icons,
+                    cleartype_text,
+                );
+            } else {
+                ui_state.player_bar_popup = None;
+            }
+        }
+        Some(PlayerBarPopup::PlaybackQuality) => {
+            show_player_quality_popup(
+                ui,
+                quality_hit,
+                window_rect,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+            );
+        }
+        Some(PlayerBarPopup::ZoomSlider) => {
+            show_player_zoom_popup(
+                ui,
+                right_layout.zoom_rect,
+                window_rect,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+            );
+        }
+        Some(PlayerBarPopup::AspectRatio) => {
+            show_player_ratio_popup(
+                ui,
+                ratio_hit,
+                window_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+            );
+        }
+        None => {}
+    }
+}
+
+/// Paints CapCut `PlayerSafeArea.qml` overlays over `base_rect`:
+/// - `operator_safe`: 5% action-safe & 10% title-safe `0.5px` white inset rectangles (`L43-62`).
+/// - `social`: translucent `0.6`-opacity portrait social UI safe-area masks (`TikTok`, `YouTube Shorts`,
+///   `Instagram Reels`, matching `mask_tiktok.svg` / `mask_youtube.svg` / `mask_instagram.svg` `144×256` layout).
+fn paint_player_safe_area_overlay(
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    canvas_rect: Rect,
+    operator_safe: bool,
+    social: PlayerSocialSafeArea,
+) {
+    let clip = base_rect.intersect(canvas_rect);
+    if !clip.is_positive() {
+        return;
+    }
+    let painter = canvas_painter.with_clip_rect(clip);
+    if operator_safe {
+        let white_thin = Stroke::new(0.75, Color32::from_rgba_unmultiplied(255, 255, 255, 210));
+        for frac in [0.05_f32, 0.10_f32] {
+            let inset = Rect::from_min_max(
+                Pos2::new(
+                    base_rect.min.x + base_rect.width() * frac,
+                    base_rect.min.y + base_rect.height() * frac,
+                ),
+                Pos2::new(
+                    base_rect.max.x - base_rect.width() * frac,
+                    base_rect.max.y - base_rect.height() * frac,
+                ),
+            );
+            painter.rect_stroke(inset, CornerRadius::ZERO, white_thin, StrokeKind::Inside);
+        }
+    }
+    if social == PlayerSocialSafeArea::None {
+        return;
+    }
+    // Map CapCut's `144×256` SVG safe-area template coordinates proportionally onto `base_rect`.
+    let sx = base_rect.width() / 144.0;
+    let sy = base_rect.height() / 256.0;
+    let pt = |x: f32, y: f32| Pos2::new(base_rect.min.x + x * sx, base_rect.min.y + y * sy);
+    let r = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::from_min_size(pt(x, y), Vec2::new(w * sx, h * sy))
+    };
+    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 80);
+    let mask_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 153); // `opacity: 0.6`
+    let mask_soft = Color32::from_rgba_unmultiplied(255, 255, 255, 110);
+    let draw_pill = |rect: Rect, rad: f32, fill: Color32| {
+        let cr = CornerRadius::same((rad * sx.min(sy)).round().clamp(1.0, 20.0) as u8);
+        painter.rect_filled(rect.translate(Vec2::splat(1.0)), cr, shadow);
+        painter.rect_filled(rect, cr, fill);
+    };
+    let draw_disc = |cx: f32, cy: f32, rad: f32, fill: Color32| {
+        let pr = (rad * sx.min(sy)).max(2.0);
+        painter.circle_filled(pt(cx, cy) + Vec2::splat(1.0), pr, shadow);
+        painter.circle_filled(pt(cx, cy), pr, fill);
+    };
+
+    match social {
+        PlayerSocialSafeArea::TikTok => {
+            // Top bar ("Following | For You" + search pill)
+            draw_pill(r(38.0, 14.0, 28.0, 5.5), 3.0, mask_soft);
+            draw_pill(r(74.0, 14.0, 30.0, 5.5), 3.0, mask_fill);
+            draw_disc(132.0, 16.5, 4.5, mask_soft);
+            // Right action stack (`mask_tiktok.svg`: avatar @ (132, 116), heart, comment, bookmark, share, disc)
+            draw_disc(132.0, 116.0, 8.0, mask_fill);
+            draw_disc(132.0, 142.0, 6.5, mask_fill);
+            draw_disc(132.0, 165.0, 6.5, mask_fill);
+            draw_disc(132.0, 188.0, 6.5, mask_fill);
+            draw_disc(132.0, 210.0, 6.0, mask_fill);
+            draw_disc(132.0, 232.0, 7.5, mask_soft);
+            // Bottom-left handle + caption + audio marquee
+            draw_pill(r(8.0, 200.0, 56.0, 6.0), 3.0, mask_fill);
+            draw_pill(r(8.0, 211.0, 96.0, 5.0), 2.5, mask_soft);
+            draw_pill(r(8.0, 220.0, 82.0, 5.0), 2.5, mask_soft);
+            draw_pill(r(8.0, 231.0, 72.0, 5.0), 2.5, mask_soft);
+            // Bottom nav bar strip
+            draw_pill(r(6.0, 246.0, 132.0, 6.0), 3.0, mask_soft);
+        }
+        PlayerSocialSafeArea::YouTubeShorts => {
+            // Top-right search / more icons
+            draw_disc(116.0, 16.0, 4.5, mask_soft);
+            draw_disc(132.0, 16.0, 4.5, mask_soft);
+            // Right Shorts action rail (Like, Dislike, Comment, Share, Remix, Sound square)
+            draw_disc(132.0, 128.0, 6.0, mask_fill);
+            draw_disc(132.0, 151.0, 6.0, mask_fill);
+            draw_disc(132.0, 174.0, 6.0, mask_fill);
+            draw_disc(132.0, 197.0, 6.0, mask_fill);
+            draw_disc(132.0, 218.0, 5.5, mask_fill);
+            draw_pill(r(125.0, 231.0, 14.0, 14.0), 3.0, mask_soft);
+            // Bottom-left avatar @ (12, 234) + channel + Subscribe pill + title
+            draw_disc(12.0, 234.0, 6.0, mask_fill);
+            draw_pill(r(22.0, 231.0, 40.0, 6.0), 3.0, mask_fill);
+            draw_pill(r(66.0, 229.0, 32.0, 10.0), 5.0, mask_fill);
+            draw_pill(r(8.0, 213.0, 98.0, 5.5), 2.5, mask_soft);
+            draw_pill(r(8.0, 221.0, 74.0, 5.0), 2.5, mask_soft);
+        }
+        PlayerSocialSafeArea::InstagramReels => {
+            // Top Reels title + camera icon
+            draw_pill(r(10.0, 13.0, 34.0, 6.5), 3.0, mask_fill);
+            draw_disc(132.0, 16.0, 5.0, mask_fill);
+            // Right Reels stack (Heart, Comment, Send, More, Audio tile)
+            draw_disc(132.0, 144.0, 6.0, mask_fill);
+            draw_disc(132.0, 168.0, 6.0, mask_fill);
+            draw_disc(132.0, 192.0, 6.0, mask_fill);
+            draw_disc(132.0, 213.0, 4.0, mask_soft);
+            draw_pill(r(126.0, 227.0, 12.0, 12.0), 3.0, mask_soft);
+            // Bottom-left avatar @ (13, 220) + username + Follow button + caption + audio bar
+            draw_disc(13.0, 220.0, 7.0, mask_fill);
+            draw_pill(r(24.0, 217.0, 44.0, 6.0), 3.0, mask_fill);
+            draw_pill(r(72.0, 215.0, 26.0, 10.0), 3.0, mask_soft);
+            draw_pill(r(8.0, 231.0, 92.0, 5.0), 2.5, mask_soft);
+            draw_pill(r(8.0, 240.0, 64.0, 5.0), 2.5, mask_soft);
+        }
+        PlayerSocialSafeArea::None => {}
+    }
+}
+
+/// CapCut 10.0 `ControlItem.qml:231-247` + `LVMenuWithTitle.qml` (`width: 250`, `titleHeight: 44`,
+/// `VECreator.dll` `0x242ab61`: TikTok / YouTube Shorts / Instagram Reels / None).
+fn show_player_safe_area_popup(
+    ui: &egui::Ui,
+    anchor: Rect,
+    window_rect: Rect,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let pop_w = 250.0_f32;
+    let title_h = 44.0_f32;
+    let row_h = 28.0_f32;
+    let items: [(PlayerSocialSafeArea, &str, Option<&egui::TextureHandle>); 4] = [
+        (PlayerSocialSafeArea::TikTok, "TikTok", Some(&editor_icons.player_safe_menu_tiktok)),
+        (
+            PlayerSocialSafeArea::YouTubeShorts,
+            "YouTube Shorts",
+            Some(&editor_icons.player_safe_menu_youtube),
+        ),
+        (
+            PlayerSocialSafeArea::InstagramReels,
+            "Instagram Reels",
+            Some(&editor_icons.player_safe_menu_instagram),
+        ),
+        (PlayerSocialSafeArea::None, "None", None),
+    ];
+    let pop_h = 6.0 + title_h + 7.0 + (items.len() as f32) * row_h + 6.0;
+    let pop_x = (anchor.center().x - pop_w * 0.5)
+        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
+        .round();
+    let pop_y = (anchor.min.y - pop_h - 6.0)
+        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
+        .round();
+    let pop_pos = Pos2::new(pop_x, pop_y);
+    let pop_size = Vec2::new(pop_w, pop_h);
+    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+    let mut close = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_player_safe_area_popup"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pop_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            paint_lv_menu_surface(ui.painter(), rect, 6);
+
+            // `LVMenuWithTitle.qml`: `titleLeftPadding: 8`, `titleTopPadding: 6`, `titleSpacing: 4`.
+            let title_x = rect.min.x + 12.0;
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(title_x, rect.min.y + 18.0),
+                "Preview your video for social media",
+                11.0,
+                CtWeight::Medium,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                menu_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(title_x, rect.min.y + 34.0),
+                "What you see may vary depending on your device.",
+                9.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x8E, 0x8E, 0x94),
+                menu_bg,
+            );
+            let sep_y = (rect.min.y + 6.0 + title_h + 2.0).round();
+            ui.painter().hline(
+                (rect.min.x + 8.0)..=(rect.max.x - 8.0),
+                sep_y,
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+            );
+
+            let mut cy = rect.min.y + 6.0 + title_h + 7.0;
+            for (idx, (mode, label, icon)) in items.iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, cy),
+                    Vec2::new(rect.width() - 8.0, row_h),
+                );
+                cy += row_h;
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_psafe_opt", idx)), Sense::click());
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                    h
+                } else {
+                    menu_bg
+                };
+                if ui_state.player_safe_area == *mode {
+                    let chk_rect = Rect::from_min_size(
+                        Pos2::new(row.min.x + 2.0, (row.center().y - 14.0).round()),
+                        Vec2::splat(28.0),
+                    );
+                    ui.painter()
+                        .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+                }
+                let text_x = if let Some(tex) = icon {
+                    let ic_rect = Rect::from_min_size(
+                        Pos2::new(row.min.x + 28.0, (row.center().y - 12.0).round()),
+                        Vec2::splat(24.0),
+                    );
+                    ui.painter().image(tex.id(), ic_rect, uv, Color32::WHITE);
+                    row.min.x + 56.0
+                } else {
+                    row.min.x + 30.0
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(text_x, row.center().y.round()),
+                    label,
+                    11.5,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                if resp.clicked() {
+                    ui_state.player_safe_area = *mode;
+                    close = true;
+                }
+            }
+        });
+
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
+    let clicked_out = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !pop_rect.contains(p) && !anchor.contains(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.player_bar_popup = None;
+    }
+}
+
+/// CapCut 10.0 `VEPlayerViewModel::previewQualityMenu` (`VECreator.dll` `0x22da4b2` + `en.po`):
+/// Full / High / Medium / Low quality with exact descriptions.
+fn show_player_quality_popup(
+    ui: &egui::Ui,
+    anchor: Rect,
+    window_rect: Rect,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let pop_w = 248.0_f32;
+    let row_h = 42.0_f32;
+    let pop_h = 12.0 + (PlayerPlaybackQuality::ALL.len() as f32) * row_h;
+    let pop_x = (anchor.center().x - pop_w * 0.5)
+        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
+        .round();
+    let pop_y = (anchor.min.y - pop_h - 6.0)
+        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
+        .round();
+    let pop_pos = Pos2::new(pop_x, pop_y);
+    let pop_size = Vec2::new(pop_w, pop_h);
+    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+    let mut close = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_player_quality_popup"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pop_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            paint_lv_menu_surface(ui.painter(), rect, 6);
+
+            let mut cy = rect.min.y + 6.0;
+            for (idx, &mode) in PlayerPlaybackQuality::ALL.iter().enumerate() {
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, cy),
+                    Vec2::new(rect.width() - 8.0, row_h),
+                );
+                cy += row_h;
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_pqual_opt", idx)), Sense::click());
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                    h
+                } else {
+                    menu_bg
+                };
+                if ui_state.player_quality == mode {
+                    let chk_rect = Rect::from_min_size(
+                        Pos2::new(row.min.x + 2.0, (row.min.y + 4.0).round()),
+                        Vec2::splat(28.0),
+                    );
+                    ui.painter()
+                        .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row.min.x + 30.0, (row.min.y + 14.0).round()),
+                    mode.menu_title(),
+                    11.5,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row.min.x + 30.0, (row.min.y + 30.0).round()),
+                    mode.menu_subtext(),
+                    9.5,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0x8E, 0x8E, 0x94),
+                    rbg,
+                );
+                if resp.clicked() {
+                    if ui_state.player_quality != mode {
+                        ui_state.player_quality = mode;
+                        ui_state.player_still_req_key = None;
+                        ui_state.timeline_still_key = None;
+                    }
+                    close = true;
+                }
+            }
+        });
+
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
+    let clicked_out = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !pop_rect.contains(p) && !anchor.contains(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.player_bar_popup = None;
+    }
+}
+
+/// CapCut 10.0 `ControlItem.qml:365-511` + `VEDegreeSlider.qml`: exact `180×37` zoom slider popup
+/// (`down.svg` `-10%`, linear `50%..=400%` track with `100%` snap tick & right-click reset, `up.svg` `+10%`).
+fn show_player_zoom_popup(
+    ui: &egui::Ui,
+    anchor: Rect,
+    window_rect: Rect,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let pop_w = 180.0_f32;
+    let pop_h = 37.0_f32;
+    let pop_x = (anchor.center().x - pop_w * 0.5)
+        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
+        .round();
+    let pop_y = (anchor.min.y - pop_h - 4.0)
+        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
+        .round();
+    let pop_pos = Pos2::new(pop_x, pop_y);
+    let pop_size = Vec2::new(pop_w, pop_h);
+    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+    let mut sub_tip: Option<(Pos2, String)> = None;
+
+    egui::Area::new(egui::Id::NULL.with("ed_player_zoom_popup"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pop_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            paint_lv_menu_surface(ui.painter(), rect, 6);
+
+            // Left `-` zoom-out button (`ControlItem.qml:400-432`: `24×24`, `leftMargin: 10`, `topMargin: 6`).
+            let down_rect = Rect::from_min_size(
+                Pos2::new(rect.min.x + 10.0, (rect.center().y - 12.0).round()),
+                Vec2::splat(24.0),
+            );
+            let down_resp = ui.interact(down_rect, egui::Id::NULL.with("ed_pzoom_down"), Sense::click());
+            if down_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    down_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(0x42, 0x42, 0x46),
+                );
+                sub_tip = Some((
+                    Pos2::new(down_rect.center().x, rect.min.y - 6.0),
+                    "Zoom out player Alt+Shift+-".to_owned(),
+                ));
+            }
+            ui.painter()
+                .image(editor_icons.player_scale_down.id(), down_rect, uv, Color32::WHITE);
+            if down_resp.clicked() {
+                ui_state.player_zoom.step(-PlayerZoomPct::BUTTON_STEP);
+            }
+
+            // Right `+` zoom-in button (`ControlItem.qml:476-508`: `24×24`, `rightMargin: 10`).
+            let up_rect = Rect::from_min_size(
+                Pos2::new(rect.max.x - 10.0 - 24.0, (rect.center().y - 12.0).round()),
+                Vec2::splat(24.0),
+            );
+            let up_resp = ui.interact(up_rect, egui::Id::NULL.with("ed_pzoom_up"), Sense::click());
+            if up_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(
+                    up_rect,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(0x42, 0x42, 0x46),
+                );
+                sub_tip = Some((
+                    Pos2::new(up_rect.center().x, rect.min.y - 6.0),
+                    "Zoom in player Alt+Shift++".to_owned(),
+                ));
+            }
+            ui.painter()
+                .image(editor_icons.player_scale_up.id(), up_rect, uv, Color32::WHITE);
+            if up_resp.clicked() {
+                ui_state.player_zoom.step(PlayerZoomPct::BUTTON_STEP);
+            }
+
+            // Center `VEDegreeSlider` (`leftMargin: 38`, `rightMargin: 38`, `50..=400`, tick @ `100%`).
+            let track_left = rect.min.x + 38.0;
+            let track_right = rect.max.x - 38.0;
+            let track_w = (track_right - track_left).max(16.0);
+            let track_cy = rect.center().y.round();
+            let slider_hit = Rect::from_min_max(
+                Pos2::new(track_left - 4.0, rect.min.y + 4.0),
+                Pos2::new(track_right + 4.0, rect.max.y - 4.0),
+            );
+            let slider_resp = ui.interact(
+                slider_hit,
+                egui::Id::NULL.with("ed_pzoom_slider"),
+                Sense::click_and_drag(),
+            );
+            let base_t = (PlayerZoomPct::BASE - PlayerZoomPct::MIN)
+                / (PlayerZoomPct::MAX - PlayerZoomPct::MIN);
+            let base_x = track_left + track_w * base_t;
+
+            if slider_resp.secondary_clicked() {
+                ui_state.player_zoom.reset();
+            } else if slider_resp.clicked() || slider_resp.dragged() {
+                if let Some(pos) = slider_resp.interact_pointer_pos() {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    let mut mx = pos.x.clamp(track_left, track_right);
+                    if !shift && (mx - base_x).abs() <= 5.0 {
+                        mx = base_x;
+                    }
+                    let t = ((mx - track_left) / track_w).clamp(0.0, 1.0);
+                    let val = (PlayerZoomPct::MIN
+                        + t * (PlayerZoomPct::MAX - PlayerZoomPct::MIN))
+                        .round();
+                    ui_state.player_zoom.set(val);
+                }
+            }
+            if slider_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.5 {
+                    let step = (scroll_y / 12.0).round();
+                    if step.abs() >= 1.0 {
+                        ui_state.player_zoom.set(ui_state.player_zoom.get() + step * 5.0);
+                    }
+                }
+            }
+
+            let cur_pct = ui_state.player_zoom.get();
+            let cur_t = (cur_pct - PlayerZoomPct::MIN) / (PlayerZoomPct::MAX - PlayerZoomPct::MIN);
+            let thumb_x = (track_left + track_w * cur_t).round();
+
+            // `VEDegreeSlider.qml:51-55`: `sliderHeight: 2`, bg `Transparency_White_012`, fg `White0`.
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(track_left, track_cy - 1.0),
+                    Pos2::new(track_right, track_cy + 1.0),
+                ),
+                CornerRadius::same(1),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 31),
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(track_left, track_cy - 1.0),
+                    Pos2::new(thumb_x.max(track_left), track_cy + 1.0),
+                ),
+                CornerRadius::same(1),
+                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            );
+            // `100%` tick mark (`markWidth: 1, markHeight: 8`).
+            ui.painter().rect_filled(
+                Rect::from_center_size(Pos2::new(base_x.round(), track_cy), Vec2::new(1.0, 8.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+            );
+            // Slider thumb (`scale/slider.svg`, `9×12`).
+            let thumb_rect = Rect::from_center_size(Pos2::new(thumb_x, track_cy), Vec2::new(9.0, 12.0));
+            ui.painter()
+                .image(editor_icons.player_scale_slider.id(), thumb_rect, uv, Color32::WHITE);
+
+            if slider_resp.dragged() || slider_resp.hovered() {
+                sub_tip = Some((
+                    Pos2::new(thumb_x, rect.min.y - 6.0),
+                    format!("{:.0}%", cur_pct),
+                ));
+            }
+        });
+
+    if let Some((tip_pos, tip_text)) = sub_tip {
+        paint_instant_lv_tooltip(ui, tip_pos, window_rect, &tip_text, cleartype_text);
+    }
+
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
+    let clicked_out = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !pop_rect.contains(p) && !anchor.contains(p))
+    });
+    if clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.player_bar_popup = None;
+    }
+}
+
+/// CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` (`width: 180`, `itemHeight: 28`,
+/// 3 groups with proportional preview rectangles and cyan checkmarks).
+fn show_player_ratio_popup(
+    ui: &egui::Ui,
+    anchor: Rect,
+    window_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    const ENTRIES: &[(&str, Option<(f32, f32)>)] = &[
+        ("Original", None),
+        ("Custom", None),
+        ("---", None),
+        ("16:9", Some((16.0, 9.0))),
+        ("4:3", Some((16.0, 12.0))),
+        ("2.35:1", Some((16.0, 7.0))),
+        ("2:1", Some((16.0, 8.0))),
+        ("1.85:1", Some((16.0, 9.0))),
+        ("---", None),
+        ("9:16", Some((9.0, 16.0))),
+        ("3:4", Some((12.0, 16.0))),
+        ("5.8-inch", Some((8.0, 16.0))),
+        ("1:1", Some((16.0, 16.0))),
+    ];
+    let pop_w = 180.0_f32;
+    let row_h = 28.0_f32;
+    let div_h = 9.0_f32;
+    let rows_h: f32 = ENTRIES
+        .iter()
+        .map(|&(lbl, _)| if lbl == "---" { div_h } else { row_h })
+        .sum();
+    let pop_h = 12.0 + rows_h;
+    let pop_x = (anchor.center().x - pop_w * 0.5)
+        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
+        .round();
+    let pop_y = (anchor.min.y - pop_h - 6.0)
+        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
+        .round();
+    let pop_pos = Pos2::new(pop_x, pop_y);
+    let pop_size = Vec2::new(pop_w, pop_h);
+    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+    let mut close = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_player_ratio_popup"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pop_pos)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            paint_lv_menu_surface(ui.painter(), rect, 6);
+
+            let mut cy = rect.min.y + 6.0;
+            for (idx, &(opt, icon_dims)) in ENTRIES.iter().enumerate() {
+                if opt == "---" {
+                    let line_y = (cy + div_h * 0.5).round();
+                    ui.painter().hline(
+                        (rect.min.x + 4.0)..=(rect.max.x - 4.0),
+                        line_y,
+                        Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+                    );
+                    cy += div_h;
+                    continue;
+                }
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, cy),
+                    Vec2::new(rect.width() - 8.0, row_h),
+                );
+                cy += row_h;
+                let resp = ui.interact(row, egui::Id::NULL.with(("ed_pratio_opt", idx)), Sense::click());
+                let rbg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
+                    h
+                } else {
+                    menu_bg
+                };
+                let is_selected = state.details.aspect_ratio == opt
+                    || (opt == "Original" && state.details.aspect_ratio == "Adapted")
+                    || (opt == "Custom" && state.details.aspect_ratio == "Customized");
+                if is_selected {
+                    let chk_rect = Rect::from_min_size(
+                        Pos2::new(row.min.x + 2.0, (row.center().y - 14.0).round()),
+                        Vec2::splat(28.0),
+                    );
+                    ui.painter()
+                        .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(row.min.x + 28.0, row.center().y.round()),
+                    opt,
+                    11.0,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    rbg,
+                );
+                if let Some((iw, ih)) = icon_dims {
+                    let ir = Rect::from_center_size(
+                        Pos2::new((row.max.x - 20.0).round(), row.center().y.round()),
+                        Vec2::new(iw, ih),
+                    );
+                    ui.painter().rect(
+                        ir,
+                        CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 32),
+                        Stroke::new(1.0, Color32::from_rgb(0x9E, 0x9E, 0xA4)),
+                        StrokeKind::Inside,
+                    );
+                }
+                if resp.clicked() {
+                    if opt == "Custom" {
+                        ui_state.modify_dialog_open = true;
+                        ui_state.modify_draft = None;
+                    } else {
+                        state.details.aspect_ratio = opt.to_owned();
+                        ui_state.timeline_still_key = None;
+                        if let Some((cw, ch)) = state.timeline_canvas_dimensions() {
+                            if ch <= cw {
+                                ui_state.player_safe_area = PlayerSocialSafeArea::None;
+                            }
+                        }
+                    }
+                    close = true;
+                }
+            }
+        });
+
+    if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
+        ui_state.media_click_over_popup = true;
+    }
+    let clicked_out = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !pop_rect.contains(p) && !anchor.contains(p))
+    });
+    if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.player_bar_popup = None;
+    }
 }
 
 fn show_player_menu_popup(
     ui: &egui::Ui,
     anchor: Rect,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     now: f64,
 ) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let items = ["Preview quality", "Export still frame", "Show safe area"];
-    let popup_size = Vec2::new(152.0, (items.len() as f32) * 28.0 + 10.0);
+    let popup_size = Vec2::new(164.0, (items.len() as f32) * 28.0 + 10.0);
     let popup_pos = Pos2::new((anchor.max.x - popup_size.x).round(), anchor.max.y + 4.0);
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
     let mut close = false;
@@ -13386,9 +14712,17 @@ fn show_player_menu_popup(
                 } else {
                     menu_bg
                 };
+                if idx == 2 && ui_state.player_operator_safe_area {
+                    let chk_rect = Rect::from_min_size(
+                        Pos2::new(row.min.x + 2.0, (row.center().y - 14.0).round()),
+                        Vec2::splat(28.0),
+                    );
+                    ui.painter()
+                        .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+                }
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 10.0, row.center().y.round()),
+                    Pos2::new(row.min.x + 28.0, row.center().y.round()),
                     label,
                     11.5,
                     CtWeight::Regular,
@@ -13396,7 +14730,17 @@ fn show_player_menu_popup(
                     rbg,
                 );
                 if resp.clicked() {
-                    ui_state.show_toast(*label, now);
+                    match idx {
+                        0 => {
+                            ui_state.player_bar_popup = Some(PlayerBarPopup::PlaybackQuality);
+                        }
+                        2 => {
+                            ui_state.player_operator_safe_area = !ui_state.player_operator_safe_area;
+                        }
+                        _ => {
+                            ui_state.show_toast(*label, now);
+                        }
+                    }
                     close = true;
                 }
             }
@@ -16206,6 +17550,86 @@ mod tests {
 
         assert_eq!(PLAYER_TIMECODE_FONT_PX, 11.0);
         assert_eq!(PLAYER_TIMECODE_SEP_FONT_PX, 12.0);
+    }
+
+    #[test]
+    fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
+        // Exact CapCut 10.0 `Player.qml:623` + `ControlItem.qml:199-617` + screenshot pixel check:
+        // Inside `174px` strip ending at `x=174`, `rightMargin=8` -> `fullscreen` `152..166`,
+        // `vLine` `143..144`, `[Ratio]` `108..135` (`w=27, h=12`), `scale` `72..100` (`28×28`),
+        // `[Full]` `45..64` (`w=19, h=12`), `safeArea` `13..37` (`24×24`).
+        let ctrl_rect = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(174.0, 36.0));
+        let layout = compute_player_right_controls_layout(ctrl_rect, true, 15.0, 23.0);
+
+        assert_eq!(layout.fullscreen_rect.min.x, 152.0);
+        assert_eq!(layout.fullscreen_rect.width(), 14.0);
+        assert_eq!(layout.fullscreen_rect.height(), 14.0);
+        assert_eq!(layout.vline_rect.min.x, 143.0);
+        assert_eq!(layout.vline_rect.size(), Vec2::new(1.0, 8.0));
+        assert_eq!(PLAYER_VLINE_COLOR, Color32::from_rgb(0x29, 0x29, 0x2D));
+        assert_eq!(layout.ratio_rect.min.x, 108.0);
+        assert_eq!(layout.ratio_rect.size(), Vec2::new(27.0, 12.0));
+        assert_eq!(layout.zoom_rect.min.x, 72.0);
+        assert_eq!(layout.zoom_rect.size(), Vec2::new(28.0, 28.0));
+        assert_eq!(layout.quality_rect.min.x, 45.0);
+        assert_eq!(layout.quality_rect.size(), Vec2::new(19.0, 12.0));
+        let safe = layout.safe_area_rect.expect("portrait timeline shows safe-area button");
+        assert_eq!(safe.min.x, 13.0);
+        assert_eq!(safe.size(), Vec2::new(24.0, 24.0));
+        // Exact 8px spacing between every pair of right-side controls.
+        assert_eq!(layout.fullscreen_rect.min.x - layout.vline_rect.max.x, 8.0);
+        assert_eq!(layout.vline_rect.min.x - layout.ratio_rect.max.x, 8.0);
+        assert_eq!(layout.ratio_rect.min.x - layout.zoom_rect.max.x, 8.0);
+        assert_eq!(layout.zoom_rect.min.x - layout.quality_rect.max.x, 8.0);
+        assert_eq!(layout.quality_rect.min.x - safe.max.x, 8.0);
+
+        // Landscape/empty hides `safeAreaBtn` cleanly without shifting the other 4 controls.
+        let landscape_layout = compute_player_right_controls_layout(ctrl_rect, false, 15.0, 23.0);
+        assert!(landscape_layout.safe_area_rect.is_none());
+        assert_eq!(landscape_layout.quality_rect, layout.quality_rect);
+        assert_eq!(landscape_layout.leftmost_x(), 45.0);
+
+        // `VECreator.dll` `0x22d11b5` exact `canvasInfoLabel` mapping.
+        assert_eq!(player_canvas_ratio_badge_label("Original"), "Ratio");
+        assert_eq!(player_canvas_ratio_badge_label("Custom"), "Custom");
+        assert_eq!(player_canvas_ratio_badge_label("16:9"), "16:9");
+        assert_eq!(player_canvas_ratio_badge_label("2.35:1"), "2.35");
+        assert_eq!(player_canvas_ratio_badge_label("1.85:1"), "1.85");
+        assert_eq!(player_canvas_ratio_badge_label("5.8-inch"), "5.8\"");
+        assert_eq!(player_canvas_ratio_badge_label("9:16"), "9:16");
+        assert_eq!(player_canvas_ratio_badge_label("1:1"), "1:1");
+
+        // `ControlItem.qml:371-375, 424-427, 500-503` Player zoom bounds (`50..=400`) & `±5%` snap to `100%`.
+        let mut zoom = PlayerZoomPct::default();
+        assert_eq!(zoom.get(), 100.0);
+        zoom.set(94.0);
+        zoom.step(PlayerZoomPct::BUTTON_STEP); // 94 + 10 = 104 -> within ±5 of 100 -> snaps to 100!
+        assert_eq!(zoom.get(), 100.0);
+        zoom.step(PlayerZoomPct::BUTTON_STEP);
+        assert_eq!(zoom.get(), 110.0);
+        zoom.set(450.0);
+        assert_eq!(zoom.get(), 400.0);
+        zoom.set(10.0);
+        assert_eq!(zoom.get(), 50.0);
+        zoom.reset();
+        assert_eq!(zoom.get(), 100.0);
+
+        // Playback quality resolution scaling (`Full=100%, High=75%, Medium=50%, Low=25%`).
+        assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::Full), (800, 600));
+        assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::High), (600, 450));
+        assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::Medium), (400, 300));
+        assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::Low), (200, 150));
+
+        // Zoomed frame rect scales around canvas center; mismatched aspect media fits without stretching.
+        let canvas = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(400.0, 400.0));
+        let (r100, _) = compute_player_frame_rect_zoomed(canvas, 9.0, 16.0, 1.0, 1.0);
+        let (r200, _) = compute_player_frame_rect_zoomed(canvas, 9.0, 16.0, 2.0, 1.0);
+        assert!((r200.width() - r100.width() * 2.0).abs() <= 2.0);
+        assert!((r200.center().x - canvas.center().x).abs() <= 1.0);
+        let wide_canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 180.0));
+        let fit_9_16 = fit_media_rect_in_canvas(wide_canvas, 1080.0, 1920.0);
+        assert!((fit_9_16.height() - 180.0).abs() < 1e-3);
+        assert!((fit_9_16.width() - 101.25).abs() < 1e-2);
     }
 
     #[test]

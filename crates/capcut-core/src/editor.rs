@@ -316,6 +316,24 @@ impl ProjectDetails {
         format!("{root}/{}", self.name)
     }
 
+    /// Explicit composition canvas dimensions `(width, height)` for a non-Original CapCut
+    /// `RatioSelectMenu.qml` aspect ratio preset (`None` for `"Original"` / `"Adapted"` / `"Custom"`).
+    #[must_use]
+    pub fn aspect_ratio_dimensions(&self) -> Option<(u32, u32)> {
+        match self.aspect_ratio.as_str() {
+            "16:9" => Some((1920, 1080)),
+            "4:3" => Some((1440, 1080)),
+            "2.35:1" => Some((1920, 818)),
+            "2:1" => Some((1920, 960)),
+            "1.85:1" => Some((1920, 1038)),
+            "9:16" => Some((1080, 1920)),
+            "3:4" => Some((1080, 1440)),
+            "5.8-inch" => Some((1124, 2436)),
+            "1:1" => Some((1080, 1080)),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn arrange_layers_label(&self) -> &'static str {
         if self.arrange_layers {
@@ -1862,7 +1880,8 @@ impl EditorWorkspaceState {
     }
 
     /// Returns the primary composition canvas dimensions `(width, height)` anchored to the first
-    /// visual clip on Main Track (falling back to the first visual clip on any track).
+    /// visual clip on Main Track (falling back to the first visual clip on any track), overridden
+    /// when `details.aspect_ratio` selects an explicit CapCut `RatioSelectMenu.qml` preset.
     #[must_use]
     pub fn timeline_canvas_dimensions(&self) -> Option<(u32, u32)> {
         let pick_dim = |track_filter: Option<usize>| -> Option<(u32, u32)> {
@@ -1877,7 +1896,11 @@ impl EditorWorkspaceState {
                 })
                 .map(|a| (a.width, a.height))
         };
-        pick_dim(Some(0)).or_else(|| pick_dim(None))
+        let orig = pick_dim(Some(0)).or_else(|| pick_dim(None));
+        if let Some(override_dims) = self.details.aspect_ratio_dimensions() {
+            return orig.map(|_| override_dims);
+        }
+        orig
     }
 
     /// Deletes all currently selected unlocked Timeline clips as a single undoable edit, compacts
@@ -3039,6 +3062,16 @@ mod tests {
             .unwrap();
 
         // Canvas stays anchored to Main Track's 9:16 dimensions even with a 16:9 overlay.
+        assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1920)));
+        // Selecting an explicit CapCut aspect ratio overrides the composition canvas dimensions,
+        // and returning to `"Original"` restores the Main Track's native dimensions.
+        state.details.aspect_ratio = "16:9".to_owned();
+        assert_eq!(state.timeline_canvas_dimensions(), Some((1920, 1080)));
+        state.details.aspect_ratio = "1:1".to_owned();
+        assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1080)));
+        state.details.aspect_ratio = "5.8-inch".to_owned();
+        assert_eq!(state.timeline_canvas_dimensions(), Some((1124, 2436)));
+        state.details.aspect_ratio = "Original".to_owned();
         assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1920)));
 
         // Before overlay starts (`t = 0.9s`): only Main Track audio is active, and lookahead
