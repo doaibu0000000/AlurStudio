@@ -246,6 +246,9 @@ pub struct EditorIconTextures {
     pub cursor_cut_right: egui::CustomCursorImage,
     pub cursor_movable_horizontal: egui::CustomCursorImage,
     pub cursor_drag_copy: egui::CustomCursorImage,
+    pub cursor_split_cut: egui::CustomCursorImage,
+    pub cursor_select_leftward: egui::CustomCursorImage,
+    pub cursor_select_rightward: egui::CustomCursorImage,
 }
 
 fn scale_key(ppp: f32) -> u32 {
@@ -523,6 +526,13 @@ impl EditorIconTextures {
             // native Windows `IDC_ARROW` + crisp `9×9` white-filled black-bordered `[+]` copy badge
             // (because `winit` maps `CursorIcon::Copy` to plain `IDC_ARROW` on Windows).
             cursor_drag_copy: build_drag_copy_cursor(ppp),
+            // CapCut 10.0 REA (`VECreator.dll` `0x182a080f8..0x182a082f1`):
+            // - Split (`Cutting`): `cut.svg`, `QSize(21, 21)`, hotspot `(0, 8)`.
+            // - Select leftward (`ForwardSelect`): `forwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(4, 8)`.
+            // - Select rightward (`BackwardSelect`): `backwardSelectPointer.svg`, `QSize(24, 24)`, hotspot `(19, 8)`.
+            cursor_split_cut: build_custom_cursor(21.0, 21.0, 21, 21, 0.0, 8.0, ppp, false, OPS_CURSOR_SPLIT_CUT),
+            cursor_select_leftward: build_custom_cursor(24.0, 24.0, 24, 24, 4.0, 8.0, ppp, false, OPS_CURSOR_SELECT_LEFTWARD),
+            cursor_select_rightward: build_custom_cursor(24.0, 24.0, 24, 24, 19.0, 8.0, ppp, false, OPS_CURSOR_SELECT_RIGHTWARD),
         }
     }
 }
@@ -1733,6 +1743,73 @@ const OPS_CURSOR_TRACK_HEADER_OPEN: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M12.52 8.766L15.84 11.989L12.52 15.24L12.52 12.981L9.5 12.981L9.5 18.981L9.481 18.981L7.56 18.981L7.54 18.981L7.54 12.981L7.54 11.04L7.54 5.04L9.481 5.04L9.481 5.06L9.5 5.06L9.5 11.02L12.52 11.02L12.52 8.766Z", color: Color32::from_rgb(0x00, 0x00, 0x00) },
 ];
 
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Cursor/cut.svg` (`21×21`, hotspot `(0, 8)`, +45° diagonal razor blade)
+const OPS_CURSOR_SPLIT_CUT: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M19.297 11.893L16.836 14.354L14.578 15.159L13.792 17.398L12.310 18.880L1.766 8.467L3.269 6.857L5.719 6.273L6.314 3.804L8.761 1.357Z",
+        color: Color32::from_rgb(0x00, 0x00, 0x00),
+    },
+    DrawOp::Stroke {
+        path: "M19.297 11.893L16.836 14.354L14.578 15.159L13.792 17.398L12.310 18.880L1.766 8.467L3.269 6.857L5.719 6.273L6.314 3.804L8.761 1.357Z",
+        width: 1.1,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+    DrawOp::Stroke {
+        path: "M6.376 3.605L16.685 13.914",
+        width: 1.0,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+    DrawOp::Stroke {
+        path: "M11.805 9.035L8.324 12.516",
+        width: 1.5,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+];
+
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Cursor/forwardSelectPointer.svg` (`24×24`, hotspot `(4, 8)`, Select leftward `[`)
+const OPS_CURSOR_SELECT_LEFTWARD: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M15.5 6H12.5V4L6.5 7L12.5 10V8H15.5V6Z",
+        color: Color32::from_rgb(0x00, 0x00, 0x00),
+    },
+    DrawOp::Stroke {
+        path: "M15.5 5.5H16V6V8V8.5H15.5H13V10V10.809L12.2764 10.4472L6.27639 7.44721L5.38197 7L6.27639 6.55279L12.2764 3.55279L13 3.19098V4V5.5H15.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+    DrawOp::FillNonZero {
+        path: "M17.5 15H14.5V13L8.5 16L14.5 19V17H17.5V15Z",
+        color: Color32::from_rgb(0x00, 0x00, 0x00),
+    },
+    DrawOp::Stroke {
+        path: "M17.5 14.5H18V15V17V17.5H17.5H15V19V19.809L14.2764 19.4472L8.27639 16.4472L7.38197 16L8.27639 15.5528L14.2764 12.5528L15 12.191V13V14.5H17.5Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+];
+
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Cursor/backwardSelectPointer.svg` (`24×24`, hotspot `(19, 8)`, Select rightward `]`)
+const OPS_CURSOR_SELECT_RIGHTWARD: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M8.5 6H11.5V4L17.5 7L11.5 10V8H8.5V6Z",
+        color: Color32::from_rgb(0x00, 0x00, 0x00),
+    },
+    DrawOp::Stroke {
+        path: "M11 4V5.5H8.5H8V6V8V8.5H8.5H11V10V10.809L11.7236 10.4472L17.7236 7.44721L18.618 7L17.7236 6.55279L11.7236 3.55279L11 3.19098V4Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+    DrawOp::FillNonZero {
+        path: "M6.5 15H9.5V13L15.5 16L9.5 19V17H6.5V15Z",
+        color: Color32::from_rgb(0x00, 0x00, 0x00),
+    },
+    DrawOp::Stroke {
+        path: "M9 13V14.5H6.5H6V15V17V17.5H6.5H9V19V19.809L9.72361 19.4472L15.7236 16.4472L16.618 16L15.7236 15.5528L9.72361 12.5528L9 12.191V13Z",
+        width: 1.0,
+        color: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+    },
+];
+
 // CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/L-S.svg` (`3×18` left rough-cut handle tab outside cyan border)
 const OPS_MEDIA_HANDLE_LEFT: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M3 0C1.34315 0 0 1.34315 0 3L0 15C0 16.6569 1.34315 18 3 18L3 0Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
@@ -2552,6 +2629,9 @@ mod tests {
             ("tl_playhead_adsorb_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB_PRESSED),
             ("cursor_movable_horizontal", 25.0, 25.0, 24, 24, OPS_CURSOR_MOVABLE_HORIZONTAL),
             ("cursor_drag_copy", 32.0, 32.0, 32, 32, OPS_CURSOR_DRAG_COPY),
+            ("cursor_split_cut", 21.0, 21.0, 21, 21, OPS_CURSOR_SPLIT_CUT),
+            ("cursor_select_leftward", 24.0, 24.0, 24, 24, OPS_CURSOR_SELECT_LEFTWARD),
+            ("cursor_select_rightward", 24.0, 24.0, 24, 24, OPS_CURSOR_SELECT_RIGHTWARD),
             ("proj_analyze_star", 16.0, 16.0, 16, 16, OPS_PROJ_ANALYZE_STAR),
             ("proj_vip_diamond", 14.0, 14.0, 14, 14, OPS_PROJ_VIP_DIAMOND),
             ("proj_auto_adjust", 24.0, 24.0, 24, 24, OPS_PROJ_AUTO_ADJUST),
@@ -2607,6 +2687,9 @@ mod tests {
         let close_cur = build_custom_cursor(24.0, 24.0, 24, 24, 15.0, 12.0, 1.0, true, OPS_CURSOR_TRACK_HEADER_CLOSE);
         let open_cur = build_custom_cursor(24.0, 24.0, 24, 24, 8.0, 12.0, 1.0, true, OPS_CURSOR_TRACK_HEADER_OPEN);
         let move_cur = build_custom_cursor(25.0, 25.0, 21, 21, 12.0, 12.0, 1.0, false, OPS_CURSOR_MOVABLE_HORIZONTAL);
+        let split_cur = build_custom_cursor(21.0, 21.0, 21, 21, 0.0, 8.0, 1.0, false, OPS_CURSOR_SPLIT_CUT);
+        let left_cur = build_custom_cursor(24.0, 24.0, 24, 24, 4.0, 8.0, 1.0, false, OPS_CURSOR_SELECT_LEFTWARD);
+        let right_cur = build_custom_cursor(24.0, 24.0, 24, 24, 19.0, 8.0, 1.0, false, OPS_CURSOR_SELECT_RIGHTWARD);
         assert_eq!(close_cur.size, [24, 24]);
         assert_eq!(open_cur.size, [24, 24]);
         assert_eq!(close_cur.rgba.len(), 24 * 24 * 4);
@@ -2616,6 +2699,15 @@ mod tests {
         assert_eq!(move_cur.size, [21, 21]);
         assert_eq!(move_cur.hotspot, [10, 10]);
         assert_eq!(move_cur.rgba.len(), 21 * 21 * 4);
+        assert_eq!(split_cur.size, [21, 21]);
+        assert_eq!(split_cur.hotspot, [0, 8]);
+        assert_eq!(split_cur.rgba.len(), 21 * 21 * 4);
+        assert_eq!(left_cur.size, [24, 24]);
+        assert_eq!(left_cur.hotspot, [4, 8]);
+        assert_eq!(left_cur.rgba.len(), 24 * 24 * 4);
+        assert_eq!(right_cur.size, [24, 24]);
+        assert_eq!(right_cur.hotspot, [19, 8]);
+        assert_eq!(right_cur.rgba.len(), 24 * 24 * 4);
         // Zero drop shadow outside the 15x13 glyph, crisp solid black cross at center (10, 10).
         assert_eq!(&move_cur.rgba[0..4], &[0, 0, 0, 0]);
         let center_off = (10 * 21 + 10) * 4;

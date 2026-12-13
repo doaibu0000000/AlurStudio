@@ -432,6 +432,8 @@ pub struct EditorUiState {
     pub details_scroll_y: f32,
     pub editpilot_offset: Vec2,
     pub status_toast: Option<(String, f64)>,
+    /// CapCut 10.0 `VEToast.qml` white capsule toast pill centered over the Timeline panel (`3.0s`).
+    pub timeline_toast: Option<(String, f64)>,
     pub tl_tip_text: Option<String>,
     pub tl_tip_since: f64,
     /// Real extracted PCM peak buckets per imported media (Timeline clip audio waveform strip).
@@ -487,6 +489,8 @@ pub struct EditorUiState {
     dragging_timeline_clip: Option<TimelineClipDragState>,
     /// Active CapCut `MainTimeLine.qml` L604-768 marquee rubber-band multi-selection (`selectedBox`).
     timeline_marquee: Option<TimelineMarqueeState>,
+    /// Active CapCut 10.0 `Select leftward ([)` / `Select rightward (])` group horizontal drag (`MainTimeLine.qml:892-996`).
+    directional_group_drag: Option<DirectionalGroupDragState>,
     /// Persistent CapCut `cursor.pressed` state while holding/dragging the Timeline playhead cap, stem, or ruler.
     pub playhead_scrubbing: bool,
     pub playhead_scrub_last_x: Option<f32>,
@@ -642,6 +646,17 @@ struct TimelineMarqueeState {
     current_rect: Rect,
 }
 
+/// Active CapCut 10.0 `Select leftward ([)` / `Select rightward (])` horizontal group drag
+/// (`MainTimeLine.qml:892-996`, `6px` activation threshold).
+#[derive(Debug, Clone)]
+struct DirectionalGroupDragState {
+    press_pos: Pos2,
+    last_x: f32,
+    clip_ids: Vec<u64>,
+    active: bool,
+    undo_snapshot: Option<Vec<TimelineClip>>,
+}
+
 impl EditorUiState {
     /// Creates a fresh `EditorUiState` initialized with persisted or preserved keyboard shortcuts.
     #[must_use]
@@ -654,6 +669,10 @@ impl EditorUiState {
 
     fn show_toast(&mut self, msg: impl Into<String>, now: f64) {
         self.status_toast = Some((msg.into(), now));
+    }
+
+    fn show_timeline_toast(&mut self, msg: impl Into<String>, now: f64) {
+        self.timeline_toast = Some((msg.into(), now));
     }
 
     /// Immediately stops any running playback engine (killing `ffmpeg` pipes in `< 0.1ms`).
@@ -8384,7 +8403,7 @@ fn show_timeline_panel(
         );
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
-    let (over_any_clip, track_header_tip) = if has_track_content {
+    let (over_any_clip, track_header_tip, cutting_axis_clip_band) = if has_track_content {
         show_main_track_content(
             ui,
             rect,
@@ -8401,7 +8420,8 @@ fn show_timeline_panel(
         )
     } else {
         ui_state.timeline_marquee = None;
-        (false, None)
+        ui_state.directional_group_drag = None;
+        (false, None, None)
     };
 
     // 3. Playhead cursor handle & full-stem hover/press/scrub (`MainTimeLine.qml` `TimelineCursor`
@@ -8446,6 +8466,7 @@ fn show_timeline_panel(
         || ui_state.dragging_volume_clip_id.is_some()
         || ui_state.dragging_timeline_clip.is_some()
         || ui_state.timeline_marquee.is_some()
+        || ui_state.directional_group_drag.is_some()
         || dragging_media.is_some();
 
     let was_scrubbing = ui_state.playhead_scrubbing;
@@ -8719,6 +8740,41 @@ fn show_timeline_panel(
         ui.ctx().request_repaint();
     }
 
+    // CapCut 10.0 `MainTimeLine.qml:1668-1695` + `MainTimeLineCuttingAxis::paint`
+    // (`VECreator.dll` `0x182a0c270..0x182a0c65c`):
+    // Visible ONLY when `!previewEnabled && cuttingEnabled && !is_playing` while hovering an unlocked clip:
+    // - Above & below hovered clip: `2px` solid `#3300C1CD` (`Alpha20CY2`).
+    // - Inside hovered clip (`clip_top + 3 .. clip_bottom - 1`): `2px` dashed `[1, 2]` `#D4A500` (`State_Warning_Default`).
+    let cutting_axis_allowed = state.timeline.select_tool == TimelineSelectTool::Split
+        && !state.timeline.preview_axis
+        && show_ruler
+        && !state.is_playing
+        && !scrub_blocked
+        && !ui_state.playhead_scrubbing
+        && !ui_state.playhead_hover_cursor_active;
+    if cutting_axis_allowed {
+        if let (Some((clip_min_y, clip_max_y)), Some(hp)) = (cutting_axis_clip_band, pointer_pos) {
+            if hp.x >= vp_left && hp.x <= vp_right {
+                let axis_x = hp.x.round();
+                let axis_clip = Rect::from_min_max(
+                    Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
+                    Pos2::new(vp_right, tl_canvas.scrollbar_rect.min.y),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(axis_clip), |ui| {
+                    ui.set_clip_rect(axis_clip);
+                    paint_cutting_axis_line(
+                        ui.painter(),
+                        axis_x,
+                        tl_canvas.playhead_head.min.y,
+                        tl_canvas.scrollbar_rect.min.y,
+                        clip_min_y,
+                        clip_max_y,
+                    );
+                });
+            }
+        }
+    }
+
     // 4. Bottom horizontal scrollbar (`MainTimeLine.qml` `ScrollBar.horizontal`: starts right after `timeLineHeader`
     //    divider, `6px` tall pill `radius: 3`, `#404040` (`Transparency_White_012`), hover `#5C5C5C`).
     //    Interactive draggable thumb whenever timeline content exceeds the visible width.
@@ -8772,6 +8828,9 @@ fn show_timeline_panel(
     if ui_state.track_fold_menu_open {
         show_track_fold_menu_popup(ui, state, ui_state, cleartype_text);
     }
+
+    // CapCut 10.0 `VEToast.qml` white capsule pill centered over the Timeline panel (`3.0s`).
+    show_timeline_white_toast(ui, rect, tl_canvas.playhead_head.min.y, ui_state, cleartype_text);
 
     // Instant `LVToolTip` (`LVToolTipWindow.qml`: `needDelayShow: false`, `#141414`, `r=4`, `4×2` padding,
     // `#C5C5C5` `11px` Regular) floating cleanly over toolbar buttons, track header icons, and `foldLine`.
@@ -10760,6 +10819,8 @@ fn apply_video_transform_rect(base: Rect, src_w: f32, tf: &VideoTransform) -> Re
 #[derive(Default)]
 struct TimelineClipPassOut {
     clicked_clip: Option<u64>,
+    clicked_clip_x: Option<f32>,
+    hovered_clip_band: Option<(f32, f32)>,
     over_any_clip: bool,
     trim_delta: Option<(u64, bool, f64, bool, bool)>,
     volume_update: Option<(u64, f32, bool, bool)>,
@@ -11144,8 +11205,15 @@ fn show_timeline_clips_pass(
     if !clip_bounds.is_positive() {
         return;
     }
-    let primary_down = ui.input(|i| i.pointer.primary_down());
+    let (primary_down, alt_held) = ui.input(|i| (i.pointer.primary_down(), i.modifiers.alt));
     let marquee_in_progress = ui_state.timeline_marquee.is_some();
+    let select_tool = state.timeline.select_tool;
+    let split_mode = select_tool == TimelineSelectTool::Split;
+    let directional_mode = matches!(
+        select_tool,
+        TimelineSelectTool::SelectLeftward | TimelineSelectTool::SelectRightward
+    ) && !alt_held;
+    let normal_clip_edit = !split_mode && !directional_mode;
 
     for clip in clips {
         if (clip.track_index == 0) != main_pass {
@@ -11181,6 +11249,18 @@ fn show_timeline_clips_pass(
         let pointer_in_clip = !track_locked && pointer.is_some_and(|p| vis.contains(p));
         if pointer_in_clip {
             out.over_any_clip = true;
+            if split_mode && !marquee_in_progress && !ui_state.playhead_scrubbing {
+                out.hovered_clip_band = Some((clip_rect.min.y, clip_rect.max.y));
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_split_cut.clone()));
+            } else if directional_mode && !marquee_in_progress && !ui_state.playhead_scrubbing {
+                let cur = if select_tool == TimelineSelectTool::SelectLeftward {
+                    &editor_icons.cursor_select_leftward
+                } else {
+                    &editor_icons.cursor_select_rightward
+                };
+                ui.ctx().set_cursor_image(Some(cur.clone()));
+            }
         }
 
         let resp = (!track_locked).then(|| {
@@ -11192,13 +11272,19 @@ fn show_timeline_clips_pass(
         });
         if resp.as_ref().is_some_and(egui::Response::clicked) && !marquee_in_progress {
             out.clicked_clip = Some(clip.id);
+            out.clicked_clip_x = resp
+                .as_ref()
+                .and_then(egui::Response::interact_pointer_pos)
+                .or(pointer)
+                .map(|p| p.x);
         }
 
         // Left / right clip edge trim handles (`MainTimeLineSegment.qml` L99-101, L1352, L1563):
         // when selected, hot zone covers the `3px` outer `L-L`/`R-L` white cap + `4px` inner edge;
         // when unselected, `6px` inner edge (`rangeSliderNoBorderLoader`).
         let mut edge_hovered = false;
-        if !track_locked
+        if normal_clip_edit
+            && !track_locked
             && !marquee_in_progress
             && clip_rect.width() >= 14.0
             && !ui_state.dragging_timeline_clip.is_some_and(|d| d.active)
@@ -11269,7 +11355,8 @@ fn show_timeline_clips_pass(
             clip_rect.max,
         );
         let mut vol_hovered_or_dragged = false;
-        if has_audio_strip
+        if normal_clip_edit
+            && has_audio_strip
             && !track_locked
             && !marquee_in_progress
             && ui_state.trimming_clip.is_none()
@@ -11331,7 +11418,8 @@ fn show_timeline_clips_pass(
         // Start intra-timeline clip body drag candidate when pressing anywhere on the clip body
         // outside trim edges and the audio volume line (`MainTimeLineSegment.qml:854-891`).
         if let Some(resp) = resp.as_ref() {
-            if !track_locked
+            if normal_clip_edit
+                && !track_locked
                 && !marquee_in_progress
                 && !edge_hovered
                 && !vol_hovered_or_dragged
@@ -11412,7 +11500,7 @@ fn show_timeline_clips_pass(
 /// 2. CapCut `bottomAdsorbRect` (`Fill_Background_Level4` `#2F2F2F` + `1px #000000` top hairline).
 /// 3. Main video track (`track_index == 0`) lane, 5-icon header, `Cover` tile, and main clips.
 /// 4. Active clip/media drag cues (placeholders, cyan insert/snap lines, `50px` ghost) + vertical scrollbar.
-/// Returns `(over_any_clip, hovered_header_tooltip)`.
+/// Returns `(over_any_clip, hovered_header_tooltip, hovered_cutting_clip_y_band)`.
 #[allow(clippy::too_many_arguments)]
 fn show_main_track_content(
     ui: &mut egui::Ui,
@@ -11427,7 +11515,7 @@ fn show_main_track_content(
     drag_media: Option<u64>,
     pointer: Option<Pos2>,
     fold_hovered: bool,
-) -> (bool, Option<(Pos2, &'static str)>) {
+) -> (bool, Option<(Pos2, &'static str)>, Option<(f32, f32)>) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let now = ui.input(|i| i.time);
     let has_clips = !state.timeline_clips.is_empty();
@@ -11452,14 +11540,68 @@ fn show_main_track_content(
     // - Floats the dragged clip freely in 2D `(X, Y)` over gray bordered placeholders (`74px` main /
     //   `50px` overlay) or full-width `1.5px` `#004D52` cyan track-insertion lines.
     // - Commits cleanly ONCE on mouse release (collapsing empty tracks & updating `bottomAdsorbRect`).
-    let (primary_pressed, primary_down, esc_pressed, ctrl_held) = ui.input(|i| {
+    let (primary_pressed, primary_down, esc_pressed, ctrl_held, alt_held) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_down(),
             i.key_pressed(egui::Key::Escape),
             i.modifiers.ctrl || i.modifiers.command,
+            i.modifiers.alt,
         )
     });
+    let select_tool = state.timeline.select_tool;
+    let split_mode = select_tool == TimelineSelectTool::Split;
+    let directional_mode = matches!(
+        select_tool,
+        TimelineSelectTool::SelectLeftward | TimelineSelectTool::SelectRightward
+    ) && !alt_held;
+
+    // Process active CapCut 10.0 `Select leftward ([)` / `Select rightward (])` horizontal group drag
+    // (`MainTimeLine.qml:892-996`: `6px` threshold, shifts all selected clips together without overlap).
+    if !directional_mode
+        || ui_state.trimming_clip.is_some()
+        || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.playhead_scrubbing
+        || drag_media.is_some()
+    {
+        ui_state.directional_group_drag = None;
+    } else if let Some(mut gdrag) = ui_state.directional_group_drag.take() {
+        if esc_pressed {
+            if let Some(prev) = gdrag.undo_snapshot.take() {
+                state.timeline_clips = prev;
+                ui_state.reset_player_cache();
+            }
+        } else if !primary_down {
+            if gdrag.active {
+                if let Some(prev) = gdrag.undo_snapshot.take() {
+                    if state.timeline_clips != prev {
+                        state.timeline_undo_stack.push(prev);
+                        state.timeline_redo_stack.clear();
+                    }
+                }
+                ui_state.reset_player_cache();
+            }
+        } else {
+            if let Some(p) = pointer {
+                if !gdrag.active && ((p.x - gdrag.press_pos.x).abs() > 6.0 || (p.y - gdrag.press_pos.y).abs() > 6.0) {
+                    gdrag.active = true;
+                    gdrag.undo_snapshot = Some(state.timeline_clips.clone());
+                    gdrag.last_x = p.x;
+                }
+                if gdrag.active {
+                    let dx_px = p.x - gdrag.last_x;
+                    if dx_px.abs() > 0.25 {
+                        let dx_secs = f64::from(dx_px / px_per_sec.max(0.01));
+                        if state.shift_timeline_clips_horizontally(&gdrag.clip_ids, dx_secs) {
+                            gdrag.last_x = p.x;
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                }
+            }
+            ui_state.directional_group_drag = Some(gdrag);
+        }
+    }
     if ui_state.trimming_clip.is_some()
         || ui_state.dragging_volume_clip_id.is_some()
         || ui_state.playhead_scrubbing
@@ -12206,6 +12348,8 @@ fn show_main_track_content(
 
     let TimelineClipPassOut {
         clicked_clip,
+        clicked_clip_x,
+        hovered_clip_band,
         over_any_clip,
         trim_delta,
         volume_update,
@@ -12341,11 +12485,56 @@ fn show_main_track_content(
     }
 
     if !ui_state.playhead_scrubbing {
-        if let Some(id) = clicked_clip {
-            if ctrl_held {
-                state.toggle_timeline_clip_selected(id);
-            } else {
-                state.select_single_timeline_clip(id);
+        if directional_mode
+            && primary_pressed
+            && !cover_clicked
+            && !fold_hovered
+            && !ui_state.media_click_over_popup
+            && drag_media.is_none()
+            && ui_state.trimming_clip.is_none()
+            && ui_state.dragging_volume_clip_id.is_none()
+            && ui_state.dragging_timeline_clip.is_none()
+        {
+            // CapCut 10.0 `MainTimeLine.qml:933-947` + `VECreator.dll` `selectForwardSegments`/`selectBackwardSegments`:
+            // clicking anywhere in the Timeline canvas (on a clip OR empty track area) selects all unlocked
+            // clips leftward (`start_secs < cursor_t`) or rightward (`end_secs() > cursor_t`) across all tracks
+            // WITHOUT moving the playhead, and arms horizontal group dragging (`6px` threshold).
+            if let Some(p) = pointer.filter(|p| canvas_clip.contains(*p)) {
+                let ph_x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
+                let over_playhead_stem = !over_any_clip && (p.x - ph_x).abs() <= 7.0;
+                let over_cover = cover_hit.is_positive() && cover_hit.contains(p);
+                if !over_playhead_stem && !over_cover {
+                    let cursor_t = f64::from((p.x - origin_x) / px_per_sec.max(0.01)).max(0.0);
+                    let selected_ids = if select_tool == TimelineSelectTool::SelectLeftward {
+                        state.select_timeline_clips_leftward(cursor_t)
+                    } else {
+                        state.select_timeline_clips_rightward(cursor_t)
+                    };
+                    if selected_ids.is_empty() {
+                        state.project_inspector_tab = ProjectInspectorTab::Project;
+                    } else {
+                        ui_state.directional_group_drag = Some(DirectionalGroupDragState {
+                            press_pos: p,
+                            last_x: p.x,
+                            clip_ids: selected_ids,
+                            active: false,
+                            undo_snapshot: None,
+                        });
+                    }
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else if let Some(id) = clicked_clip {
+            if split_mode {
+                let click_x = clicked_clip_x.or_else(|| pointer.map(|p| p.x)).unwrap_or(origin_x);
+                handle_split_mode_clip_click(state, ui_state, id, click_x, origin_x, px_per_sec, now);
+                ui.ctx().request_repaint();
+            } else if !directional_mode {
+                if ctrl_held {
+                    state.toggle_timeline_clip_selected(id);
+                } else {
+                    state.select_single_timeline_clip(id);
+                }
             }
         } else if primary_pressed
             && ui_state.timeline_marquee.is_none()
@@ -12363,24 +12552,41 @@ fn show_main_track_content(
                 let over_playhead_stem = (p.x - ph_x).abs() <= 7.0;
                 let over_cover = cover_hit.is_positive() && cover_hit.contains(p);
                 if !over_playhead_stem && !over_cover {
-                    let base_selection = state.selected_timeline_clip_ids_effective();
-                    let started_in_bottom_adsorb = stack
-                        .bottom_adsorb_rect
-                        .is_some_and(|r| p.y >= r.min.y);
-                    if !ctrl_held {
-                        state.clear_timeline_selection();
-                        state.project_inspector_tab = ProjectInspectorTab::Project;
+                    if split_mode {
+                        // CapCut 10.0 `MainTimeLine.qml:752`: no marquee box in `Split (B)` mode;
+                        // clicking empty canvas simply seeks the playhead.
+                        if !ctrl_held {
+                            state.clear_timeline_selection();
+                            state.project_inspector_tab = ProjectInspectorTab::Project;
+                        }
+                        scrub_timeline_playhead(
+                            state,
+                            ui_state,
+                            origin_x,
+                            px_per_sec,
+                            p.x.clamp(canvas_clip.min.x, canvas_clip.max.x),
+                            ui.ctx(),
+                        );
+                    } else {
+                        let base_selection = state.selected_timeline_clip_ids_effective();
+                        let started_in_bottom_adsorb = stack
+                            .bottom_adsorb_rect
+                            .is_some_and(|r| p.y >= r.min.y);
+                        if !ctrl_held {
+                            state.clear_timeline_selection();
+                            state.project_inspector_tab = ProjectInspectorTab::Project;
+                        }
+                        ui_state.timeline_marquee = Some(TimelineMarqueeState {
+                            start_time_x: p.x - origin_x,
+                            start_screen_y: p.y,
+                            start_scroll_y: ui_state.timeline_scroll_y,
+                            started_in_bottom_adsorb,
+                            additive: ctrl_held,
+                            base_selection,
+                            active: false,
+                            current_rect: Rect::from_min_size(p, Vec2::ZERO),
+                        });
                     }
-                    ui_state.timeline_marquee = Some(TimelineMarqueeState {
-                        start_time_x: p.x - origin_x,
-                        start_screen_y: p.y,
-                        start_scroll_y: ui_state.timeline_scroll_y,
-                        started_in_bottom_adsorb,
-                        additive: ctrl_held,
-                        base_selection,
-                        active: false,
-                        current_rect: Rect::from_min_size(p, Vec2::ZERO),
-                    });
                 }
             }
         }
@@ -12717,7 +12923,7 @@ fn show_main_track_content(
         ui.painter().rect_filled(thumb_rect, CornerRadius::same(2), vsb_col);
     }
 
-    (over_any_clip, header_tip)
+    (over_any_clip, header_tip, hovered_clip_band)
 }
 
 /// Exact CapCut 9.9 `SegmentKeyFrameAudioLine::volumeToYPosition` (`VECreator.dll` `0x182a0b460`):
@@ -14827,11 +15033,37 @@ fn paint_timeline_zoom_slider(
     ui.painter().image(thumb_tex.id(), thumb_rect, uv, thumb_tint);
 }
 
-/// Switches Timeline select tool (`A`/`B`/`[`/`]`); CapCut 10.0 forces `Preview axis` ON in Split mode (`B`).
+/// Switches Timeline select tool (`A`/`B`/`[`/`]`).
+/// CapCut 10.0 (`MainTimeLine.qml:1673`) keeps `Preview axis` independent (`!previewEnabled & cuttingEnabled`
+/// shows `MainTimeLineCuttingAxis` when `Preview axis` is OFF, and `MainTimeLineAxis` when ON).
 fn set_timeline_select_tool(state: &mut EditorWorkspaceState, tool: TimelineSelectTool) {
     state.timeline.select_tool = tool;
-    if tool == TimelineSelectTool::Split {
-        state.timeline.preview_axis = true;
+}
+
+/// CapCut 10.0 `MainTimeLineSegmentViewModel::clicked` in `Split (B)` (`Cutting`) mode
+/// (`VECreator.dll` `0x1827cd68c..0x1827cdbd5`):
+/// - While playing: does NOT split; shows white `VEToast` (`3.0s`) `"Video is being played. Couldn't click to split video."`.
+/// - While paused: splits the clicked clip at cursor X WITHOUT moving playhead or altering unrelated selection.
+fn handle_split_mode_clip_click(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    click_x: f32,
+    origin_x: f32,
+    px_per_sec: f32,
+    now: f64,
+) -> bool {
+    if state.is_playing {
+        ui_state.show_timeline_toast("Video is being played. Couldn't click to split video.", now);
+        return false;
+    }
+    let split_t = f64::from((click_x - origin_x) / px_per_sec.max(0.01)).max(0.0);
+    if state.split_timeline_clip_at_time(clip_id, split_t) {
+        ui_state.reset_player_cache();
+        true
+    } else {
+        ui_state.show_timeline_toast("Couldn't split video at current position", now);
+        false
     }
 }
 
@@ -14923,6 +15155,137 @@ fn paint_preview_axis_dashed_line(painter: &egui::Painter, x: f32, y_min: f32, y
         );
         y += 4.0; // `dashPattern: [1, 3]` -> 4px period
     }
+}
+
+/// CapCut 10.0 `MainTimeLineCuttingAxis::paint` (`VECreator.dll` `0x182a0c270..0x182a0c65c` +
+/// `MainTimeLine.qml:1686-1693` + `FusionUI.dll` `Alpha20CY2` `#3300C1CD` & `State_Warning_Default` `#D4A500`):
+/// computes the 3 vertical segments `(above_solid, clip_dashed, below_solid)`.
+fn cutting_axis_align_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 0x33)
+}
+const CUTTING_AXIS_CUT_COLOR: Color32 = Color32::from_rgb(0xD4, 0xA5, 0x00);
+
+fn compute_cutting_axis_segments(
+    y_top: f32,
+    y_bot: f32,
+    clip_min_y: f32,
+    clip_max_y: f32,
+) -> (Option<(f32, f32)>, Option<(f32, f32)>, Option<(f32, f32)>) {
+    let top_end = clip_min_y.clamp(y_top, y_bot);
+    let bot_start = clip_max_y.clamp(y_top, y_bot);
+    let above = (top_end > y_top).then_some((y_top, top_end));
+    let dash_min = (clip_min_y + 3.0).max(y_top);
+    let dash_max = (clip_max_y - 1.0).min(y_bot);
+    let inside = (dash_max > dash_min).then_some((dash_min, dash_max));
+    let below = (y_bot > bot_start).then_some((bot_start, y_bot));
+    (above, inside, below)
+}
+
+fn paint_cutting_axis_line(
+    painter: &egui::Painter,
+    x: f32,
+    y_top: f32,
+    y_bot: f32,
+    clip_min_y: f32,
+    clip_max_y: f32,
+) {
+    let (above, inside, below) = compute_cutting_axis_segments(y_top, y_bot, clip_min_y, clip_max_y);
+    let left_x = (x - 1.0).round();
+    if let Some((y0, y1)) = above {
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(left_x, y0), Pos2::new(left_x + 2.0, y1)),
+            CornerRadius::ZERO,
+            cutting_axis_align_color(),
+        );
+    }
+    if let Some((y0, y1)) = inside {
+        // Qt `width: 2`, `dashPattern: [1, 2]` -> `2px` dash + `4px` gap (`6px` period) in `#D4A500`.
+        let mut y = y0.floor();
+        while y < y1 {
+            let seg_h = (y1 - y).min(2.0);
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(2.0, seg_h)),
+                CornerRadius::ZERO,
+                CUTTING_AXIS_CUT_COLOR,
+            );
+            y += 6.0;
+        }
+    }
+    if let Some((y0, y1)) = below {
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(left_x, y0), Pos2::new(left_x + 2.0, y1)),
+            CornerRadius::ZERO,
+            cutting_axis_align_color(),
+        );
+    }
+}
+
+/// CapCut 10.0 `VEToast.qml` (`VECreator.dll` `0x1827cd8b0`: `duration = 3000ms`, `#FFFFFF` capsule pill,
+/// `#000000` `11px` Regular text, `16px` horizontal padding, `28px` height, `radius = 14`, soft `Alpha50B`
+/// shadow, horizontally centered over the Timeline panel at `ruler_top + 41px`).
+const TIMELINE_WHITE_TOAST_DURATION_SECS: f64 = 3.0;
+
+fn show_timeline_white_toast(
+    ui: &egui::Ui,
+    timeline_rect: Rect,
+    ruler_top_y: f32,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let now = ui.input(|i| i.time);
+    let Some((ref msg, started)) = ui_state.timeline_toast else {
+        return;
+    };
+    let elapsed = (now - started).max(0.0);
+    if elapsed >= TIMELINE_WHITE_TOAST_DURATION_SECS {
+        ui_state.timeline_toast = None;
+        return;
+    }
+    ui.ctx().request_repaint();
+    let alpha_f = if elapsed < 0.15 {
+        (elapsed / 0.15) as f32
+    } else if elapsed > TIMELINE_WHITE_TOAST_DURATION_SECS - 0.20 {
+        ((TIMELINE_WHITE_TOAST_DURATION_SECS - elapsed) / 0.20) as f32
+    } else {
+        1.0
+    }
+    .clamp(0.0, 1.0);
+    let alpha_u8 = (alpha_f * 255.0).round() as u8;
+    let bg = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
+    let fg = Color32::from_rgba_unmultiplied(0, 0, 0, alpha_u8);
+    let tw = cleartype_text.measure_width(ui, msg, 11.0, CtWeight::Regular, Color32::BLACK, Color32::WHITE);
+    let pill_w = (tw + 32.0).round().max(120.0);
+    let pill_h = 28.0;
+    let toast_min_x = (timeline_rect.center().x - pill_w * 0.5)
+        .clamp(timeline_rect.min.x + 8.0, (timeline_rect.max.x - pill_w - 8.0).max(timeline_rect.min.x + 8.0))
+        .round();
+    let toast_min_y = (ruler_top_y + 41.0).round();
+    let rect = Rect::from_min_size(Pos2::new(toast_min_x, toast_min_y), Vec2::new(pill_w, pill_h));
+    let corner = CornerRadius::same(14);
+    egui::Area::new(egui::Id::NULL.with("ed_tl_ve_white_toast"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(rect.min)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (tr, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+            let shadow = egui::Shadow {
+                offset: [0, 2],
+                blur: 7,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, (128.0 * alpha_f).round() as u8),
+            };
+            ui.painter().add(shadow.as_shape(tr, corner));
+            ui.painter().rect_filled(tr, corner, bg);
+            cleartype_text.paint_center_w(
+                ui,
+                tr.center().round(),
+                msg,
+                11.0,
+                CtWeight::Regular,
+                fg,
+                Color32::WHITE,
+            );
+        });
 }
 
 /// Compact popup for `Linkage` chevron (`MainTimeLineToolBar.qml:991` `customLinkageMenu` ->
@@ -22564,10 +22927,13 @@ mod tests {
         let c1 = st.add_media_to_timeline(mid, 0.0, 1.0, "18:15:01".into()).unwrap();
         let c2 = st.add_media_to_timeline(mid, 0.0, 1.0, "18:15:02".into()).unwrap();
 
-        // 1. Entering Split mode (`B`) forces Preview axis ON; trying to turn it off keeps it ON
-        //    and emits CapCut's exact `pc_in_mouse_split_mode` toast.
+        // 1. Entering Split mode (`B`) keeps Preview axis OFF (so `MainTimeLineCuttingAxis` is active);
+        //    when Preview axis IS turned ON while in Split mode, turning it off emits CapCut's exact
+        //    `pc_in_mouse_split_mode` toast and keeps Preview axis ON.
         assert!(!st.timeline.preview_axis);
         set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
+        assert!(!st.timeline.preview_axis);
+        handle_toggle_preview_axis(&mut st, &mut ui_st, 0.5);
         assert!(st.timeline.preview_axis);
         handle_toggle_preview_axis(&mut st, &mut ui_st, 1.0);
         assert!(st.timeline.preview_axis);
@@ -22612,5 +22978,61 @@ mod tests {
         let (free_s, free_line) = snap_trim_edge_secs(c1, 6.25, origin_x, pps, &st);
         assert!((free_s - 6.25).abs() < 1e-4);
         assert!(free_line.is_none());
+    }
+
+    #[test]
+    fn capcut_10_select_split_modes_cutting_axis_and_white_toast_match_rea() {
+        let mut st = EditorWorkspaceState::new_project("SelectSplitUiRea", "C:/Projects");
+        let mut ui_st = EditorUiState::default();
+        let mid = st.add_imported_media(
+            "C:/Videos/clip.mp4".into(),
+            "clip.mp4".into(),
+            MediaAssetKind::Video,
+            20.0,
+            1920,
+            1080,
+            30.0,
+            "19:15:00".into(),
+        );
+        let c1 = st.add_media_to_timeline(mid, 0.0, 1.0, "19:15:01".into()).unwrap();
+        st.clear_timeline_selection();
+        st.timeline_playhead_secs = 1.2;
+
+        // 1. `MainTimeLineCuttingAxis` 3-segment geometry & exact FusionUI.dll colors:
+        //    `Alpha20CY2` `#3300C1CD` above/below clip + `State_Warning_Default` `#D4A500` dashed inside `[top+3 .. bot-1]`.
+        assert_eq!(cutting_axis_align_color(), Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 0x33));
+        assert_eq!(CUTTING_AXIS_CUT_COLOR, Color32::from_rgb(0xD4, 0xA5, 0x00));
+        let (above, inside, below) = compute_cutting_axis_segments(404.0, 628.0, 490.0, 564.0);
+        assert_eq!(above, Some((404.0, 490.0)));
+        assert_eq!(inside, Some((493.0, 563.0)));
+        assert_eq!(below, Some((564.0, 628.0)));
+
+        // 2. Clicking clip in Split mode while PLAYING does NOT split and emits CapCut 10.0 white `VEToast` (`3.0s`).
+        set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
+        assert!(!st.timeline.preview_axis);
+        st.is_playing = true;
+        let origin_x = 180.0_f32;
+        let pps = 20.0_f32;
+        assert!(!handle_split_mode_clip_click(&mut st, &mut ui_st, c1, origin_x + 4.0 * pps, origin_x, pps, 10.0));
+        assert_eq!(st.timeline_clips.len(), 1);
+        assert_eq!(
+            ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+            Some("Video is being played. Couldn't click to split video.")
+        );
+        assert!((TIMELINE_WHITE_TOAST_DURATION_SECS - 3.0).abs() < 1e-6);
+
+        // 3. Pausing & clicking clip in Split mode splits at cursor X (4.0s), preserving playhead (1.2s) & empty selection!
+        st.is_playing = false;
+        assert!(handle_split_mode_clip_click(&mut st, &mut ui_st, c1, origin_x + 4.0 * pps, origin_x, pps, 11.0));
+        assert_eq!(st.timeline_clips.len(), 2);
+        assert!((st.timeline_playhead_secs - 1.2).abs() < 1e-6);
+        assert!(st.selected_timeline_clip_ids_effective().is_empty());
+
+        // 4. Clicking too close to clip edge rejects split and emits CapCut edge warning toast.
+        assert!(!handle_split_mode_clip_click(&mut st, &mut ui_st, c1, origin_x + 0.02 * pps, origin_x, pps, 12.0));
+        assert_eq!(
+            ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+            Some("Couldn't split video at current position")
+        );
     }
 }
