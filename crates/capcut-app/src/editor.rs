@@ -9,7 +9,8 @@ use capcut_core::APP_NAME;
 use capcut_core::editor::{
     AudioWaveformSize, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState,
     ImportedMediaAsset, MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup,
-    ProjectInspectorTab, TimelineClip, TimelineSelectTool, TrackHeightMode, VideoTransform,
+    ProjectInspectorTab, TimelineClip, TimelineSelectTool, TrackHeightMode, VideoInspectorTab,
+    VideoTransform,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{
@@ -175,6 +176,12 @@ pub struct EditorUiState {
     /// Tracks whether the playhead `<|>` hover cursor (`MainTimeLine.qml` `setHoverCursor`) is active.
     pub playhead_hover_cursor_active: bool,
     pub playhead_hover_last_pointer: Option<Pos2>,
+    /// Copied Timeline clip(s) held in memory for `Copy` / `Cut` / `Paste` shortcuts (`Ctrl+C/X/V`).
+    pub clipboard_clips: Vec<TimelineClip>,
+    /// J/K/L shuttle speed multiplier (`0.0` = idle/normal, `-1/-2/-4` = reverse, `+2/+4` = fast forward).
+    pub shuttle_speed: f32,
+    /// Tracks Editor window fullscreen toggle state for `Ctrl+Shift+F` / `Ctrl+F` / `Esc`.
+    pub fullscreen_active: bool,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -226,6 +233,15 @@ struct TimelineMarqueeState {
 }
 
 impl EditorUiState {
+    /// Creates a fresh `EditorUiState` initialized with persisted or preserved keyboard shortcuts.
+    #[must_use]
+    pub fn with_shortcuts(shortcuts_state: crate::shortcuts_dialog::ShortcutsState) -> Self {
+        Self {
+            shortcuts_state,
+            ..Self::default()
+        }
+    }
+
     fn show_toast(&mut self, msg: impl Into<String>, now: f64) {
         self.status_toast = Some((msg.into(), now));
     }
@@ -1289,52 +1305,14 @@ fn poll_media_imports_and_playback(
         media_import::load_media_paths_async(dropped_paths, existing_keys, tx, ui.ctx().clone());
     }
 
-    // Spacebar Play/Pause + Timeline edit shortcuts when not editing a text field (CapCut Player/Timeline).
-    if !ui_state.modify_dialog_open
+    // Dynamic live shortcut dispatch reading `ui_state.shortcuts_state` (CapCut `EditorShortCut.qml`
+    // + `CommandMgr.onShortCut`), so every shortcut and user rebinding across `Shortcut 1..5` works live.
+    if !ui_state.editing_title
+        && !ui_state.modify_dialog_open
         && !ui_state.shortcuts_dialog_open
         && !ui.ctx().egui_wants_keyboard_input()
     {
-        let (space, del, undo, redo, split, toggle_snap) = ui.input(|i| {
-            let cmd = i.modifiers.command || i.modifiers.ctrl;
-            let no_mods = !cmd && !i.modifiers.shift && !i.modifiers.alt;
-            (
-                i.key_pressed(egui::Key::Space),
-                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
-                cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                cmd && i.key_pressed(egui::Key::B),
-                no_mods && i.key_pressed(egui::Key::N),
-            )
-        });
-        if toggle_snap {
-            state.timeline.auto_snapping = !state.timeline.auto_snapping;
-        }
-        if space {
-            if state.selected_media().is_some() {
-                toggle_media_preview_playback(state, ui_state, ui.ctx());
-            } else if !state.timeline_clips.is_empty() {
-                toggle_timeline_playback(state, ui_state, ui.ctx());
-            }
-        }
-        let sel_track_locked = state
-            .selected_timeline_clip()
-            .is_some_and(|c| state.is_track_locked(c.track_index));
-        let mut edited = false;
-        if del && !state.selected_timeline_clip_ids_effective().is_empty() {
-            edited |= state.delete_selected_timeline_clip();
-        }
-        if undo {
-            edited |= state.undo_timeline();
-        }
-        if redo {
-            edited |= state.redo_timeline();
-        }
-        if split && !sel_track_locked {
-            edited |= state.split_selected_timeline_clip();
-        }
-        if edited {
-            ui_state.reset_player_cache();
-        }
+        dispatch_editor_shortcuts(ui, state, ui_state);
     }
 
     // Poll coalesced single-worker seek decodes (CapCut `SeekTime` / `FlushSeekCmd`).
@@ -1454,6 +1432,32 @@ fn poll_media_imports_and_playback(
             state.is_playing = false;
             ui_state.stop_playback();
         }
+    } else if ui_state.shuttle_speed.abs() > 0.01 && !state.timeline_clips.is_empty() {
+        if ui_state.playback.is_some() || ui_state.timeline_playback.is_some() {
+            ui_state.stop_playback();
+        }
+        let total = state.timeline_duration_secs();
+        let next = state.timeline_playhead_secs + dt * f64::from(ui_state.shuttle_speed);
+        if next <= 0.0 {
+            state.timeline_playhead_secs = 0.0;
+            ui_state.shuttle_speed = 0.0;
+        } else if next >= total {
+            state.timeline_playhead_secs = total;
+            ui_state.shuttle_speed = 0.0;
+        } else {
+            state.timeline_playhead_secs = next;
+        }
+        ui_state.timeline_seek_dirty = true;
+        if let Some((clip, asset)) = state.active_visible_video_clip_at(state.timeline_playhead_secs) {
+            let src_t = timeline_clip_source_secs(
+                clip.start_secs,
+                clip.trim_in_secs,
+                clip.trim_out_secs,
+                state.timeline_playhead_secs,
+            );
+            let _ = ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, src_t, 0.5);
+        }
+        ui.ctx().request_repaint();
     } else {
         if ui_state.playback.is_some() || ui_state.timeline_playback.is_some() {
             ui_state.stop_playback();
@@ -1534,7 +1538,7 @@ fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudio
             if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
                 return None;
             }
-            let gain = if state.is_track_audio_silenced(clip.track_index) {
+            let gain = if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
                 0.0
             } else {
                 clip.volume_linear_gain()
@@ -1560,7 +1564,7 @@ fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u64, f32)> {
         .timeline_clips
         .iter()
         .map(|clip| {
-            let gain = if state.is_track_audio_silenced(clip.track_index) {
+            let gain = if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
                 0.0
             } else {
                 clip.volume_linear_gain()
@@ -6696,27 +6700,8 @@ fn show_timeline_panel(
         ui_state.timeline_left_scrolled,
     );
 
-    // Keyboard shortcuts for the Timeline select-mode `IconComboBox` (`A`, `B`, `[`, `]`)
-    // when no text input has keyboard focus.
-    if !ui_state.editing_title
-        && !ui_state.modify_dialog_open
-        && !ui_state.shortcuts_dialog_open
-        && !ui.ctx().egui_wants_keyboard_input()
-    {
-        ui.input(|i| {
-            if !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command {
-                if i.key_pressed(egui::Key::A) {
-                    state.timeline.select_tool = TimelineSelectTool::Select;
-                } else if i.key_pressed(egui::Key::B) {
-                    state.timeline.select_tool = TimelineSelectTool::Split;
-                } else if i.key_pressed(egui::Key::OpenBracket) {
-                    state.timeline.select_tool = TimelineSelectTool::SelectLeftward;
-                } else if i.key_pressed(egui::Key::CloseBracket) {
-                    state.timeline.select_tool = TimelineSelectTool::SelectRightward;
-                }
-            }
-        });
-    }
+    // Timeline select-mode shortcuts (`A`, `B`, `[`, `]`) are now dispatched dynamically from
+    // `ui_state.shortcuts_state` in `dispatch_editor_shortcuts`.
 
     let mut tl_hovered_tip: Option<(Pos2, &'static str)> = None;
 
@@ -6798,11 +6783,11 @@ fn show_timeline_panel(
     let left_tools: [(&str, &egui::TextureHandle, bool, &str, &str); 9] = [
         ("tl_undo", &editor_icons.tl_undo, true, "Undo(Ctrl+Z)", ""),
         ("tl_redo", &editor_icons.tl_redo, can_redo, "Redo(Ctrl+Shift+Z)", ""),
-        ("tl_split", &editor_icons.tl_split, has_sel_clip, "Split(Ctrl+B)", ""),
+        ("tl_split", &editor_icons.tl_split, has_sel_clip, "Split(C)", ""),
         ("tl_del_l", &editor_icons.tl_delete_left, has_sel_clip, "Delete left(Q)", ""),
         ("tl_del_r", &editor_icons.tl_delete_right, has_sel_clip, "Delete right(W)", ""),
         ("tl_delete", &editor_icons.tl_delete, true, "Delete(D)", ""),
-        ("tl_marker", &editor_icons.tl_marker, true, "Add marker(M)", "Marker added at playhead"),
+        ("tl_marker", &editor_icons.tl_marker, true, "Add marker(M)", ""),
         ("tl_video_expand", &editor_icons.tl_video_expand, true, "AI extend\nDrag to extend your clip from either\nend.", "AI extend ready"),
         ("tl_ai_smart_edit", &editor_icons.tl_ai_smart_edit, true, "AI edit\nEdit images and videos just by\ndescribing what you want", "AI edit ready"),
     ];
@@ -6858,14 +6843,20 @@ fn show_timeline_panel(
                 ok
             }
             "tl_redo" => state.redo_timeline(),
-            "tl_split" => state.split_selected_timeline_clip(),
-            "tl_del_l" | "tl_del_r" => delete_side_of_playhead(state, tool == "tl_del_l"),
+            "tl_split" => state.split_timeline_at_playhead(),
+            "tl_del_l" => state.delete_left_of_playhead(),
+            "tl_del_r" => state.delete_right_of_playhead(),
             "tl_delete" => {
                 let ok = state.delete_selected_timeline_clip();
                 if !ok {
                     ui_state.show_toast("Select a clip to delete", now);
                 }
                 ok
+            }
+            "tl_marker" => {
+                state.add_timeline_marker(false);
+                ui_state.show_toast("Marker added at playhead", now);
+                false
             }
             _ => false,
         };
@@ -7121,19 +7112,18 @@ fn show_timeline_panel(
         state.timeline.zoom_in();
     }
 
-    // Keyboard zoom shortcuts (`Ctrl++`/`Ctrl+=`, `Ctrl+-`, `Shift+Z`) when not editing a text input.
-    if !ui_state.modify_dialog_open
+    // Keyboard zoom shortcuts (`tl_zoom_in`, `tl_zoom_out`, `tl_zoom_fit`) read live from `shortcuts_state`.
+    if !ui_state.editing_title
+        && !ui_state.modify_dialog_open
         && !ui_state.shortcuts_dialog_open
         && !ui.ctx().egui_wants_keyboard_input()
         && !state.timeline_clips.is_empty()
     {
         let (kb_zoom_in, kb_zoom_out, kb_zoom_fit) = ui.input(|i| {
-            let cmd = i.modifiers.command || i.modifiers.ctrl;
-            let no_alt = !i.modifiers.alt;
             (
-                cmd && no_alt && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
-                cmd && no_alt && i.key_pressed(egui::Key::Minus),
-                !cmd && no_alt && i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                ui_state.shortcuts_state.matches_pressed(i, "tl_zoom_in"),
+                ui_state.shortcuts_state.matches_pressed(i, "tl_zoom_out"),
+                ui_state.shortcuts_state.matches_pressed(i, "tl_zoom_fit"),
             )
         });
         if kb_zoom_fit {
@@ -7203,21 +7193,17 @@ fn show_timeline_panel(
     }
     let mut px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
 
-    // `Ctrl + MouseWheel` / trackpad pinch zoom, `Alt`/`Shift`/horizontal wheel horizontal scroll,
-    // and plain vertical mouse wheel vertical track scroll (`MainTimeLine.qml` L1045-1106).
+    // Wheel zoom (`tl_zoom_scroll`, default `Ctrl+Scroll`) / trackpad pinch, horizontal scroll
+    // (`tl_left_right`, default `Alt+Scroll`, plus `Shift+Scroll`/horizontal wheel), and plain
+    // vertical track scroll (`tl_up_down`, `Scroll`, `MainTimeLine.qml` L1045-1106).
     let mut manual_hscroll = false;
     if !state.timeline_clips.is_empty() {
         if tl_pointer.is_some_and(|p| canvas_area.contains(p)) {
-            let (ctrl_held, alt_held, shift_held, scroll, zoom_delta) = ui.input(|i| {
-                (
-                    i.modifiers.ctrl || i.modifiers.command,
-                    i.modifiers.alt,
-                    i.modifiers.shift,
-                    i.smooth_scroll_delta,
-                    i.zoom_delta(),
-                )
-            });
-            let is_zoom = (zoom_delta - 1.0).abs() > 1e-4 || (ctrl_held && scroll.y.abs() > 0.1);
+            let (mods, scroll, zoom_delta) = ui.input(|i| (i.modifiers, i.smooth_scroll_delta, i.zoom_delta()));
+            let zoom_mod = ui_state.shortcuts_state.matches_wheel_modifier(mods, "tl_zoom_scroll");
+            let hscroll_mod = ui_state.shortcuts_state.matches_wheel_modifier(mods, "tl_left_right")
+                || (mods.shift && !mods.ctrl && !mods.command && !mods.alt);
+            let is_zoom = (zoom_delta - 1.0).abs() > 1e-4 || (zoom_mod && scroll.y.abs() > 0.1);
             if is_zoom {
                 let old_pps = px_per_sec;
                 let dz = if (zoom_delta - 1.0).abs() > 1e-4 {
@@ -7236,7 +7222,7 @@ fn show_timeline_panel(
                     viewport_w,
                     time_left_margin,
                 );
-            } else if scroll.x.abs() > 0.1 || ((alt_held || shift_held) && scroll.y.abs() > 0.1) {
+            } else if scroll.x.abs() > 0.1 || (hscroll_mod && scroll.y.abs() > 0.1) {
                 let dx = if scroll.x.abs() > 0.1 { scroll.x } else { scroll.y };
                 ui_state.timeline_scroll_x -= dx;
                 manual_hscroll = true;
@@ -7450,6 +7436,7 @@ fn show_timeline_panel(
             origin_x,
             px_per_sec,
             timeline_fps,
+            &state.timeline_markers,
             cleartype_text,
         );
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
@@ -9002,6 +8989,7 @@ fn paint_timeline_ruler(
     origin_x: f32,
     px_per_sec: f32,
     fps: f32,
+    markers: &[(f64, u8)],
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let top = tb_rect.max.y.round();
@@ -9072,6 +9060,35 @@ fn paint_timeline_ruler(
             );
             major_idx += 1;
             label_count += 1;
+        }
+
+        // Pass 3: Paint Timeline ruler markers placed via `M` / `Alt+M`.
+        const MARKER_PALETTE: [Color32; 6] = [
+            Color32::from_rgb(0x00, 0xC1, 0xCD),
+            Color32::from_rgb(0xF5, 0xA6, 0x23),
+            Color32::from_rgb(0xFF, 0x5A, 0x5F),
+            Color32::from_rgb(0x34, 0xC7, 0x59),
+            Color32::from_rgb(0xAF, 0x52, 0xDE),
+            Color32::from_rgb(0x5A, 0xC8, 0xFA),
+        ];
+        for &(mt, color_idx) in markers {
+            let mx = (origin_x + (mt as f32) * px_per_sec).round();
+            if mx < clip.min.x - 6.0 || mx > x_max + 6.0 {
+                continue;
+            }
+            let col = MARKER_PALETTE[(color_idx as usize) % MARKER_PALETTE.len()];
+            let my = top + RULER_HEIGHT_EXPANDED - 9.0;
+            ui.painter().add(Shape::convex_polygon(
+                vec![
+                    Pos2::new(mx - 4.0, my),
+                    Pos2::new(mx + 4.0, my),
+                    Pos2::new(mx + 4.0, my + 5.0),
+                    Pos2::new(mx, my + 9.0),
+                    Pos2::new(mx - 4.0, my + 5.0),
+                ],
+                col,
+                Stroke::NONE,
+            ));
         }
     });
 }
@@ -9322,42 +9339,304 @@ fn scrub_timeline_playhead(
     ctx.request_repaint();
 }
 
-/// `Delete left (Q)` / `Delete right (W)`: splits the selected clip at the playhead and removes one side
-/// as a single undoable edit.
-fn delete_side_of_playhead(state: &mut EditorWorkspaceState, left: bool) -> bool {
-    let Some(sel_track) = state.selected_timeline_clip().map(|c| c.track_index) else {
-        return false;
-    };
-    if state.is_track_locked(sel_track) {
-        return false;
-    }
-    let undo_len = state.timeline_undo_stack.len();
-    if !state.split_selected_timeline_clip() {
-        return false;
-    }
-    let right_id = state.selected_timeline_clip_id;
-    let Some(idx) = state.timeline_clips.iter().position(|c| Some(c.id) == right_id) else {
-        return true;
-    };
-    if idx == 0 || state.timeline_clips[idx - 1].track_index != sel_track {
-        return true;
-    }
-    let left_id = state.timeline_clips[idx - 1].id;
-    if left {
-        state.select_single_timeline_clip(left_id);
-        state.delete_selected_timeline_clip();
-        if let Some(rid) = right_id {
-            state.select_single_timeline_clip(rid);
+/// Live Editor keyboard shortcut dispatcher reading `ui_state.shortcuts_state` dynamically
+/// (matching CapCut 10.0 `EditorShortCut.qml` / `CommandMgr.onShortCut`).
+fn dispatch_editor_shortcuts(
+    ui: &egui::Ui,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) {
+    let now = ui.input(|i| i.time);
+    let sc = ui_state.shortcuts_state.clone();
+    let pressed = |id: &str| ui.input(|i| sc.matches_pressed(i, id));
+
+    // --- Play / Pause & J/K/L Shuttle ---
+    if pressed("pl_play_pause") {
+        ui_state.shuttle_speed = 0.0;
+        if state.selected_media().is_some() {
+            toggle_media_preview_playback(state, ui_state, ui.ctx());
+        } else if !state.timeline_clips.is_empty() {
+            toggle_timeline_playback(state, ui_state, ui.ctx());
         }
+        return;
+    }
+    if pressed("tl_shuttle_stop") {
+        ui_state.shuttle_speed = 0.0;
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.stop_playback();
+        }
+        return;
+    }
+    if pressed("tl_shuttle_right") && !state.timeline_clips.is_empty() {
+        state.clear_media_selection();
+        let next_speed: f32 = if state.is_playing && ui_state.shuttle_speed == 0.0 {
+            2.0
+        } else if ui_state.shuttle_speed <= 0.0 {
+            1.0
+        } else if ui_state.shuttle_speed < 2.0 {
+            2.0
+        } else {
+            4.0
+        };
+        if (next_speed - 1.0).abs() < 0.01 {
+            ui_state.shuttle_speed = 0.0;
+            if !state.is_playing {
+                toggle_timeline_playback(state, ui_state, ui.ctx());
+            }
+        } else {
+            if state.is_playing {
+                state.is_playing = false;
+                ui_state.stop_playback();
+            }
+            ui_state.shuttle_speed = next_speed;
+            ui_state.show_toast(format!("Shuttle {next_speed:.0}x"), now);
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
+    if pressed("tl_shuttle_left") && !state.timeline_clips.is_empty() {
+        state.clear_media_selection();
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.stop_playback();
+        }
+        let next_speed = if ui_state.shuttle_speed >= 0.0 {
+            -1.0
+        } else if ui_state.shuttle_speed > -2.0 {
+            -2.0
+        } else {
+            -4.0
+        };
+        ui_state.shuttle_speed = next_speed;
+        ui_state.show_toast(format!("Shuttle {next_speed:.0}x"), now);
+        ui.ctx().request_repaint();
+        return;
+    }
+
+    // --- Timeline Select Modes (`A`, `B`, `[`, `]`) ---
+    if pressed("tl_select_mode") {
+        state.timeline.select_tool = TimelineSelectTool::Select;
+    } else if pressed("tl_split_mode") {
+        state.timeline.select_tool = TimelineSelectTool::Split;
+    } else if pressed("tl_select_leftward") {
+        state.timeline.select_tool = TimelineSelectTool::SelectLeftward;
+    } else if pressed("tl_select_rightward") {
+        state.timeline.select_tool = TimelineSelectTool::SelectRightward;
+    }
+
+    // --- Timeline Toolbar Switches (`P`, `N`, `~`, `S`) ---
+    if pressed("tl_main_magnet") {
+        state.timeline.main_track_magnet = !state.timeline.main_track_magnet;
+    }
+    if pressed("tl_auto_snapping") {
+        state.timeline.auto_snapping = !state.timeline.auto_snapping;
+    }
+    if pressed("tl_linkage") {
+        state.timeline.linkage = !state.timeline.linkage;
+    }
+    if pressed("tl_preview_axis") {
+        state.timeline.preview_axis = !state.timeline.preview_axis;
+    }
+
+    // --- Fullscreen & Basic App Actions (`Ctrl+I`, `Tab`, `Ctrl+Shift+F`, `Ctrl+F`, `Esc`) ---
+    if pressed("ba_import_media") {
+        let tx = ui_state.media_import_sender();
+        let existing_keys = state.imported_media_path_keys();
+        media_import::open_media_file_dialog_async(tx, ui.ctx().clone(), existing_keys);
+        return;
+    }
+    if pressed("ba_switch_panel") {
+        let cur_idx = MediaMainTab::ALL
+            .iter()
+            .position(|&t| t == state.active_media_tab)
+            .unwrap_or(0);
+        state.active_media_tab = MediaMainTab::ALL[(cur_idx + 1) % MediaMainTab::ALL.len()];
+        return;
+    }
+    if pressed("pl_fullscreen") || pressed("ba_full_screen") {
+        ui_state.fullscreen_active = !ui_state.fullscreen_active;
+        ui.send_viewport_cmd(ViewportCommand::Fullscreen(ui_state.fullscreen_active));
+        return;
+    }
+    if pressed("ba_exit_full_screen") && ui_state.fullscreen_active {
+        ui_state.fullscreen_active = false;
+        ui.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        return;
+    }
+
+    // --- Timeline Frame / Cut / Marker Navigation & Selection ---
+    let fps = f64::from(active_timeline_fps(state)).max(1.0);
+    let total = state.timeline_duration_secs();
+    let mut jump_to: Option<f64> = None;
+    if !state.timeline_clips.is_empty() {
+        if pressed("tl_prev_frame") {
+            jump_to = Some((state.timeline_playhead_secs - 1.0 / fps).max(0.0));
+        } else if pressed("tl_next_frame") {
+            jump_to = Some((state.timeline_playhead_secs + 1.0 / fps).min(total));
+        } else if pressed("tl_step_fwd_many") {
+            jump_to = Some((state.timeline_playhead_secs - 5.0 / fps).max(0.0));
+        } else if pressed("tl_step_back_many") {
+            jump_to = Some((state.timeline_playhead_secs + 5.0 / fps).min(total));
+        } else if pressed("tl_first_frame") {
+            jump_to = Some(0.0);
+            ui_state.timeline_scroll_x = 0.0;
+        } else if pressed("tl_last_frame") {
+            jump_to = Some(total);
+        } else if pressed("tl_last_cut") {
+            if let Some(t) = state.prev_cut_point_before(state.timeline_playhead_secs) {
+                jump_to = Some(t);
+            }
+        } else if pressed("tl_next_cut") {
+            if let Some(t) = state.next_cut_point_after(state.timeline_playhead_secs) {
+                jump_to = Some(t);
+            }
+        } else if pressed("tl_next_marker") {
+            if let Some(t) = state.next_marker_after(state.timeline_playhead_secs) {
+                jump_to = Some(t);
+            }
+        } else if pressed("tl_prev_marker") {
+            if let Some(t) = state.prev_marker_before(state.timeline_playhead_secs) {
+                jump_to = Some(t);
+            }
+        }
+    }
+    if let Some(t) = jump_to {
+        state.clear_media_selection();
+        ui_state.shuttle_speed = 0.0;
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.stop_playback();
+        }
+        state.timeline_playhead_secs = t.clamp(0.0, total);
+        ui_state.timeline_seek_dirty = true;
+        ui.ctx().request_repaint();
+    }
+
+    if pressed("tl_add_marker_color") {
+        state.add_timeline_marker(true);
+        ui_state.show_toast("Marker added with new color", now);
+    } else if pressed("tl_add_marker") {
+        state.add_timeline_marker(false);
+        ui_state.show_toast("Marker added at playhead", now);
+    }
+
+    if pressed("tl_select_by_clip") {
+        state.select_clips_at_playhead();
+    } else if pressed("tl_deselect") {
+        state.clear_timeline_selection();
+        state.clear_media_selection();
+    }
+
+    if pressed("tl_speed_panel") || pressed("tl_curve_speed") {
+        if state.selected_timeline_clip().is_some() {
+            state.video_inspector_tab = VideoInspectorTab::Speed;
+        }
+    }
+
+    // --- Clipboard (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`) ---
+    if pressed("ba_copy") {
+        let sel = state.selected_timeline_clip_ids_effective();
+        if !sel.is_empty() {
+            ui_state.clipboard_clips = state
+                .timeline_clips
+                .iter()
+                .filter(|c| sel.contains(&c.id))
+                .cloned()
+                .collect();
+            ui_state.show_toast(
+                if ui_state.clipboard_clips.len() == 1 {
+                    "Clip copied"
+                } else {
+                    "Clips copied"
+                },
+                now,
+            );
+        }
+    }
+
+    // --- Undoable Timeline Edits (`C`, `Ctrl+Shift+B`, `Q`, `W`, `V`, `Ctrl+.`/`Ctrl+,`, `D`/`Del`, `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+X`, `Ctrl+V`) ---
+    let mut edited = false;
+    let mut audio_gain_changed = false;
+
+    if pressed("ba_cut") {
+        let sel = state.selected_timeline_clip_ids_effective();
+        let unlocked: Vec<TimelineClip> = state
+            .timeline_clips
+            .iter()
+            .filter(|c| sel.contains(&c.id) && !state.is_track_locked(c.track_index))
+            .cloned()
+            .collect();
+        if !unlocked.is_empty() {
+            ui_state.clipboard_clips = unlocked;
+            edited |= state.delete_selected_timeline_clip();
+        }
+    } else if pressed("ba_paste") && !ui_state.clipboard_clips.is_empty() {
+        let pasted = state.paste_timeline_clips_at_playhead(&ui_state.clipboard_clips);
+        edited |= !pasted.is_empty();
+    }
+
+    if pressed("tl_split_all") {
+        edited |= state.split_all_timeline_at_playhead();
+    } else if pressed("tl_split") {
+        edited |= state.split_timeline_at_playhead();
+    }
+
+    if pressed("tl_delete_left") {
+        edited |= state.delete_left_of_playhead();
+    } else if pressed("tl_delete_right") {
+        edited |= state.delete_right_of_playhead();
+    }
+
+    if pressed("tl_activate_clip") && state.toggle_activate_selected_clips() {
+        edited = true;
+        audio_gain_changed = true;
+    }
+
+    if pressed("tl_vol_up") && state.adjust_selected_clips_volume_db(0.1) {
+        audio_gain_changed = true;
         if let Some(c) = state.selected_timeline_clip() {
-            state.timeline_playhead_secs = c.start_secs;
+            ui_state.show_toast(format!("Volume {:+.1} dB", c.volume_db), now);
         }
-    } else {
-        state.delete_selected_timeline_clip();
-        state.select_single_timeline_clip(left_id);
+    } else if pressed("tl_vol_down") && state.adjust_selected_clips_volume_db(-0.1) {
+        audio_gain_changed = true;
+        if let Some(c) = state.selected_timeline_clip() {
+            ui_state.show_toast(format!("Volume {:+.1} dB", c.volume_db), now);
+        }
     }
-    state.timeline_undo_stack.truncate(undo_len + 1);
-    true
+
+    let active_bindings = &sc.active_map().bindings;
+    let has_del_binding = active_bindings
+        .iter()
+        .any(|(_, ks)| ks.len() == 1 && ks[0] == "Del");
+    let has_bs_binding = active_bindings
+        .iter()
+        .any(|(_, ks)| ks.len() == 1 && ks[0] == "Backspace");
+    let std_del_fallback = !sc.binding_for("ba_delete").is_empty()
+        && ui.input(|i| {
+            !i.modifiers.any()
+                && ((!has_del_binding && i.key_pressed(egui::Key::Delete))
+                    || (!has_bs_binding && i.key_pressed(egui::Key::Backspace)))
+        });
+    if (pressed("ba_delete") || std_del_fallback)
+        && !state.selected_timeline_clip_ids_effective().is_empty()
+    {
+        edited |= state.delete_selected_timeline_clip();
+    }
+
+    if pressed("ba_reset") {
+        edited |= state.redo_timeline();
+    } else if pressed("ba_undo") {
+        edited |= state.undo_timeline();
+    }
+
+    if audio_gain_changed {
+        sync_track_live_audio(state, ui_state);
+    }
+    if edited {
+        ui_state.shuttle_speed = 0.0;
+        ui_state.reset_player_cache();
+    }
 }
 
 /// Applies a clip's `Transform` (`Scale`, `Position X/Y`) to the fitted Player frame rect.
@@ -11655,6 +11934,19 @@ fn paint_timeline_clip(
                 let line_col = Color32::from_rgba_unmultiplied(255, 255, 255, line_alpha);
                 wpainter.hline(vis_wave.min.x..=vis_wave.max.x, line_y, Stroke::new(1.0, line_col));
             }
+        }
+    }
+
+    // Deactivated clip (`V`: `Activate/Deactivate clip`) dim overlay matching CapCut's muted dark veil.
+    if clip.disabled {
+        let dim_rect = rect.intersect(ui.clip_rect());
+        if dim_rect.is_positive() {
+            let dim_radius = if selected { CornerRadius::ZERO } else { CornerRadius::same(4) };
+            ui.painter().rect_filled(
+                dim_rect,
+                dim_radius,
+                Color32::from_rgba_unmultiplied(0x1B, 0x1B, 0x1C, 155),
+            );
         }
     }
 }
@@ -16097,5 +16389,94 @@ mod tests {
             matches!(target, TimelineDragTarget::InsertOverlayTrack { insert_track_index: 1, .. }),
             "locked main track must not accept drops: got {target:?}"
         );
+    }
+
+    #[test]
+    fn live_editor_shortcuts_dispatch_and_respect_custom_rebindings() {
+        let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+        let mid = state.add_imported_media(
+            "C:/Videos/test.mp4".to_owned(),
+            "test.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.0,
+            1080,
+            1920,
+            30.0,
+            "13:30:00".to_owned(),
+        );
+        let clip_id = state
+            .add_media_to_timeline(mid, 0.0, 1.0, "13:30:01".to_owned())
+            .unwrap();
+        state.timeline_playhead_secs = 8.0;
+
+        let mut ui_state = EditorUiState::default();
+        let ctx = egui::Context::default();
+
+        // 1. Default `C` triggers `Split` at 8.0s -> 2 clips.
+        let press_c = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut o1 = ctx.run_ui(press_c.clone(), |ui| {
+            dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+        });
+        o1.textures_delta.clear();
+        assert_eq!(state.timeline_clips.len(), 2);
+
+        // 2. Rebind `tl_split` to `Ctrl+K` in active preset: plain `C` no longer splits, `Ctrl+K` does!
+        ui_state.shortcuts_state.saved_presets[0]
+            .set("tl_split", vec!["Ctrl".to_owned(), "K".to_owned()]);
+        state.timeline_playhead_secs = 14.0;
+        let mut o2 = ctx.run_ui(press_c, |ui| {
+            dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+        });
+        o2.textures_delta.clear();
+        assert_eq!(state.timeline_clips.len(), 2);
+
+        let press_ctrl_k = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::K,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let mut o3 = ctx.run_ui(press_ctrl_k, |ui| {
+            dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+        });
+        o3.textures_delta.clear();
+        assert_eq!(state.timeline_clips.len(), 3);
+
+        // 3. `V` toggles clip deactivation and sets audio spec gain to 0.0 cleanly.
+        state.select_single_timeline_clip(clip_id);
+        let press_v = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut o4 = ctx.run_ui(press_v, |ui| {
+            dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+        });
+        o4.textures_delta.clear();
+        assert!(state.timeline_clips.iter().find(|c| c.id == clip_id).unwrap().disabled);
+        let spec_gain = build_timeline_audio_specs(&state)
+            .into_iter()
+            .find(|s| s.clip_id == clip_id)
+            .unwrap()
+            .gain;
+        assert_eq!(spec_gain, 0.0);
     }
 }

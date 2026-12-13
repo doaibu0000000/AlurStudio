@@ -501,6 +501,9 @@ pub struct TimelineClip {
     pub transform: VideoTransform,
     /// Audio clip volume gain in dB (`-60.0` = `-∞dB` mute .. `+20.0dB`, default `0.0dB`).
     pub volume_db: f32,
+    /// When `true`, the clip is deactivated (`V`: `Activate/Deactivate clip`) — dimmed on the
+    /// Timeline and excluded from Player video & audio output without deleting it.
+    pub disabled: bool,
 }
 
 impl TimelineClip {
@@ -710,6 +713,10 @@ pub struct EditorWorkspaceState {
     pub transform_expanded: bool,
     pub timeline_undo_stack: Vec<Vec<TimelineClip>>,
     pub timeline_redo_stack: Vec<Vec<TimelineClip>>,
+    /// Timeline ruler markers `(time_secs, color_idx)` placed via `M` / `Alt+M`.
+    pub timeline_markers: Vec<(f64, u8)>,
+    /// Rotating marker color palette index (`0..6`) advanced by `Alt+M` (`Add marker with new color`).
+    pub next_marker_color_idx: u8,
     pub auto_saved_time: Option<String>,
     pub preview_time_secs: f64,
     pub next_media_id: u64,
@@ -753,6 +760,8 @@ impl EditorWorkspaceState {
             transform_expanded: true,
             timeline_undo_stack: Vec::new(),
             timeline_redo_stack: Vec::new(),
+            timeline_markers: Vec::new(),
+            next_marker_color_idx: 0,
             auto_saved_time: None,
             preview_time_secs: 0.0,
             next_media_id: 1,
@@ -1400,6 +1409,7 @@ impl EditorWorkspaceState {
                 trim_out_secs,
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
+                disabled: false,
             };
             main_clips.insert(insert_pos, new_clip);
 
@@ -1421,6 +1431,7 @@ impl EditorWorkspaceState {
                 trim_out_secs,
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
+                disabled: false,
             });
         }
 
@@ -1578,6 +1589,7 @@ impl EditorWorkspaceState {
                 trim_out_secs,
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
+                disabled: false,
             });
             cursor += clip_dur;
         }
@@ -1729,19 +1741,20 @@ impl EditorWorkspaceState {
         let clip = self
             .timeline_clips
             .iter()
-            .filter(|c| !self.is_track_hidden(c.track_index))
+            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
             .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
             .max_by_key(|c| (c.track_index, c.id))
             .or_else(|| {
                 self.timeline_clips
                     .iter()
-                    .filter(|c| !self.is_track_hidden(c.track_index))
+                    .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
                     .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
                     .max_by_key(|c| (c.track_index, c.id))
             })
             .or_else(|| {
                 self.timeline_clips
                     .iter()
+                    .filter(|c| !c.disabled)
                     .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
                     .max_by_key(|c| (c.track_index, c.id))
             })?;
@@ -1765,7 +1778,7 @@ impl EditorWorkspaceState {
         let clip = self
             .timeline_clips
             .iter()
-            .filter(|c| !self.is_track_hidden(c.track_index))
+            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
             .filter(is_visual)
             .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
             .max_by_key(|c| (c.track_index, c.id))
@@ -1774,7 +1787,7 @@ impl EditorWorkspaceState {
                 if total > 0.0 && time_secs >= total - 0.05 {
                     self.timeline_clips
                         .iter()
-                        .filter(|c| !self.is_track_hidden(c.track_index))
+                        .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
                         .filter(is_visual)
                         .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
                         .max_by_key(|c| (c.track_index, c.id))
@@ -1804,7 +1817,7 @@ impl EditorWorkspaceState {
         let horizon = time_secs + lookahead_secs;
         let mut boundaries: Vec<f64> = Vec::new();
         for c in &self.timeline_clips {
-            if self.is_track_hidden(c.track_index) {
+            if c.disabled || self.is_track_hidden(c.track_index) {
                 continue;
             }
             if c.start_secs > time_secs + 1e-4 && c.start_secs <= horizon {
@@ -1836,7 +1849,7 @@ impl EditorWorkspaceState {
         let mut out: Vec<(&TimelineClip, &ImportedMediaAsset)> = self
             .timeline_clips
             .iter()
-            .filter(|c| !self.is_track_hidden(c.track_index))
+            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
             .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
             .filter_map(|c| {
                 let asset = self.media_by_id(c.media_id)?;
@@ -1944,10 +1957,441 @@ impl EditorWorkspaceState {
             trim_out_secs: clip.trim_out_secs,
             transform: clip.transform,
             volume_db: clip.volume_db,
+            disabled: clip.disabled,
         };
         self.timeline_clips.insert(idx + 1, right);
         self.select_single_timeline_clip(right_id);
         true
+    }
+
+    /// Splits the selected unlocked clip(s) straddling `timeline_playhead_secs` — or, when no
+    /// selected clip covers the playhead, falls back to the topmost unlocked clip under the
+    /// playhead (matching CapCut's `Split` `C` shortcut).
+    pub fn split_timeline_at_playhead(&mut self) -> bool {
+        let t = self.timeline_playhead_secs;
+        let selected_ids = self.selected_timeline_clip_ids_effective();
+        let mut target_ids: Vec<u64> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| {
+                selected_ids.contains(&c.id)
+                    && !self.is_track_locked(c.track_index)
+                    && t > c.start_secs + 0.08
+                    && t < c.end_secs() - 0.08
+            })
+            .map(|c| c.id)
+            .collect();
+        if target_ids.is_empty() {
+            if let Some(fallback) = self
+                .timeline_clips
+                .iter()
+                .filter(|c| {
+                    !self.is_track_locked(c.track_index)
+                        && t > c.start_secs + 0.08
+                        && t < c.end_secs() - 0.08
+                })
+                .max_by_key(|c| (c.track_index, c.id))
+            {
+                target_ids.push(fallback.id);
+            }
+        }
+        self.split_clip_ids_at_playhead(&target_ids)
+    }
+
+    /// Splits EVERY unlocked clip across ALL tracks straddling `timeline_playhead_secs` in a
+    /// single undoable edit (`Split all` `Ctrl+Shift+B`).
+    pub fn split_all_timeline_at_playhead(&mut self) -> bool {
+        let t = self.timeline_playhead_secs;
+        let target_ids: Vec<u64> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| {
+                !self.is_track_locked(c.track_index)
+                    && t > c.start_secs + 0.08
+                    && t < c.end_secs() - 0.08
+            })
+            .map(|c| c.id)
+            .collect();
+        self.split_clip_ids_at_playhead(&target_ids)
+    }
+
+    fn split_clip_ids_at_playhead(&mut self, target_ids: &[u64]) -> bool {
+        if target_ids.is_empty() {
+            return false;
+        }
+        let t = self.timeline_playhead_secs;
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let mut new_right_ids = Vec::with_capacity(target_ids.len());
+        let mut i = 0;
+        while i < self.timeline_clips.len() {
+            let cid = self.timeline_clips[i].id;
+            if target_ids.contains(&cid) {
+                let clip = self.timeline_clips[i].clone();
+                if t > clip.start_secs + 0.08 && t < clip.end_secs() - 0.08 {
+                    let split_src = clip.trim_in_secs + (t - clip.start_secs);
+                    let right_id = self.next_timeline_clip_id;
+                    self.next_timeline_clip_id += 1;
+                    self.timeline_clips[i].trim_out_secs = split_src;
+                    let right = TimelineClip {
+                        id: right_id,
+                        media_id: clip.media_id,
+                        track_index: clip.track_index,
+                        start_secs: t,
+                        trim_in_secs: split_src,
+                        trim_out_secs: clip.trim_out_secs,
+                        transform: clip.transform,
+                        volume_db: clip.volume_db,
+                        disabled: clip.disabled,
+                    };
+                    self.timeline_clips.insert(i + 1, right);
+                    new_right_ids.push(right_id);
+                    i += 2;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if new_right_ids.is_empty() {
+            self.timeline_undo_stack.pop();
+            return false;
+        }
+        self.set_timeline_clip_selection(new_right_ids);
+        true
+    }
+
+    /// `Delete left (Q)`: trims the portion of the selected (or playhead-covered) unlocked clip
+    /// to the left of `timeline_playhead_secs`, compacting Main Track when magnet is ON.
+    pub fn delete_left_of_playhead(&mut self) -> bool {
+        self.delete_side_at_playhead(true)
+    }
+
+    /// `Delete right (W)`: trims the portion of the selected (or playhead-covered) unlocked clip
+    /// to the right of `timeline_playhead_secs`, compacting Main Track when magnet is ON.
+    pub fn delete_right_of_playhead(&mut self) -> bool {
+        self.delete_side_at_playhead(false)
+    }
+
+    fn delete_side_at_playhead(&mut self, delete_left: bool) -> bool {
+        let t = self.timeline_playhead_secs;
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let target_idx = self
+            .timeline_clips
+            .iter()
+            .position(|c| {
+                sel_ids.contains(&c.id)
+                    && !self.is_track_locked(c.track_index)
+                    && t > c.start_secs + 0.08
+                    && t < c.end_secs() - 0.08
+            })
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        !self.is_track_locked(c.track_index)
+                            && t > c.start_secs + 0.08
+                            && t < c.end_secs() - 0.08
+                    })
+                    .max_by_key(|(_, c)| (c.track_index, c.id))
+                    .map(|(idx, _)| idx)
+            });
+        let Some(idx) = target_idx else {
+            return false;
+        };
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let clip_id = self.timeline_clips[idx].id;
+        let track_index = self.timeline_clips[idx].track_index;
+        let split_src = self.timeline_clips[idx].trim_in_secs + (t - self.timeline_clips[idx].start_secs);
+        if delete_left {
+            self.timeline_clips[idx].trim_in_secs = split_src;
+            self.timeline_clips[idx].start_secs = t;
+            if track_index == 0 && self.timeline.main_track_magnet {
+                self.compact_main_track();
+            }
+            if let Some(c) = self.timeline_clips.iter().find(|c| c.id == clip_id) {
+                self.timeline_playhead_secs = c.start_secs;
+            }
+        } else {
+            self.timeline_clips[idx].trim_out_secs = split_src;
+            if track_index == 0 && self.timeline.main_track_magnet {
+                self.compact_main_track();
+            }
+        }
+        self.select_single_timeline_clip(clip_id);
+        let total = self.timeline_duration_secs();
+        if self.timeline_playhead_secs > total {
+            self.timeline_playhead_secs = total;
+        }
+        self.is_playing = false;
+        true
+    }
+
+    /// `Activate/Deactivate clip (V)`: toggles `disabled` on all selected unlocked clips in a
+    /// single undoable edit (deactivates if any selected clip is active; reactivates if all are disabled).
+    pub fn toggle_activate_selected_clips(&mut self) -> bool {
+        let targets: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| !self.is_track_locked(c.track_index))
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        let any_active = self
+            .timeline_clips
+            .iter()
+            .any(|c| targets.contains(&c.id) && !c.disabled);
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                c.disabled = any_active;
+            }
+        }
+        true
+    }
+
+    /// Adjusts `volume_db` by `delta_db` (e.g. `±0.1 dB` via `Ctrl+.` / `Ctrl+,`) across all
+    /// selected unlocked clips, clamped cleanly to `[VOLUME_DB_MIN, VOLUME_DB_MAX]`.
+    pub fn adjust_selected_clips_volume_db(&mut self, delta_db: f32) -> bool {
+        let targets: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| !self.is_track_locked(c.track_index))
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        let mut will_change = false;
+        for c in &self.timeline_clips {
+            if targets.contains(&c.id) {
+                let next = ((c.volume_db + delta_db) * 10.0).round() / 10.0;
+                let clamped = next.clamp(VOLUME_DB_MIN, VOLUME_DB_MAX);
+                if (clamped - c.volume_db).abs() > 1e-4 {
+                    will_change = true;
+                    break;
+                }
+            }
+        }
+        if !will_change {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                let next = ((c.volume_db + delta_db) * 10.0).round() / 10.0;
+                c.volume_db = next.clamp(VOLUME_DB_MIN, VOLUME_DB_MAX);
+            }
+        }
+        true
+    }
+
+    /// Collects all sorted, deduplicated Timeline cut boundaries (`0.0`, clip starts/ends).
+    fn timeline_cut_points(&self) -> Vec<f64> {
+        let mut pts = Vec::with_capacity(self.timeline_clips.len() * 2 + 1);
+        pts.push(0.0);
+        for c in &self.timeline_clips {
+            pts.push(c.start_secs.max(0.0));
+            pts.push(c.end_secs().max(0.0));
+        }
+        pts.sort_by(f64::total_cmp);
+        pts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        pts
+    }
+
+    /// `Last cut point (↑)`: returns the nearest cut boundary strictly before `time_secs`.
+    #[must_use]
+    pub fn prev_cut_point_before(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_cut_points()
+            .into_iter()
+            .rev()
+            .find(|&p| p < time_secs - 1e-3)
+    }
+
+    /// `Next cut point (↓)`: returns the nearest cut boundary strictly after `time_secs`.
+    #[must_use]
+    pub fn next_cut_point_after(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_cut_points()
+            .into_iter()
+            .find(|&p| p > time_secs + 1e-3)
+    }
+
+    /// `Select by clip (Shift+X)`: selects all unlocked clips intersecting `timeline_playhead_secs`.
+    pub fn select_clips_at_playhead(&mut self) -> bool {
+        let t = self.timeline_playhead_secs;
+        let ids: Vec<u64> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| {
+                !self.is_track_locked(c.track_index)
+                    && t >= c.start_secs - 1e-4
+                    && t <= c.end_secs() + 1e-4
+            })
+            .map(|c| c.id)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        self.clear_media_selection();
+        self.set_timeline_clip_selection(ids);
+        true
+    }
+
+    /// `Paste (Ctrl+V)`: pastes copied Timeline clip(s) at `timeline_playhead_secs` preserving
+    /// relative timing, transforms, and volume in one undoable edit.
+    pub fn paste_timeline_clips_at_playhead(&mut self, clips: &[TimelineClip]) -> Vec<u64> {
+        if clips.is_empty() {
+            return Vec::new();
+        }
+        let min_start = clips
+            .iter()
+            .map(|c| c.start_secs)
+            .fold(f64::INFINITY, f64::min);
+        if !min_start.is_finite() {
+            return Vec::new();
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let base_t = self.timeline_playhead_secs.max(0.0);
+        let mut created_ids = Vec::with_capacity(clips.len());
+        let mut ordered = clips.to_vec();
+        ordered.sort_by(|a, b| {
+            a.track_index
+                .cmp(&b.track_index)
+                .then_with(|| a.start_secs.total_cmp(&b.start_secs))
+        });
+
+        for src in ordered {
+            let rel = (src.start_secs - min_start).max(0.0);
+            let target_start = base_t + rel;
+            let clip_dur = src.duration_secs();
+            let clip_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+
+            if src.track_index == 0
+                && self.timeline.main_track_magnet
+                && !self.is_track_locked(0)
+            {
+                let mut main_clips: Vec<TimelineClip> = Vec::new();
+                let mut other_clips: Vec<TimelineClip> = Vec::new();
+                for c in self.timeline_clips.drain(..) {
+                    if c.track_index == 0 {
+                        main_clips.push(c);
+                    } else {
+                        other_clips.push(c);
+                    }
+                }
+                main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+                let insert_pos = if let Some(last) = main_clips.last() {
+                    if target_start >= last.end_secs() - 1e-4 {
+                        main_clips.len()
+                    } else {
+                        main_clips
+                            .iter()
+                            .position(|c| {
+                                target_start <= c.start_secs + c.duration_secs() * 0.5 + 1e-4
+                            })
+                            .unwrap_or(main_clips.len())
+                    }
+                } else {
+                    0
+                };
+                let mut pasted = src;
+                pasted.id = clip_id;
+                pasted.track_index = 0;
+                pasted.start_secs = target_start;
+                main_clips.insert(insert_pos, pasted);
+                let mut cursor = 0.0;
+                for c in &mut main_clips {
+                    c.start_secs = cursor;
+                    cursor = c.end_secs();
+                }
+                self.timeline_clips = main_clips;
+                self.timeline_clips.extend(other_clips);
+            } else {
+                let mut chosen_track = src.track_index;
+                if self.is_track_locked(chosen_track)
+                    || self.has_overlap_on_track(chosen_track, target_start, clip_dur, None)
+                {
+                    let max_existing = self.overlay_track_count();
+                    let first = usize::from(self.is_track_locked(0));
+                    chosen_track = (first..=max_existing)
+                        .find(|&t| {
+                            !self.is_track_locked(t)
+                                && !self.has_overlap_on_track(t, target_start, clip_dur, None)
+                        })
+                        .unwrap_or(max_existing + 1);
+                }
+                let mut pasted = src;
+                pasted.id = clip_id;
+                pasted.track_index = chosen_track;
+                pasted.start_secs = target_start;
+                self.timeline_clips.push(pasted);
+            }
+            created_ids.push(clip_id);
+        }
+
+        self.sync_overlay_tracks();
+        self.clear_media_selection();
+        self.set_timeline_clip_selection(created_ids.clone());
+        self.is_playing = false;
+        created_ids
+    }
+
+    /// `Add marker (M)` / `Add marker with new color (Alt+M)`: places or recolors a ruler marker
+    /// at `timeline_playhead_secs`.
+    pub fn add_timeline_marker(&mut self, next_color: bool) {
+        if next_color {
+            self.next_marker_color_idx = (self.next_marker_color_idx + 1) % 6;
+        }
+        let t = self.timeline_playhead_secs.max(0.0);
+        let color = self.next_marker_color_idx;
+        if let Some((_, existing_col)) = self
+            .timeline_markers
+            .iter_mut()
+            .find(|(mt, _)| (*mt - t).abs() < 0.02)
+        {
+            *existing_col = color;
+        } else {
+            self.timeline_markers.push((t, color));
+            self.timeline_markers
+                .sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+
+    /// `Go to previous marker (Alt+Shift+M)`: returns the nearest marker strictly before `time_secs`.
+    #[must_use]
+    pub fn prev_marker_before(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_markers
+            .iter()
+            .rev()
+            .find(|&&(t, _)| t < time_secs - 1e-3)
+            .map(|&(t, _)| t)
+    }
+
+    /// `Go to next marker (Shift+M)`: returns the nearest marker strictly after `time_secs`.
+    #[must_use]
+    pub fn next_marker_after(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_markers
+            .iter()
+            .find(|&&(t, _)| t > time_secs + 1e-3)
+            .map(|&(t, _)| t)
     }
 
     /// Trims a Timeline clip's left or right edge within its source media bounds and compacts
@@ -2981,5 +3425,105 @@ mod tests {
         state.select_imported_media_batch(vec![id1, id2], "12:48:50".to_owned());
         assert_eq!(state.selected_media_count(), 2);
         assert_eq!(state.selected_media_ids_effective(), vec![id1, id2]);
+    }
+
+    #[test]
+    fn shortcut_domain_actions_split_delete_sides_deactivate_volume_cuts_paste_and_markers() {
+        let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+        let mid = state.add_imported_media(
+            "C:/Videos/demo.mp4".to_owned(),
+            "demo.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.0,
+            1080,
+            1920,
+            30.0,
+            "13:00:00".to_owned(),
+        );
+        let c_main = state
+            .add_media_to_timeline(mid, 0.0, 1.0, "13:00:01".to_owned())
+            .unwrap();
+        let c_ov = state
+            .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 4.0, true, "13:00:02".to_owned())
+            .unwrap();
+
+        // Split all (`Ctrl+Shift+B`) at 6.0s splits both Main Track (`0..20`) and Overlay (`4..14`) in 1 undo step.
+        state.timeline_playhead_secs = 6.0;
+        let undo_before = state.timeline_undo_stack.len();
+        assert!(state.split_all_timeline_at_playhead());
+        assert_eq!(state.timeline_clips.len(), 4);
+        assert_eq!(state.timeline_undo_stack.len(), undo_before + 1);
+        assert!(state.undo_timeline());
+        assert_eq!(state.timeline_clips.len(), 2);
+
+        // Split (`C`) without selection falls back to topmost unlocked clip under playhead (`c_ov`).
+        state.clear_timeline_selection();
+        state.timeline_playhead_secs = 6.0;
+        assert!(state.split_timeline_at_playhead());
+        assert_eq!(state.timeline_clips.len(), 3);
+        assert!(state.undo_timeline());
+
+        // Delete left (`Q`) on Main Track clip at 5.0s trims 5s and compacts Main Track to 0..15.
+        state.select_single_timeline_clip(c_main);
+        state.timeline_playhead_secs = 5.0;
+        assert!(state.delete_left_of_playhead());
+        let main_after_q = state.timeline_clips.iter().find(|c| c.id == c_main).unwrap();
+        assert!((main_after_q.start_secs - 0.0).abs() < 1e-4);
+        assert!((main_after_q.duration_secs() - 15.0).abs() < 1e-4);
+        assert!((state.timeline_playhead_secs - 0.0).abs() < 1e-4);
+
+        // Delete right (`W`) on Main Track clip at 10.0s trims right side to 0..10.
+        state.timeline_playhead_secs = 10.0;
+        assert!(state.delete_right_of_playhead());
+        let main_after_w = state.timeline_clips.iter().find(|c| c.id == c_main).unwrap();
+        assert!((main_after_w.duration_secs() - 10.0).abs() < 1e-4);
+
+        // Activate/Deactivate clip (`V`) hides clip from both video and audio output cleanly.
+        state.select_single_timeline_clip(c_ov);
+        assert!(state.toggle_activate_selected_clips());
+        assert!(state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().disabled);
+        assert_eq!(state.active_visible_video_clip_at(6.0).unwrap().0.id, c_main);
+        assert_eq!(state.active_audio_clips_at(6.0).len(), 1);
+        assert!(state.toggle_activate_selected_clips());
+        assert!(!state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().disabled);
+        assert_eq!(state.active_visible_video_clip_at(6.0).unwrap().0.id, c_ov);
+        assert_eq!(state.active_audio_clips_at(6.0).len(), 2);
+
+        // Volume ±0.1dB (`Ctrl+.` / `Ctrl+,`) adjusts cleanly without floating drift.
+        assert!(state.adjust_selected_clips_volume_db(0.1));
+        assert!((state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().volume_db - 0.1).abs() < 1e-4);
+        assert!(state.adjust_selected_clips_volume_db(-0.1));
+        assert!(state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().volume_db.abs() < 1e-4);
+
+        // Cut-point navigation (`↑` / `↓`) jumps between 0.0, 4.0, 10.0, 14.0.
+        assert_eq!(state.next_cut_point_after(0.0), Some(4.0));
+        assert_eq!(state.next_cut_point_after(4.0), Some(10.0));
+        assert_eq!(state.prev_cut_point_before(10.0), Some(4.0));
+        assert_eq!(state.prev_cut_point_before(4.0), Some(0.0));
+
+        // Select by clip (`Shift+X`) selects both Main Track and Overlay covering 6.0s.
+        state.clear_timeline_selection();
+        state.timeline_playhead_secs = 6.0;
+        assert!(state.select_clips_at_playhead());
+        assert_eq!(state.selected_timeline_clip_ids_effective().len(), 2);
+
+        // Copy & Paste (`Ctrl+C` / `Ctrl+V`) duplicates clip onto timeline at playhead.
+        let copied = vec![state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().clone()];
+        state.timeline_playhead_secs = 15.0;
+        let pasted = state.paste_timeline_clips_at_playhead(&copied);
+        assert_eq!(pasted.len(), 1);
+        assert_eq!(state.timeline_clips.len(), 3);
+
+        // Markers (`M`, `Alt+M`, `Shift+M`, `Alt+Shift+M`).
+        state.timeline_playhead_secs = 2.0;
+        state.add_timeline_marker(false);
+        state.timeline_playhead_secs = 8.0;
+        state.add_timeline_marker(true);
+        assert_eq!(state.timeline_markers.len(), 2);
+        assert_eq!(state.timeline_markers[0].1, 0);
+        assert_eq!(state.timeline_markers[1].1, 1);
+        assert_eq!(state.next_marker_after(0.0), Some(2.0));
+        assert_eq!(state.next_marker_after(2.0), Some(8.0));
+        assert_eq!(state.prev_marker_before(8.0), Some(2.0));
     }
 }
