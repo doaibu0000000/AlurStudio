@@ -693,6 +693,8 @@ pub struct EditorWorkspaceState {
     pub timeline_clips: Vec<TimelineClip>,
     pub next_timeline_clip_id: u64,
     pub selected_timeline_clip_id: Option<u64>,
+    /// All currently selected Timeline clip IDs (single-click, `Ctrl+Click`, or marquee box select).
+    pub selected_timeline_clip_ids: Vec<u64>,
     pub timeline_playhead_secs: f64,
     pub main_track: MainTrackHeaderState,
     /// Header toggle states for overlay video tracks (`index 0` = `track_index 1`, stacked upward).
@@ -735,6 +737,7 @@ impl EditorWorkspaceState {
             timeline_clips: Vec::new(),
             next_timeline_clip_id: 1,
             selected_timeline_clip_id: None,
+            selected_timeline_clip_ids: Vec::new(),
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
             overlay_tracks: Vec::new(),
@@ -782,7 +785,7 @@ impl EditorWorkspaceState {
             fps,
         });
         self.selected_media_id = Some(id);
-        self.selected_timeline_clip_id = None;
+        self.clear_timeline_selection();
         self.preview_time_secs = 0.0;
         self.is_playing = false;
         self.auto_saved_time = Some(saved_hms);
@@ -1068,7 +1071,7 @@ impl EditorWorkspaceState {
 
         self.sync_overlay_tracks();
         self.selected_media_id = None;
-        self.selected_timeline_clip_id = Some(clip_id);
+        self.select_single_timeline_clip(clip_id);
         self.is_playing = false;
         if was_empty {
             self.timeline_playhead_secs = 0.0;
@@ -1079,17 +1082,90 @@ impl EditorWorkspaceState {
         Some(clip_id)
     }
 
-    /// Returns the currently selected Timeline clip (if any).
+    /// Returns `true` when `clip_id` belongs to the active single or multi-clip Timeline selection.
+    #[must_use]
+    pub fn is_timeline_clip_selected(&self, clip_id: u64) -> bool {
+        self.selected_timeline_clip_id == Some(clip_id)
+            || self.selected_timeline_clip_ids.contains(&clip_id)
+    }
+
+    /// Returns `true` when any clip on `track_index` is currently selected.
+    #[must_use]
+    pub fn is_track_selected(&self, track_index: usize) -> bool {
+        self.timeline_clips
+            .iter()
+            .any(|c| c.track_index == track_index && self.is_timeline_clip_selected(c.id))
+    }
+
+    /// Returns all currently selected valid Timeline clip IDs without duplicates.
+    #[must_use]
+    pub fn selected_timeline_clip_ids_effective(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = Vec::with_capacity(self.selected_timeline_clip_ids.len() + 1);
+        for &id in &self.selected_timeline_clip_ids {
+            if self.timeline_clips.iter().any(|c| c.id == id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if let Some(id) = self.selected_timeline_clip_id {
+            if self.timeline_clips.iter().any(|c| c.id == id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Replaces the Timeline selection with a single clip.
+    pub fn select_single_timeline_clip(&mut self, clip_id: u64) {
+        self.selected_timeline_clip_id = Some(clip_id);
+        self.selected_timeline_clip_ids.clear();
+        self.selected_timeline_clip_ids.push(clip_id);
+    }
+
+    /// Toggles a clip inside the multi-selection (`Ctrl+Click`).
+    pub fn toggle_timeline_clip_selected(&mut self, clip_id: u64) {
+        let mut ids = self.selected_timeline_clip_ids_effective();
+        if let Some(pos) = ids.iter().position(|&id| id == clip_id) {
+            ids.remove(pos);
+        } else if self.timeline_clips.iter().any(|c| c.id == clip_id) {
+            ids.push(clip_id);
+        }
+        self.set_timeline_clip_selection(ids);
+    }
+
+    /// Replaces the Timeline selection with a deduplicated set of clip IDs (e.g. marquee box select).
+    pub fn set_timeline_clip_selection(&mut self, clip_ids: Vec<u64>) {
+        self.selected_timeline_clip_ids.clear();
+        for id in clip_ids {
+            if self.timeline_clips.iter().any(|c| c.id == id)
+                && !self.selected_timeline_clip_ids.contains(&id)
+            {
+                self.selected_timeline_clip_ids.push(id);
+            }
+        }
+        self.selected_timeline_clip_id = self.selected_timeline_clip_ids.last().copied();
+    }
+
+    /// Clears all selected Timeline clips.
+    pub fn clear_timeline_selection(&mut self) {
+        self.selected_timeline_clip_id = None;
+        self.selected_timeline_clip_ids.clear();
+    }
+
+    /// Returns the currently selected primary Timeline clip (if any).
     #[must_use]
     pub fn selected_timeline_clip(&self) -> Option<&TimelineClip> {
-        let id = self.selected_timeline_clip_id?;
+        let id = self
+            .selected_timeline_clip_id
+            .or_else(|| self.selected_timeline_clip_ids.last().copied())?;
         self.timeline_clips.iter().find(|c| c.id == id)
     }
 
-    /// Returns a mutable reference to the currently selected Timeline clip (if any).
+    /// Returns a mutable reference to the currently selected primary Timeline clip (if any).
     #[must_use]
     pub fn selected_timeline_clip_mut(&mut self) -> Option<&mut TimelineClip> {
-        let id = self.selected_timeline_clip_id?;
+        let id = self
+            .selected_timeline_clip_id
+            .or_else(|| self.selected_timeline_clip_ids.last().copied())?;
         self.timeline_clips.iter_mut().find(|c| c.id == id)
     }
 
@@ -1240,29 +1316,43 @@ impl EditorWorkspaceState {
         pick_dim(Some(0)).or_else(|| pick_dim(None))
     }
 
-    /// Deletes the currently selected Timeline clip, compacts the main track when magnet is ON,
-    /// and collapses any overlay track left completely empty.
+    /// Deletes all currently selected unlocked Timeline clips as a single undoable edit, compacts
+    /// the main track when magnet is ON, and collapses any overlay tracks left completely empty.
     pub fn delete_selected_timeline_clip(&mut self) -> bool {
-        let Some(sel_id) = self.selected_timeline_clip_id else {
+        let removable: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| !self.is_track_locked(c.track_index))
+            })
+            .collect();
+        if removable.is_empty() {
             return false;
-        };
-        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
-            return false;
-        };
-        let removed_track = self.timeline_clips[idx].track_index;
+        }
+        let mut removed_main = false;
+        let mut removed_overlay = false;
+        for c in &self.timeline_clips {
+            if removable.contains(&c.id) {
+                if c.track_index == 0 {
+                    removed_main = true;
+                } else {
+                    removed_overlay = true;
+                }
+            }
+        }
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
-        self.timeline_clips.remove(idx);
-        if removed_track == 0 && self.timeline.main_track_magnet {
-            let mut cursor = 0.0;
-            for c in self.timeline_clips.iter_mut().filter(|c| c.track_index == 0) {
-                c.start_secs = cursor;
-                cursor = c.end_secs();
-            }
-        } else if removed_track > 0 {
+        self.timeline_clips.retain(|c| !removable.contains(&c.id));
+        if removed_main && self.timeline.main_track_magnet {
+            self.compact_main_track();
+        }
+        if removed_overlay {
             self.compact_empty_overlay_tracks();
         }
-        self.selected_timeline_clip_id = None;
+        self.clear_timeline_selection();
         self.is_playing = false;
         let max_t = self.timeline_duration_secs();
         if self.timeline_playhead_secs > max_t {
@@ -1305,7 +1395,7 @@ impl EditorWorkspaceState {
             volume_db: clip.volume_db,
         };
         self.timeline_clips.insert(idx + 1, right);
-        self.selected_timeline_clip_id = Some(right_id);
+        self.select_single_timeline_clip(right_id);
         true
     }
 
@@ -1495,7 +1585,11 @@ impl EditorWorkspaceState {
         self.timeline_redo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = prev;
         self.sync_overlay_tracks();
-        self.selected_timeline_clip_id = self.timeline_clips.last().map(|c| c.id);
+        if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
+            self.select_single_timeline_clip(last_id);
+        } else {
+            self.clear_timeline_selection();
+        }
         self.is_playing = false;
         let max_t = self.timeline_duration_secs();
         self.timeline_playhead_secs = self.timeline_playhead_secs.min(max_t);
@@ -1510,7 +1604,11 @@ impl EditorWorkspaceState {
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = next;
         self.sync_overlay_tracks();
-        self.selected_timeline_clip_id = self.timeline_clips.last().map(|c| c.id);
+        if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
+            self.select_single_timeline_clip(last_id);
+        } else {
+            self.clear_timeline_selection();
+        }
         self.is_playing = false;
         let max_t = self.timeline_duration_secs();
         self.timeline_playhead_secs = self.timeline_playhead_secs.min(max_t);
@@ -1986,5 +2084,55 @@ mod tests {
             .expect("should look ahead to overlay end");
         assert!((back_t - 7.4).abs() < 1e-6);
         assert_eq!(back_clip.id, main_id);
+    }
+
+    #[test]
+    fn multiselect_clips_toggle_track_highlight_and_batch_delete_cleanly() {
+        let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+        let mid = state.add_imported_media(
+            "C:/Downloads/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "08:44:00".to_owned(),
+        );
+        let c0 = state.add_media_to_timeline(mid, 0.0, 1.0, "08:44:01".to_owned()).unwrap();
+        let c1 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 10.5, true, "08:44:02".to_owned())
+            .unwrap();
+        let c2 = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 2, 13.5, true, "08:44:03".to_owned())
+            .unwrap();
+
+        state.set_timeline_clip_selection(vec![c1, c2, c1]);
+        assert_eq!(state.selected_timeline_clip_ids_effective(), vec![c1, c2]);
+        assert!(!state.is_timeline_clip_selected(c0));
+        assert!(state.is_timeline_clip_selected(c1));
+        assert!(state.is_timeline_clip_selected(c2));
+        assert!(!state.is_track_selected(0));
+        assert!(state.is_track_selected(1));
+        assert!(state.is_track_selected(2));
+
+        // Ctrl+Click toggles Main Track clip in, then toggles Track 1 clip out.
+        state.toggle_timeline_clip_selected(c0);
+        assert!(state.is_timeline_clip_selected(c0));
+        state.toggle_timeline_clip_selected(c1);
+        assert!(!state.is_timeline_clip_selected(c1));
+        assert_eq!(state.selected_timeline_clip_ids_effective(), vec![c2, c0]);
+
+        // Batch-deleting Track 1 + Track 2 clips in one undoable edit prunes both overlay tracks.
+        state.set_timeline_clip_selection(vec![c1, c2]);
+        assert!(state.delete_selected_timeline_clip());
+        assert_eq!(state.timeline_clips.len(), 1);
+        assert_eq!(state.timeline_clips[0].id, c0);
+        assert_eq!(state.overlay_track_count(), 0);
+        assert!(state.selected_timeline_clip_ids_effective().is_empty());
+
+        assert!(state.undo_timeline());
+        assert_eq!(state.timeline_clips.len(), 3);
+        assert_eq!(state.overlay_track_count(), 2);
     }
 }
