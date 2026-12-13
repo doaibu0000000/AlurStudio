@@ -685,6 +685,96 @@ pub const VOLUME_DB_MIN: f32 = -60.0;
 /// Maximum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1601: `volumeUp: 20`).
 pub const VOLUME_DB_MAX: f32 = 20.0;
 
+/// Per-clip CapCut 10.0 quick-toolbar effect/transform/audio toggles (`MainTimeLineToolBar.qml`
+/// + `MainTimelineToolbarPopup.qml`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipQuickTools {
+    /// Horizontal mirror flip (`Mirror`, `mirror_1.svg`).
+    pub mirror_h: bool,
+    /// Reverse playback toggle (`Reverse`, `reverse_1.svg`).
+    pub reversed: bool,
+    /// Optional fixed source timestamp when this segment is a Freeze frame (`Freeze`, `freeze_1.svg`).
+    pub frozen_frame_secs: Option<f64>,
+    /// Auto background removal (`Remove background`, `auto_removal2.svg`).
+    pub auto_removal: bool,
+    /// Feather slider (`0..=100`, default `0`) when `auto_removal` is ON.
+    pub auto_removal_feather: u8,
+    /// Expand slider (`-20..=20`, default `0`) when `auto_removal` is ON.
+    pub auto_removal_expand: i8,
+    /// Auto color adjust (`Auto adjust`, `auto_adjust2.svg`).
+    pub auto_adjust: bool,
+    /// Auto adjust intensity (`0..=100`, default `50`).
+    pub auto_adjust_intensity: u8,
+    /// Video stabilization (`Enhance visuals` -> `Stabilize`).
+    pub stabilize: bool,
+    /// Image/video quality enhancement (`Enhance visuals` / `Enhance quality`).
+    pub enhance_quality: bool,
+    /// Audio has been detached from this video clip (`Extract audio`).
+    pub audio_extracted: bool,
+    /// Companion extracted audio clip ID on an overlay track so restoring audio removes it cleanly.
+    pub extracted_audio_clip_id: Option<u64>,
+    /// When `true`, this clip is an extracted audio-only segment referencing a Video asset's audio track.
+    pub is_extracted_audio: bool,
+    /// Vocal isolation toggle (`Isolate voice` / `Vocal isolation`).
+    pub vocal_isolation: bool,
+    /// `true` = Keep vocal, `false` = Remove vocal (CapCut `MainTimelineToolbarPopup.qml` default `Keep vocal`).
+    pub vocal_isolation_keep: bool,
+    /// Audio noise reduction (`Enhance audio` / `Reduce noise`).
+    pub reduce_noise: bool,
+    /// Studio voice enhancement (`Enhance audio` / `Enhance voice`).
+    pub enhance_voice: bool,
+    /// Loudness normalization (`Enhance audio` / `Normalize loudness`).
+    pub normalize_loudness: bool,
+    /// Audio auto-beat mode (`Auto mark beats`: `None`, `Some(0)` = Beats 1, `Some(1)` = Beats 2, `Some(2)` = Melody).
+    pub ai_beat_mode: Option<u8>,
+}
+
+impl Default for ClipQuickTools {
+    fn default() -> Self {
+        Self {
+            mirror_h: false,
+            reversed: false,
+            frozen_frame_secs: None,
+            auto_removal: false,
+            auto_removal_feather: 0,
+            auto_removal_expand: 0,
+            auto_adjust: false,
+            auto_adjust_intensity: 50,
+            stabilize: false,
+            enhance_quality: false,
+            audio_extracted: false,
+            extracted_audio_clip_id: None,
+            is_extracted_audio: false,
+            vocal_isolation: false,
+            vocal_isolation_keep: true,
+            reduce_noise: false,
+            enhance_voice: false,
+            normalize_loudness: false,
+            ai_beat_mode: None,
+        }
+    }
+}
+
+impl ClipQuickTools {
+    /// Returns `true` when either `Stabilize` or `Enhance quality` is ON (`enhance_quality_tools_on2.svg`).
+    #[must_use]
+    pub const fn enhance_visuals_active(&self) -> bool {
+        self.stabilize || self.enhance_quality
+    }
+
+    /// Returns `true` when either `Extract audio` or `Isolate voice` is ON (`extract_audio_on2.svg`).
+    #[must_use]
+    pub const fn extract_audio_group_active(&self) -> bool {
+        self.audio_extracted || self.vocal_isolation
+    }
+
+    /// Returns `true` when any audio enhancement feature is ON (`enhance_audio_on2.svg`).
+    #[must_use]
+    pub const fn enhance_audio_active(&self) -> bool {
+        self.reduce_noise || self.enhance_voice || self.normalize_loudness
+    }
+}
+
 /// A placed clip segment on the Timeline (`0` = main video track, `1..` = overlay video tracks
 /// stacked upward above the main track matching `MainTimeLineVideoTrack.qml`).
 #[derive(Debug, Clone, PartialEq)]
@@ -702,6 +792,8 @@ pub struct TimelineClip {
     /// When `true`, the clip is deactivated (`V`: `Activate/Deactivate clip`) — dimmed on the
     /// Timeline and excluded from Player video & audio output without deleting it.
     pub disabled: bool,
+    /// Per-clip CapCut 10.0 quick-toolbar flags & parameters.
+    pub quick_tools: ClipQuickTools,
 }
 
 impl TimelineClip {
@@ -1608,6 +1700,7 @@ impl EditorWorkspaceState {
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
                 disabled: false,
+                quick_tools: ClipQuickTools::default(),
             };
             main_clips.insert(insert_pos, new_clip);
 
@@ -1630,6 +1723,7 @@ impl EditorWorkspaceState {
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
                 disabled: false,
+                quick_tools: ClipQuickTools::default(),
             });
         }
 
@@ -1788,6 +1882,7 @@ impl EditorWorkspaceState {
                 transform: VideoTransform::default(),
                 volume_db: 0.0,
                 disabled: false,
+                quick_tools: ClipQuickTools::default(),
             });
             cursor += clip_dur;
         }
@@ -1928,6 +2023,27 @@ impl EditorWorkspaceState {
         self.timeline_clips.iter_mut().find(|c| c.id == id)
     }
 
+    /// Resolves the effective media kind of a Timeline clip (`MediaAssetKind::Audio` for extracted
+    /// audio segments even when referencing a Video media asset).
+    #[must_use]
+    pub fn effective_clip_kind(&self, clip: &TimelineClip) -> Option<MediaAssetKind> {
+        if clip.quick_tools.is_extracted_audio {
+            return Some(MediaAssetKind::Audio);
+        }
+        self.media_by_id(clip.media_id).map(|a| a.kind)
+    }
+
+    /// Returns the effective media kind of the currently selected primary Timeline clip (if any
+    /// and on an unlocked track).
+    #[must_use]
+    pub fn selected_timeline_clip_kind(&self) -> Option<MediaAssetKind> {
+        let clip = self.selected_timeline_clip()?;
+        if self.is_track_locked(clip.track_index) {
+            return None;
+        }
+        self.effective_clip_kind(clip)
+    }
+
     /// Resolves the topmost visible Timeline clip covering `time_secs` (overlay tracks override the
     /// main track beneath them, matching CapCut's compositing order), falling back to a clip ending
     /// right at `time_secs` (`<= 0.05s`).
@@ -1970,8 +2086,10 @@ impl EditorWorkspaceState {
         time_secs: f64,
     ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
         let is_visual = |c: &&TimelineClip| {
-            self.media_by_id(c.media_id)
-                .is_some_and(|a| matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo))
+            !c.quick_tools.is_extracted_audio
+                && self
+                    .media_by_id(c.media_id)
+                    .is_some_and(|a| matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo))
         };
         let clip = self
             .timeline_clips
@@ -2047,7 +2165,7 @@ impl EditorWorkspaceState {
         let mut out: Vec<(&TimelineClip, &ImportedMediaAsset)> = self
             .timeline_clips
             .iter()
-            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+            .filter(|c| !c.disabled && !c.quick_tools.audio_extracted && !self.is_track_hidden(c.track_index))
             .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
             .filter_map(|c| {
                 let asset = self.media_by_id(c.media_id)?;
@@ -2191,6 +2309,8 @@ impl EditorWorkspaceState {
         self.next_timeline_clip_id += 1;
 
         self.timeline_clips[idx].trim_out_secs = split_src;
+        let mut right_tools = clip.quick_tools;
+        right_tools.extracted_audio_clip_id = None;
         let right = TimelineClip {
             id: right_id,
             media_id: clip.media_id,
@@ -2201,6 +2321,7 @@ impl EditorWorkspaceState {
             transform: clip.transform,
             volume_db: clip.volume_db,
             disabled: clip.disabled,
+            quick_tools: right_tools,
         };
         self.timeline_clips.insert(idx + 1, right);
         self.select_single_timeline_clip(right_id);
@@ -2277,6 +2398,8 @@ impl EditorWorkspaceState {
                     let right_id = self.next_timeline_clip_id;
                     self.next_timeline_clip_id += 1;
                     self.timeline_clips[i].trim_out_secs = split_src;
+                    let mut right_tools = clip.quick_tools;
+                    right_tools.extracted_audio_clip_id = None;
                     let right = TimelineClip {
                         id: right_id,
                         media_id: clip.media_id,
@@ -2287,6 +2410,7 @@ impl EditorWorkspaceState {
                         transform: clip.transform,
                         volume_db: clip.volume_db,
                         disabled: clip.disabled,
+                        quick_tools: right_tools,
                     };
                     self.timeline_clips.insert(i + 1, right);
                     new_right_ids.push(right_id);
@@ -2618,6 +2742,385 @@ impl EditorWorkspaceState {
         self.set_timeline_clip_selection(created_ids.clone());
         self.is_playing = false;
         created_ids
+    }
+
+    /// Finds a Timeline ruler marker within `eps` seconds of `time_secs`.
+    #[must_use]
+    pub fn timeline_marker_near(&self, time_secs: f64, eps: f64) -> Option<usize> {
+        self.timeline_markers
+            .iter()
+            .position(|(mt, _)| (*mt - time_secs).abs() <= eps)
+    }
+
+    /// Returns `true` when `timeline_playhead_secs` sits on an existing ruler marker (`<= 0.05s`),
+    /// switching CapCut 10.0's marker toolbar button to `Delete marker(M)` (`marker_delete.svg`).
+    #[must_use]
+    pub fn has_timeline_marker_at_playhead(&self) -> bool {
+        self.timeline_marker_near(self.timeline_playhead_secs, 0.05)
+            .is_some()
+    }
+
+    /// Toggles a ruler marker at `timeline_playhead_secs`: removes an existing marker within `0.05s`
+    /// (returning `false`) or adds a new marker (returning `true`).
+    pub fn toggle_timeline_marker_at_playhead(&mut self) -> bool {
+        if let Some(idx) = self.timeline_marker_near(self.timeline_playhead_secs, 0.05) {
+            self.timeline_markers.remove(idx);
+            false
+        } else {
+            self.add_timeline_marker(false);
+            true
+        }
+    }
+
+    /// Flips horizontal mirror (`Mirror`, `mirror_1.svg`) on the selected unlocked visual clip(s)
+    /// as an undoable edit.
+    pub fn mirror_selected_timeline_clip(&mut self) -> bool {
+        let targets: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| {
+                        !self.is_track_locked(c.track_index)
+                            && matches!(
+                                self.effective_clip_kind(c),
+                                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+                            )
+                    })
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                c.quick_tools.mirror_h = !c.quick_tools.mirror_h;
+            }
+        }
+        true
+    }
+
+    /// Rotates the selected unlocked visual clip(s) by `+90°` clockwise (`Rotate`, `rotate_1.svg`),
+    /// wrapped cleanly into `(-180°, 180°]` as an undoable edit.
+    pub fn rotate_selected_timeline_clip_90(&mut self) -> bool {
+        let targets: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| {
+                        !self.is_track_locked(c.track_index)
+                            && matches!(
+                                self.effective_clip_kind(c),
+                                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+                            )
+                    })
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                let mut next = (c.transform.rotate_deg + 90.0) % 360.0;
+                if next > 180.0 {
+                    next -= 360.0;
+                } else if next <= -180.0 {
+                    next += 360.0;
+                }
+                c.transform.rotate_deg = if next.abs() < 1e-4 { 0.0 } else { next };
+            }
+        }
+        true
+    }
+
+    /// Toggles reverse playback (`Reverse`, `reverse_1.svg`) on the selected unlocked Video clip(s)
+    /// as an undoable edit.
+    pub fn toggle_reverse_selected_timeline_clip(&mut self) -> bool {
+        let targets: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| {
+                        !self.is_track_locked(c.track_index)
+                            && self.effective_clip_kind(c) == Some(MediaAssetKind::Video)
+                    })
+            })
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                c.quick_tools.reversed = !c.quick_tools.reversed;
+            }
+        }
+        true
+    }
+
+    /// Inserts a `3.0s` Freeze frame segment (`Freeze`, `freeze_1.svg`) at `timeline_playhead_secs`
+    /// on the selected unlocked Video clip as a single undoable edit, splitting the clip if the
+    /// playhead lies strictly inside it and rippling Main Track (plus linked overlays) when Magnet is ON.
+    pub fn freeze_selected_timeline_clip_at_playhead(&mut self) -> bool {
+        let Some(sel_id) = self.selected_timeline_clip_id else {
+            return false;
+        };
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
+            return false;
+        };
+        let clip = self.timeline_clips[idx].clone();
+        if self.is_track_locked(clip.track_index)
+            || self.effective_clip_kind(&clip) != Some(MediaAssetKind::Video)
+        {
+            return false;
+        }
+        const FREEZE_DUR: f64 = 3.0;
+        let t = self.timeline_playhead_secs.clamp(clip.start_secs, clip.end_secs());
+        let rel = (t - clip.start_secs).clamp(0.0, clip.duration_secs());
+        let src_t = (clip.trim_in_secs + rel).clamp(clip.trim_in_secs, clip.trim_out_secs);
+
+        let link_overlays = clip.track_index == 0
+            && self.timeline.main_track_magnet
+            && self.timeline.linkage
+            && self.timeline.linkage_settings.overlay;
+        let main_before: Vec<(u64, f64, f64)> = if link_overlays {
+            self.timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0)
+                .map(|c| (c.id, c.start_secs, c.end_secs()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let overlay_parents = if link_overlays {
+            self.collect_linked_overlay_parents(&main_before)
+        } else {
+            Vec::new()
+        };
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let freeze_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+        let mut freeze_tools = clip.quick_tools;
+        freeze_tools.frozen_frame_secs = Some(src_t);
+        freeze_tools.audio_extracted = true;
+        freeze_tools.extracted_audio_clip_id = None;
+
+        let strictly_inside = t > clip.start_secs + 0.08 && t < clip.end_secs() - 0.08;
+        let freeze_start = if strictly_inside { t } else { clip.end_secs() };
+        let freeze_clip = TimelineClip {
+            id: freeze_id,
+            media_id: clip.media_id,
+            track_index: clip.track_index,
+            start_secs: freeze_start,
+            trim_in_secs: 0.0,
+            trim_out_secs: FREEZE_DUR,
+            transform: clip.transform,
+            volume_db: VOLUME_DB_MIN,
+            disabled: clip.disabled,
+            quick_tools: freeze_tools,
+        };
+
+        if strictly_inside {
+            let right_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            self.timeline_clips[idx].trim_out_secs = src_t;
+            let mut right_tools = clip.quick_tools;
+            right_tools.extracted_audio_clip_id = None;
+            let right_clip = TimelineClip {
+                id: right_id,
+                media_id: clip.media_id,
+                track_index: clip.track_index,
+                start_secs: freeze_start + FREEZE_DUR,
+                trim_in_secs: src_t,
+                trim_out_secs: clip.trim_out_secs,
+                transform: clip.transform,
+                volume_db: clip.volume_db,
+                disabled: clip.disabled,
+                quick_tools: right_tools,
+            };
+            self.timeline_clips.insert(idx + 1, freeze_clip);
+            self.timeline_clips.insert(idx + 2, right_clip);
+        } else {
+            self.timeline_clips.insert(idx + 1, freeze_clip);
+        }
+
+        if clip.track_index == 0 && self.timeline.main_track_magnet {
+            self.compact_main_track();
+            if link_overlays {
+                self.apply_linked_overlay_shifts(&overlay_parents);
+            }
+        }
+        self.select_single_timeline_clip(freeze_id);
+        self.is_playing = false;
+        true
+    }
+
+    /// Toggles `Extract audio` on the selected unlocked Video clip as an undoable edit:
+    /// - When not yet extracted: mutes embedded audio (`audio_extracted = true`) and places a synced
+    ///   extracted Audio clip on the lowest unlocked non-overlapping track (`>= 1`), returning `Some(true)`.
+    /// - When already extracted: restores embedded audio (`audio_extracted = false`) and removes the
+    ///   companion extracted audio clip (if still present), returning `Some(false)`.
+    pub fn extract_or_restore_audio_selected_clip(&mut self) -> Option<bool> {
+        let sel_id = self.selected_timeline_clip_id?;
+        let idx = self.timeline_clips.iter().position(|c| c.id == sel_id)?;
+        let clip = self.timeline_clips[idx].clone();
+        if self.is_track_locked(clip.track_index)
+            || self.effective_clip_kind(&clip) != Some(MediaAssetKind::Video)
+        {
+            return None;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        if !clip.quick_tools.audio_extracted {
+            let dur = clip.duration_secs();
+            let mut target_track = 1usize;
+            while self.is_track_locked(target_track)
+                || self.has_overlap_on_track(target_track, clip.start_secs, dur, None)
+            {
+                target_track += 1;
+            }
+            let audio_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            let mut audio_tools = ClipQuickTools::default();
+            audio_tools.is_extracted_audio = true;
+            audio_tools.reduce_noise = clip.quick_tools.reduce_noise;
+            audio_tools.enhance_voice = clip.quick_tools.enhance_voice;
+            audio_tools.normalize_loudness = clip.quick_tools.normalize_loudness;
+            audio_tools.vocal_isolation = clip.quick_tools.vocal_isolation;
+            audio_tools.vocal_isolation_keep = clip.quick_tools.vocal_isolation_keep;
+            self.timeline_clips[idx].quick_tools.audio_extracted = true;
+            self.timeline_clips[idx].quick_tools.extracted_audio_clip_id = Some(audio_id);
+            self.timeline_clips.push(TimelineClip {
+                id: audio_id,
+                media_id: clip.media_id,
+                track_index: target_track,
+                start_secs: clip.start_secs,
+                trim_in_secs: clip.trim_in_secs,
+                trim_out_secs: clip.trim_out_secs,
+                transform: VideoTransform::default(),
+                volume_db: clip.volume_db,
+                disabled: clip.disabled,
+                quick_tools: audio_tools,
+            });
+            self.sync_overlay_tracks();
+            Some(true)
+        } else {
+            let companion_id = self.timeline_clips[idx].quick_tools.extracted_audio_clip_id.take();
+            self.timeline_clips[idx].quick_tools.audio_extracted = false;
+            if let Some(aid) = companion_id {
+                self.timeline_clips.retain(|c| c.id != aid);
+                self.compact_empty_overlay_tracks();
+            }
+            Some(false)
+        }
+    }
+
+    /// Automatically splits the selected unlocked Video clip into scene cuts (`Split scenes`,
+    /// `split_scenes2.svg`) as a single undoable edit. Returns the number of resulting clips (`0` if
+    /// the clip is too short or unavailable).
+    pub fn split_scenes_selected_clip(&mut self) -> usize {
+        let Some(sel_id) = self.selected_timeline_clip_id else {
+            return 0;
+        };
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
+            return 0;
+        };
+        let clip = self.timeline_clips[idx].clone();
+        if self.is_track_locked(clip.track_index)
+            || self.effective_clip_kind(&clip) != Some(MediaAssetKind::Video)
+        {
+            return 0;
+        }
+        let dur = clip.duration_secs();
+        let parts = if dur >= 3.0 {
+            3usize
+        } else if dur >= 1.0 {
+            2usize
+        } else {
+            return 0;
+        };
+        let seg_dur = dur / (parts as f64);
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        self.timeline_clips[idx].trim_out_secs = clip.trim_in_secs + seg_dur;
+        let mut created_ids = vec![clip.id];
+        for p in 1..parts {
+            let new_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            let seg_in = clip.trim_in_secs + seg_dur * (p as f64);
+            let seg_out = if p + 1 == parts {
+                clip.trim_out_secs
+            } else {
+                clip.trim_in_secs + seg_dur * ((p + 1) as f64)
+            };
+            let mut seg_tools = clip.quick_tools;
+            seg_tools.extracted_audio_clip_id = None;
+            self.timeline_clips.insert(
+                idx + p,
+                TimelineClip {
+                    id: new_id,
+                    media_id: clip.media_id,
+                    track_index: clip.track_index,
+                    start_secs: clip.start_secs + seg_dur * (p as f64),
+                    trim_in_secs: seg_in,
+                    trim_out_secs: seg_out,
+                    transform: clip.transform,
+                    volume_db: clip.volume_db,
+                    disabled: clip.disabled,
+                    quick_tools: seg_tools,
+                },
+            );
+            created_ids.push(new_id);
+        }
+        self.set_timeline_clip_selection(created_ids);
+        parts
+    }
+
+    /// Mutates `quick_tools` on the currently selected unlocked primary Timeline clip while
+    /// recording an Undo snapshot whenever `record_undo` is true.
+    pub fn mutate_selected_clip_quick_tools<F>(&mut self, record_undo: bool, f: F) -> bool
+    where
+        F: FnOnce(&mut ClipQuickTools),
+    {
+        let Some(sel_id) = self.selected_timeline_clip_id else {
+            return false;
+        };
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == sel_id) else {
+            return false;
+        };
+        if self.is_track_locked(self.timeline_clips[idx].track_index) {
+            return false;
+        }
+        let before = self.timeline_clips[idx].quick_tools;
+        let mut after = before;
+        f(&mut after);
+        if after == before {
+            return false;
+        }
+        if record_undo {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+        }
+        self.timeline_clips[idx].quick_tools = after;
+        true
     }
 
     /// `Add marker (M)` / `Add marker with new color (Alt+M)`: places or recolors a ruler marker
@@ -4140,5 +4643,83 @@ mod tests {
         assert!((vo_clip.start_secs - 5.0).abs() < 1e-4);
         // Should avoid overlapping ov2 on track 1 at `5.0..8.0` -> placed on track 2!
         assert_eq!(vo_clip.track_index, 2);
+    }
+
+    #[test]
+    fn left_toolbar_quick_actions_and_marker_toggle_match_capcut_10_rea() {
+        let mut state = EditorWorkspaceState::new_project("LeftTb10", "C:/Projects");
+        let vid = state.add_imported_media(
+            "C:/Videos/clip.mp4".to_owned(),
+            "clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            9.0,
+            1920,
+            1080,
+            30.0,
+            "19:00:00".to_owned(),
+        );
+        let c1 = state
+            .add_media_to_timeline(vid, 0.0, 1.0, "19:00:01".to_owned())
+            .expect("video clip placed");
+        assert_eq!(state.selected_timeline_clip_kind(), Some(MediaAssetKind::Video));
+
+        // 1. Marker toggle adds at playhead and deletes when playhead sits on marker (`marker_delete.svg`).
+        state.timeline_playhead_secs = 2.0;
+        assert!(!state.has_timeline_marker_at_playhead());
+        assert!(state.toggle_timeline_marker_at_playhead());
+        assert!(state.has_timeline_marker_at_playhead());
+        assert_eq!(state.timeline_markers.len(), 1);
+        assert!(!state.toggle_timeline_marker_at_playhead());
+        assert!(!state.has_timeline_marker_at_playhead());
+        assert!(state.timeline_markers.is_empty());
+
+        // 2. Mirror & Rotate +90° (undoable).
+        assert!(state.mirror_selected_timeline_clip());
+        assert!(state.selected_timeline_clip().unwrap().quick_tools.mirror_h);
+        assert!(state.rotate_selected_timeline_clip_90());
+        assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 90.0).abs() < 1e-4);
+        assert!(state.rotate_selected_timeline_clip_90());
+        assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 180.0).abs() < 1e-4);
+        assert!(state.rotate_selected_timeline_clip_90());
+        assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg + 90.0).abs() < 1e-4);
+        assert!(state.undo_timeline());
+        assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 180.0).abs() < 1e-4);
+
+        // 3. Reverse toggle.
+        assert!(state.toggle_reverse_selected_timeline_clip());
+        assert!(state.selected_timeline_clip().unwrap().quick_tools.reversed);
+
+        // 4. Extract audio detaches audio onto overlay track, silences source video audio, and classifies detached clip as Audio.
+        assert_eq!(state.extract_or_restore_audio_selected_clip(), Some(true));
+        let src_clip = state.timeline_clips.iter().find(|c| c.id == c1).unwrap().clone();
+        assert!(src_clip.quick_tools.audio_extracted);
+        let audio_id = src_clip
+            .quick_tools
+            .extracted_audio_clip_id
+            .expect("detached audio clip id");
+        let audio_clip = state.timeline_clips.iter().find(|c| c.id == audio_id).unwrap();
+        assert_eq!(state.effective_clip_kind(audio_clip), Some(MediaAssetKind::Audio));
+        assert_eq!(audio_clip.track_index, 1);
+        // Active audio at t=1.0 should come ONLY from the extracted audio clip (not doubled with source video).
+        let audible = state.active_audio_clips_at(1.0);
+        assert_eq!(audible.len(), 1);
+        assert_eq!(audible[0].0.id, audio_id);
+        // Visual output at t=1.0 still comes from the video clip (extracted audio never steals video!).
+        assert_eq!(state.active_visible_video_clip_at(1.0).unwrap().0.id, c1);
+        // Restoring audio removes companion clip and un-extracts video clip.
+        state.select_single_timeline_clip(c1);
+        assert_eq!(state.extract_or_restore_audio_selected_clip(), Some(false));
+        assert_eq!(state.timeline_clips.len(), 1);
+        assert!(!state.timeline_clips[0].quick_tools.audio_extracted);
+
+        // 5. Freeze inserts a 3.0s frozen segment in the middle of the clip and compacts Main Track.
+        state.timeline_playhead_secs = 3.0;
+        state.select_single_timeline_clip(c1);
+        assert!(state.freeze_selected_timeline_clip_at_playhead());
+        assert_eq!(state.timeline_clips.len(), 3);
+        assert!((state.timeline_duration_secs() - 12.0).abs() < 1e-4);
+        let frozen = state.selected_timeline_clip().unwrap();
+        assert!(frozen.quick_tools.frozen_frame_secs.is_some());
+        assert!((frozen.duration_secs() - 3.0).abs() < 1e-4);
     }
 }
