@@ -1768,13 +1768,36 @@ fn show_shortcuts_alert_modal(
             );
 
             // Yellow warning triangle emblem (`AlertDialogIcon` centered at top) with
-            // white `!` and bottom-right rounded-square app badge, matching CapCut 10.0.
+            // rounded corners, white `!`, and bottom-right rounded-square app badge.
             let icon_center = Pos2::new(rect.center().x.round(), (rect.min.y + 16.0 + 22.0).round());
-            let tri_top = Pos2::new(icon_center.x, icon_center.y - 22.0);
-            let tri_bl = Pos2::new(icon_center.x - 24.5, icon_center.y + 18.5);
-            let tri_br = Pos2::new(icon_center.x + 24.5, icon_center.y + 18.5);
+            let tri_pts_raw = [
+                Pos2::new(icon_center.x, icon_center.y - 22.0),
+                Pos2::new(icon_center.x + 24.5, icon_center.y + 18.5),
+                Pos2::new(icon_center.x - 24.5, icon_center.y + 18.5),
+            ];
+            let mut rounded_tri = Vec::with_capacity(24);
+            let corner_r = 4.5_f32;
+            for i in 0..3 {
+                let prev = tri_pts_raw[(i + 2) % 3];
+                let curr = tri_pts_raw[i];
+                let next = tri_pts_raw[(i + 1) % 3];
+                let v1 = (prev - curr).normalized();
+                let v2 = (next - curr).normalized();
+                let p_start = curr + v1 * corner_r;
+                let p_end = curr + v2 * corner_r;
+                for s in 0..=6 {
+                    let t = (s as f32) / 6.0;
+                    let mt = 1.0 - t;
+                    // Quadratic Bezier from p_start -> curr -> p_end
+                    let pt = Pos2::new(
+                        mt * mt * p_start.x + 2.0 * mt * t * curr.x + t * t * p_end.x,
+                        mt * mt * p_start.y + 2.0 * mt * t * curr.y + t * t * p_end.y,
+                    );
+                    rounded_tri.push(pt);
+                }
+            }
             ui.painter().add(egui::Shape::convex_polygon(
-                vec![tri_top, tri_br, tri_bl],
+                rounded_tri,
                 Color32::from_rgb(0xF5, 0xB8, 0x18),
                 Stroke::new(2.0, Color32::from_rgb(0xFF, 0xE6, 0x99)),
             ));
