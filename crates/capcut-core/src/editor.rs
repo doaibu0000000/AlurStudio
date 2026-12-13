@@ -979,6 +979,15 @@ impl EditorWorkspaceState {
         }
     }
 
+    /// Returns whether audio playback for `track_index` is silenced — either explicitly muted
+    /// (`TrackAttribute & 0x01`, `videoeditor.dll` `0x18170d8e9`) or hidden (`TrackAttribute & 0x02`,
+    /// `VECreator.dll` `0x18277765b` + `videoeditor.dll` `0x181718625` where hiding a track disables
+    /// the entire NLE segment including both video and audio while preserving the independent Mute flag).
+    #[must_use]
+    pub fn is_track_audio_silenced(&self, track_index: usize) -> bool {
+        self.is_track_muted(track_index) || self.is_track_hidden(track_index)
+    }
+
     /// Removes any clips on `track_index` from the current Timeline selection (used when locking a track).
     pub fn deselect_clips_on_track(&mut self, track_index: usize) {
         let remaining: Vec<u64> = self
@@ -1677,14 +1686,16 @@ impl EditorWorkspaceState {
         None
     }
 
-    /// Returns all audio-bearing (`Video` / `Audio`) Timeline clips covering `time_secs`, ordered
-    /// deterministically by `(track_index, id)`. Track visibility (eye icon) does not suppress
-    /// audio — only track mute (`is_track_muted`) or clip volume does (matching CapCut).
+    /// Returns all audible (`Video` / `Audio`) Timeline clips covering `time_secs` on non-hidden
+    /// tracks, ordered deterministically by `(track_index, id)`. Matching CapCut 10.0 REA
+    /// (`videoeditor.dll` `0x181718625`), hiding a track disables both video and audio output while
+    /// preserving the track's independent Mute flag (`is_track_muted`).
     #[must_use]
     pub fn active_audio_clips_at(&self, time_secs: f64) -> Vec<(&TimelineClip, &ImportedMediaAsset)> {
         let mut out: Vec<(&TimelineClip, &ImportedMediaAsset)> = self
             .timeline_clips
             .iter()
+            .filter(|c| !self.is_track_hidden(c.track_index))
             .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
             .filter_map(|c| {
                 let asset = self.media_by_id(c.media_id)?;
@@ -2459,8 +2470,9 @@ mod tests {
         assert!((tr_t - 1.4).abs() < 1e-6);
         assert_eq!(tr_clip.id, over_id);
 
-        // During overlap (`t = 3.0s`): BOTH Main Track and Overlay Track 1 audio are active,
-        // even if Overlay Track 1's video visibility (eye icon) is toggled off.
+        // During overlap (`t = 3.0s`): BOTH Main Track and Overlay Track 1 audio are active;
+        // hiding Overlay Track 1 (eye icon) disables BOTH its video and audio (`videoeditor.dll`
+        // `0x181718625`) while keeping `is_track_muted(1)` independent (`false`).
         let audio_overlap: Vec<u64> = state
             .active_audio_clips_at(3.0)
             .into_iter()
@@ -2469,13 +2481,16 @@ mod tests {
         assert_eq!(audio_overlap, vec![main_id, over_id]);
         state.toggle_track_hidden(1);
         assert_eq!(state.active_visible_video_clip_at(3.0).unwrap().0.id, main_id);
+        assert!(state.is_track_audio_silenced(1));
+        assert!(!state.is_track_muted(1));
         let audio_while_hidden: Vec<u64> = state
             .active_audio_clips_at(3.0)
             .into_iter()
             .map(|(c, _)| c.id)
             .collect();
-        assert_eq!(audio_while_hidden, vec![main_id, over_id]);
+        assert_eq!(audio_while_hidden, vec![main_id]);
         state.toggle_track_hidden(1);
+        assert!(!state.is_track_audio_silenced(1));
 
         // Right before Overlay Track 1 ends (`t = 7.0s`, overlay ends at `7.4s`), lookahead
         // detects returning to Main Track at `t = 7.4s`.

@@ -1468,7 +1468,7 @@ fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudio
             if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
                 return None;
             }
-            let gain = if state.is_track_muted(clip.track_index) {
+            let gain = if state.is_track_audio_silenced(clip.track_index) {
                 0.0
             } else {
                 clip.volume_linear_gain()
@@ -1488,13 +1488,13 @@ fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<TimelineAudio
     specs
 }
 
-/// Collects live `(clip_id, linear_gain)` pairs respecting per-track mute and per-clip volume dB.
+/// Collects live `(clip_id, linear_gain)` pairs respecting per-track mute, hide, and per-clip volume dB.
 fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u64, f32)> {
     state
         .timeline_clips
         .iter()
         .map(|clip| {
-            let gain = if state.is_track_muted(clip.track_index) {
+            let gain = if state.is_track_audio_silenced(clip.track_index) {
                 0.0
             } else {
                 clip.volume_linear_gain()
@@ -9610,8 +9610,8 @@ fn paint_track_header_button_mask(
     }
 }
 
-/// Pushes updated per-track mute gains into the active `TimelinePlaybackEngine` on the exact click frame.
-fn sync_track_mute_live_audio(state: &EditorWorkspaceState, ui_state: &mut EditorUiState) {
+/// Pushes updated per-track mute/hide gains into the active `TimelinePlaybackEngine` on the exact click frame.
+fn sync_track_live_audio(state: &EditorWorkspaceState, ui_state: &mut EditorUiState) {
     if let Some(tpb) = ui_state.timeline_playback.as_ref() {
         for (cid, gain) in build_timeline_live_gains(state) {
             tpb.set_clip_gain(cid, gain);
@@ -9638,13 +9638,14 @@ fn handle_track_header_toggle(
             if !state.is_playing {
                 ui_state.reset_player_cache();
             }
+            sync_track_live_audio(state, ui_state);
             ui_state.timeline_seek_dirty = true;
             ctx.request_repaint();
         }
         3 => {
             if !state.is_track_hidden(track_index) {
                 state.toggle_track_muted(track_index);
-                sync_track_mute_live_audio(state, ui_state);
+                sync_track_live_audio(state, ui_state);
                 ctx.request_repaint();
             }
         }
@@ -10767,13 +10768,13 @@ fn show_main_track_content(
             .iter()
             .find(|c| c.id == cid)
             .map_or(0, |c| c.track_index);
-        let track_is_muted = state.is_track_muted(clip_track);
+        let track_audio_silenced = state.is_track_audio_silenced(clip_track);
         if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == cid) {
             c.volume_db = new_db.clamp(
                 capcut_core::editor::VOLUME_DB_MIN,
                 capcut_core::editor::VOLUME_DB_MAX,
             );
-            let live_gain = if track_is_muted { 0.0 } else { c.volume_linear_gain() };
+            let live_gain = if track_audio_silenced { 0.0 } else { c.volume_linear_gain() };
             if let Some(tpb) = ui_state.timeline_playback.as_ref() {
                 tpb.set_clip_gain(cid, live_gain);
             } else if ui_state.playback_clip_id == Some(cid) {
@@ -15436,12 +15437,29 @@ mod tests {
         assert!((main_gain - 1.0).abs() < 1e-4);
         assert_eq!(over_gain, 0.0);
 
-        // Hiding Overlay Track 1 (eye icon) does NOT mute its audio when track 1 is unmuted.
+        // Hiding Overlay Track 1 (eye icon) silences its audio too (`videoeditor.dll` `0x181718625`),
+        // while keeping Main Track audible and preserving Overlay Track 1's independent Mute flag.
         state.toggle_track_muted(1);
         state.toggle_track_hidden(1);
+        assert!(!state.is_track_muted(1));
+        let specs_hidden = build_timeline_audio_specs(&state);
+        assert_eq!(specs_hidden.iter().find(|s| s.clip_id == over_id).unwrap().gain, 0.0);
+        assert!((specs_hidden.iter().find(|s| s.clip_id == main_id).unwrap().gain - 1.0).abs() < 1e-4);
         let gains_hidden = build_timeline_live_gains(&state);
         let over_gain_hidden = gains_hidden.iter().find(|&&(id, _)| id == over_id).unwrap().1;
-        assert!((over_gain_hidden - 1.0).abs() < 1e-4);
+        let main_gain_hidden = gains_hidden.iter().find(|&&(id, _)| id == main_id).unwrap().1;
+        assert_eq!(over_gain_hidden, 0.0);
+        assert!((main_gain_hidden - 1.0).abs() < 1e-4);
+
+        // Unhiding Overlay Track 1 immediately restores its audio gain to 1.0 (since Mute was off).
+        state.toggle_track_hidden(1);
+        let gains_restored = build_timeline_live_gains(&state);
+        assert!((gains_restored.iter().find(|&&(id, _)| id == over_id).unwrap().1 - 1.0).abs() < 1e-4);
+
+        // Hiding Main Track silences Main Track audio too (both specs and live gains = 0.0).
+        state.toggle_track_hidden(0);
+        assert_eq!(build_timeline_audio_specs(&state).iter().find(|s| s.clip_id == main_id).unwrap().gain, 0.0);
+        assert_eq!(build_timeline_live_gains(&state).iter().find(|&&(id, _)| id == main_id).unwrap().1, 0.0);
     }
 
     #[test]
