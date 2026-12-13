@@ -2540,6 +2540,214 @@ impl EditorWorkspaceState {
         true
     }
 
+    /// CapCut 10.0 `MainTimeLineHighlightTipsSegment.qml` multi-clip horizontal drag preview:
+    /// returns `(track_index, start_secs, end_secs)` for every dragged unlocked clip's dark gray
+    /// rounded placeholder slot (respecting `main_track_magnet` compaction & reordering on Main Track).
+    #[must_use]
+    pub fn preview_group_drag_placeholders(
+        &self,
+        clip_ids: &[u64],
+        delta_secs: f64,
+    ) -> Vec<(usize, f64, f64)> {
+        let mut out = Vec::new();
+        if clip_ids.is_empty() {
+            return out;
+        }
+        // Main Track (`track_index == 0`)
+        if !self.is_track_locked(0) {
+            let mut dragged_main: Vec<&TimelineClip> = self
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0 && clip_ids.contains(&c.id))
+                .collect();
+            dragged_main.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id)));
+            if !dragged_main.is_empty() {
+                if self.timeline.main_track_magnet {
+                    let mut unselected: Vec<&TimelineClip> = self
+                        .timeline_clips
+                        .iter()
+                        .filter(|c| c.track_index == 0 && !clip_ids.contains(&c.id))
+                        .collect();
+                    unselected.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id)));
+                    let target_start = (dragged_main[0].start_secs + delta_secs).max(0.0);
+                    let insert_at = unselected
+                        .iter()
+                        .take_while(|c| (c.start_secs + c.duration_secs() * 0.5) < target_start)
+                        .count();
+                    let mut cursor: f64 = unselected[..insert_at].iter().map(|c| c.duration_secs()).sum();
+                    for c in dragged_main {
+                        let dur = c.duration_secs();
+                        out.push((0, cursor, cursor + dur));
+                        cursor += dur;
+                    }
+                } else {
+                    let clamped = self.clamped_track_group_delta(0, clip_ids, delta_secs);
+                    for c in dragged_main {
+                        let s = (c.start_secs + clamped).max(0.0);
+                        out.push((0, s, s + c.duration_secs()));
+                    }
+                }
+            }
+        }
+        // Overlay tracks (`track_index >= 1`)
+        let max_track = self.timeline_clips.iter().map(|c| c.track_index).max().unwrap_or(0);
+        for ti in 1..=max_track {
+            if self.is_track_locked(ti) {
+                continue;
+            }
+            let dragged_ov: Vec<&TimelineClip> = self
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index == ti && clip_ids.contains(&c.id))
+                .collect();
+            if dragged_ov.is_empty() {
+                continue;
+            }
+            let clamped = self.clamped_track_group_delta(ti, clip_ids, delta_secs);
+            for c in dragged_ov {
+                let s = (c.start_secs + clamped).max(0.0);
+                out.push((ti, s, s + c.duration_secs()));
+            }
+        }
+        out
+    }
+
+    fn clamped_track_group_delta(&self, track_index: usize, clip_ids: &[u64], delta_secs: f64) -> f64 {
+        let mut min_delta = f64::NEG_INFINITY;
+        let mut max_delta = f64::INFINITY;
+        let mut any = false;
+        for c in &self.timeline_clips {
+            if c.track_index != track_index || !clip_ids.contains(&c.id) {
+                continue;
+            }
+            any = true;
+            min_delta = min_delta.max(-c.start_secs);
+            for other in &self.timeline_clips {
+                if other.track_index != track_index || clip_ids.contains(&other.id) {
+                    continue;
+                }
+                if other.end_secs() <= c.start_secs + 1e-4 {
+                    min_delta = min_delta.max(other.end_secs() - c.start_secs);
+                } else if other.start_secs >= c.end_secs() - 1e-4 {
+                    max_delta = max_delta.min(other.start_secs - c.end_secs());
+                }
+            }
+        }
+        if !any {
+            0.0
+        } else {
+            delta_secs.clamp(min_delta, max_delta)
+        }
+    }
+
+    /// Commits a CapCut 10.0 horizontal multi-clip group drag (`Select leftward`/`Select rightward` or
+    /// multi-selected drag) in a single undoable step:
+    /// - When `main_track_magnet` is ON: reorders dragged Main-track clips cleanly into their target
+    ///   slot with zero gap (so dragging trailing clips right and dropping snaps back cleanly!).
+    /// - When `main_track_magnet` is OFF: shifts Main-track clips freely without overlapping.
+    /// - Overlay tracks (`track_index >= 1`) shift horizontally by clamped `delta_secs`.
+    pub fn commit_group_drag_horizontally(&mut self, clip_ids: &[u64], delta_secs: f64) -> bool {
+        if clip_ids.is_empty() || delta_secs.abs() <= 1e-4 {
+            return false;
+        }
+        let prev = self.timeline_clips.clone();
+        // 1. Main track
+        if !self.is_track_locked(0) {
+            let has_dragged_main = self
+                .timeline_clips
+                .iter()
+                .any(|c| c.track_index == 0 && clip_ids.contains(&c.id));
+            if has_dragged_main {
+                if self.timeline.main_track_magnet {
+                    let mut dragged_main: Vec<TimelineClip> = self
+                        .timeline_clips
+                        .iter()
+                        .filter(|c| c.track_index == 0 && clip_ids.contains(&c.id))
+                        .cloned()
+                        .collect();
+                    dragged_main.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id)));
+                    let mut unselected: Vec<TimelineClip> = self
+                        .timeline_clips
+                        .iter()
+                        .filter(|c| c.track_index == 0 && !clip_ids.contains(&c.id))
+                        .cloned()
+                        .collect();
+                    unselected.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id)));
+                    let target_start = (dragged_main[0].start_secs + delta_secs).max(0.0);
+                    let insert_at = unselected
+                        .iter()
+                        .take_while(|c| (c.start_secs + c.duration_secs() * 0.5) < target_start)
+                        .count();
+                    let mut ordered_main = Vec::with_capacity(unselected.len() + dragged_main.len());
+                    ordered_main.extend(unselected[..insert_at].iter().cloned());
+                    ordered_main.extend(dragged_main);
+                    ordered_main.extend(unselected[insert_at..].iter().cloned());
+                    let mut cursor = 0.0;
+                    for c in &mut ordered_main {
+                        c.start_secs = cursor;
+                        cursor += c.duration_secs();
+                    }
+                    let overlays: Vec<TimelineClip> = self
+                        .timeline_clips
+                        .iter()
+                        .filter(|c| c.track_index != 0)
+                        .cloned()
+                        .collect();
+                    self.timeline_clips = ordered_main;
+                    self.timeline_clips.extend(overlays);
+                } else {
+                    let clamped = self.clamped_track_group_delta(0, clip_ids, delta_secs);
+                    if clamped.abs() > 1e-6 {
+                        for c in &mut self.timeline_clips {
+                            if c.track_index == 0 && clip_ids.contains(&c.id) {
+                                c.start_secs = (c.start_secs + clamped).max(0.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 2. Overlay tracks
+        let max_track = self.timeline_clips.iter().map(|c| c.track_index).max().unwrap_or(0);
+        for ti in 1..=max_track {
+            if self.is_track_locked(ti) {
+                continue;
+            }
+            let clamped = self.clamped_track_group_delta(ti, clip_ids, delta_secs);
+            if clamped.abs() > 1e-6 {
+                for c in &mut self.timeline_clips {
+                    if c.track_index == ti && clip_ids.contains(&c.id) {
+                        c.start_secs = (c.start_secs + clamped).max(0.0);
+                    }
+                }
+            }
+        }
+        if self.timeline_clips != prev {
+            self.timeline_undo_stack.push(prev);
+            self.timeline_redo_stack.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Trims either a single clip or all multi-selected unlocked clips (`multi_cutLeft`/`multi_cutRight`)
+    /// on the requested edge by `delta_secs`.
+    pub fn trim_selected_timeline_clips(&mut self, anchor_clip_id: u64, is_left: bool, delta_secs: f64) -> bool {
+        let sel = self.selected_timeline_clip_ids_effective();
+        if sel.len() > 1 && sel.contains(&anchor_clip_id) {
+            let mut any = false;
+            for cid in sel {
+                if self.trim_timeline_clip(cid, is_left, delta_secs) {
+                    any = true;
+                }
+            }
+            any
+        } else {
+            self.trim_timeline_clip(anchor_clip_id, is_left, delta_secs)
+        }
+    }
+
     /// `Delete left (Q)`: trims the portion of the selected (or playhead-covered) unlocked clip
     /// to the left of `timeline_playhead_secs`, compacting Main Track when magnet is ON.
     pub fn delete_left_of_playhead(&mut self) -> bool {
@@ -4915,5 +5123,35 @@ mod tests {
         assert!(state.shift_timeline_clips_horizontally(&[mid_id, right_id, ov_id], -5.0));
         let mid_clamped = state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap();
         assert!((mid_clamped.start_secs - 2.0).abs() < 1e-6);
+
+        // 7. CapCut 10.0 multi-clip group drag with Main Track Magnet ON (`hi_05 -> hi_08`):
+        //    dragging trailing `[mid_id, right_id]` rightward shows compacted dark-gray placeholders
+        //    right after `c1` (`2.0..4.0` and `4.0..20.0`), and dropping snaps back with ZERO gap!
+        state.timeline.main_track_magnet = true;
+        let ph = state.preview_group_drag_placeholders(&[mid_id, right_id], 5.0);
+        assert_eq!(ph.len(), 2);
+        assert_eq!(ph[0].0, 0);
+        assert!((ph[0].1 - 2.0).abs() < 1e-6);
+        assert!((ph[0].2 - 4.0).abs() < 1e-6);
+        assert!((ph[1].1 - 4.0).abs() < 1e-6);
+        assert!((ph[1].2 - 20.0).abs() < 1e-6);
+        // Dropping past end with magnet ON produces no gap & no redundant undo entry.
+        assert!(!state.commit_group_drag_horizontally(&[mid_id, right_id], 5.0));
+        // Dragging `[mid_id, right_id]` left past `c1`'s midpoint (`1.0s`) reorders them BEFORE `c1` with 0 gap!
+        assert!(state.commit_group_drag_horizontally(&[mid_id, right_id], -2.0));
+        assert_eq!(state.timeline_clips[0].id, mid_id);
+        assert!((state.timeline_clips[0].start_secs - 0.0).abs() < 1e-6);
+        assert_eq!(state.timeline_clips[1].id, right_id);
+        assert!((state.timeline_clips[1].start_secs - 2.0).abs() < 1e-6);
+        assert_eq!(state.timeline_clips[2].id, c1);
+        assert!((state.timeline_clips[2].start_secs - 18.0).abs() < 1e-6);
+
+        // 8. Multi-clip trim (`multi_cutRight.svg`) trims all selected unlocked clips together.
+        state.set_timeline_clip_selection(vec![mid_id, c1]);
+        let mid_dur_before = state.timeline_clips[0].duration_secs();
+        let c1_dur_before = state.timeline_clips[2].duration_secs();
+        assert!(state.trim_selected_timeline_clips(mid_id, false, -0.5));
+        assert!((state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap().duration_secs() - (mid_dur_before - 0.5)).abs() < 1e-4);
+        assert!((state.timeline_clips.iter().find(|c| c.id == c1).unwrap().duration_secs() - (c1_dur_before - 0.5)).abs() < 1e-4);
     }
 }

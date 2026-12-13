@@ -60,8 +60,19 @@ pub fn show_video_inspector_panel(
         Color32::from_rgb(0x1C, 0x1C, 0x1E),
     );
 
-    // --- Top Inspector Tabs (`Video | Audio | Speed | Animation | Adjust | AI stylize` + `<` / `>` scroll) ---
-    let tab_widths: Vec<f32> = VideoInspectorTab::ALL
+    // --- Top Inspector Tabs ---
+    // CapCut 10.0 multi-clip selection (`frame_09..21`): hides `Animation` & `AI`, keeping
+    // `[Video, Audio, Speed, Adjust]`, and under `Video` keeps `[Basic, Retouch]`.
+    let multi_select = state.selected_timeline_clip_ids_effective().len() > 1;
+    let visible_tabs = visible_video_inspector_tabs(multi_select);
+    if !visible_tabs.contains(&state.video_inspector_tab) {
+        state.video_inspector_tab = VideoInspectorTab::Video;
+    }
+    let visible_sub_tabs = visible_video_basic_sub_tabs(multi_select);
+    if !visible_sub_tabs.contains(&state.video_sub_tab) {
+        state.video_sub_tab = VideoBasicSubTab::Basic;
+    }
+    let tab_widths: Vec<f32> = visible_tabs
         .iter()
         .map(|tab| {
             cleartype_text.measure_width(
@@ -112,7 +123,7 @@ pub fn show_video_inspector_panel(
     ui.scope_builder(egui::UiBuilder::new().max_rect(tabs_clip), |ui| {
         ui.set_clip_rect(tabs_clip);
         let mut tx = tabs_outer.min.x + 4.0 - *tab_scroll_x;
-        for (i, tab) in VideoInspectorTab::ALL.into_iter().enumerate() {
+        for (i, &tab) in visible_tabs.iter().enumerate() {
             let active = state.video_inspector_tab == tab;
             let label = tab.label();
             let tw = tab_widths[i];
@@ -264,8 +275,8 @@ pub fn show_video_inspector_panel(
         );
         let seg_bg = Color32::from_rgb(0x1D, 0x1D, 0x1F);
         ui.painter().rect_filled(seg_rect, CornerRadius::same(5), seg_bg);
-        let cell_w = seg_rect.width() / (VideoBasicSubTab::ALL.len() as f32);
-        for (i, sub) in VideoBasicSubTab::ALL.into_iter().enumerate() {
+        let cell_w = seg_rect.width() / (visible_sub_tabs.len() as f32);
+        for (i, &sub) in visible_sub_tabs.iter().enumerate() {
             let cell = Rect::from_min_size(
                 Pos2::new(seg_rect.min.x + (i as f32) * cell_w, seg_rect.min.y),
                 Vec2::new(cell_w, seg_rect.height()),
@@ -1613,9 +1624,38 @@ const VIDEO_BASIC_SECTIONS: [VideoBasicSectionSpec; 17] = [
     VideoBasicSectionSpec { label: "Canvas", default_checked: true, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ApplyToAll },
 ];
 
+/// CapCut 10.0 top Video Inspector tabs: single selection shows all 6 (`Video..AI`),
+/// whereas multi-clip selection hides `Animation` & `AI` (`[Video, Audio, Speed, Adjust]`).
+pub fn visible_video_inspector_tabs(multi_select: bool) -> &'static [VideoInspectorTab] {
+    if multi_select {
+        &[
+            VideoInspectorTab::Video,
+            VideoInspectorTab::Audio,
+            VideoInspectorTab::Speed,
+            VideoInspectorTab::Adjust,
+        ]
+    } else {
+        &VideoInspectorTab::ALL
+    }
+}
+
+/// CapCut 10.0 `Video` sub-tab bar: single selection shows `[Basic, Remove BG, Mask, Retouch]`,
+/// whereas multi-clip selection shows `[Basic, Retouch]` (50%/50% segmented bar).
+pub fn visible_video_basic_sub_tabs(multi_select: bool) -> &'static [VideoBasicSubTab] {
+    if multi_select {
+        &[VideoBasicSubTab::Basic, VideoBasicSubTab::Retouch]
+    } else {
+        &VideoBasicSubTab::ALL
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BasicBadge, BasicRight, VIDEO_BASIC_SECTIONS, VIDEO_MASK_PRESETS, VIDEO_REMOVE_BG_SECTIONS};
+    use super::{
+        visible_video_basic_sub_tabs, visible_video_inspector_tabs, BasicBadge, BasicRight,
+        VideoBasicSubTab, VideoInspectorTab, VIDEO_BASIC_SECTIONS, VIDEO_MASK_PRESETS,
+        VIDEO_REMOVE_BG_SECTIONS,
+    };
 
     #[test]
     fn video_basic_sections_match_capcut_rea_order_and_badges() {
@@ -1650,5 +1690,22 @@ mod tests {
         assert_eq!(VIDEO_MASK_PRESETS[6], ("Text", false));
         assert_eq!(VIDEO_MASK_PRESETS[7], ("Brush", true));
         assert_eq!(VIDEO_MASK_PRESETS[8], ("Pen", true));
+
+        // Multi-clip selection hides `Animation`/`AI` and `Remove BG`/`Mask` (CapCut 10.0 REA).
+        assert_eq!(visible_video_inspector_tabs(false).len(), 6);
+        assert_eq!(
+            visible_video_inspector_tabs(true),
+            &[
+                VideoInspectorTab::Video,
+                VideoInspectorTab::Audio,
+                VideoInspectorTab::Speed,
+                VideoInspectorTab::Adjust,
+            ]
+        );
+        assert_eq!(visible_video_basic_sub_tabs(false).len(), 4);
+        assert_eq!(
+            visible_video_basic_sub_tabs(true),
+            &[VideoBasicSubTab::Basic, VideoBasicSubTab::Retouch]
+        );
     }
 }
