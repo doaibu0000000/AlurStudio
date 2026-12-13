@@ -8243,6 +8243,35 @@ struct TimelineClipPassOut {
     started_body_drag: Option<TimelineClipDragState>,
 }
 
+/// CapCut 10.0 `MainTimeLineSegment.qml` L451 (`shadowBkg.anchors.rightMargin: root.width > 2 ? 1 : 0`)
+/// + `MainTimeLineSegmentVideo.qml` L1453–1454 (`frameContent.anchors.{left,right}Margin: 1`):
+/// produces the crisp `1px` dark track-lane seam + rounded corner notch + `1px` `#004D52` filmstrip
+/// side borders between contiguous clips at every zoom level.
+const TIMELINE_CLIP_SEAM_RIGHT_MARGIN: f32 = 1.0;
+const TIMELINE_CLIP_FRAME_SIDE_MARGIN: f32 = 1.0;
+
+/// Computes CapCut's exact `shadowBkg` visual rectangle for a Timeline clip from its logical
+/// `[start_secs, end_secs]` span, using endpoint rounding (`x0`, `x1`) so adjacent clips share
+/// zero rounding drift and always leave CapCut's exact `1px` seam (`rightMargin: 1`).
+fn compute_timeline_clip_rect(
+    origin_x: f32,
+    start_secs: f64,
+    end_secs: f64,
+    px_per_sec: f32,
+    clip_min_y: f32,
+    clip_band_h: f32,
+) -> Rect {
+    let x0 = (origin_x + (start_secs as f32) * px_per_sec).round();
+    let x1 = (origin_x + (end_secs as f32) * px_per_sec).round().max(x0 + 4.0);
+    let raw_w = x1 - x0;
+    let vis_w = if raw_w > 2.0 {
+        (raw_w - TIMELINE_CLIP_SEAM_RIGHT_MARGIN).max(1.0)
+    } else {
+        raw_w
+    };
+    Rect::from_min_size(Pos2::new(x0, clip_min_y), Vec2::new(vis_w, clip_band_h))
+}
+
 /// CapCut 10.0 `MainTimeLineSegment.qml` (L99, L1345–1589) + `MainTimeLineSegmentVideo.qml`
 /// (L1110/L1116/L2676) + `VECreator.dll` `L-L.svg` (`0x958af90`), `R-L.svg` (`0x9591367`),
 /// `L-S.svg` (`0x958cd1b`), `R-S.svg` (`0x955c037`), `L-XS.svg` (`0x958a253`) exact selection frame.
@@ -8379,9 +8408,14 @@ fn show_timeline_clips_pass(
         let track_locked = state.is_track_locked(clip.track_index);
         let track_hidden = state.is_track_hidden(clip.track_index);
         let track_muted = state.is_track_muted(clip.track_index);
-        let x0 = (origin_x + (clip.start_secs as f32) * px_per_sec).round();
-        let w = ((clip.duration_secs() as f32) * px_per_sec).round().max(4.0);
-        let clip_rect = Rect::from_min_size(Pos2::new(x0, clip_min_y), Vec2::new(w, clip_band_h));
+        let clip_rect = compute_timeline_clip_rect(
+            origin_x,
+            clip.start_secs,
+            clip.end_secs(),
+            px_per_sec,
+            clip_min_y,
+            clip_band_h,
+        );
         let vis = clip_rect.intersect(clip_bounds);
         if !vis.is_positive() {
             continue;
@@ -9778,7 +9812,9 @@ fn paint_timeline_clip(
     };
     ui.painter().rect_filled(head, head_radius, head_bg);
     if strip_h > 0.5 {
-        ui.painter().rect_filled(strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
+        // Fill full strip band in `shadowBkg` teal (`#004D52`) so `frameContent`'s `1px` left/right
+        // side margins (`MainTimeLineSegmentVideo.qml` L1453-1454) frame every seam crisply.
+        ui.painter().rect_filled(strip, CornerRadius::ZERO, head_bg);
     }
     ui.painter().rect_filled(wave, wave_radius, wave_bg);
 
@@ -9826,19 +9862,25 @@ fn paint_timeline_clip(
         );
     }
 
-    // Filmstrip tiles sampled at their timeline position, culled to visible clip bounds for 60fps zoom.
+    // Filmstrip tiles sampled at their timeline position, inset `1px` on left & right (`frameContent`
+    // `anchors.{left,right}Margin: 1` in `MainTimeLineSegmentVideo.qml` L1453-1454) and culled to visible bounds.
     let dur_src = asset.duration_secs.max(0.1);
-    if strip_h > 1.0 {
-        let vis_strip = strip.intersect(ui.clip_rect());
+    if strip_h > 1.0 && strip.width() > TIMELINE_CLIP_FRAME_SIDE_MARGIN * 2.0 {
+        let strip_inner = Rect::from_min_max(
+            Pos2::new(strip.min.x + TIMELINE_CLIP_FRAME_SIDE_MARGIN, strip.min.y),
+            Pos2::new(strip.max.x - TIMELINE_CLIP_FRAME_SIDE_MARGIN, strip.max.y),
+        );
+        let vis_strip = strip_inner.intersect(ui.clip_rect());
         if vis_strip.is_positive() {
             let painter = ui.painter().with_clip_rect(vis_strip);
+            painter.rect_filled(vis_strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
             if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
                 let ts = tex.resolution_vec2();
                 let tiles = 8.0_f32;
                 let tile_w = (strip_h * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
-                let mut k = ((vis_strip.min.x - strip.min.x) / tile_w).floor().max(0.0);
-                while strip.min.x + k * tile_w < vis_strip.max.x {
-                    let x = (strip.min.x + k * tile_w).round();
+                let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
+                while strip_inner.min.x + k * tile_w < vis_strip.max.x {
+                    let x = (strip_inner.min.x + k * tile_w).round();
                     let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
                     let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
                     let idx = (frac * tiles).floor();
@@ -9848,7 +9890,7 @@ fn paint_timeline_clip(
                     );
                     painter.image(
                         tex.id(),
-                        Rect::from_min_size(Pos2::new(x, strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                        Rect::from_min_size(Pos2::new(x, strip_inner.min.y), Vec2::new(tile_w.ceil(), strip_h)),
                         tile_uv,
                         Color32::WHITE,
                     );
@@ -9857,12 +9899,12 @@ fn paint_timeline_clip(
             } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
                 let ts = tex.resolution_vec2();
                 let tile_w = (strip_h * ts.x / ts.y.max(1.0)).max(8.0);
-                let first_k = ((vis_strip.min.x - strip.min.x) / tile_w).floor().max(0.0);
-                let mut x = strip.min.x + first_k * tile_w;
+                let first_k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
+                let mut x = strip_inner.min.x + first_k * tile_w;
                 while x < vis_strip.max.x {
                     painter.image(
                         tex.id(),
-                        Rect::from_min_size(Pos2::new(x.round(), strip.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                        Rect::from_min_size(Pos2::new(x.round(), strip_inner.min.y), Vec2::new(tile_w.ceil(), strip_h)),
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         Color32::WHITE,
                     );
@@ -13791,5 +13833,25 @@ mod tests {
         // Compact track (`18px`, matching `L-XS.svg` `0x958a253`): tighter 1.5px dot pitch.
         let xs_clip = Rect::from_min_size(Pos2::new(180.0, 440.0), Vec2::new(100.0, 18.0));
         assert_eq!(compute_timeline_selection_border_rects(xs_clip).dot_step, 1.5);
+    }
+
+    #[test]
+    fn timeline_clip_seam_right_margin_matches_capcut_shadow_bkg_rea() {
+        // Exact CapCut 10.0 `MainTimeLineSegment.qml` L451 (`shadowBkg.anchors.rightMargin: 1`)
+        // + `MainTimeLineSegmentVideo.qml` L1453-1454 (`frameContent.anchors.{left,right}Margin: 1`).
+        assert_eq!(TIMELINE_CLIP_SEAM_RIGHT_MARGIN, 1.0);
+        assert_eq!(TIMELINE_CLIP_FRAME_SIDE_MARGIN, 1.0);
+
+        // Two contiguous clips at `t = 20.2s` across standard AND deep frame-zoom (`1500 px/s`):
+        // must always leave an exact `1.0px` seam with zero rounding drift between Clip 1 & Clip 2.
+        for pps in [10.89_f32, 48.0, 300.0, 1500.0] {
+            let c1 = compute_timeline_clip_rect(180.0, 0.0, 20.2, pps, 520.0, 74.0);
+            let c2 = compute_timeline_clip_rect(180.0, 20.2, 40.4, pps, 520.0, 74.0);
+            assert!(
+                ((c2.min.x - c1.max.x) - 1.0).abs() < 1e-4,
+                "expected exact 1.0px seam at pps={pps}, got {}",
+                c2.min.x - c1.max.x
+            );
+        }
     }
 }
