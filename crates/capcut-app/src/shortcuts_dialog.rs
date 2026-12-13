@@ -2172,7 +2172,7 @@ fn paint_shortcut_keycaps(
                     ui,
                     Pos2::new(cx, cy),
                     text,
-                    13.0,
+                    14.0,
                     CtWeight::SemiBold,
                     glyph_fg,
                     list_bg,
