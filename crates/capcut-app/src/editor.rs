@@ -102,6 +102,8 @@ pub struct EditorUiState {
     pub media_import_rx: Option<mpsc::Receiver<MediaImportEvent>>,
     /// Maps background `media_import` job IDs to registered `ImportedMediaAsset.id`s.
     pub media_import_jobs: HashMap<u64, u64>,
+    /// Tracks `(batch_id, batch_total, asset_ids)` for CapCut 10.0 single-vs-batch post-import selection.
+    pub active_import_batch: Option<(u64, usize, Vec<u64>)>,
     /// Streaming per-video scrub frame cache (`0ms` realtime playhead scrubbing).
     pub scrub_cache: ScrubCacheManager,
     /// Single persistent latest-wins seek worker (CapCut `SeekTime` + `FlushSeekCmd`).
@@ -1122,6 +1124,36 @@ fn paint_media_drag_preview(
 
 /// Polls background media imports (from `GetOpenFileNameW` or OS drag-and-drop), uploads decoded
 /// preview frames as GPU textures, and advances the preview playhead when playing.
+/// Applies CapCut 10.0 post-import selection (`VECreator.dll` `0x182d890db`): single-file import
+/// selects and previews the one item; multi-file batch import selects all items in the batch.
+fn record_import_batch_selection(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    batch_id: u64,
+    batch_total: usize,
+    asset_id: u64,
+    saved_hms: String,
+) {
+    if batch_total <= 1 {
+        ui_state.active_import_batch = None;
+        state.select_imported_media_batch(vec![asset_id], saved_hms);
+        return;
+    }
+    let collected = match ui_state.active_import_batch.take() {
+        Some((prev_batch, _, mut ids)) if prev_batch == batch_id => {
+            if !ids.contains(&asset_id) {
+                ids.push(asset_id);
+            }
+            ids
+        }
+        _ => vec![asset_id],
+    };
+    state.select_imported_media_batch(collected.clone(), saved_hms);
+    if collected.len() < batch_total {
+        ui_state.active_import_batch = Some((batch_id, batch_total, collected));
+    }
+}
+
 fn poll_media_imports_and_playback(
     ui: &egui::Ui,
     state: &mut EditorWorkspaceState,
@@ -1137,8 +1169,12 @@ fn poll_media_imports_and_playback(
     for ev in events {
         match ev {
             MediaImportEvent::Added(item) => {
+                let batch_id = item.batch_id;
+                let batch_total = item.batch_total;
                 let job_id = item.job_id;
-                let id = state.add_imported_media(
+                let saved_hms = item.saved_hms.clone();
+                let prev_selected = state.selected_media_id;
+                let (id, is_new) = state.upsert_imported_media(
                     item.path,
                     item.file_name,
                     item.kind,
@@ -1148,21 +1184,50 @@ fn poll_media_imports_and_playback(
                     item.fps,
                     item.saved_hms,
                 );
-                ui_state.media_import_jobs.insert(job_id, id);
-                if let Some(img) = item.preview_image {
-                    let tex = ui.ctx().load_texture(
-                        format!("ed_media_thumb_{id}"),
-                        img,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    ui_state.media_textures.insert(id, tex);
+                if is_new {
+                    ui_state.media_import_jobs.insert(job_id, id);
+                    if let Some(img) = item.preview_image {
+                        let tex = ui.ctx().load_texture(
+                            format!("ed_media_thumb_{id}"),
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        ui_state.media_textures.insert(id, tex);
+                    }
+                    ui_state.reset_player_cache();
+                    if let Some(asset) = state.media_by_id(id) {
+                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                    }
+                } else if prev_selected != Some(id) && batch_total <= 1 {
+                    ui_state.reset_player_cache();
                 }
                 state.active_media_tab = MediaMainTab::Media;
                 state.selected_tree_child = MediaTreeChild::Media;
                 ui_state.media_import_menu_open = false;
-                ui_state.reset_player_cache();
-                if let Some(asset) = state.media_by_id(id) {
-                    ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                record_import_batch_selection(state, ui_state, batch_id, batch_total, id, saved_hms);
+            }
+            MediaImportEvent::AlreadyImported {
+                batch_id,
+                batch_total,
+                path,
+                saved_hms,
+            } => {
+                if let Some(existing_id) = state.find_imported_media_by_path(&path) {
+                    let prev_selected = state.selected_media_id;
+                    state.active_media_tab = MediaMainTab::Media;
+                    state.selected_tree_child = MediaTreeChild::Media;
+                    ui_state.media_import_menu_open = false;
+                    record_import_batch_selection(
+                        state,
+                        ui_state,
+                        batch_id,
+                        batch_total,
+                        existing_id,
+                        saved_hms,
+                    );
+                    if batch_total <= 1 && prev_selected != Some(existing_id) {
+                        ui_state.reset_player_cache();
+                    }
                 }
             }
             MediaImportEvent::Metadata {
@@ -1220,7 +1285,8 @@ fn poll_media_imports_and_playback(
     });
     if !dropped_paths.is_empty() {
         let tx = ui_state.media_import_sender();
-        media_import::load_media_paths_async(dropped_paths, tx, ui.ctx().clone());
+        let existing_keys = state.imported_media_path_keys();
+        media_import::load_media_paths_async(dropped_paths, existing_keys, tx, ui.ctx().clone());
     }
 
     // Spacebar Play/Pause + Timeline edit shortcuts when not editing a text field (CapCut Player/Timeline).
@@ -1839,7 +1905,12 @@ fn show_media_import_popup(
                 if resp.clicked() {
                     if idx == 0 {
                         let tx = ui_state.media_import_sender();
-                        media_import::open_media_file_dialog_async(tx, ui.ctx().clone());
+                        let existing_keys = state.imported_media_path_keys();
+                        media_import::open_media_file_dialog_async(
+                            tx,
+                            ui.ctx().clone(),
+                            existing_keys,
+                        );
                     } else {
                         if !state.is_group_expanded(MediaTreeGroup::Library) {
                             state.toggle_group(MediaTreeGroup::Library);
@@ -2756,9 +2827,11 @@ fn show_main_menu_popup(
                             if iresp.clicked() {
                                 if i_label == "Media" {
                                     let tx = ui_state.media_import_sender();
+                                    let existing_keys = state.imported_media_path_keys();
                                     media_import::open_media_file_dialog_async(
                                         tx,
                                         ui.ctx().clone(),
+                                        existing_keys,
                                     );
                                 }
                                 close = true;

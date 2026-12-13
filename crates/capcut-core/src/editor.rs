@@ -764,9 +764,79 @@ impl EditorWorkspaceState {
             top_timeline_ratio: 0.5426,
         }
     }
+}
 
-    /// Registers a newly imported media file, selects it for preview, and updates the auto-saved clock.
-    pub fn add_imported_media(
+/// Normalizes a local media file path for duplicate detection, matching CapCut 10.0
+/// `LocalMediaInfoGridViewModel::onSigImportFinished` (`VECreator.dll` `0x182d80b98` `QDir::cleanPath`
+/// + `0x180b8df20`) and `DraftStore::importMaterial` (`videoeditor.dll` `0x181331670`):
+/// converts backslashes to forward slashes, collapses duplicate separators (preserving leading UNC `//`),
+/// trims trailing slashes (preserving root/drive roots), and lowercases ASCII for Windows path equality.
+#[must_use]
+pub fn normalize_media_path_key(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let is_unc = trimmed.starts_with("\\\\") || trimmed.starts_with("//");
+    let mut out = String::with_capacity(trimmed.len());
+    if is_unc {
+        out.push_str("//");
+    }
+    let mut prev_slash = is_unc;
+    for ch in trimmed.chars() {
+        let c = if ch == '\\' { '/' } else { ch };
+        if c == '/' {
+            if !prev_slash {
+                out.push('/');
+                prev_slash = true;
+            }
+        } else {
+            out.push(c.to_ascii_lowercase());
+            prev_slash = false;
+        }
+    }
+    while out.len() > 1 && out.ends_with('/') {
+        let is_drive_root = out.len() == 3 && out.as_bytes()[1] == b':';
+        if is_drive_root || (is_unc && out.len() == 2) {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+/// Registers or resolves an imported media asset cleanly without creating duplicates.
+impl EditorWorkspaceState {
+    /// Finds an already-imported media asset matching `path` (normalized slash/case equality).
+    #[must_use]
+    pub fn find_imported_media_by_path(&self, path: &str) -> Option<u64> {
+        let key = normalize_media_path_key(path);
+        if key.is_empty() {
+            return None;
+        }
+        self.imported_media
+            .iter()
+            .find(|m| normalize_media_path_key(&m.path) == key)
+            .map(|m| m.id)
+    }
+
+    /// Returns normalized path keys for all currently imported media assets (used to skip duplicate
+    /// background decode work when the user re-imports an already-present file).
+    #[must_use]
+    pub fn imported_media_path_keys(&self) -> Vec<String> {
+        self.imported_media
+            .iter()
+            .map(|m| normalize_media_path_key(&m.path))
+            .filter(|k| !k.is_empty())
+            .collect()
+    }
+
+    /// Registers a newly imported media file OR reuses the existing asset when the same normalized
+    /// path is already present (`LocalMediaInfoGridViewModel::onSigImportFinished` `VECreator.dll`
+    /// `0x182d80ae0..0x182d80e6e` + `DraftStore::importMaterial` `videoeditor.dll` `0x181331670`).
+    /// Returns `(asset_id, is_new)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_imported_media(
         &mut self,
         path: String,
         file_name: String,
@@ -776,7 +846,20 @@ impl EditorWorkspaceState {
         height: u32,
         fps: f32,
         saved_hms: String,
-    ) -> u64 {
+    ) -> (u64, bool) {
+        if let Some(existing_id) = self.find_imported_media_by_path(&path) {
+            let already_single_selected = self.selected_media_id == Some(existing_id)
+                && self.selected_media_ids.len() <= 1;
+            self.clear_timeline_selection();
+            if !already_single_selected {
+                self.select_single_media(existing_id);
+                self.preview_time_secs = 0.0;
+                self.is_playing = false;
+            }
+            self.auto_saved_time = Some(saved_hms);
+            return (existing_id, false);
+        }
+
         let id = self.next_media_id;
         self.next_media_id += 1;
         self.imported_media.push(ImportedMediaAsset {
@@ -794,7 +877,65 @@ impl EditorWorkspaceState {
         self.preview_time_secs = 0.0;
         self.is_playing = false;
         self.auto_saved_time = Some(saved_hms);
-        id
+        (id, true)
+    }
+
+    /// Applies CapCut 10.0's post-import Media bin selection (`VECreator.dll` `0x182d890db`):
+    /// single-item imports select and preview that item without disturbing an already-selected
+    /// preview; multi-item batch imports select all imported/matched items in the batch.
+    pub fn select_imported_media_batch(&mut self, ids: Vec<u64>, saved_hms: String) {
+        let mut unique: Vec<u64> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if self.imported_media.iter().any(|m| m.id == id) && !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.is_empty() {
+            return;
+        }
+        self.clear_timeline_selection();
+        if unique.len() == 1 {
+            let id = unique[0];
+            let already_single_selected =
+                self.selected_media_id == Some(id) && self.selected_media_ids.len() <= 1;
+            if !already_single_selected {
+                self.select_single_media(id);
+                self.preview_time_secs = 0.0;
+                self.is_playing = false;
+            }
+        } else {
+            self.set_media_box_selection(unique);
+        }
+        self.auto_saved_time = Some(saved_hms);
+    }
+}
+
+impl EditorWorkspaceState {
+    /// Registers a newly imported media file (or returns the existing asset ID if the same file
+    /// path is already imported), selects it for preview, and updates the auto-saved clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_imported_media(
+        &mut self,
+        path: String,
+        file_name: String,
+        kind: MediaAssetKind,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+        saved_hms: String,
+    ) -> u64 {
+        self.upsert_imported_media(
+            path,
+            file_name,
+            kind,
+            duration_secs,
+            width,
+            height,
+            fps,
+            saved_hms,
+        )
+        .0
     }
 
     /// Refines an already-imported media asset's metadata in-place once background probing completes.
@@ -2756,5 +2897,89 @@ mod tests {
         assert!(state.is_track_locked(1));
         assert!(state.selected_timeline_clip_ids_effective().is_empty());
         assert_eq!(state.selected_timeline_clip_id, None);
+    }
+
+    #[test]
+    fn duplicate_media_import_deduplicates_silently_matching_capcut_10_rea() {
+        assert_eq!(
+            normalize_media_path_key(r"C:\Users\agung\Downloads\\1212_jernih_hd_1080p.mp4"),
+            "c:/users/agung/downloads/1212_jernih_hd_1080p.mp4"
+        );
+        assert_eq!(
+            normalize_media_path_key("c:/Users/agung/Downloads/1212_jernih_hd_1080p.mp4/"),
+            "c:/users/agung/downloads/1212_jernih_hd_1080p.mp4"
+        );
+
+        let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+        let (id1, is_new1) = state.upsert_imported_media(
+            "C:/Users/agung/Downloads/1212_jernih_hd_1080p.mp4".to_owned(),
+            "1212_jernih_hd_1080p.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "12:48:27".to_owned(),
+        );
+        assert!(is_new1);
+        assert_eq!(state.imported_media.len(), 1);
+        assert_eq!(state.selected_media_id, Some(id1));
+        assert_eq!(state.auto_saved_time.as_deref(), Some("12:48:27"));
+
+        // Re-importing the exact same file (even with Windows backslashes & different casing)
+        // must NOT create a duplicate card, keeps the existing card selected, and refreshes Auto saved.
+        state.preview_time_secs = 4.5;
+        let (id_dup, is_new_dup) = state.upsert_imported_media(
+            r"c:\users\agung\downloads\1212_JERNIH_HD_1080P.MP4".to_owned(),
+            "1212_JERNIH_HD_1080P.MP4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "12:48:33".to_owned(),
+        );
+        assert!(!is_new_dup);
+        assert_eq!(id_dup, id1);
+        assert_eq!(state.imported_media.len(), 1);
+        assert_eq!(state.selected_media_id, Some(id1));
+        assert!((state.preview_time_secs - 4.5).abs() < 1e-6);
+        assert_eq!(state.auto_saved_time.as_deref(), Some("12:48:33"));
+
+        // Importing a second distinct file adds card 2; re-importing card 1 re-selects card 1 without duplicating.
+        let (id2, is_new2) = state.upsert_imported_media(
+            "C:/Users/agung/Downloads/kalo_kamu.mp4".to_owned(),
+            "kalo_kamu.mp4".to_owned(),
+            MediaAssetKind::Video,
+            15.0,
+            1080,
+            1920,
+            30.0,
+            "12:48:40".to_owned(),
+        );
+        assert!(is_new2);
+        assert_ne!(id2, id1);
+        assert_eq!(state.imported_media.len(), 2);
+        assert_eq!(state.selected_media_id, Some(id2));
+
+        let (id1_again, is_new_again) = state.upsert_imported_media(
+            "C:/Users/agung/Downloads/1212_jernih_hd_1080p.mp4".to_owned(),
+            "1212_jernih_hd_1080p.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "12:48:45".to_owned(),
+        );
+        assert!(!is_new_again);
+        assert_eq!(id1_again, id1);
+        assert_eq!(state.imported_media.len(), 2);
+        assert_eq!(state.selected_media_id, Some(id1));
+
+        // Multi-file batch selection (`VECreator.dll` `0x182d890db`) selects all items in the batch.
+        state.select_imported_media_batch(vec![id1, id2], "12:48:50".to_owned());
+        assert_eq!(state.selected_media_count(), 2);
+        assert_eq!(state.selected_media_ids_effective(), vec![id1, id2]);
     }
 }
