@@ -1483,10 +1483,26 @@ impl EditorWorkspaceState {
         duration_secs: f64,
         ignore_clip_id: Option<u64>,
     ) -> bool {
+        match ignore_clip_id {
+            Some(id) => self.has_overlap_on_track_excluding(track_index, start_secs, duration_secs, &[id]),
+            None => self.has_overlap_on_track_excluding(track_index, start_secs, duration_secs, &[]),
+        }
+    }
+
+    /// Checks whether `[start_secs, start_secs + duration_secs]` overlaps any clip on
+    /// `track_index` outside `ignore_clip_ids` (used for 2D multi-clip drag placement).
+    #[must_use]
+    pub fn has_overlap_on_track_excluding(
+        &self,
+        track_index: usize,
+        start_secs: f64,
+        duration_secs: f64,
+        ignore_clip_ids: &[u64],
+    ) -> bool {
         let end_secs = start_secs + duration_secs.max(0.05);
         self.timeline_clips.iter().any(|c| {
             c.track_index == track_index
-                && Some(c.id) != ignore_clip_id
+                && !ignore_clip_ids.contains(&c.id)
                 && c.start_secs < end_secs - 1e-4
                 && c.end_secs() > start_secs + 1e-4
         })
@@ -2443,6 +2459,7 @@ impl EditorWorkspaceState {
             return false;
         }
         let split_src = clip.trim_in_secs + (split_time_secs - clip.start_secs);
+        let was_selected = self.is_timeline_clip_selected(clip_id);
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
 
@@ -2465,6 +2482,23 @@ impl EditorWorkspaceState {
             quick_tools: right_tools,
         };
         self.timeline_clips.insert(idx + 1, right);
+        // CapCut 10.0 `Split (B)` (`media_1797166246972_188006fc.mp4` `split_10_12.png` vs `frame_20..22`):
+        // if the split clip was selected, advance selection to its newly created right piece;
+        // if it was unselected, leave existing selection untouched.
+        if was_selected {
+            if self.selected_timeline_clip_id == Some(clip_id) {
+                self.selected_timeline_clip_id = Some(right_id);
+            }
+            if let Some(slot) = self
+                .selected_timeline_clip_ids
+                .iter_mut()
+                .find(|id| **id == clip_id)
+            {
+                *slot = right_id;
+            } else {
+                self.selected_timeline_clip_ids.push(right_id);
+            }
+        }
         true
     }
 
@@ -3683,6 +3717,272 @@ impl EditorWorkspaceState {
         if link_overlays {
             self.apply_linked_overlay_shifts(&overlay_parents);
         }
+        true
+    }
+
+    /// Moves a group of selected unlocked Timeline clips in 2D (`Select (A)` multi-clip drag,
+    /// `MainTimeLineSegment.qml:888-911` + `MainTimeLineCanvasModelImpl::dragSegmentDropOnNormal`),
+    /// shifting every clip horizontally by `delta_secs` (clamped so the leftmost clip lands at
+    /// `>= 0.0`) and placing them onto `target_anchor_track` (or newly inserted overlay track(s)
+    /// when `insert_new_track` is true), while preserving multi-selection.
+    pub fn move_timeline_clips_group(
+        &mut self,
+        clip_ids: &[u64],
+        anchor_clip_id: u64,
+        target_anchor_track: usize,
+        delta_secs: f64,
+        insert_new_track: bool,
+    ) -> bool {
+        let movable: Vec<TimelineClip> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| clip_ids.contains(&c.id) && !self.is_track_locked(c.track_index))
+            .cloned()
+            .collect();
+        if movable.is_empty() {
+            return false;
+        }
+        if movable.len() == 1 {
+            let only = &movable[0];
+            return self.move_timeline_clip(
+                only.id,
+                target_anchor_track,
+                (only.start_secs + delta_secs).max(0.0),
+                insert_new_track,
+            );
+        }
+
+        let movable_ids: Vec<u64> = movable.iter().map(|c| c.id).collect();
+        let min_start = movable
+            .iter()
+            .map(|c| c.start_secs)
+            .fold(f64::INFINITY, f64::min);
+        let eff_delta = if min_start.is_finite() {
+            delta_secs.max(-min_start)
+        } else {
+            0.0
+        };
+        let anchor_old_track = movable
+            .iter()
+            .find(|c| c.id == anchor_clip_id)
+            .unwrap_or(&movable[0])
+            .track_index;
+        let same_source_track = movable.iter().all(|c| c.track_index == anchor_old_track);
+        let any_left_main = movable.iter().any(|c| c.track_index == 0);
+
+        if insert_new_track && target_anchor_track > 0 {
+            let mut distinct_tracks: Vec<usize> = movable.iter().map(|c| c.track_index).collect();
+            distinct_tracks.sort_unstable();
+            distinct_tracks.dedup();
+            let inserted_count = distinct_tracks.len().max(1);
+
+            for c in &mut self.timeline_clips {
+                if !movable_ids.contains(&c.id) && c.track_index >= target_anchor_track {
+                    c.track_index += inserted_count;
+                }
+            }
+            let hdr_idx = target_anchor_track - 1;
+            for offset in 0..inserted_count {
+                let pos = hdr_idx + offset;
+                if pos <= self.overlay_tracks.len() {
+                    self.overlay_tracks
+                        .insert(pos, OverlayTrackHeaderState::default());
+                } else {
+                    self.overlay_tracks
+                        .resize(pos + 1, OverlayTrackHeaderState::default());
+                }
+            }
+            for c in &mut self.timeline_clips {
+                if movable_ids.contains(&c.id) {
+                    let rank = distinct_tracks
+                        .iter()
+                        .position(|&t| t == c.track_index)
+                        .unwrap_or(0);
+                    c.track_index = target_anchor_track + rank;
+                    c.start_secs = (c.start_secs + eff_delta).max(0.0);
+                }
+            }
+            if any_left_main && self.timeline.main_track_magnet {
+                self.compact_main_track();
+            }
+            self.sync_overlay_tracks();
+            return true;
+        }
+
+        if target_anchor_track == 0 {
+            if self.is_track_locked(0) {
+                return false;
+            }
+            if !same_source_track {
+                // Multi-track selection staying horizontally anchored on Main Track.
+                if !self.is_track_locked(0) {
+                    let has_dragged_main = movable.iter().any(|c| c.track_index == 0);
+                    if has_dragged_main {
+                        if self.timeline.main_track_magnet {
+                            let mut dragged_main: Vec<TimelineClip> = self
+                                .timeline_clips
+                                .iter()
+                                .filter(|c| c.track_index == 0 && movable_ids.contains(&c.id))
+                                .cloned()
+                                .collect();
+                            dragged_main.sort_by(|a, b| {
+                                a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id))
+                            });
+                            let mut unselected: Vec<TimelineClip> = self
+                                .timeline_clips
+                                .iter()
+                                .filter(|c| c.track_index == 0 && !movable_ids.contains(&c.id))
+                                .cloned()
+                                .collect();
+                            unselected.sort_by(|a, b| {
+                                a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id))
+                            });
+                            let target_first = (dragged_main[0].start_secs + eff_delta).max(0.0);
+                            let insert_at = unselected
+                                .iter()
+                                .take_while(|c| {
+                                    (c.start_secs + c.duration_secs() * 0.5) < target_first
+                                })
+                                .count();
+                            let mut ordered_main =
+                                Vec::with_capacity(unselected.len() + dragged_main.len());
+                            ordered_main.extend(unselected[..insert_at].iter().cloned());
+                            ordered_main.extend(dragged_main);
+                            ordered_main.extend(unselected[insert_at..].iter().cloned());
+                            let mut cursor = 0.0;
+                            for c in &mut ordered_main {
+                                c.start_secs = cursor;
+                                cursor += c.duration_secs();
+                            }
+                            let overlays: Vec<TimelineClip> = self
+                                .timeline_clips
+                                .iter()
+                                .filter(|c| c.track_index != 0)
+                                .cloned()
+                                .collect();
+                            self.timeline_clips = ordered_main;
+                            self.timeline_clips.extend(overlays);
+                        } else {
+                            let clamped = self.clamped_track_group_delta(0, &movable_ids, eff_delta);
+                            for c in &mut self.timeline_clips {
+                                if c.track_index == 0 && movable_ids.contains(&c.id) {
+                                    c.start_secs = (c.start_secs + clamped).max(0.0);
+                                }
+                            }
+                        }
+                    }
+                }
+                let max_track = self
+                    .timeline_clips
+                    .iter()
+                    .map(|c| c.track_index)
+                    .max()
+                    .unwrap_or(0);
+                for ti in 1..=max_track {
+                    if self.is_track_locked(ti) {
+                        continue;
+                    }
+                    let clamped = self.clamped_track_group_delta(ti, &movable_ids, eff_delta);
+                    for c in &mut self.timeline_clips {
+                        if c.track_index == ti && movable_ids.contains(&c.id) {
+                            c.start_secs = (c.start_secs + clamped).max(0.0);
+                        }
+                    }
+                }
+                return true;
+            }
+
+            if self.timeline.main_track_magnet {
+                let mut dragged: Vec<TimelineClip> = Vec::with_capacity(movable.len());
+                let mut unselected_main: Vec<TimelineClip> = Vec::new();
+                let mut other_tracks: Vec<TimelineClip> = Vec::new();
+                for mut c in self.timeline_clips.drain(..) {
+                    if movable_ids.contains(&c.id) {
+                        c.track_index = 0;
+                        c.start_secs = (c.start_secs + eff_delta).max(0.0);
+                        dragged.push(c);
+                    } else if c.track_index == 0 {
+                        unselected_main.push(c);
+                    } else {
+                        other_tracks.push(c);
+                    }
+                }
+                dragged.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id)));
+                unselected_main
+                    .sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then(a.id.cmp(&b.id)));
+                let target_first = dragged.first().map_or(0.0, |c| c.start_secs);
+                let insert_at = unselected_main
+                    .iter()
+                    .take_while(|c| (c.start_secs + c.duration_secs() * 0.5) < target_first)
+                    .count();
+                let mut ordered_main = Vec::with_capacity(unselected_main.len() + dragged.len());
+                ordered_main.extend(unselected_main[..insert_at].iter().cloned());
+                ordered_main.extend(dragged);
+                ordered_main.extend(unselected_main[insert_at..].iter().cloned());
+                let mut cursor = 0.0;
+                for c in &mut ordered_main {
+                    c.start_secs = cursor;
+                    cursor += c.duration_secs();
+                }
+                self.timeline_clips = ordered_main;
+                self.timeline_clips.extend(other_tracks);
+                self.sync_overlay_tracks();
+                return true;
+            }
+
+            for c in &movable {
+                let s = (c.start_secs + eff_delta).max(0.0);
+                if self.has_overlap_on_track_excluding(0, s, c.duration_secs(), &movable_ids) {
+                    return false;
+                }
+            }
+            for c in &mut self.timeline_clips {
+                if movable_ids.contains(&c.id) {
+                    c.track_index = 0;
+                    c.start_secs = (c.start_secs + eff_delta).max(0.0);
+                }
+            }
+            self.sync_overlay_tracks();
+            return true;
+        }
+
+        // Moving onto existing overlay track(s) (`target_anchor_track >= 1`).
+        let track_delta = target_anchor_track as isize - anchor_old_track as isize;
+        let mut max_dst_track = target_anchor_track;
+        for c in &movable {
+            let dst_track = if same_source_track {
+                target_anchor_track
+            } else {
+                (c.track_index as isize + track_delta).max(1) as usize
+            };
+            max_dst_track = max_dst_track.max(dst_track);
+            if self.is_track_locked(dst_track) {
+                return false;
+            }
+            let s = (c.start_secs + eff_delta).max(0.0);
+            if self.has_overlap_on_track_excluding(dst_track, s, c.duration_secs(), &movable_ids) {
+                return false;
+            }
+        }
+        if self.overlay_tracks.len() < max_dst_track {
+            self.overlay_tracks
+                .resize(max_dst_track, OverlayTrackHeaderState::default());
+        }
+        for c in &mut self.timeline_clips {
+            if movable_ids.contains(&c.id) {
+                let dst_track = if same_source_track {
+                    target_anchor_track
+                } else {
+                    (c.track_index as isize + track_delta).max(1) as usize
+                };
+                c.track_index = dst_track;
+                c.start_secs = (c.start_secs + eff_delta).max(0.0);
+            }
+        }
+        if any_left_main && self.timeline.main_track_magnet {
+            self.compact_main_track();
+        }
+        self.sync_overlay_tracks();
         true
     }
 
@@ -5153,5 +5453,53 @@ mod tests {
         assert!(state.trim_selected_timeline_clips(mid_id, false, -0.5));
         assert!((state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap().duration_secs() - (mid_dur_before - 0.5)).abs() < 1e-4);
         assert!((state.timeline_clips.iter().find(|c| c.id == c1).unwrap().duration_secs() - (c1_dur_before - 0.5)).abs() < 1e-4);
+
+        // 9. CapCut 10.0 `Split (B)` on a SELECTED overlay clip advances selection to its right piece
+        //    (`media_1797166246972_188006fc.mp4` `split_10_12.png`), while splitting an unselected clip
+        //    leaves selection untouched (`frame_20..22`).
+        state.select_single_timeline_clip(ov_id);
+        let ov_start = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap().start_secs;
+        assert!(state.split_timeline_clip_at_time(ov_id, ov_start + 2.5));
+        let ov_right_id = state.selected_timeline_clip_id.expect("right piece selected");
+        assert_ne!(ov_right_id, ov_id);
+        assert_eq!(state.selected_timeline_clip_ids_effective(), vec![ov_right_id]);
+        // Split again to get 3 overlay clips on Track 1 (`[ov_id, ov_right_id, ov_third_id]`).
+        assert!(state.split_timeline_clip_at_time(ov_right_id, ov_start + 4.5));
+        let ov_third_id = state.selected_timeline_clip_id.expect("third piece selected");
+
+        // 10. 2D multi-clip group move on Overlay Track (`media_1797166246972_188006fc.mp4` `sheet_seg3`):
+        //     - Shifting all 3 overlay clips right by +3.5s on Track 1 moves all 3 rigidly.
+        let group3 = vec![ov_id, ov_right_id, ov_third_id];
+        state.set_timeline_clip_selection(group3.clone());
+        assert!(state.move_timeline_clips_group(&group3, ov_third_id, 1, 3.5, false));
+        state.finish_clip_move_cleanup();
+        let g0 = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+        let g1 = state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap();
+        let g2 = state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap();
+        assert_eq!((g0.track_index, g1.track_index, g2.track_index), (1, 1, 1));
+        assert!((g0.start_secs - (ov_start + 3.5)).abs() < 1e-4);
+        assert!((g1.start_secs - (ov_start + 6.0)).abs() < 1e-4);
+        assert!((g2.start_secs - (ov_start + 8.0)).abs() < 1e-4);
+        //     - Dragging all 3 left past `00:00` and releasing above Track 1 (`insert_new_track=true`)
+        //       clamps leftmost clip cleanly to `0.0` and prunes the emptied Track 1 cleanly (`left_seg3`).
+        assert!(state.move_timeline_clips_group(&group3, ov_third_id, 2, -20.0, true));
+        state.finish_clip_move_cleanup();
+        assert_eq!(state.overlay_track_count(), 1);
+        let g0 = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+        let g1 = state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap();
+        let g2 = state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap();
+        assert_eq!((g0.track_index, g1.track_index, g2.track_index), (1, 1, 1));
+        assert!(g0.start_secs.abs() < 1e-4);
+        assert!((g1.start_secs - 2.5).abs() < 1e-4);
+        assert!((g2.start_secs - 4.5).abs() < 1e-4);
+        //     - Moving a 2-clip subset `[ov_right_id, ov_third_id]` UP onto a newly inserted Track 2
+        //       keeps `ov_id` on Track 1 and places both moved clips cleanly on Track 2!
+        let group2 = vec![ov_right_id, ov_third_id];
+        assert!(state.move_timeline_clips_group(&group2, ov_third_id, 2, 1.0, true));
+        state.finish_clip_move_cleanup();
+        assert_eq!(state.overlay_track_count(), 2);
+        assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap().track_index, 1);
+        assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap().track_index, 2);
+        assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap().track_index, 2);
     }
 }
