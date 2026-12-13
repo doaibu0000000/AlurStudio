@@ -14911,8 +14911,83 @@ fn show_player_zoom_popup(
     }
 }
 
-/// CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` (`width: 180`, `itemHeight: 28`,
-/// 3 groups with proportional preview rectangles and cyan checkmarks).
+/// Exact CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` + `LVMenu.qml` (`180×320`, `radius: 8`,
+/// `left/rightPadding: 6`, `top/bottom: 5` incl. `1px` border, `11 × 28px` rows + `2 × 1px`
+/// `#18FAFAFA` dividers at `y=61` & `y=202`, `12×12` `combobox/hook.svg` at `+12`, `11px` Regular
+/// text at `+34`, right preview box centered at `max.x - 26` with `#20FAFAFA` fill + `1px #CCCCCC`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayerRatioPopupLayout {
+    popup_rect: Rect,
+    divider_ys: [f32; 2],
+    row_rects: [Rect; 11],
+    check_x: f32,
+    text_x: f32,
+    preview_cx: f32,
+}
+
+const PLAYER_RATIO_MENU_ITEMS: &[(&str, Option<(f32, f32)>)] = &[
+    ("Original", None),
+    ("Custom", None),
+    ("16:9", Some((16.0, 9.0))),
+    ("4:3", Some((16.0, 12.0))),
+    ("2.35:1", Some((16.0, 7.0))),
+    ("2:1", Some((16.0, 8.0))),
+    ("1.85:1", Some((16.0, 9.0))),
+    ("9:16", Some((9.0, 16.0))),
+    ("3:4", Some((12.0, 16.0))),
+    ("5.8-inch", Some((8.0, 16.0))),
+    ("1:1", Some((16.0, 16.0))),
+];
+
+fn compute_player_ratio_popup_layout(anchor: Rect, window_rect: Rect) -> PlayerRatioPopupLayout {
+    const POP_W: f32 = 180.0;
+    const PAD_X: f32 = 6.0;
+    const PAD_Y: f32 = 5.0; // `LVMenu.qml:104,117` (`contentPadding 6 - menuSpacing 4 / 2 = 4`) + `1px` border
+    const ROW_H: f32 = 28.0; // `RatioSelectMenu.qml:12` (`canvasRateItemHeight: 28`)
+    const DIV_H: f32 = 1.0; // `RatioSelectMenu.qml:201,292` (`splitLine1/2 height: 1`)
+    let pop_h = PAD_Y * 2.0 + ROW_H * 11.0 + DIV_H * 2.0; // `320.0`
+    let pop_x = (anchor.center().x - POP_W * 0.5)
+        .clamp(
+            window_rect.min.x + 8.0,
+            (window_rect.max.x - POP_W - 8.0).max(window_rect.min.x + 8.0),
+        )
+        .round();
+    let pop_y = (anchor.min.y - pop_h - 6.0)
+        .clamp(
+            window_rect.min.y + 8.0,
+            (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0),
+        )
+        .round();
+    let popup_rect = Rect::from_min_size(Pos2::new(pop_x, pop_y), Vec2::new(POP_W, pop_h));
+    let content_x = popup_rect.min.x + PAD_X;
+    let content_w = POP_W - PAD_X * 2.0;
+    let mut cy = popup_rect.min.y + PAD_Y;
+    let mut row_rects = [Rect::NOTHING; 11];
+    let mut divider_ys = [0.0; 2];
+    for (idx, slot) in row_rects.iter_mut().enumerate() {
+        if idx == 2 {
+            divider_ys[0] = cy;
+            cy += DIV_H;
+        } else if idx == 7 {
+            divider_ys[1] = cy;
+            cy += DIV_H;
+        }
+        *slot = Rect::from_min_size(Pos2::new(content_x, cy), Vec2::new(content_w, ROW_H));
+        cy += ROW_H;
+    }
+    PlayerRatioPopupLayout {
+        popup_rect,
+        divider_ys,
+        row_rects,
+        // `PopupItem.qml:51,55,68,82`: `leftMargin: 6`, `hook: 12×12`, `text leftMargin: 10`, `preview cx: right - 20`.
+        check_x: content_x + 6.0,
+        text_x: content_x + 28.0,
+        preview_cx: content_x + content_w - 20.0,
+    }
+}
+
+/// CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` (`180×320`, `itemHeight: 28`,
+/// 3 groups with proportional preview rectangles and `combobox/hook.svg` cyan checkmarks).
 fn show_player_ratio_popup(
     ui: &egui::Ui,
     anchor: Rect,
@@ -14923,72 +14998,43 @@ fn show_player_ratio_popup(
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    const ENTRIES: &[(&str, Option<(f32, f32)>)] = &[
-        ("Original", None),
-        ("Custom", None),
-        ("---", None),
-        ("16:9", Some((16.0, 9.0))),
-        ("4:3", Some((16.0, 12.0))),
-        ("2.35:1", Some((16.0, 7.0))),
-        ("2:1", Some((16.0, 8.0))),
-        ("1.85:1", Some((16.0, 9.0))),
-        ("---", None),
-        ("9:16", Some((9.0, 16.0))),
-        ("3:4", Some((12.0, 16.0))),
-        ("5.8-inch", Some((8.0, 16.0))),
-        ("1:1", Some((16.0, 16.0))),
-    ];
-    let pop_w = 180.0_f32;
-    let row_h = 28.0_f32;
-    let div_h = 9.0_f32;
-    let rows_h: f32 = ENTRIES
-        .iter()
-        .map(|&(lbl, _)| if lbl == "---" { div_h } else { row_h })
-        .sum();
-    let pop_h = 12.0 + rows_h;
-    let pop_x = (anchor.center().x - pop_w * 0.5)
-        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
-        .round();
-    let pop_y = (anchor.min.y - pop_h - 6.0)
-        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
-        .round();
-    let pop_pos = Pos2::new(pop_x, pop_y);
-    let pop_size = Vec2::new(pop_w, pop_h);
-    let pop_rect = Rect::from_min_size(pop_pos, pop_size);
+    let layout = compute_player_ratio_popup_layout(anchor, window_rect);
+    let pop_rect = layout.popup_rect;
     let mut close = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_player_ratio_popup"))
         .order(egui::Order::Tooltip)
-        .fixed_pos(pop_pos)
+        .fixed_pos(pop_rect.min)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(pop_rect.size(), Sense::hover());
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            paint_lv_menu_surface(ui.painter(), rect, 6);
+            let hover_fill = Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 0x18); // `PopupItem.qml:120`
+            let hover_blend_bg = Color32::from_rgb(0x43, 0x43, 0x43); // `#18FAFAFA` over `#303030`
+            let divider_color = Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 0x18); // `RatioSelectMenu.qml:200,291`
+            let preview_fill = Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 0x20); // `PopupItem.qml:86`
+            let preview_border = Color32::from_rgb(0xCC, 0xCC, 0xCC); // `PopupItem.qml:89` (`LVColor.Text_Secondary`)
+            paint_lv_menu_surface(ui.painter(), rect, 8);
 
-            let mut cy = rect.min.y + 6.0;
-            for (idx, &(opt, icon_dims)) in ENTRIES.iter().enumerate() {
-                if opt == "---" {
-                    let line_y = (cy + div_h * 0.5).round();
-                    ui.painter().hline(
-                        (rect.min.x + 4.0)..=(rect.max.x - 4.0),
-                        line_y,
-                        Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
-                    );
-                    cy += div_h;
-                    continue;
-                }
-                let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, cy),
-                    Vec2::new(rect.width() - 8.0, row_h),
+            // `RatioSelectMenu.qml:198-207, 289-298`: 2 crisp `1px` `#18FAFAFA` dividers spanning `content` width.
+            for div_y in layout.divider_ys {
+                ui.painter().rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(rect.min.x + 6.0, div_y),
+                        Vec2::new(rect.width() - 12.0, 1.0),
+                    ),
+                    CornerRadius::ZERO,
+                    divider_color,
                 );
-                cy += row_h;
+            }
+
+            for (idx, &(opt, icon_dims)) in PLAYER_RATIO_MENU_ITEMS.iter().enumerate() {
+                let row = layout.row_rects[idx];
                 let resp = ui.interact(row, egui::Id::NULL.with(("ed_pratio_opt", idx)), Sense::click());
                 let rbg = if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                    h
+                    ui.painter().rect_filled(row, CornerRadius::same(4), hover_fill);
+                    hover_blend_bg
                 } else {
                     menu_bg
                 };
@@ -14996,32 +15042,37 @@ fn show_player_ratio_popup(
                     || (opt == "Original" && state.details.aspect_ratio == "Adapted")
                     || (opt == "Custom" && state.details.aspect_ratio == "Customized");
                 if is_selected {
+                    // `PopupItem.qml:47-60`: `12×12` `combobox/hook.svg` at `leftMargin: 6`, vertically centered.
                     let chk_rect = Rect::from_min_size(
-                        Pos2::new(row.min.x + 2.0, (row.center().y - 14.0).round()),
-                        Vec2::splat(28.0),
+                        Pos2::new(layout.check_x, (row.center().y - 6.0).round()),
+                        Vec2::splat(12.0),
                     );
-                    ui.painter()
-                        .image(editor_icons.menu_check_cyan.id(), chk_rect, uv, Color32::WHITE);
+                    ui.painter().image(
+                        editor_icons.combobox_hook_cyan.id(),
+                        chk_rect,
+                        uv,
+                        Color32::WHITE,
+                    );
                 }
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 28.0, row.center().y.round()),
+                    Pos2::new(layout.text_x, row.center().y.round()),
                     opt,
                     11.0,
                     CtWeight::Regular,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    Color32::from_rgb(0xFA, 0xFA, 0xFA),
                     rbg,
                 );
                 if let Some((iw, ih)) = icon_dims {
                     let ir = Rect::from_center_size(
-                        Pos2::new((row.max.x - 20.0).round(), row.center().y.round()),
+                        Pos2::new(layout.preview_cx, row.center().y.round()),
                         Vec2::new(iw, ih),
                     );
                     ui.painter().rect(
                         ir,
                         CornerRadius::ZERO,
-                        Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 32),
-                        Stroke::new(1.0, Color32::from_rgb(0x9E, 0x9E, 0xA4)),
+                        preview_fill,
+                        Stroke::new(1.0, preview_border),
                         StrokeKind::Inside,
                     );
                 }
@@ -18087,6 +18138,20 @@ mod tests {
         assert_eq!(z_top.y, top_btn.max.y);
         let z_bot = compute_player_zoom_popup_pos(bot_btn, win);
         assert_eq!(z_bot.y, bot_btn.min.y - 37.0);
+
+        // Exact CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` + `LVMenu.qml` (`180×320`,
+        // `11 × 28px` rows, `1px` dividers at `+61` & `+202`, `check_x=+12`, `text_x=+34`, `preview_cx=-26`).
+        let rpop = compute_player_ratio_popup_layout(bot_btn, win);
+        assert_eq!(rpop.popup_rect.size(), Vec2::new(180.0, 320.0));
+        assert_eq!(rpop.divider_ys[0] - rpop.popup_rect.min.y, 61.0);
+        assert_eq!(rpop.divider_ys[1] - rpop.popup_rect.min.y, 202.0);
+        assert_eq!(rpop.check_x - rpop.popup_rect.min.x, 12.0);
+        assert_eq!(rpop.text_x - rpop.popup_rect.min.x, 34.0);
+        assert_eq!(rpop.popup_rect.max.x - rpop.preview_cx, 26.0);
+        assert_eq!(rpop.row_rects[0].height(), 28.0);
+        assert_eq!(rpop.row_rects[10].max.y, rpop.popup_rect.max.y - 5.0);
+        assert_eq!(PLAYER_RATIO_MENU_ITEMS.len(), 11);
+        assert_eq!(PLAYER_RATIO_MENU_ITEMS[10], ("1:1", Some((16.0, 16.0))));
     }
 
     #[test]
