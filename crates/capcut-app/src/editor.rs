@@ -14349,8 +14349,45 @@ fn show_player_safe_area_popup(
     }
 }
 
-/// CapCut 10.0 `VEPlayerViewModel::previewQualityMenu` (`VECreator.dll` `0x22da4b2` + `en.po`):
-/// Full / High / Medium / Low quality with exact descriptions.
+/// Exact CapCut 10.0 `LVMenu.qml` + `VEShortcutMenuItem.qml` (`height: tip.length > 0 ? 46 : ...`,
+/// `checkimage: 14×14` left vertically centered, `textColunm` `spacing: 4`, `334×192`, `radius: 8`)
+/// layout for the Player `Playback quality` popup menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayerQualityPopupLayout {
+    size: Vec2,
+    rows: [Rect; 4],
+    check_center_x: f32,
+    text_x: f32,
+    title_offset_y: f32,
+    subtext_offset_y: f32,
+}
+
+fn compute_player_quality_popup_layout(origin: Pos2) -> PlayerQualityPopupLayout {
+    const MENU_PAD_X: f32 = 6.0;
+    const MENU_PAD_Y: f32 = 4.0;
+    const POP_W: f32 = 334.0; // `332px` `#303030` interior + `1px` border on each side
+    const ROW_H: f32 = 46.0;  // `VEShortcutMenuItem.qml:40`: `tip.length > 0 ? 46 : ...`
+    const ITEM_W: f32 = POP_W - MENU_PAD_X * 2.0; // 322.0
+
+    let pop_h = MENU_PAD_Y + ROW_H * 4.0 + MENU_PAD_Y; // 192.0 (`190px` interior)
+    let row_at = |idx: usize| {
+        Rect::from_min_size(
+            Pos2::new(origin.x + MENU_PAD_X, origin.y + MENU_PAD_Y + (idx as f32) * ROW_H),
+            Vec2::new(ITEM_W, ROW_H),
+        )
+    };
+    PlayerQualityPopupLayout {
+        size: Vec2::new(POP_W, pop_h),
+        rows: [row_at(0), row_at(1), row_at(2), row_at(3)],
+        check_center_x: origin.x + 23.0, // `rel_x = 22.0` inside `#303030`
+        text_x: origin.x + 42.0,         // `rel_x = 41.0` inside `#303030`
+        title_offset_y: 14.5,            // `rel_y = 17.5, 63.5, 109.5, 155.5` inside `#303030`
+        subtext_offset_y: 32.0,          // `rel_y = 35.0, 81.0, 127.0, 173.0` inside `#303030`
+    }
+}
+
+/// CapCut 10.0 `VEPlayerViewModel::previewQualityMenu` (`VECreator.dll` `0x22da4b2` + `VEShortcutMenuItem.qml`):
+/// Full / High / Medium / Low quality (`334×192`, `r=8`, `row_h=46`, left centered cyan check, `#FAFAFA` + `#747478`).
 fn show_player_quality_popup(
     ui: &egui::Ui,
     anchor: Rect,
@@ -14360,17 +14397,20 @@ fn show_player_quality_popup(
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    let pop_w = 248.0_f32;
-    let row_h = 42.0_f32;
-    let pop_h = 12.0 + (PlayerPlaybackQuality::ALL.len() as f32) * row_h;
-    let pop_x = (anchor.center().x - pop_w * 0.5)
-        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
+    let pop_size = compute_player_quality_popup_layout(Pos2::ZERO).size;
+    let pop_x = (anchor.center().x - pop_size.x * 0.5)
+        .clamp(
+            window_rect.min.x + 8.0,
+            (window_rect.max.x - pop_size.x - 8.0).max(window_rect.min.x + 8.0),
+        )
         .round();
-    let pop_y = (anchor.min.y - pop_h - 6.0)
-        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
+    let pop_y = (anchor.min.y - pop_size.y - 6.0)
+        .clamp(
+            window_rect.min.y + 8.0,
+            (window_rect.max.y - pop_size.y - 8.0).max(window_rect.min.y + 8.0),
+        )
         .round();
     let pop_pos = Pos2::new(pop_x, pop_y);
-    let pop_size = Vec2::new(pop_w, pop_h);
     let pop_rect = Rect::from_min_size(pop_pos, pop_size);
     let mut close = false;
 
@@ -14380,28 +14420,27 @@ fn show_player_quality_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
+            let layout = compute_player_quality_popup_layout(rect.min);
             let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            paint_lv_menu_surface(ui.painter(), rect, 6);
+            let hover_bg = Color32::from_rgb(0x40, 0x40, 0x40); // `LVColor.Alpha8W_White_008` over `#303030`
+            let title_fg = Color32::from_rgb(0xFA, 0xFA, 0xFA); // `LVColor.White0_Text_Primary`
+            let sub_fg = Color32::from_rgb(0x74, 0x74, 0x78);   // `LVColor.Grey1` (`max_r ≈ 113`)
+            paint_lv_menu_surface(ui.painter(), rect, 8);
 
-            let mut cy = rect.min.y + 6.0;
             for (idx, &mode) in PlayerPlaybackQuality::ALL.iter().enumerate() {
-                let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 4.0, cy),
-                    Vec2::new(rect.width() - 8.0, row_h),
-                );
-                cy += row_h;
+                let row = layout.rows[idx];
+                let bg_rect = row.shrink2(Vec2::new(0.0, 2.0)); // `menuSpacing / 2 = 2`
                 let resp = ui.interact(row, egui::Id::NULL.with(("ed_pqual_opt", idx)), Sense::click());
                 let rbg = if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                    h
+                    ui.painter().rect_filled(bg_rect, CornerRadius::same(4), hover_bg);
+                    hover_bg
                 } else {
                     menu_bg
                 };
                 if ui_state.player_quality == mode {
-                    let chk_rect = Rect::from_min_size(
-                        Pos2::new(row.min.x + 2.0, (row.min.y + 4.0).round()),
+                    let chk_rect = Rect::from_center_size(
+                        Pos2::new(layout.check_center_x.round(), row.center().y.round()),
                         Vec2::splat(28.0),
                     );
                     ui.painter()
@@ -14409,20 +14448,20 @@ fn show_player_quality_popup(
                 }
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 30.0, (row.min.y + 14.0).round()),
+                    Pos2::new(layout.text_x, (row.min.y + layout.title_offset_y).round()),
                     mode.menu_title(),
-                    11.5,
-                    CtWeight::Regular,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    12.0,
+                    CtWeight::Medium,
+                    title_fg,
                     rbg,
                 );
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(row.min.x + 30.0, (row.min.y + 30.0).round()),
+                    Pos2::new(layout.text_x, (row.min.y + layout.subtext_offset_y).round()),
                     mode.menu_subtext(),
-                    9.5,
+                    11.0,
                     CtWeight::Regular,
-                    Color32::from_rgb(0x8E, 0x8E, 0x94),
+                    sub_fg,
                     rbg,
                 );
                 if resp.clicked() {
@@ -17767,6 +17806,20 @@ mod tests {
         let bot_btn = Rect::from_min_size(Pos2::new(1100.0, 690.0), Vec2::splat(24.0));
         assert_eq!(player_bar_tooltip_anchor(top_btn, win).y + 11.0, top_btn.max.y + 6.0);
         assert_eq!(player_bar_tooltip_anchor(bot_btn, win).y + 11.0 + 18.0, bot_btn.min.y - 6.0);
+
+        // Exact CapCut 10.0 `LVMenu` + `VEShortcutMenuItem` Playback quality popup (`334×192`, `row_h=46`,
+        // left centered cyan check `+23`, two-line text `+42` with `14.5`/`32.0` offsets).
+        let qpop = compute_player_quality_popup_layout(Pos2::new(100.0, 200.0));
+        assert_eq!(qpop.size, Vec2::new(334.0, 192.0));
+        assert_eq!(qpop.rows[0].min.y, 204.0);
+        assert_eq!(qpop.rows[0].height(), 46.0);
+        assert_eq!(qpop.rows[1].min.y, 250.0);
+        assert_eq!(qpop.rows[2].min.y, 296.0);
+        assert_eq!(qpop.rows[3].min.y, 342.0);
+        assert_eq!(qpop.check_center_x, 123.0);
+        assert_eq!(qpop.text_x, 142.0);
+        assert_eq!(qpop.title_offset_y, 14.5);
+        assert_eq!(qpop.subtext_offset_y, 32.0);
     }
 
     #[test]
