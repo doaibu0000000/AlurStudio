@@ -29,9 +29,9 @@ const VOICEOVER_CARD_TOP_MARGIN: f32 = 16.0;
 const VOICEOVER_RECORD_BTN_SIZE: f32 = 48.0;
 const VOICEOVER_VU_BAR_COUNT: usize = 47;
 const VOICEOVER_COMBO_HEIGHT: f32 = 22.0;
-const VOICEOVER_SPINBOX_W: f32 = 52.0;
-const VOICEOVER_STEPPER_W: f32 = 15.0;
-const VOICEOVER_STEPPER_GAP: f32 = 4.0;
+const VOICEOVER_SPINBOX_W: f32 = 54.0;
+const VOICEOVER_STEPPER_W: f32 = 16.0;
+const VOICEOVER_STEPPER_GAP: f32 = 2.0;
 const VOICEOVER_SLIDER_ROW_H: f32 = 22.0;
 const VOICEOVER_CHECKBOX_SZ: f32 = 12.0;
 const VOICEOVER_COUNTDOWN_SECS: f64 = 3.0;
@@ -54,9 +54,9 @@ const RECORD_RED: Color32 = Color32::from_rgb(0xAE, 0x1C, 0x1C); // `LVColor.Sta
 const RECORD_RED_PRESSED: Color32 = Color32::from_rgb(0x45, 0x0B, 0x0B); // `LVColor.State_Negative_Pressed`
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0); // `LVColor.Text_Primary`
 const TEXT_WHITE: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFA); // `LVColor.White0`
-const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x9A, 0x9A, 0x9C); // `LVColor.Text_Secondary`
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xB8, 0xB8, 0xBC); // `LVColor.Text_Secondary`
 const TEXT_TERTIARY: Color32 = Color32::from_rgb(0x8E, 0x90, 0x90); // `LVColor.Text_Tertiary`
-const TEXT_GREY1: Color32 = Color32::from_rgb(0x78, 0x78, 0x7D); // `LVColor.Grey1`
+const TEXT_GREY1: Color32 = Color32::from_rgb(0x6C, 0x6C, 0x70); // `LVColor.Grey1`
 const COMBO_BG: Color32 = Color32::from_rgb(0x3B, 0x3B, 0x3B); // `LVColor.Black5_Btn_Level2`
 const COMBO_BG_HOVER: Color32 = Color32::from_rgb(0x45, 0x45, 0x47);
 const SPINBOX_BG: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
@@ -66,9 +66,10 @@ const CHECKBOX_UNCHECKED: Color32 = Color32::from_rgb(0x50, 0x50, 0x57); // `LVC
 const CHECKBOX_ENHANCE_UNCHECKED: Color32 = Color32::from_rgb(0x49, 0x49, 0x49);
 const BRAND_CYAN: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD); // `LVColor.Brand_Primary_Default`
 const BRAND_CYAN_HOVER: Color32 = Color32::from_rgb(0x20, 0xD6, 0xE2);
-const POPUP_BG: Color32 = Color32::from_rgb(0x26, 0x26, 0x27);
-const POPUP_BORDER: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3D);
-const POPUP_HOVER: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3C);
+const POPUP_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30); // `LVPopupWindow` `LVColor.Fill_Background_Level4`
+const POPUP_OUTER_BORDER: Color32 = Color32::from_rgb(0x18, 0x18, 0x1A); // `LVPopupWindow` `borderOutsideColor`
+const POPUP_INNER_BORDER: Color32 = Color32::from_rgb(0x3E, 0x3E, 0x40); // `LVPopupWindow` `borderInsideColor`
+const POPUP_HOVER: Color32 = Color32::from_rgb(0x3D, 0x3D, 0x3E); // `VEComboBox` `LVColor.White0A`
 
 /// Recording lifecycle mirroring `RecordDialogViewModel::RecordStatus` (`RecordDialog.qml:70-127`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -458,18 +459,18 @@ pub fn compute_voiceover_dialog_layout(
     );
 
     let card_sep_y = vu_meter_rect.max.y + 16.0;
-    let input_label_pos = Pos2::new(card_rect.min.x + 12.0, card_sep_y + 1.0 + 22.0);
+    let input_label_pos = Pos2::new(card_rect.min.x + 12.0, card_sep_y + 1.0 + 23.0);
     let combo_rect = Rect::from_min_size(
         Pos2::new(card_rect.min.x + 12.0, card_sep_y + 1.0 + 38.0),
         Vec2::new(234.0, VOICEOVER_COMBO_HEIGHT),
     );
     let mic_status_y = card_sep_y + 1.0 + 68.0;
 
-    let volume_label_pos = Pos2::new(card_rect.min.x + 12.0, card_sep_y + 1.0 + 106.0);
+    let volume_label_pos = Pos2::new(card_rect.min.x + 12.0, card_sep_y + 1.0 + 107.0);
     let slider_row_top = card_sep_y + 1.0 + 114.0;
     let slider_cy = slider_row_top + VOICEOVER_SLIDER_ROW_H * 0.5;
     let slider_track_rect = Rect::from_min_size(
-        Pos2::new(card_rect.min.x + 12.0, slider_cy - 1.0),
+        Pos2::new(card_rect.min.x + 13.0, slider_cy - 1.0),
         Vec2::new(142.0, 2.0),
     );
     let slider_hit_rect = Rect::from_min_size(
@@ -506,7 +507,7 @@ pub fn compute_voiceover_dialog_layout(
         Pos2::new(dialog_rect.min.x + 16.0, echo_cb_top - 2.0),
         Vec2::new(140.0, 16.0),
     );
-    let echo_tip_pos = Pos2::new(dialog_rect.min.x + 32.0, echo_cb_top + 22.0);
+    let echo_tip_pos = Pos2::new(dialog_rect.min.x + 32.0, echo_cb_top + 19.0);
     let option_sep1_y = echo_cb_top + 37.0;
 
     let mute_cb_top = option_sep1_y + 10.0;
@@ -518,7 +519,7 @@ pub fn compute_voiceover_dialog_layout(
         Pos2::new(dialog_rect.min.x + 16.0, mute_cb_top - 2.0),
         Vec2::new(140.0, 16.0),
     );
-    let mute_tip_pos = Pos2::new(dialog_rect.min.x + 32.0, mute_cb_top + 22.0);
+    let mute_tip_pos = Pos2::new(dialog_rect.min.x + 32.0, mute_cb_top + 19.0);
     let option_sep2_y = mute_cb_top + 49.0;
 
     let enhance_cb_top = option_sep2_y + 13.0;
@@ -530,7 +531,7 @@ pub fn compute_voiceover_dialog_layout(
         Pos2::new(dialog_rect.min.x + 16.0, enhance_cb_top - 3.0),
         Vec2::new(150.0, 18.0),
     );
-    let enhance_tip_pos = Pos2::new(dialog_rect.min.x + 32.0, enhance_cb_top + 23.0);
+    let enhance_tip_pos = Pos2::new(dialog_rect.min.x + 32.0, enhance_cb_top + 22.0);
 
     VoiceoverDialogLayout {
         dialog_rect,
@@ -818,11 +819,8 @@ pub fn show_voiceover_dialog(
                 if combo_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                let combo_fill = if combo_resp.hovered() || vo.device_dropdown_open {
-                    COMBO_BG_HOVER
-                } else {
-                    COMBO_BG
-                };
+                // `VEComboBox.qml:20`: `hoverColor: defaultColor` (`#3B3B3B`, stays `#3B3B3B` when open).
+                let combo_fill = COMBO_BG;
                 ui.painter().rect_filled(layout.combo_rect, CornerRadius::same(4), combo_fill);
                 let dev_label = truncate_elide(vo.selected_device_label(), 32);
                 cleartype_text.paint_left_center_w(
@@ -834,15 +832,15 @@ pub fn show_voiceover_dialog(
                     TEXT_PRIMARY,
                     combo_fill,
                 );
-                let chevron_tex = if vo.device_dropdown_open {
-                    &editor_icons.voiceover_combo_up
+                let (chevron_tex, chevron_y_off) = if vo.device_dropdown_open {
+                    (&editor_icons.voiceover_combo_up, -4.3_f32)
                 } else {
-                    &editor_icons.voiceover_combo_down
+                    (&editor_icons.voiceover_combo_down, -3.0_f32)
                 };
                 let chevron_rect = Rect::from_min_size(
                     Pos2::new(
                         layout.combo_rect.max.x - 16.0,
-                        (layout.combo_rect.center().y - 3.0).round(),
+                        (layout.combo_rect.center().y + chevron_y_off).round(),
                     ),
                     Vec2::new(14.0, 8.0),
                 );
@@ -1024,7 +1022,13 @@ pub fn show_voiceover_dialog(
                     Pos2::new(thumb_x, layout.slider_track_rect.center().y),
                     Vec2::new(8.0, 12.0),
                 );
-                ui.painter().rect_filled(thumb_rect, CornerRadius::same(4), SLIDER_TRACK_ACTIVE);
+                // Exact CapCut 10.0 `GeneralBizUI/resources/controls/slider/button.svg` (`8×12` shield thumb).
+                ui.painter().image(
+                    editor_icons.player_scale_slider.id(),
+                    thumb_rect,
+                    uv,
+                    Color32::WHITE,
+                );
 
                 // Numeric SpinBox (`52×22`, `#1C1C1C`, radius `4`, supports click-to-type & drag-scrub).
                 let editing_vol = vo.volume_edit_buf.is_some();
@@ -1131,24 +1135,32 @@ pub fn show_voiceover_dialog(
                         COMBO_BG_HOVER,
                     );
                 }
-                let cx = layout.stepper_rect.center().x;
-                let up_cy = layout.stepper_up_rect.center().y;
-                ui.painter().line_segment(
-                    [Pos2::new(cx - 3.0, up_cy + 1.5), Pos2::new(cx, up_cy - 1.5)],
-                    Stroke::new(1.3, TEXT_PRIMARY),
+                // Exact CapCut 10.0 `VESpinBox.qml` `new_color_table_upIcon.svg` / `downIcon.svg` (`12×8`).
+                let up_icon_rect = Rect::from_center_size(
+                    Pos2::new(
+                        layout.stepper_rect.center().x,
+                        layout.stepper_up_rect.center().y + 1.0,
+                    ),
+                    Vec2::new(12.0, 8.0),
                 );
-                ui.painter().line_segment(
-                    [Pos2::new(cx, up_cy - 1.5), Pos2::new(cx + 3.0, up_cy + 1.5)],
-                    Stroke::new(1.3, TEXT_PRIMARY),
+                let down_icon_rect = Rect::from_center_size(
+                    Pos2::new(
+                        layout.stepper_rect.center().x,
+                        layout.stepper_down_rect.center().y - 1.0,
+                    ),
+                    Vec2::new(12.0, 8.0),
                 );
-                let dn_cy = layout.stepper_down_rect.center().y;
-                ui.painter().line_segment(
-                    [Pos2::new(cx - 3.0, dn_cy - 1.5), Pos2::new(cx, dn_cy + 1.5)],
-                    Stroke::new(1.3, TEXT_PRIMARY),
+                ui.painter().image(
+                    editor_icons.voiceover_spin_up.id(),
+                    up_icon_rect,
+                    uv,
+                    Color32::WHITE,
                 );
-                ui.painter().line_segment(
-                    [Pos2::new(cx, dn_cy + 1.5), Pos2::new(cx + 3.0, dn_cy - 1.5)],
-                    Stroke::new(1.3, TEXT_PRIMARY),
+                ui.painter().image(
+                    editor_icons.voiceover_spin_down.id(),
+                    down_icon_rect,
+                    uv,
+                    Color32::WHITE,
                 );
                 if up_resp.clicked() {
                     vo.set_volume(vo.volume + 1);
@@ -1196,9 +1208,9 @@ pub fn show_voiceover_dialog(
                 );
                 cleartype_text.paint_wrapped_top_left(
                     ui,
-                    Pos2::new(layout.echo_tip_pos.x, layout.echo_tip_pos.y - 6.0),
+                    layout.echo_tip_pos,
                     226.0,
-                    13.0,
+                    12.0,
                     "Turn on to avoid echo from the speaker",
                     10.0,
                     CtWeight::Regular,
@@ -1248,9 +1260,9 @@ pub fn show_voiceover_dialog(
                 );
                 cleartype_text.paint_wrapped_top_left(
                     ui,
-                    Pos2::new(layout.mute_tip_pos.x, layout.mute_tip_pos.y - 6.0),
+                    layout.mute_tip_pos,
                     226.0,
-                    13.0,
+                    12.0,
                     "Sounds in all clips will be turned off after Mute project turned on",
                     10.0,
                     CtWeight::Regular,
@@ -1286,8 +1298,8 @@ pub fn show_voiceover_dialog(
                     CHECKBOX_ENHANCE_UNCHECKED,
                     editor_icons,
                 );
-                // `PanelSettingsGroup.qml`: `titleTextLeftMargin: 8` (`28 + 8 = 36`).
-                let enhance_title_x = layout.enhance_checkbox_rect.max.x + 8.0;
+                // `PanelSettingsGroup.qml`: `titleTextLeftMargin: 9` (`28 + 9 = 37`, verified pixel-exact).
+                let enhance_title_x = layout.enhance_checkbox_rect.max.x + 9.0;
                 let enhance_title = "Enhance voice";
                 let enhance_title_w = cleartype_text.measure_width(
                     ui,
@@ -1321,9 +1333,9 @@ pub fn show_voiceover_dialog(
                 );
                 cleartype_text.paint_wrapped_top_left(
                     ui,
-                    Pos2::new(layout.enhance_tip_pos.x, layout.enhance_tip_pos.y - 6.0),
+                    layout.enhance_tip_pos,
                     226.0,
-                    13.0,
+                    12.0,
                     "Automatically remove echoes, popping sounds, mouth clicks, and other noises, enhancing the voice to studio quality.",
                     10.0,
                     CtWeight::Regular,
@@ -1415,32 +1427,57 @@ pub fn show_voiceover_dialog(
                 .show(ui.ctx(), |ui| {
                     let (prect, _) = ui.allocate_exact_size(popup_rect.size(), Sense::click());
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                    ui.painter().rect_filled(
-                        prect.expand(3.0).translate(Vec2::new(0.0, 2.0)),
-                        CornerRadius::same(6),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 75),
+                    // `LVPopupWindow.qml:20-23`: soft downward drop shadow (`shadowColor: Alpha50B`,
+                    // `shadowRadius: 50`, `shadowVerticalOffset: 30`), shading controls below popup.
+                    for (expand, y_off, alpha) in [
+                        (18.0_f32, 26.0_f32, 10u8),
+                        (14.0, 20.0, 14),
+                        (10.0, 14.0, 20),
+                        (7.0, 9.0, 26),
+                        (4.0, 5.0, 34),
+                        (2.0, 2.0, 44),
+                    ] {
+                        ui.painter().rect_filled(
+                            prect.expand(expand).translate(Vec2::new(0.0, y_off)),
+                            CornerRadius::same((8.0 + expand * 0.5).round() as u8),
+                            Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
+                        );
+                    }
+                    // `LVPopupWindow.qml:10-19,232-256`: `radius: 8`, fill `#303030`, outer dark hairline
+                    // + inner `Line_Level3` subtle stroke.
+                    ui.painter().rect_filled(prect, CornerRadius::same(8), POPUP_BG);
+                    ui.painter().rect_stroke(
+                        prect.shrink(1.0),
+                        CornerRadius::same(7),
+                        Stroke::new(1.0, POPUP_INNER_BORDER),
+                        StrokeKind::Inside,
                     );
-                    ui.painter().rect_filled(prect, CornerRadius::same(4), POPUP_BG);
                     ui.painter().rect_stroke(
                         prect,
-                        CornerRadius::same(4),
-                        Stroke::new(1.0, POPUP_BORDER),
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, POPUP_OUTER_BORDER),
                         StrokeKind::Inside,
                     );
 
                     for (idx, item) in items.iter().enumerate() {
-                        let r_rect = Rect::from_min_size(
-                            Pos2::new(prect.min.x + 6.0, prect.min.y + 6.0 + (idx as f32) * row_h),
-                            Vec2::new(prect.width() - 12.0, row_h - 4.0),
+                        let row_top = prect.min.y + 6.0 + (idx as f32) * row_h;
+                        let row_rect = Rect::from_min_size(
+                            Pos2::new(prect.min.x, row_top),
+                            Vec2::new(prect.width(), row_h),
+                        );
+                        // `VEComboBox.qml:530-543`: `backRect` inset `6px` L/R, `3px` T/B, `radius: 4`.
+                        let back_rect = Rect::from_min_max(
+                            Pos2::new(row_rect.min.x + 6.0, row_rect.min.y + 3.0),
+                            Pos2::new(row_rect.max.x - 6.0, row_rect.max.y - 3.0),
                         );
                         let resp = ui.interact(
-                            r_rect,
+                            back_rect,
                             egui::Id::NULL.with(("voiceover_dev_item", idx)),
                             Sense::click(),
                         );
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            ui.painter().rect_filled(r_rect, CornerRadius::same(4), POPUP_HOVER);
+                            ui.painter().rect_filled(back_rect, CornerRadius::same(4), POPUP_HOVER);
                         }
                         let is_selected = if vo.input_devices.is_empty() {
                             idx == 0
@@ -1448,12 +1485,13 @@ pub fn show_voiceover_dialog(
                             vo.selected_device_idx == Some(idx)
                         };
                         if is_selected {
-                            let check_rect = Rect::from_center_size(
-                                Pos2::new(r_rect.min.x + 12.0, r_rect.center().y),
-                                Vec2::new(12.0, 12.0),
+                            // `VEComboBox.qml:545-556`: `hook_28x28.svg` (`28×28`, `leftMargin: 6`).
+                            let check_rect = Rect::from_min_size(
+                                Pos2::new(prect.min.x + 6.0, row_top),
+                                Vec2::new(28.0, 28.0),
                             );
                             ui.painter().image(
-                                editor_icons.combobox_hook_cyan.id(),
+                                editor_icons.menu_check_cyan.id(),
                                 check_rect,
                                 uv,
                                 Color32::WHITE,
@@ -1461,9 +1499,10 @@ pub fn show_voiceover_dialog(
                         }
                         let bg = if resp.hovered() { POPUP_HOVER } else { POPUP_BG };
                         let label = truncate_elide(item, 28);
+                        // `VEComboBox.qml:659`: text starts immediately at `image.right` (`6 + 28 = 34`).
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(r_rect.min.x + 26.0, r_rect.center().y),
+                            Pos2::new(prect.min.x + 34.0, row_rect.center().y),
                             &label,
                             11.0,
                             CtWeight::Regular,
@@ -1744,8 +1783,10 @@ mod tests {
         assert_eq!(layout.record_btn_rect.min.y - layout.card_rect.min.y, 24.0);
         assert_eq!(layout.vu_meter_rect.size(), Vec2::new(234.0, 24.0));
         assert_eq!(layout.combo_rect.size(), Vec2::new(234.0, 22.0));
-        assert_eq!(layout.spinbox_rect.size(), Vec2::new(52.0, 22.0));
-        assert_eq!(layout.stepper_rect.size(), Vec2::new(15.0, 22.0));
+        assert_eq!(layout.spinbox_rect.size(), Vec2::new(54.0, 22.0));
+        assert_eq!(layout.stepper_rect.size(), Vec2::new(16.0, 22.0));
+        assert_eq!(layout.stepper_rect.min.x - layout.spinbox_rect.max.x, 2.0);
+        assert_eq!(layout.slider_track_rect.width(), 142.0);
         assert_eq!(layout.echo_checkbox_rect.size(), Vec2::new(12.0, 12.0));
         assert_eq!(layout.mute_checkbox_rect.size(), Vec2::new(12.0, 12.0));
         assert_eq!(layout.enhance_checkbox_rect.size(), Vec2::new(12.0, 12.0));
