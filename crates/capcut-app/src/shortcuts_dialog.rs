@@ -1791,13 +1791,13 @@ fn show_shortcuts_alert_modal(
             );
             // Bottom-right white rounded-square badge with AlurStudio brand mark
             let badge_rect = Rect::from_min_size(
-                Pos2::new(icon_center.x + 6.0, icon_center.y + 2.0),
-                Vec2::splat(20.0),
+                Pos2::new(icon_center.x + 5.0, icon_center.y - 1.0),
+                Vec2::splat(26.0),
             );
-            ui.painter().rect_filled(badge_rect, CornerRadius::same(5), Color32::WHITE);
+            ui.painter().rect_filled(badge_rect, CornerRadius::same(6), Color32::WHITE);
             crate::icons::draw_fallback_brand_mark(
                 ui.painter(),
-                badge_rect.shrink(3.5),
+                badge_rect.shrink(4.5),
                 Color32::from_rgb(0x14, 0x14, 0x16),
             );
 
