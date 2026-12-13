@@ -312,6 +312,9 @@ pub struct EditorUiState {
     /// Lazily rasterized CapCut 10.0 `144×256` portrait social safe-area masks
     /// (`[TikTok, YouTube Shorts, Instagram Reels]`, `360×640` RGBA + `#60000000` DropShadow).
     pub safe_area_mask_textures: [Option<egui::TextureHandle>; 3],
+    /// Normalized viewport pan offset (`x, y in [-1.0..=1.0]`) driven by CapCut's `MiniMapView`
+    /// when `player_zoom > 100%`; automatically resets to `(0, 0)` when `zoom <= 100%`.
+    pub player_pan_norm: Vec2,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -9620,11 +9623,15 @@ fn dispatch_editor_shortcuts(
     }
     if pressed("pl_zoom_out") {
         ui_state.player_zoom.step(-PlayerZoomPct::BUTTON_STEP);
+        if ui_state.player_zoom.factor() <= 1.0 {
+            ui_state.player_pan_norm = Vec2::ZERO;
+        }
         ui_state.show_toast(format!("Zoom {:.0}%", ui_state.player_zoom.get()), now);
         return;
     }
     if pressed("pl_zoom_fit") {
         ui_state.player_zoom.reset();
+        ui_state.player_pan_norm = Vec2::ZERO;
         ui_state.show_toast("Zoom 100%", now);
         return;
     }
@@ -13323,7 +13330,11 @@ fn show_player_panel(
     }).flatten();
     let has_timeline = !state.timeline_clips.is_empty();
     let zoom_factor = ui_state.player_zoom.factor();
+    if zoom_factor <= 1.0 + 1e-4 {
+        ui_state.player_pan_norm = Vec2::ZERO;
+    }
     let mut timeline_canvas_is_portrait = false;
+    let mut active_zoomed_frame: Option<Rect> = None;
 
     if let Some(ref asset) = selected_asset {
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
@@ -13341,8 +13352,16 @@ fn show_player_panel(
         };
         if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
-            let (frame_rect, raw_phys) =
+            let (raw_frame_rect, raw_phys) =
                 compute_player_frame_rect_zoomed(canvas_rect, src_w, src_h, zoom_factor, ppp);
+            active_zoomed_frame = Some(raw_frame_rect);
+            let frame_rect = apply_player_zoom_pan(
+                raw_frame_rect,
+                canvas_rect,
+                zoom_factor,
+                ui_state.player_pan_norm,
+                ppp,
+            );
             let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
             ui_state.player_target_phys_size = frame_phys;
 
@@ -13431,8 +13450,16 @@ fn show_player_panel(
         timeline_canvas_is_portrait = canvas_h > canvas_w && canvas_w > 0.0;
         if canvas_w > 0.0 && canvas_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
-            let (base_rect, raw_phys) =
+            let (raw_base_rect, raw_phys) =
                 compute_player_frame_rect_zoomed(canvas_rect, canvas_w, canvas_h, zoom_factor, ppp);
+            active_zoomed_frame = Some(raw_base_rect);
+            let base_rect = apply_player_zoom_pan(
+                raw_base_rect,
+                canvas_rect,
+                zoom_factor,
+                ui_state.player_pan_norm,
+                ppp,
+            );
             let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
             ui_state.player_target_phys_size = frame_phys;
             let visible_canvas_clip = base_rect.intersect(canvas_rect);
@@ -13594,6 +13621,21 @@ fn show_player_panel(
                     );
                 }
             }
+        }
+    }
+
+    // CapCut `EditPanel.qml:115-145` + `VECreator.dll` `MiniMapView` (`0x1823c0680`/`0x1823c0750`/
+    // `0x1823c0b70`): floating bottom-right minimap (`maxEdge: 64`, `rightMargin: 8`, `bottomMargin: 8`)
+    // shown when `zoom > 100%`, supporting direct scope drag and middle-mouse canvas pan.
+    if let Some(zoomed_frame_rect) = active_zoomed_frame {
+        if zoom_factor > 1.0 + 1e-4 && canvas_rect.is_positive() {
+            paint_and_interact_player_minimap(
+                ui,
+                canvas_rect,
+                zoomed_frame_rect,
+                zoom_factor,
+                &mut ui_state.player_pan_norm,
+            );
         }
     }
 
@@ -14489,8 +14531,201 @@ fn show_player_quality_popup(
     }
 }
 
+/// Exact CapCut 10.0 `EditPanel.qml:115-145` + `VECreator.dll` `MiniMapView`:
+/// - `initGlobalAreaSize` (`0x1823c0680`): `maxEdge = 64.0` sized to the video canvas aspect ratio
+///   (e.g. `9:16` -> `36×64`, `16:9` -> `64×36`), anchored at `rightMargin: 8, bottomMargin: 8`.
+/// - `initScopeAreaSize` (`0x1823c0750`): inner teal scope sized by visible viewport ratio
+///   `(canvas_rect / zoomed_frame_rect)` clamped to `[0, 1]`.
+/// - `paint` (`0x1823be810`/`0x1823bef20`/`0x1823bf5d0`): `#4D6C6C6C` + `Transparency_White_012`
+///   fill & `1px` border (`#3B3B3B` / `#505050` over black) + `#6600C1CD` teal scope (`#237075`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayerMiniMapLayout {
+    global_rect: Rect,
+    scope_rect: Rect,
+}
+
+fn compute_player_minimap_layout(
+    canvas_rect: Rect,
+    zoomed_frame_rect: Rect,
+    zoom_factor: f32,
+    pan_norm: Vec2,
+) -> Option<PlayerMiniMapLayout> {
+    if zoom_factor <= 1.0 + 1e-4 || !canvas_rect.is_positive() || !zoomed_frame_rect.is_positive() {
+        return None;
+    }
+    const MAX_EDGE: f32 = 64.0;
+    const MARGIN: f32 = 8.0;
+    let ratio = (zoomed_frame_rect.width() / zoomed_frame_rect.height().max(1.0)).max(0.1);
+    let (gw, gh) = if ratio >= 1.0 {
+        (MAX_EDGE, (MAX_EDGE / ratio).round().clamp(12.0, MAX_EDGE))
+    } else {
+        ((MAX_EDGE * ratio).round().clamp(12.0, MAX_EDGE), MAX_EDGE)
+    };
+    let global_rect = Rect::from_min_size(
+        Pos2::new(
+            (canvas_rect.max.x - MARGIN - gw).round(),
+            (canvas_rect.max.y - MARGIN - gh).round(),
+        ),
+        Vec2::new(gw, gh),
+    );
+    let vis_x = (canvas_rect.width() / zoomed_frame_rect.width().max(1.0)).clamp(0.0, 1.0);
+    let vis_y = (canvas_rect.height() / zoomed_frame_rect.height().max(1.0)).clamp(0.0, 1.0);
+    let sw = (gw * vis_x).clamp(6.0, gw).round();
+    let sh = (gh * vis_y).clamp(6.0, gh).round();
+    let travel_x = (gw - sw).max(0.0);
+    let travel_y = (gh - sh).max(0.0);
+    let px = pan_norm.x.clamp(-1.0, 1.0);
+    let py = pan_norm.y.clamp(-1.0, 1.0);
+    let sx = (global_rect.min.x + travel_x * (0.5 + 0.5 * px)).round();
+    let sy = (global_rect.min.y + travel_y * (0.5 + 0.5 * py)).round();
+    let scope_rect = Rect::from_min_size(Pos2::new(sx, sy), Vec2::new(sw, sh));
+    Some(PlayerMiniMapLayout { global_rect, scope_rect })
+}
+
+/// Applies `MiniMapView`'s normalized `pan_norm` (`[-1.0..=1.0]`) translation to the zoomed Player
+/// frame rect around `canvas_rect` (`EditPanel.qml:178-181`), clamped strictly to overflowing axes
+/// and snapped to integer physical pixels.
+fn apply_player_zoom_pan(
+    frame_rect: Rect,
+    canvas_rect: Rect,
+    zoom_factor: f32,
+    pan_norm: Vec2,
+    ppp: f32,
+) -> Rect {
+    if zoom_factor <= 1.0 + 1e-4 {
+        return frame_rect;
+    }
+    let max_dx = ((frame_rect.width() - canvas_rect.width()) * 0.5).max(0.0);
+    let max_dy = ((frame_rect.height() - canvas_rect.height()) * 0.5).max(0.0);
+    let dx = ((-pan_norm.x.clamp(-1.0, 1.0) * max_dx) * ppp).round() / ppp;
+    let dy = ((-pan_norm.y.clamp(-1.0, 1.0) * max_dy) * ppp).round() / ppp;
+    frame_rect.translate(Vec2::new(dx, dy))
+}
+
+fn paint_and_interact_player_minimap(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    zoomed_frame_rect: Rect,
+    zoom_factor: f32,
+    pan_norm: &mut Vec2,
+) {
+    let Some(mut mm) =
+        compute_player_minimap_layout(canvas_rect, zoomed_frame_rect, zoom_factor, *pan_norm)
+    else {
+        return;
+    };
+    let resp = ui.interact(
+        mm.global_rect,
+        egui::Id::NULL.with("ed_player_minimap"),
+        Sense::click_and_drag(),
+    );
+    if resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    if resp.clicked() || resp.dragged() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let sw = mm.scope_rect.width();
+            let sh = mm.scope_rect.height();
+            let travel_x = (mm.global_rect.width() - sw).max(0.0);
+            let travel_y = (mm.global_rect.height() - sh).max(0.0);
+            let nx = if travel_x > 0.5 {
+                (((pos.x - mm.global_rect.min.x - sw * 0.5) / travel_x).clamp(0.0, 1.0) - 0.5) * 2.0
+            } else {
+                0.0
+            };
+            let ny = if travel_y > 0.5 {
+                (((pos.y - mm.global_rect.min.y - sh * 0.5) / travel_y).clamp(0.0, 1.0) - 0.5) * 2.0
+            } else {
+                0.0
+            };
+            *pan_norm = Vec2::new(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0));
+            if let Some(updated) = compute_player_minimap_layout(
+                canvas_rect,
+                zoomed_frame_rect,
+                zoom_factor,
+                *pan_norm,
+            ) {
+                mm = updated;
+            }
+        }
+    }
+    // Middle-button drag anywhere on the zoomed Player canvas also pans (`EditPanel.qml:196`).
+    let mid_drag = ui.input(|i| {
+        i.pointer.button_down(egui::PointerButton::Middle)
+            && i.pointer.hover_pos().is_some_and(|p| canvas_rect.contains(p))
+    });
+    if mid_drag {
+        let delta = ui.input(|i| i.pointer.delta());
+        let max_dx = ((zoomed_frame_rect.width() - canvas_rect.width()) * 0.5).max(0.0);
+        let max_dy = ((zoomed_frame_rect.height() - canvas_rect.height()) * 0.5).max(0.0);
+        if max_dx > 0.5 {
+            pan_norm.x = (pan_norm.x - delta.x / max_dx).clamp(-1.0, 1.0);
+        }
+        if max_dy > 0.5 {
+            pan_norm.y = (pan_norm.y - delta.y / max_dy).clamp(-1.0, 1.0);
+        }
+        if let Some(updated) =
+            compute_player_minimap_layout(canvas_rect, zoomed_frame_rect, zoom_factor, *pan_norm)
+        {
+            mm = updated;
+        }
+    }
+
+    let painter = ui.painter().with_clip_rect(canvas_rect);
+    // Exact CapCut 10.0 `VECreator.dll` `MiniMapView::paint` (`0x1823c0b70`):
+    // 1. `#4D6C6C6C` base fill (`0x1823be810`),
+    // 2. `LVColor::Transparency_White_012` overlay fill + `1px` border (`0x1823bef20`),
+    // 3. `#6600C1CD` teal viewport scope rect (`0x1823bf5d0`).
+    painter.rect_filled(
+        mm.global_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0x6C, 0x6C, 0x6C, 0x4D),
+    );
+    painter.rect(
+        mm.global_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 29),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 29)),
+        StrokeKind::Inside,
+    );
+    painter.rect_filled(
+        mm.scope_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 0x66),
+    );
+}
+
+/// Computes CapCut `ControlItem.qml:343-351` `180×37` Zoom popup position: displays **below** the
+/// `[🔍]` button by default (`let y = scale.height; scale.mapToGlobal(x, y)`) and flips **above**
+/// (`pos.y - nHeight - scale.height`) when near the bottom edge of the window.
+fn compute_player_zoom_popup_pos(anchor: Rect, window_rect: Rect) -> Pos2 {
+    const POP_W: f32 = 180.0;
+    const POP_H: f32 = 37.0;
+    let pop_x = (anchor.center().x - POP_W * 0.5)
+        .clamp(
+            window_rect.min.x + 8.0,
+            (window_rect.max.x - POP_W - 8.0).max(window_rect.min.x + 8.0),
+        )
+        .round();
+    let below_y = anchor.max.y;
+    let pop_y = if below_y + POP_H + 6.0 <= window_rect.max.y {
+        below_y
+    } else {
+        (anchor.min.y - POP_H)
+            .clamp(
+                window_rect.min.y + 8.0,
+                (window_rect.max.y - POP_H - 8.0).max(window_rect.min.y + 8.0),
+            )
+    }
+    .round();
+    Pos2::new(pop_x, pop_y)
+}
+
 /// CapCut 10.0 `ControlItem.qml:365-511` + `VEDegreeSlider.qml`: exact `180×37` zoom slider popup
-/// (`down.svg` `-10%`, linear `50%..=400%` track with `100%` snap tick & right-click reset, `up.svg` `+10%`).
+/// (`radius: 8`, `down.svg` `-10%`, linear `50%..=400%` track with `1×8` `100%` snap tick,
+/// `8×12` `#FFFFFF` `button.svg` thumb & right-click reset, `up.svg` `+10%`).
 fn show_player_zoom_popup(
     ui: &egui::Ui,
     anchor: Rect,
@@ -14502,13 +14737,7 @@ fn show_player_zoom_popup(
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let pop_w = 180.0_f32;
     let pop_h = 37.0_f32;
-    let pop_x = (anchor.center().x - pop_w * 0.5)
-        .clamp(window_rect.min.x + 8.0, (window_rect.max.x - pop_w - 8.0).max(window_rect.min.x + 8.0))
-        .round();
-    let pop_y = (anchor.min.y - pop_h - 4.0)
-        .clamp(window_rect.min.y + 8.0, (window_rect.max.y - pop_h - 8.0).max(window_rect.min.y + 8.0))
-        .round();
-    let pop_pos = Pos2::new(pop_x, pop_y);
+    let pop_pos = compute_player_zoom_popup_pos(anchor, window_rect);
     let pop_size = Vec2::new(pop_w, pop_h);
     let pop_rect = Rect::from_min_size(pop_pos, pop_size);
     let mut sub_tip: Option<(Pos2, String)> = None;
@@ -14519,7 +14748,7 @@ fn show_player_zoom_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(pop_size, Sense::hover());
-            paint_lv_menu_surface(ui.painter(), rect, 6);
+            paint_lv_menu_surface(ui.painter(), rect, 8);
 
             // Left `-` zoom-out button (`ControlItem.qml:400-432`: `24×24`, `leftMargin: 10`, `topMargin: 6`).
             let down_rect = Rect::from_min_size(
@@ -14543,6 +14772,9 @@ fn show_player_zoom_popup(
                 .image(editor_icons.player_scale_down.id(), down_rect, uv, Color32::WHITE);
             if down_resp.clicked() {
                 ui_state.player_zoom.step(-PlayerZoomPct::BUTTON_STEP);
+                if ui_state.player_zoom.factor() <= 1.0 {
+                    ui_state.player_pan_norm = Vec2::ZERO;
+                }
             }
 
             // Right `+` zoom-in button (`ControlItem.qml:476-508`: `24×24`, `rightMargin: 10`).
@@ -14589,6 +14821,7 @@ fn show_player_zoom_popup(
 
             if slider_resp.secondary_clicked() {
                 ui_state.player_zoom.reset();
+                ui_state.player_pan_norm = Vec2::ZERO;
             } else if slider_resp.clicked() || slider_resp.dragged() {
                 if let Some(pos) = slider_resp.interact_pointer_pos() {
                     let shift = ui.input(|i| i.modifiers.shift);
@@ -14601,6 +14834,9 @@ fn show_player_zoom_popup(
                         + t * (PlayerZoomPct::MAX - PlayerZoomPct::MIN))
                         .round();
                     ui_state.player_zoom.set(val);
+                    if ui_state.player_zoom.factor() <= 1.0 {
+                        ui_state.player_pan_norm = Vec2::ZERO;
+                    }
                 }
             }
             if slider_resp.hovered() {
@@ -14610,6 +14846,9 @@ fn show_player_zoom_popup(
                     let step = (scroll_y / 12.0).round();
                     if step.abs() >= 1.0 {
                         ui_state.player_zoom.set(ui_state.player_zoom.get() + step * 5.0);
+                        if ui_state.player_zoom.factor() <= 1.0 {
+                            ui_state.player_pan_norm = Vec2::ZERO;
+                        }
                     }
                 }
             }
@@ -14633,16 +14872,16 @@ fn show_player_zoom_popup(
                     Pos2::new(thumb_x.max(track_left), track_cy + 1.0),
                 ),
                 CornerRadius::same(1),
-                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                Color32::WHITE,
             );
-            // `100%` tick mark (`markWidth: 1, markHeight: 8`).
+            // `100%` tick mark (`markWidth: 1, markHeight: 8`, `#FFFFFF`).
             ui.painter().rect_filled(
                 Rect::from_center_size(Pos2::new(base_x.round(), track_cy), Vec2::new(1.0, 8.0)),
                 CornerRadius::ZERO,
-                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                Color32::WHITE,
             );
-            // Slider thumb (`scale/slider.svg`, `9×12`).
-            let thumb_rect = Rect::from_center_size(Pos2::new(thumb_x, track_cy), Vec2::new(9.0, 12.0));
+            // Slider thumb (`GeneralBizUI/resources/controls/slider/button.svg`, `8×12`, `#FFFFFF`).
+            let thumb_rect = Rect::from_center_size(Pos2::new(thumb_x, track_cy), Vec2::new(8.0, 12.0));
             ui.painter()
                 .image(editor_icons.player_scale_slider.id(), thumb_rect, uv, Color32::WHITE);
 
@@ -17820,6 +18059,34 @@ mod tests {
         assert_eq!(qpop.text_x, 142.0);
         assert_eq!(qpop.title_offset_y, 14.5);
         assert_eq!(qpop.subtext_offset_y, 32.0);
+
+        // Exact CapCut 10.0 `MiniMapView` (`EditPanel.qml:115-145` + `VECreator.dll` `0x1823c0680`/
+        // `0x1823c0750`): hidden at <=100%, `36×64` for `9:16` video (`64×36` for `16:9`) at
+        // `rightMargin=8, bottomMargin=8`, inner teal scope matches visible viewport ratio (`26×34`
+        // for a `320×420` panel viewing a `9:16` frame at `1.88x` zoom).
+        let pcanvas = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(320.0, 420.0));
+        let (frame_1x, _) = compute_player_frame_rect_zoomed(pcanvas, 1080.0, 1920.0, 1.0, 1.0);
+        assert!(compute_player_minimap_layout(pcanvas, frame_1x, 1.0, Vec2::ZERO).is_none());
+        let (frame_188x, _) = compute_player_frame_rect_zoomed(pcanvas, 1080.0, 1920.0, 1.88, 1.0);
+        let mm = compute_player_minimap_layout(pcanvas, frame_188x, 1.88, Vec2::ZERO)
+            .expect("minimap must be visible when zoom > 100%");
+        assert_eq!(mm.global_rect.size(), Vec2::new(36.0, 64.0));
+        assert_eq!(mm.global_rect.max.x, pcanvas.max.x - 8.0);
+        assert_eq!(mm.global_rect.max.y, pcanvas.max.y - 8.0);
+        assert_eq!(mm.scope_rect.size(), Vec2::new(26.0, 34.0));
+        assert!((mm.scope_rect.center().x - mm.global_rect.center().x).abs() <= 1.0);
+        let mm_br =
+            compute_player_minimap_layout(pcanvas, frame_188x, 1.88, Vec2::new(1.0, 1.0)).unwrap();
+        assert_eq!(mm_br.scope_rect.max, mm_br.global_rect.max);
+        let (land_frame, _) = compute_player_frame_rect_zoomed(pcanvas, 1920.0, 1080.0, 2.0, 1.0);
+        let mm_land = compute_player_minimap_layout(pcanvas, land_frame, 2.0, Vec2::ZERO).unwrap();
+        assert_eq!(mm_land.global_rect.size(), Vec2::new(64.0, 36.0));
+
+        // Zoom popup opens BELOW button by default (`ControlItem.qml:343-349`) and flips ABOVE near bottom.
+        let z_top = compute_player_zoom_popup_pos(top_btn, win);
+        assert_eq!(z_top.y, top_btn.max.y);
+        let z_bot = compute_player_zoom_popup_pos(bot_btn, win);
+        assert_eq!(z_bot.y, bot_btn.min.y - 37.0);
     }
 
     #[test]
