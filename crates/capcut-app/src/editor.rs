@@ -128,8 +128,14 @@ pub struct EditorUiState {
     pub media_waveforms: HashMap<u64, Vec<f32>>,
     /// Pending Media card press that may become a drag-out (`VEDataItem.qml` drag threshold).
     pub media_drag_candidate: Option<MediaDragCandidate>,
-    /// Media asset currently dragged out of the Media bin (`72×72` floating cover).
+    /// Lead media asset currently dragged out of the Media bin (`DragEffect.qml` floating cover).
     pub dragging_media_id: Option<u64>,
+    /// Ordered batch of media IDs currently dragged out of the Media bin (`>= 1` items;
+    /// when `len() > 1`, `DragEffect.qml` shows the `20×20` `#00C1CD` count badge and Timeline
+    /// renders side-by-side ghost bars + drop placeholders).
+    pub dragging_media_ids: Vec<u64>,
+    /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
+    media_marquee: Option<MediaMarqueeState>,
     /// Computed CapCut timeline drop target (main-track placeholder vs above-track cyan insert line).
     pending_timeline_drop: Option<TimelineDragTarget>,
     /// Timeline clip id driving the active `VideoPlaybackEngine` (`None` = Media bin preview).
@@ -189,6 +195,18 @@ struct TimelineClipDragState {
     active: bool,
     float_rect: Rect,
     target: Option<TimelineDragTarget>,
+}
+
+/// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`,
+/// `4px` move threshold, `LVColor.White0A` fill / `LVColor.White1A` border, `r=2`, `Ctrl` additive).
+#[derive(Debug, Clone)]
+struct MediaMarqueeState {
+    start_pos: Pos2,
+    start_scroll_y: f32,
+    current_pos: Pos2,
+    active: bool,
+    additive: bool,
+    base_selection: Vec<u64>,
 }
 
 /// Active CapCut `MainTimeLine.qml` L604-768 marquee box multi-selection (`selectedBox`, `4px` move
@@ -711,9 +729,9 @@ pub fn show_editor_workspace(
     // Interactive resize splitters in the 6px dark gaps.
     handle_panel_splitters(ui, grid, &rects, state);
 
-    // CapCut `VEDataItem.qml` drag-out: promote a pending Media card press into a drag once the
-    // pointer moves `>= 6px` (for both unselected and already-selected cards).
-    update_media_drag_state(ui, ui_state);
+    // CapCut `VEDataItem.qml` drag-out: promote a pending Media card press into a single or
+    // multi-item drag once the pointer moves `>= 6px` (preserving multi-selection when dragging a selected card).
+    update_media_drag_state(ui, state, ui_state);
 
     // 3. Render the 4 docked panels.
     show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
@@ -756,10 +774,16 @@ pub fn show_editor_workspace(
     // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`).
     show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
 
-    // Media drag-out feedback + drop onto the Timeline (`VEDataItem.qml` `Qt.CopyAction` +
-    // `MainTimeLineFollowSegments.qml`). Placed after all panels/overlays so nothing overrides
-    // the native `DragCopyCursor` (`arrow + 9×9 [+]`) or paints above the floating drag cover.
+    // Media drag-out feedback + drop onto the Timeline (`VEDataItem.qml` `Qt.CopyAction`,
+    // `DragEffect.qml` `72×72` cover + `20×20` `#00C1CD` count badge, and `MainTimeLineFollowSegments.qml`).
+    // Placed after all panels/overlays so nothing overrides the native `DragCopyCursor` (`arrow + 9×9 [+]`)
+    // or paints above the floating drag cover.
     if let Some(drag_id) = ui_state.dragging_media_id {
+        let drag_ids: Vec<u64> = if ui_state.dragging_media_ids.is_empty() {
+            vec![drag_id]
+        } else {
+            ui_state.dragging_media_ids.clone()
+        };
         let timeline_drop = Rect::from_min_max(
             Pos2::new(
                 rects.timeline.min.x,
@@ -778,16 +802,24 @@ pub fn show_editor_workspace(
         let over_media = pointer.is_some_and(|p| rects.media.contains(p));
         if cancel {
             ui_state.dragging_media_id = None;
+            ui_state.dragging_media_ids.clear();
             ui_state.pending_timeline_drop = None;
         } else if released {
             ui_state.dragging_media_id = None;
+            ui_state.dragging_media_ids.clear();
             let drop_target = ui_state.pending_timeline_drop.take();
             if over_timeline {
-                let (in_r, out_r) = ui_state
-                    .media_trim_ranges
-                    .get(&drag_id)
-                    .copied()
-                    .unwrap_or((0.0, 1.0));
+                let batch: Vec<(u64, f32, f32)> = drag_ids
+                    .iter()
+                    .map(|&id| {
+                        let (in_r, out_r) = ui_state
+                            .media_trim_ranges
+                            .get(&id)
+                            .copied()
+                            .unwrap_or((0.0, 1.0));
+                        (id, in_r, out_r)
+                    })
+                    .collect();
                 let saved_hms = media_import::local_time_hms();
                 let prev_overlay_count = state.overlay_track_count();
                 let added = match drop_target {
@@ -795,10 +827,8 @@ pub fn show_editor_workspace(
                         insert_track_index,
                         start_secs,
                         ..
-                    }) => state.add_media_to_timeline_on_track(
-                        drag_id,
-                        in_r,
-                        out_r,
+                    }) => state.add_media_batch_to_timeline_on_track(
+                        &batch,
                         insert_track_index,
                         start_secs,
                         true,
@@ -808,18 +838,16 @@ pub fn show_editor_workspace(
                         track_index,
                         start_secs,
                         ..
-                    }) => state.add_media_to_timeline_on_track(
-                        drag_id,
-                        in_r,
-                        out_r,
+                    }) => state.add_media_batch_to_timeline_on_track(
+                        &batch,
                         track_index,
                         start_secs,
                         false,
                         saved_hms,
                     ),
-                    None => state.add_media_to_timeline(drag_id, in_r, out_r, saved_hms),
+                    None => state.add_media_batch_to_timeline(&batch, saved_hms),
                 };
-                if added.is_some() {
+                if !added.is_empty() {
                     if matches!(
                         drop_target,
                         Some(TimelineDragTarget::InsertOverlayTrack {
@@ -830,8 +858,10 @@ pub fn show_editor_workspace(
                         ui_state.timeline_scroll_y = 0.0;
                     }
                     ui_state.reset_player_cache();
-                    if let Some(asset) = state.media_by_id(drag_id) {
-                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                    for &(id, _, _) in &batch {
+                        if let Some(asset) = state.media_by_id(id) {
+                            ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                        }
                     }
                 }
             }
@@ -845,7 +875,7 @@ pub fn show_editor_workspace(
             }
             if let Some(p) = pointer {
                 if !over_timeline {
-                    paint_media_drag_preview(ui, p, drag_id, ui_state);
+                    paint_media_drag_preview(ui, p, drag_id, drag_ids.len(), ui_state, cleartype_text);
                 }
             }
             ui.ctx().request_repaint();
@@ -887,14 +917,19 @@ pub fn show_editor_workspace(
     let media_grid_visible = state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
         && !state.imported_media.is_empty();
-    if state.selected_media_id.is_some()
+    let media_marquee_active = ui_state.media_marquee.as_ref().is_some_and(|m| m.active);
+    if state.has_media_selection()
+        && !media_marquee_active
         && (!media_grid_visible
             || (ui_state.media_click_deselect_requested && !ui_state.media_click_over_popup))
     {
-        state.selected_media_id = None;
-        state.is_playing = false;
-        state.preview_time_secs = 0.0;
-        ui_state.reset_player_cache();
+        let was_previewing = state.selected_media_id.is_some();
+        state.clear_media_selection();
+        if was_previewing {
+            state.is_playing = false;
+            state.preview_time_secs = 0.0;
+            ui_state.reset_player_cache();
+        }
     }
 
     // 6. Subtle non-blocking status toast (auto-fades after 2.4s).
@@ -903,8 +938,43 @@ pub fn show_editor_workspace(
     command
 }
 
-/// Promotes a recorded Media card press into an active drag-out (`VEDataItem.qml` + Qt DnD threshold).
-fn update_media_drag_state(ui: &egui::Ui, ui_state: &mut EditorUiState) {
+/// CapCut 10.0 `VECollectionView` marquee rubber-band box (`selectedBox` `LVColor.White0A` fill
+/// `#363636` over `#262626`, `LVColor.White1A` border `#3E3E3E`, `radius: 2`, `4px` move threshold).
+const MEDIA_MARQUEE_THRESHOLD_PX: f32 = 4.0;
+const MEDIA_MARQUEE_FILL: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
+const MEDIA_MARQUEE_BORDER: Color32 = Color32::from_rgba_premultiplied(32, 32, 32, 32);
+
+/// Computes visible-order selected media IDs intersected by `box_rect` (or additive `Ctrl` union).
+fn compute_media_marquee_selected_ids(
+    box_rect: Rect,
+    card_entries: &[(u64, Rect)],
+    additive: bool,
+    base_selection: &[u64],
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    if additive {
+        for &id in base_selection {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    for &(id, rect) in card_entries {
+        if rect.intersects(box_rect) && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Promotes a recorded Media card press into a single or multi-item drag-out (`VEDataItem.qml` +
+/// Qt DnD threshold). Dragging any already-selected card drags ALL currently selected media items
+/// in grid order (`DragEffect.qml` `dragEffectCount`).
+fn update_media_drag_state(
+    ui: &egui::Ui,
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) {
     let Some(c) = ui_state.media_drag_candidate else {
         return;
     };
@@ -917,7 +987,14 @@ fn update_media_drag_state(ui: &egui::Ui, ui_state: &mut EditorUiState) {
         return;
     };
     if should_start_media_drag(&c, p) {
+        let selected = state.selected_media_ids_effective();
+        let batch = if selected.len() > 1 && selected.contains(&c.media_id) {
+            selected
+        } else {
+            vec![c.media_id]
+        };
         ui_state.dragging_media_id = Some(c.media_id);
+        ui_state.dragging_media_ids = batch;
         ui_state.media_drag_candidate = None;
     }
 }
@@ -936,15 +1013,70 @@ fn compute_media_drag_preview_rect(pointer: Pos2) -> Rect {
     Rect::from_min_size(pos, Vec2::splat(SIZE))
 }
 
-/// Floating `70×70` drag cover (`r=8`, `2px #00C1CD` border, center-cropped thumbnail) following the cursor.
-fn paint_media_drag_preview(ui: &egui::Ui, pointer: Pos2, media_id: u64, ui_state: &EditorUiState) {
-    let target = compute_media_drag_preview_rect(pointer);
+/// CapCut 10.0 `DragEffect.qml:83-99` (`VECreator.dll`) top-right `20×20` `#00C1CD` multi-drag
+/// count circle overlapping the `cover` corner (`80×80` container with cover at `(0, 8)` -> badge
+/// top-right at `(cover.max.x - 12, cover.min.y - 8)`, center `(cover.max.x - 2, cover.min.y + 2)`).
+fn compute_media_drag_badge_rect(cover: Rect) -> Rect {
+    Rect::from_center_size(
+        Pos2::new((cover.max.x - 2.0).round(), (cover.min.y + 2.0).round()),
+        Vec2::splat(20.0),
+    )
+}
+
+/// Computes side-by-side sequential segment rectangles on the Timeline for multi-media drag
+/// feedback (`MainTimeLineFollowSegments.qml` ghost bars with `gap = 1.0` and
+/// `MainTimeLineHighlightTipsSegment.qml` main-track rounded placeholders with `gap = 0.0`).
+fn compute_multi_drag_segment_rects(
+    start_x: f32,
+    y: f32,
+    height: f32,
+    durs_secs: &[f64],
+    px_per_sec: f32,
+    gap: f32,
+) -> Vec<Rect> {
+    let mut rects = Vec::with_capacity(durs_secs.len());
+    let mut cum_secs = 0.0_f64;
+    let mut cursor_x = start_x.round();
+    for (idx, &dur) in durs_secs.iter().enumerate() {
+        cum_secs += dur.max(0.1);
+        let next_x = (start_x + (cum_secs as f32) * px_per_sec).round();
+        let right_x = if idx + 1 < durs_secs.len() {
+            (next_x - gap).max(cursor_x + 8.0)
+        } else {
+            next_x.max(cursor_x + 8.0)
+        };
+        rects.push(Rect::from_min_max(
+            Pos2::new(cursor_x, y),
+            Pos2::new(right_x, y + height),
+        ));
+        cursor_x = right_x + gap;
+    }
+    rects
+}
+
+/// Floating drag cover (`r=8`, `2px #00C1CD` border, center-cropped thumbnail) plus CapCut 10.0
+/// `DragEffect.qml` top-right `20×20` `#00C1CD` count circle (`"2"`, `"3"`, ...) when `drag_count > 1`.
+fn paint_media_drag_preview(
+    ui: &egui::Ui,
+    pointer: Pos2,
+    media_id: u64,
+    drag_count: usize,
+    ui_state: &EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let cover = compute_media_drag_preview_rect(pointer);
+    let badge = compute_media_drag_badge_rect(cover);
+    let area_min = Pos2::new(cover.min.x, badge.min.y.min(cover.min.y));
+    let area_max = Pos2::new(badge.max.x.max(cover.max.x), cover.max.y);
+    let area_size = area_max - area_min;
     egui::Area::new(egui::Id::NULL.with("ed_media_drag_preview"))
         .order(egui::Order::Tooltip)
-        .fixed_pos(target.min)
+        .fixed_pos(area_min)
         .interactable(false)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(target.size(), Sense::hover());
+            let (area_rect, _) = ui.allocate_exact_size(area_size, Sense::hover());
+            let offset = area_rect.min - area_min;
+            let rect = cover.translate(offset);
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0x3B, 0x3B, 0x3B));
             if let Some(tex) = ui_state.media_textures.get(&media_id) {
@@ -970,6 +1102,21 @@ fn paint_media_drag_preview(ui: &egui::Ui, pointer: Pos2, media_id: u64, ui_stat
                 Stroke::new(2.0, Color32::from_rgb(0x00, 0xC1, 0xCD)),
                 StrokeKind::Inside,
             );
+            if drag_count > 1 {
+                let b = badge.translate(offset);
+                let badge_bg = Color32::from_rgb(0x00, 0xC1, 0xCD);
+                ui.painter().circle_filled(b.center(), 10.0, badge_bg);
+                let count_label = drag_count.to_string();
+                cleartype_text.paint_center_w(
+                    ui,
+                    b.center().round(),
+                    &count_label,
+                    11.5,
+                    CtWeight::Medium,
+                    Color32::WHITE,
+                    badge_bg,
+                );
+            }
         });
 }
 
@@ -4187,14 +4334,86 @@ fn show_media_panel(
             ui_state.media_grid_scroll_y = ui_state.media_grid_scroll_y.clamp(0.0, max_grid_scroll);
         }
 
+        // Precompute visible card layout rects so CapCut 10.0 `VECollectionView` marquee box-selection
+        // updates `state.selected_media_ids` on the exact same frame BEFORE cards render (zero-lag
+        // cyan borders + `"N items selected"` footer), then overlays the translucent `selectedBox` on top.
+        let card_entries: Vec<(u64, Rect, Rect)> = visible_indices
+            .iter()
+            .enumerate()
+            .map(|(v_idx, &asset_idx)| {
+                let col = v_idx % cols;
+                let row = v_idx / cols;
+                let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
+                let cy = (grid_rect.min.y + 4.0 - ui_state.media_grid_scroll_y
+                    + (row as f32) * (card_h + row_gap))
+                    .round();
+                let thumb_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, thumb_h));
+                let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
+                (state.imported_media[asset_idx].id, thumb_rect, card_rect)
+            })
+            .collect();
+
+        // Advance active Media marquee box-selection (`VECollectionView` `selectedBox`).
+        let mut media_marquee_box: Option<Rect> = None;
+        if ui_state.dragging_media_id.is_some() || ui_state.media_click_over_popup {
+            ui_state.media_marquee = None;
+        } else if let Some(ref mut m) = ui_state.media_marquee {
+            let (down, latest_pos, escape) = ui.input(|i| {
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.latest_pos(),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if escape || !down {
+                ui_state.media_marquee = None;
+            } else {
+                if let Some(p) = latest_pos {
+                    m.current_pos = p;
+                }
+                if !m.active && m.current_pos.distance(m.start_pos) >= MEDIA_MARQUEE_THRESHOLD_PX {
+                    m.active = true;
+                }
+                if m.active {
+                    let anchor_y = m.start_pos.y + (m.start_scroll_y - ui_state.media_grid_scroll_y);
+                    let box_rect = Rect::from_two_pos(
+                        Pos2::new(m.start_pos.x, anchor_y),
+                        m.current_pos,
+                    )
+                    .intersect(grid_rect);
+                    let pairs: Vec<(u64, Rect)> =
+                        card_entries.iter().map(|&(id, _, cr)| (id, cr)).collect();
+                    let next_sel = compute_media_marquee_selected_ids(
+                        box_rect,
+                        &pairs,
+                        m.additive,
+                        &m.base_selection,
+                    );
+                    let was_previewing = state.selected_media_id.is_some();
+                    state.set_media_box_selection(next_sel);
+                    if was_previewing {
+                        state.is_playing = false;
+                        state.preview_time_secs = 0.0;
+                        ui_state.reset_player_cache();
+                    }
+                    media_marquee_box = Some(box_rect);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        let marquee_active = media_marquee_box.is_some();
+
         // Deferred Media card selection/seek/autoplay event + hover tooltips.
         let mut media_action: Option<(u64, MediaCardClickOutcome)> = None;
+        let mut media_ctrl_toggle: Option<u64> = None;
+        let mut media_shift_range: Option<u64> = None;
         let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
         let mut add_btn_tooltip: Option<Pos2> = None;
         let mut add_btn_add: Option<(u64, f32, f32)> = None;
         let mut drag_candidate: Option<MediaDragCandidate> = None;
         let dragging_media = ui_state.dragging_media_id.is_some();
         let mut hit_any_media_card = false;
+        let (ctrl_mod, shift_mod) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
         ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
             ui.set_clip_rect(grid_rect);
             if visible_indices.is_empty() {
@@ -4210,21 +4429,17 @@ fn show_media_panel(
             }
             for (v_idx, &asset_idx) in visible_indices.iter().enumerate() {
                 let asset = &state.imported_media[asset_idx];
-                let col = v_idx % cols;
-                let row = v_idx / cols;
-                let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
-                let cy = (grid_rect.min.y + 4.0 - ui_state.media_grid_scroll_y
-                    + (row as f32) * (card_h + row_gap))
-                    .round();
-                let thumb_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, thumb_h));
-                let card_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, card_h));
+                let (_, thumb_rect, card_rect) = card_entries[v_idx];
+                let cx = thumb_rect.min.x;
                 let keep_rect = card_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect);
                 if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| keep_rect.contains(p))) {
                     hit_any_media_card = true;
                 }
 
-                let is_selected = state.selected_media_id == Some(asset.id);
-                let is_dragging_this = ui_state.dragging_media_id == Some(asset.id);
+                let is_selected = state.is_media_selected(asset.id);
+                let is_preview_selected = state.selected_media_id == Some(asset.id);
+                let is_dragging_this = ui_state.dragging_media_id == Some(asset.id)
+                    || ui_state.dragging_media_ids.contains(&asset.id);
                 let show_selected_chrome = is_selected && !is_dragging_this;
                 let (mut in_ratio, mut out_ratio) = ui_state
                     .media_trim_ranges
@@ -4340,6 +4555,7 @@ fn show_media_panel(
                 let pointer_over_thumb = !handle_active
                     && !handle_dragging
                     && !dragging_media
+                    && !marquee_active
                     && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| thumb_hit.contains(p)));
                 let mut add_btn_hovered = false;
                 let mut add_btn_clicked = false;
@@ -4383,9 +4599,15 @@ fn show_media_panel(
                         });
                     }
                 }
-                if !handle_active && !add_btn_hovered && !add_btn_clicked && !dragging_media {
-                    if let Some(outcome) = resolve_media_card_interaction(
-                        is_selected,
+                if !handle_active && !add_btn_hovered && !add_btn_clicked && !dragging_media && !marquee_active {
+                    if resp.clicked() && ctrl_mod {
+                        hit_any_media_card = true;
+                        media_ctrl_toggle = Some(asset.id);
+                    } else if resp.clicked() && shift_mod && state.has_media_selection() {
+                        hit_any_media_card = true;
+                        media_shift_range = Some(asset.id);
+                    } else if let Some(outcome) = resolve_media_card_interaction(
+                        is_preview_selected,
                         state.is_playing,
                         asset.kind == MediaAssetKind::Photo,
                         asset.duration_secs,
@@ -4550,8 +4772,9 @@ fn show_media_panel(
                         StrokeKind::Inside,
                     );
 
-                    // White vertical seek axle (`ResourceInfoView.qml` `playLine`, `z: 3`).
-                    if asset.kind != MediaAssetKind::Photo {
+                    // White vertical seek axle (`ResourceInfoView.qml` `playLine`, `z: 3`), shown only
+                    // for the single active previewed media card (hidden during marquee/multi-select).
+                    if is_preview_selected && asset.kind != MediaAssetKind::Photo {
                         let (disp_time, disp_playing) = match media_action {
                             Some((id, MediaCardClickOutcome::SelectAndAutoPlay { target_secs, auto_play }))
                                 if id == asset.id =>
@@ -4663,6 +4886,20 @@ fn show_media_panel(
                     panel_bg,
                 );
             }
+
+            // CapCut 10.0 `VECollectionView` translucent marquee rubber-band rectangle (`selectedBox`,
+            // `r=2`, `LVColor.White0A` fill `#363636` / `LVColor.White1A` border `#3E3E3E`).
+            if let Some(box_rect) = media_marquee_box {
+                if box_rect.width() >= 1.0 && box_rect.height() >= 1.0 {
+                    ui.painter().rect(
+                        box_rect,
+                        CornerRadius::same(2),
+                        MEDIA_MARQUEE_FILL,
+                        Stroke::new(1.0, MEDIA_MARQUEE_BORDER),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
         });
         if let Some((tip_anchor, tip_text)) = rough_cut_tooltip {
             let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
@@ -4716,16 +4953,62 @@ fn show_media_panel(
                 });
         }
         if let Some((id, in_r, out_r)) = add_btn_add {
-            if state
-                .add_media_to_timeline(id, in_r, out_r, media_import::local_time_hms())
-                .is_some()
+            let selected = state.selected_media_ids_effective();
+            let batch: Vec<(u64, f32, f32)> = if selected.len() > 1 && selected.contains(&id) {
+                selected
+                    .iter()
+                    .map(|&mid| {
+                        let (lo, hi) = ui_state
+                            .media_trim_ranges
+                            .get(&mid)
+                            .copied()
+                            .unwrap_or((0.0, 1.0));
+                        (mid, lo, hi)
+                    })
+                    .collect()
+            } else {
+                vec![(id, in_r, out_r)]
+            };
+            if !state
+                .add_media_batch_to_timeline(&batch, media_import::local_time_hms())
+                .is_empty()
             {
                 ui_state.reset_player_cache();
-                if let Some(asset) = state.media_by_id(id) {
-                    ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                for &(mid, _, _) in &batch {
+                    if let Some(asset) = state.media_by_id(mid) {
+                        ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                    }
                 }
                 media_action = None;
             }
+        }
+        if let Some(toggle_id) = media_ctrl_toggle {
+            let was_previewing = state.selected_media_id.is_some();
+            state.toggle_media_selected(toggle_id);
+            if was_previewing && state.selected_media_id.is_none() {
+                state.is_playing = false;
+                state.preview_time_secs = 0.0;
+                ui_state.reset_player_cache();
+            }
+            media_action = None;
+        } else if let Some(target_id) = media_shift_range {
+            let existing = state.selected_media_ids_effective();
+            let anchor_id = existing.first().copied().unwrap_or(target_id);
+            let ordered_ids: Vec<u64> = card_entries.iter().map(|&(id, _, _)| id).collect();
+            if let (Some(a), Some(b)) = (
+                ordered_ids.iter().position(|&id| id == anchor_id),
+                ordered_ids.iter().position(|&id| id == target_id),
+            ) {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                let was_previewing = state.selected_media_id.is_some();
+                state.set_media_box_selection(ordered_ids[lo..=hi].to_vec());
+                if was_previewing {
+                    state.is_playing = false;
+                    state.preview_time_secs = 0.0;
+                    ui_state.reset_player_cache();
+                }
+            }
+            media_action = None;
         }
         if drag_candidate.is_some() {
             ui_state.media_drag_candidate = drag_candidate;
@@ -4737,7 +5020,7 @@ fn show_media_panel(
                     target_secs,
                     auto_play,
                 } => {
-                    state.selected_media_id = Some(id);
+                    state.select_single_media(id);
                     state.clear_timeline_selection();
                     state.preview_time_secs = target_secs;
                     state.is_playing = auto_play;
@@ -4879,7 +5162,8 @@ fn show_media_panel(
         }
 
         // CapCut `VECollectionView.qml:217` + `LocalMediaImport2.qml:1843-1857,3214`:
-        // clicking blank Media grid space (left/right) or the toolbar blank gap deselects the clip.
+        // clicking blank Media grid space starts a potential marquee rubber-band multi-select (and
+        // deselects on click when not holding Ctrl); clicking the toolbar blank gap deselects.
         let (is_prim, is_sec, press_pos) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
@@ -4888,16 +5172,37 @@ fn show_media_panel(
             )
         });
         if let Some(pos) = press_pos {
-            if classify_media_deselect_click(
-                pos,
-                is_prim,
-                is_sec,
-                grid_rect,
-                toolbar_blank_gap,
-                Rect::NOTHING,
-                hit_any_media_card,
-                false,
-            ) {
+            if is_prim
+                && grid_rect.contains(pos)
+                && !hit_any_media_card
+                && !dragging_media
+                && !ui_state.media_click_over_popup
+            {
+                ui_state.media_marquee = Some(MediaMarqueeState {
+                    start_pos: pos,
+                    start_scroll_y: ui_state.media_grid_scroll_y,
+                    current_pos: pos,
+                    active: false,
+                    additive: ctrl_mod,
+                    base_selection: if ctrl_mod {
+                        state.selected_media_ids_effective()
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+            if !ctrl_mod
+                && classify_media_deselect_click(
+                    pos,
+                    is_prim,
+                    is_sec,
+                    grid_rect,
+                    toolbar_blank_gap,
+                    Rect::NOTHING,
+                    hit_any_media_card,
+                    false,
+                )
+            {
                 ui_state.media_click_deselect_requested = true;
             }
         }
@@ -5072,11 +5377,17 @@ fn show_media_panel(
         let desc_min_x = (clipper_layout.title_pos.x + rendered_title_w + 16.0).round();
         let desc_max_x = (clipper_layout.start_btn_rect.min.x - 16.0).round().max(desc_min_x);
         let avail_status_w = (desc_max_x - desc_min_x).max(0.0);
-        let raw_status = if state.selected_media_id.is_some() {
-            "1 items selected"
+        let sel_count = if ui_state.dragging_media_id.is_some() {
+            0
         } else {
-            "Select media to get started"
+            state.selected_media_count()
         };
+        let status_owned = if sel_count > 0 {
+            format!("{sel_count} items selected")
+        } else {
+            "Select media to get started".to_owned()
+        };
+        let raw_status = status_owned.as_str();
         if avail_status_w >= 12.0 {
             let full_w = cleartype_text.measure_width(
                 ui,
@@ -8912,9 +9223,12 @@ fn scrub_timeline_playhead(
         raw_t
     };
     state.timeline_playhead_secs = t;
-    if state.selected_media_id.is_some() {
-        state.selected_media_id = None;
-        ui_state.reset_player_cache();
+    if state.has_media_selection() {
+        let was_previewing = state.selected_media_id.is_some();
+        state.clear_media_selection();
+        if was_previewing {
+            ui_state.reset_player_cache();
+        }
     }
     state.is_playing = false;
     ui_state.stop_playback();
@@ -10444,19 +10758,34 @@ fn show_main_track_content(
 
     // Drag-over feedback (`MainTimeLineHighlightTipsSegment.qml`, `MainTimeLineHighlightTipsTrack.qml`,
     // `MainTimeLineHighlightTipsLine.qml`, and `MainTimeLineFollowSegments.qml`):
-    // - On main/overlay track: full track-height gray bordered drop slot (`#3A3A3A` + `1px #404040`).
+    // - On main/overlay track: one rounded gray drop slot (`#3A3A3A` + `1px #404040`) PER dragged clip,
+    //   placed side-by-side sequentially (matching CapCut 10.0 multi-media drag).
     // - Above main track (or between/over overlay tracks): full-width `1.5px` `#004D52` horizontal
-    //   cyan track-insertion line (with NO main-track gray placeholder!) + `50px` dark-teal ghost clip.
+    //   cyan track-insertion line (with NO main-track gray placeholder!) + side-by-side `50px` dark-teal
+    //   ghost clip bars separated by a `1px` seam gap, each with its own clipped filename pill.
     if let (Some(media_id), Some(p)) = (drag_media, pointer) {
-        if let Some(asset) = state.media_by_id(media_id).cloned() {
-            let (in_r, out_r) = ui_state
-                .media_trim_ranges
-                .get(&media_id)
-                .copied()
-                .unwrap_or((0.0, 1.0));
-            let dur = (f64::from(out_r - in_r) * asset.duration_secs).max(0.1);
-            let w = ((dur as f32) * px_per_sec).round().max(8.0);
-            let target = compute_timeline_drag_target(p, origin_x, px_per_sec, dur, &stack, state);
+        let drag_ids: Vec<u64> = if ui_state.dragging_media_ids.is_empty() {
+            vec![media_id]
+        } else {
+            ui_state.dragging_media_ids.clone()
+        };
+        let drag_items: Vec<(f64, String)> = drag_ids
+            .iter()
+            .filter_map(|&id| {
+                let asset = state.media_by_id(id)?;
+                let (in_r, out_r) = ui_state
+                    .media_trim_ranges
+                    .get(&id)
+                    .copied()
+                    .unwrap_or((0.0, 1.0));
+                let dur = (f64::from(out_r - in_r) * asset.duration_secs).max(0.1);
+                Some((dur, asset.file_name.clone()))
+            })
+            .collect();
+        if !drag_items.is_empty() {
+            let durs: Vec<f64> = drag_items.iter().map(|(d, _)| *d).collect();
+            let total_dur: f64 = durs.iter().sum();
+            let target = compute_timeline_drag_target(p, origin_x, px_per_sec, total_dur, &stack, state);
             ui_state.pending_timeline_drop = Some(target);
 
             let ghost_x = match target {
@@ -10467,22 +10796,40 @@ fn show_main_track_content(
                 _ => (p.x - 2.0).round(),
             };
             let ghost_y = (p.y - 36.0).round();
-            let ghost = Rect::from_min_size(
-                Pos2::new(ghost_x, ghost_y),
-                Vec2::new(w, TIMELINE_DRAG_GHOST_H),
+            let ghost_rects = compute_multi_drag_segment_rects(
+                ghost_x,
+                ghost_y,
+                TIMELINE_DRAG_GHOST_H,
+                &durs,
+                px_per_sec,
+                1.0,
             );
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
                 ui.set_clip_rect(canvas_clip);
                 match target {
                     TimelineDragTarget::ExistingTrack { placeholder_rect, .. } => {
-                        ui.painter().rect(
-                            placeholder_rect,
-                            CornerRadius::same(4),
-                            Color32::from_rgb(0x3A, 0x3A, 0x3A),
-                            Stroke::new(1.0, Color32::from_rgb(0x40, 0x40, 0x40)),
-                            StrokeKind::Inside,
-                        );
+                        let slot_rects = if durs.len() == 1 {
+                            vec![placeholder_rect]
+                        } else {
+                            compute_multi_drag_segment_rects(
+                                placeholder_rect.min.x,
+                                placeholder_rect.min.y,
+                                placeholder_rect.height(),
+                                &durs,
+                                px_per_sec,
+                                0.0,
+                            )
+                        };
+                        for slot in slot_rects {
+                            ui.painter().rect(
+                                slot,
+                                CornerRadius::same(4),
+                                Color32::from_rgb(0x3A, 0x3A, 0x3A),
+                                Stroke::new(1.0, Color32::from_rgb(0x40, 0x40, 0x40)),
+                                StrokeKind::Inside,
+                            );
+                        }
                     }
                     TimelineDragTarget::InsertOverlayTrack { insert_line_y, .. } => {
                         let soft = Color32::from_rgba_unmultiplied(0x00, 0x4D, 0x52, 90);
@@ -10520,31 +10867,42 @@ fn show_main_track_content(
                 // `MainTimeLineFollowSegments.qml` L100-130 & L218-255 (`50px` tall `#014A51`, `r=4`,
                 // top-left `14px` pill `leftMargin: 4`, `top + 2`, `OverlineRegular10` `#F0F0F0`).
                 let ghost_bg = Color32::from_rgba_unmultiplied(0x01, 0x4A, 0x51, 242);
-                ui.painter().rect_filled(ghost, CornerRadius::same(4), ghost_bg);
                 let pill_bg = Color32::from_rgb(0x1A, 0x5F, 0x64);
                 let pill_fg = Color32::from_rgb(0xF0, 0xF0, 0xF0);
-                let tw = cleartype_text.measure_width(
-                    ui,
-                    &asset.file_name,
-                    10.0,
-                    CtWeight::Regular,
-                    pill_fg,
-                    pill_bg,
-                );
-                let pill = Rect::from_min_size(
-                    Pos2::new(ghost.min.x + 4.0, ghost.min.y + 2.0),
-                    Vec2::new((tw + 6.0).round().min(ghost.width() - 8.0).max(8.0), 14.0),
-                );
-                ui.painter().rect_filled(pill, CornerRadius::same(2), pill_bg);
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(pill.min.x + 3.0, pill.center().y.round()),
-                    &asset.file_name,
-                    10.0,
-                    CtWeight::Regular,
-                    pill_fg,
-                    pill_bg,
-                );
+                for (ghost, (_, file_name)) in ghost_rects.into_iter().zip(drag_items.iter()) {
+                    ui.painter().rect_filled(ghost, CornerRadius::same(4), ghost_bg);
+                    let max_pill_w = (ghost.width() - 8.0).max(0.0);
+                    if max_pill_w >= 8.0 {
+                        let tw = cleartype_text.measure_width(
+                            ui,
+                            file_name,
+                            10.0,
+                            CtWeight::Regular,
+                            pill_fg,
+                            pill_bg,
+                        );
+                        let pill = Rect::from_min_size(
+                            Pos2::new(ghost.min.x + 4.0, ghost.min.y + 2.0),
+                            Vec2::new((tw + 6.0).round().min(max_pill_w).max(8.0), 14.0),
+                        );
+                        ui.painter().rect_filled(pill, CornerRadius::same(2), pill_bg);
+                        let pill_clip = pill.intersect(canvas_clip);
+                        if pill_clip.is_positive() {
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(pill_clip), |ui| {
+                                ui.set_clip_rect(pill_clip);
+                                cleartype_text.paint_left_center_w(
+                                    ui,
+                                    Pos2::new(pill.min.x + 3.0, pill.center().y.round()),
+                                    file_name,
+                                    10.0,
+                                    CtWeight::Regular,
+                                    pill_fg,
+                                    pill_bg,
+                                );
+                            });
+                        }
+                    }
+                }
             });
         }
     }
@@ -15171,5 +15529,46 @@ mod tests {
             compute_media_import_popup_pos_for_toolbar(tb_btn),
             Pos2::new(133.0, 90.0)
         );
+    }
+
+    #[test]
+    fn media_marquee_and_multi_drag_badge_and_ghosts_match_capcut_10_rea() {
+        // 1. Marquee box selection (`VECollectionView` `selectedBox`: `4px` move threshold,
+        //    `LVColor.White0A` fill / `LVColor.White1A` border, visible-order intersection, `Ctrl` additive).
+        let card1 = Rect::from_min_size(Pos2::new(133.0, 146.0), Vec2::new(120.0, 98.0));
+        let card2 = Rect::from_min_size(Pos2::new(269.0, 146.0), Vec2::new(120.0, 98.0));
+        let entries = [(1_u64, card1), (2_u64, card2)];
+        let box_one = Rect::from_min_max(Pos2::new(191.0, 220.0), Pos2::new(255.0, 280.0));
+        assert_eq!(
+            compute_media_marquee_selected_ids(box_one, &entries, false, &[]),
+            vec![1]
+        );
+        let box_two = Rect::from_min_max(Pos2::new(191.0, 181.0), Pos2::new(374.0, 280.0));
+        assert_eq!(
+            compute_media_marquee_selected_ids(box_two, &entries, false, &[]),
+            vec![1, 2]
+        );
+        assert_eq!(
+            compute_media_marquee_selected_ids(box_one, &entries, true, &[2]),
+            vec![2, 1]
+        );
+
+        // 2. Floating multi-drag cover count badge (`DragEffect.qml:83-99`: `20×20` `#00C1CD` circle
+        //    overlapping cover top-right corner at `(cover.max.x - 2, cover.min.y + 2)`).
+        let cover = compute_media_drag_preview_rect(Pos2::new(180.0, 312.0));
+        let badge = compute_media_drag_badge_rect(cover);
+        assert_eq!(badge.width(), 20.0);
+        assert_eq!(badge.height(), 20.0);
+        assert_eq!(badge.center(), Pos2::new(cover.max.x - 2.0, cover.min.y + 2.0));
+
+        // 3. Side-by-side Timeline multi-drag ghost bars (`1px` gap) & main-track placeholders (`0px` seam).
+        let ghosts = compute_multi_drag_segment_rects(147.0, 428.0, 50.0, &[20.2, 20.2], 6.188, 1.0);
+        assert_eq!(ghosts.len(), 2);
+        assert_eq!(ghosts[0].height(), 50.0);
+        assert_eq!(ghosts[1].min.x - ghosts[0].max.x, 1.0);
+        let slots = compute_multi_drag_segment_rects(184.0, 492.0, 48.0, &[20.2, 20.2], 6.188, 0.0);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].height(), 48.0);
+        assert_eq!(slots[1].min.x, slots[0].max.x);
     }
 }
