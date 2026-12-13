@@ -979,11 +979,33 @@ impl EditorWorkspaceState {
         }
     }
 
+    /// Removes any clips on `track_index` from the current Timeline selection (used when locking a track).
+    pub fn deselect_clips_on_track(&mut self, track_index: usize) {
+        let remaining: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|&id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| c.track_index != track_index)
+            })
+            .collect();
+        self.set_timeline_clip_selection(remaining);
+    }
+
     pub fn toggle_track_locked(&mut self, track_index: usize) {
-        if track_index == 0 {
+        let now_locked = if track_index == 0 {
             self.main_track.locked = !self.main_track.locked;
+            self.main_track.locked
         } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
             t.locked = !t.locked;
+            t.locked
+        } else {
+            false
+        };
+        if now_locked {
+            self.deselect_clips_on_track(track_index);
         }
     }
 
@@ -2681,5 +2703,43 @@ mod tests {
         // Single Undo reverts BOTH dropped clips cleanly.
         assert!(state.undo_timeline());
         assert!(state.timeline_clips.is_empty());
+    }
+
+    #[test]
+    fn locking_track_deselects_clips_on_that_track_only() {
+        let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+        let m1 = state.add_imported_media(
+            "C:/Videos/a.mp4".to_owned(),
+            "a.mp4".to_owned(),
+            MediaAssetKind::Video,
+            10.0,
+            1080,
+            1920,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        let c_main = state
+            .add_media_to_timeline_on_track(m1, 0.0, 1.0, 0, 0.0, false, "12:00:01".to_owned())
+            .expect("main clip");
+        let c_ov = state
+            .add_media_to_timeline_on_track(m1, 0.0, 1.0, 1, 2.0, true, "12:00:02".to_owned())
+            .expect("overlay clip");
+
+        state.set_timeline_clip_selection(vec![c_main, c_ov]);
+        assert!(state.is_timeline_clip_selected(c_main));
+        assert!(state.is_timeline_clip_selected(c_ov));
+
+        // Locking Main Track deselects only `c_main`, keeping `c_ov` selected.
+        state.toggle_track_locked(0);
+        assert!(state.is_track_locked(0));
+        assert!(!state.is_timeline_clip_selected(c_main));
+        assert!(state.is_timeline_clip_selected(c_ov));
+        assert_eq!(state.selected_timeline_clip_id, Some(c_ov));
+
+        // Locking Overlay Track 1 deselects `c_ov` as well.
+        state.toggle_track_locked(1);
+        assert!(state.is_track_locked(1));
+        assert!(state.selected_timeline_clip_ids_effective().is_empty());
+        assert_eq!(state.selected_timeline_clip_id, None);
     }
 }

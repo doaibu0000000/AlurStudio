@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, TextureHandle, TextureOptions};
+use eframe::egui::{self, Color32, ColorImage, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode};
 
 use crate::svg_icons::{rasterize_linear_rect, DrawOp};
 
@@ -146,6 +146,7 @@ pub struct EditorIconTextures {
     pub th_mute_on: TextureHandle,
     pub th_more: TextureHandle,
     pub th_cover_edit: TextureHandle,
+    pub th_lock_stripes: TextureHandle,
     pub insp_reset: TextureHandle,
     pub insp_align_left: TextureHandle,
     pub insp_align_hcenter: TextureHandle,
@@ -327,6 +328,16 @@ impl EditorIconTextures {
             th_mute_on: upload("ed_th_mute_on", 16.0, 16.0, 16, 16, OPS_TH_MUTE_ON),
             th_more: upload("ed_th_more", 21.0, 20.0, 16, 16, OPS_TH_MORE),
             th_cover_edit: upload("ed_th_cover_edit", 18.0, 18.0, 14, 14, OPS_TH_COVER_EDIT),
+            th_lock_stripes: ctx.load_texture(
+                "ed_th_lock_stripes",
+                build_track_lock_stripes_image(),
+                TextureOptions {
+                    magnification: TextureFilter::Linear,
+                    minification: TextureFilter::Linear,
+                    wrap_mode: TextureWrapMode::Repeat,
+                    mipmap_mode: None,
+                },
+            ),
             insp_reset: upload("ed_insp_reset", 23.0, 22.0, 18, 18, OPS_INSP_RESET),
             insp_align_left: upload("ed_insp_align_left", 26.0, 23.0, 26, 22, OPS_INSP_ALIGN_LEFT),
             insp_align_hcenter: upload("ed_insp_align_hcenter", 27.0, 23.0, 26, 22, OPS_INSP_ALIGN_HCENTER),
@@ -358,6 +369,28 @@ impl EditorIconTextures {
             cursor_drag_copy: build_drag_copy_cursor(ppp),
         }
     }
+}
+
+/// Builds the exact CapCut 10.0 `horizontalStripes.png` (`MainTimeLineTrack.qml` L71) repeating
+/// `12×12` 2x diagonal `\` stripe tile (`sourceSize: 144×144` over `288×288` -> `6.0` logical px
+/// period; `rgba(255,255,255,0x4C)` core, `rgba(255,255,255,0x1D)` AA edges, transparent gap).
+pub fn build_track_lock_stripes_image() -> ColorImage {
+    const PERIOD: usize = 12;
+    let core = rgba(0xFF, 0xFF, 0xFF, 0x4C);
+    let edge = rgba(0xFF, 0xFF, 0xFF, 0x1D);
+    let mut pixels = Vec::with_capacity(PERIOD * PERIOD);
+    for y in 0..PERIOD {
+        for x in 0..PERIOD {
+            let d = (x as isize - y as isize).rem_euclid(PERIOD as isize);
+            let col = match d {
+                0 | 1 | 2 | 10 | 11 => core,
+                3 | 9 => edge,
+                _ => Color32::TRANSPARENT,
+            };
+            pixels.push(col);
+        }
+    }
+    ColorImage::new([PERIOD, PERIOD], pixels)
 }
 
 /// Rasterizes a vector cursor SVG into a straight-RGBA OS `CustomCursorImage`,
@@ -1853,5 +1886,13 @@ mod tests {
         assert_eq!(px_at(15, 26), &[0, 0, 0, 255]); // bottom arm of `+`
         assert_eq!(px_at(12, 24), &[255, 255, 255, 255]); // 1px white margin left of `+`
         assert_eq!(px_at(19, 28), &[0, 0, 0, 255]); // bottom-right black frame
+
+        // CapCut 10.0 `horizontalStripes.png` (`MainTimeLineTrack.qml` L71): exact 12×12 2x tile.
+        let stripes = build_track_lock_stripes_image();
+        assert_eq!(stripes.resolution(), [12, 12]);
+        let row0: Vec<u8> = (0..12).map(|x| stripes.pixels()[x].a()).collect();
+        assert_eq!(row0, vec![0x4C, 0x4C, 0x4C, 0x1D, 0, 0, 0, 0, 0, 0x1D, 0x4C, 0x4C]);
+        let row3: Vec<u8> = (0..12).map(|x| stripes.pixels()[3 * 12 + x].a()).collect();
+        assert_eq!(row3, vec![0x1D, 0x4C, 0x4C, 0x4C, 0x4C, 0x4C, 0x1D, 0, 0, 0, 0, 0]);
     }
 }
