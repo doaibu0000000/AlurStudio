@@ -366,7 +366,7 @@ impl EditorIconTextures {
             player_scale_enable: upload("ed_player_scale_enable", 24.0, 24.0, 28, 28, OPS_PLAYER_SCALE_ENABLE),
             player_scale_down: upload("ed_player_scale_down", 24.0, 24.0, 24, 24, OPS_PLAYER_SCALE_DOWN),
             player_scale_up: upload("ed_player_scale_up", 24.0, 24.0, 24, 24, OPS_PLAYER_SCALE_UP),
-            player_scale_slider: upload("ed_player_scale_slider", 9.0, 12.0, 9, 12, OPS_PLAYER_SCALE_SLIDER),
+            player_scale_slider: upload("ed_player_scale_slider", 8.0, 12.0, 8, 12, OPS_PLAYER_SCALE_SLIDER),
             player_fullscreen: upload("ed_player_fullscreen", 14.0, 14.0, 14, 14, OPS_PLAYER_FULLSCREEN),
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
@@ -1881,9 +1881,9 @@ const OPS_PLAYER_SCALE_UP: &[DrawOp] = &[
     DrawOp::Stroke { path: "M11.9999 14.4749V9.5249", width: 1.29, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
 ];
 
-// CapCut 10.0 REA SVG: `Player/resource/Image/scale/slider.svg` (`9×12`, `#FAFAFA`)
+// CapCut 10.0 REA SVG: `GeneralBizUI/resources/controls/slider/button.svg` (`8×12`, `#FFFFFF`, `VEDegreeSlider.qml:69`)
 const OPS_PLAYER_SCALE_SLIDER: &[DrawOp] = &[
-    DrawOp::FillNonZero { path: "M0.726807 2C0.726807 0.895431 1.62224 0 2.72681 0H6.72681C7.83138 0 8.72681 0.895431 8.72681 2V8C8.72681 10.2091 6.93595 12 4.72681 12C2.51767 12 0.726807 10.2091 0.726807 8V2Z", color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::FillNonZero { path: "M7.4 0.6C7 0.2 6.5 0 6 0H2C1.5 0 1 0.2 0.6 0.6C0.2 1 0 1.5 0 2V8C0 9.1 0.4 10.1 1.2 10.8C2 11.6 2.9 12 4 12C5.1 12 6.1 11.6 6.8 10.8C7.6 10.1 8 9.1 8 8V2C8 1.5 7.8 1 7.4 0.6Z", color: Color32::WHITE },
 ];
 
 // CapCut 10.0 REA SVG: `Player/resource/Image/fullscreen.svg` (`14×14`, `#D4D4D4`)
@@ -2020,7 +2020,7 @@ mod tests {
             ("player_scale_enable", 24.0, 24.0, 28, 28, OPS_PLAYER_SCALE_ENABLE),
             ("player_scale_down", 24.0, 24.0, 24, 24, OPS_PLAYER_SCALE_DOWN),
             ("player_scale_up", 24.0, 24.0, 24, 24, OPS_PLAYER_SCALE_UP),
-            ("player_scale_slider", 9.0, 12.0, 9, 12, OPS_PLAYER_SCALE_SLIDER),
+            ("player_scale_slider", 8.0, 12.0, 8, 12, OPS_PLAYER_SCALE_SLIDER),
             ("player_fullscreen", 14.0, 14.0, 14, 14, OPS_PLAYER_FULLSCREEN),
             ("quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             ("editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
