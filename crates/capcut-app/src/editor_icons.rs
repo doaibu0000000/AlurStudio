@@ -163,6 +163,9 @@ pub struct EditorIconTextures {
     pub player_fullscreen: TextureHandle,
     pub player_quit_fullscreen: TextureHandle,
     pub player_progress_dot: TextureHandle,
+    pub player_edit_close: TextureHandle,
+    pub player_edit_rotate: TextureHandle,
+    pub player_edit_cursor_scale: TextureHandle,
     pub quick_edit_entry: TextureHandle,
     pub editpilot_logo: TextureHandle,
     pub tl_placeholder_film: TextureHandle,
@@ -228,6 +231,10 @@ impl EditorIconTextures {
         let upload = |id: &str, vb_w: f32, vb_h: f32, lw: usize, lh: usize, ops: &[DrawOp]| {
             let img = rasterize_linear_rect(vb_w, vb_h, phys(lw, ppp), phys(lh, ppp), ops);
             ctx.load_texture(id, img, TextureOptions::NEAREST)
+        };
+        let upload_linear = |id: &str, vb_w: f32, vb_h: f32, lw: usize, lh: usize, ops: &[DrawOp]| {
+            let img = rasterize_linear_rect(vb_w, vb_h, phys(lw, ppp), phys(lh, ppp), ops);
+            ctx.load_texture(id, img, TextureOptions::LINEAR)
         };
         Self {
             scale_key: scale_key(ppp),
@@ -374,6 +381,9 @@ impl EditorIconTextures {
             player_fullscreen: upload("ed_player_fullscreen", 14.0, 14.0, 14, 14, OPS_PLAYER_FULLSCREEN),
             player_quit_fullscreen: upload("ed_player_quit_fullscreen", 28.0, 28.0, 28, 28, OPS_PLAYER_QUIT_FULLSCREEN),
             player_progress_dot: upload("ed_player_progress_dot", 8.0, 8.0, 16, 16, OPS_PLAYER_PROGRESS_DOT),
+            player_edit_close: upload_linear("ed_player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
+            player_edit_rotate: upload_linear("ed_player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
+            player_edit_cursor_scale: upload_linear("ed_player_edit_cursor_scale", 30.0, 20.0, 60, 40, OPS_PLAYER_EDIT_CURSOR_SCALE),
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
@@ -1914,6 +1924,33 @@ const OPS_PLAYER_PROGRESS_DOT: &[DrawOp] = &[
     DrawOp::FillNonZero { path: "M4 2C5.1046 2 6 2.8954 6 4C6 5.1046 5.1046 6 4 6C2.8954 6 2 5.1046 2 4C2 2.8954 2.8954 2 4 2Z", color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
 ];
 
+// CapCut 10.0 REA SVG: `MaterialPanel/resource/Base/close2.svg` (`16×16` viewBox, `#4C4C4C`, `EditControl.qml:1567`)
+const OPS_PLAYER_EDIT_CLOSE: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M3.55554 3.55566L12.4444 12.4446", width: 1.15556, color: Color32::from_rgb(0x4C, 0x4C, 0x4C) },
+    DrawOp::Stroke { path: "M12.4444 3.55566L3.55554 12.4446", width: 1.15556, color: Color32::from_rgb(0x4C, 0x4C, 0x4C) },
+];
+
+// CapCut 10.0 REA SVG: `Player/resource/Image/rotation.svg` (`20×20` viewBox, `#000000`, `EditControl.qml:1900`)
+const OPS_PLAYER_EDIT_ROTATE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M16.126 12.185l1.566-2.182c.311-.423.168-.82-.342-.82h-.889c-.385-3.14-3.127-5.683-6.46-5.683-1.765 0-3.375.752-4.507 1.915-.354.323-.354.77-.1 1.038.262.286.685.336 1.076 0 .89-.914 2.145-1.492 3.532-1.492 2.561 0 4.613 1.865 4.986 4.221h-.97c-.497 0-.647.398-.342.821l1.573 2.182c.242.342.628.342.877 0zM10.002 16.5c1.778 0 3.388-.752 4.52-1.915.348-.33.348-.777.1-1.044-.268-.286-.685-.33-1.083.006-.883.914-2.138 1.492-3.537 1.492-2.556 0-4.607-1.859-4.98-4.221h.957c.504 0 .647-.398.342-.815L4.754 7.815c-.248-.342-.634-.342-.876 0L2.305 9.997c-.305.423-.168.82.342.82h.901c.386 3.14 3.128 5.683 6.454 5.683z",
+        color: Color32::BLACK,
+    },
+];
+
+// CapCut 10.0 REA SVG: `Player/resource/Image/cursor_shape.svg` (`30×20` viewBox, `#363B3E` + `1px #FFFFFF`, `EditControl.qml:1538`)
+const OPS_PLAYER_EDIT_CURSOR_SCALE: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M19 5V7.5H11V5V3.95969L10.1877 4.60957L5.18765 8.60957L4.69961 9L5.18765 9.39043L10.1877 13.3904L11 14.0403V13V10.5H19V13V14.0403L19.8123 13.3904L24.8123 9.39043L25.3004 9L24.8123 8.60957L19.8123 4.60957L19 3.95969V5Z",
+        width: 1.0,
+        color: Color32::WHITE,
+    },
+    DrawOp::FillEvenOdd {
+        path: "M10.5 10H19.5V13L24.5 9L19.5 5V8H10.5V5L5.5 9L10.5 13V10Z",
+        color: Color32::from_rgb(0x36, 0x3B, 0x3E),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2048,6 +2085,9 @@ mod tests {
             ("player_fullscreen", 14.0, 14.0, 14, 14, OPS_PLAYER_FULLSCREEN),
             ("player_quit_fullscreen", 28.0, 28.0, 28, 28, OPS_PLAYER_QUIT_FULLSCREEN),
             ("player_progress_dot", 8.0, 8.0, 16, 16, OPS_PLAYER_PROGRESS_DOT),
+            ("player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
+            ("player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
+            ("player_edit_cursor_scale", 30.0, 20.0, 60, 40, OPS_PLAYER_EDIT_CURSOR_SCALE),
             ("quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             ("editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             ("tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),

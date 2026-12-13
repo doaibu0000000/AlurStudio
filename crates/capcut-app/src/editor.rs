@@ -325,6 +325,73 @@ pub struct EditorUiState {
     pub player_fullscreen_last_activity: f64,
     /// True while dragging the `FullScreenToolBar` seekbar (`FullScreenToolBar.qml:610`).
     pub player_fullscreen_seeking: bool,
+    /// Active CapCut 10.0 `EditControl.qml` interactive transform drag (move / corner scale / rotate)
+    /// and live cyan alignment snap guides (`EditPanel.qml:570-712`).
+    player_edit_drag: Option<PlayerEditDragState>,
+}
+
+/// Active scale corner dot in CapCut 10.0 `EditControl.qml` (`dotRT`, `dotLB`, `dotRB`; `dotLT` is delete `×`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayerEditCorner {
+    Rt,
+    Lb,
+    Rb,
+}
+
+impl PlayerEditCorner {
+    /// True for NW-SE diagonal (`dotRB` -> `+45° + clip_rot`), false for NE-SW (`dotRT`/`dotLB` -> `-45° + clip_rot`).
+    /// Exact match to `EditControl.qml:1439-1446` (`_diagNWSE`) & `:1542`.
+    #[must_use]
+    const fn is_diag_nwse(self) -> bool {
+        matches!(self, Self::Rb)
+    }
+}
+
+/// Active cyan (`#00C1CD`) `1px` magnetic snap guide lines (`EditPanel.qml:579-711`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PlayerEditSnapGuides {
+    line_l: bool,
+    line_r: bool,
+    line_t: bool,
+    line_b: bool,
+    line_v: bool,
+    line_h: bool,
+}
+
+/// Active interaction mode inside CapCut 10.0 `EditControl.qml`.
+#[derive(Debug, Clone)]
+enum PlayerEditDragMode {
+    Move {
+        grab_offset: Vec2,
+        press_pos: Pos2,
+        moved: bool,
+    },
+    Scale {
+        corner: PlayerEditCorner,
+        start_pos: Pos2,
+        center_pos: Pos2,
+        offset_pos: Vec2,
+        overturn: Vec2,
+        start_scale_x: f32,
+        start_scale_y: f32,
+        moved: bool,
+    },
+    Rotate {
+        center_pos: Pos2,
+        last_vec: Vec2,
+        base_deg: f32,
+        unwrapped_delta_deg: f32,
+        moved: bool,
+    },
+}
+
+/// Persistent drag state for CapCut 10.0 Player canvas transform manipulation (`EditControl.qml`).
+#[derive(Debug, Clone)]
+struct PlayerEditDragState {
+    clip_id: u64,
+    undo_snapshot: Vec<TimelineClip>,
+    mode: PlayerEditDragMode,
+    guides: PlayerEditSnapGuides,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -13369,6 +13436,7 @@ fn show_player_panel(
     let mut active_zoomed_frame: Option<Rect> = None;
 
     if let Some(ref asset) = selected_asset {
+        ui_state.player_edit_drag = None;
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
             (asset.width as f32, asset.height as f32)
         } else {
@@ -13496,6 +13564,36 @@ fn show_player_panel(
             ui_state.player_target_phys_size = frame_phys;
             let visible_canvas_clip = base_rect.intersect(canvas_rect);
 
+            // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: process direct canvas transform
+            // interactions (move, corner scale, rotate, top-left delete, click-to-select) BEFORE
+            // painting the video frame so both video and selection handles move with zero-frame lag.
+            let minimap_rect = (zoom_factor > 1.0 + 1e-4)
+                .then(|| {
+                    compute_player_minimap_layout(
+                        canvas_rect,
+                        raw_base_rect,
+                        zoom_factor,
+                        ui_state.player_pan_norm,
+                    )
+                    .map(|m| m.global_rect)
+                })
+                .flatten();
+            let edit_hovered_corner = update_player_edit_control_interaction(
+                ui,
+                canvas_rect,
+                base_rect,
+                canvas_w,
+                canvas_h,
+                minimap_rect,
+                state,
+                ui_state,
+            );
+
+            // Re-read the active visible video clip after interactive transform / delete updates.
+            let active_timeline = state
+                .active_visible_video_clip_at(state.timeline_playhead_secs)
+                .map(|(c, a)| (c.clone(), a.clone()));
+
             // Black composition viewport canvas (`base_rect`), shown even in empty gaps or when hidden.
             let canvas_painter = ui.painter().with_clip_rect(canvas_rect);
             canvas_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
@@ -13585,7 +13683,18 @@ fn show_player_panel(
                 if let Some(tex) = preview_tex {
                     if visible_canvas_clip.is_positive() {
                         let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
-                        clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                        if clip.transform.rotate_deg.abs() < 1e-4 {
+                            clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                        } else {
+                            paint_rotated_image(
+                                &clip_painter,
+                                tex.id(),
+                                draw_rect.center(),
+                                draw_rect.size(),
+                                clip.transform.rotate_deg.to_radians(),
+                                Color32::WHITE,
+                            );
+                        }
                     }
                 }
             }
@@ -13607,53 +13716,27 @@ fn show_player_panel(
                 );
             }
 
-            // CapCut `Player.qml` selected-clip transform bounding box (`1px #FFFFFF` + 4 circular
-            // white corner handles): displayed whenever the playhead lies inside ANY selected
-            // visible clip (preferring the topmost track, updating live during marquee box drag).
-            let total = state.timeline_duration_secs();
-            let active_selected = state
-                .timeline_clips
-                .iter()
-                .filter(|c| state.is_timeline_clip_selected(c.id))
-                .filter(|c| !state.is_track_hidden(c.track_index))
-                .filter(|c| {
-                    (state.timeline_playhead_secs >= c.start_secs
-                        && state.timeline_playhead_secs < c.end_secs())
-                        || (total > 0.0
-                            && state.timeline_playhead_secs >= total - 0.05
-                            && (state.timeline_playhead_secs - c.end_secs()).abs() <= 0.05)
-                })
-                .max_by_key(|c| (c.track_index, c.id));
-            if let Some(sel) = active_selected {
-                let (sel_src_w, sel_src_h) = state
-                    .media_by_id(sel.media_id)
-                    .filter(|a| a.width > 0 && a.height > 0)
-                    .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
-                let sel_fit = fit_media_rect_in_canvas(base_rect, sel_src_w, sel_src_h);
-                let sel_draw_rect =
-                    apply_video_transform_rect(sel_fit, sel_src_w, &sel.transform);
-                let box_painter = ui.painter().with_clip_rect(canvas_rect.expand(4.0));
-                box_painter.rect_stroke(
-                    sel_draw_rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(1.0, Color32::WHITE),
-                    StrokeKind::Inside,
-                );
-                for corner in [
-                    sel_draw_rect.left_top(),
-                    sel_draw_rect.right_top(),
-                    sel_draw_rect.left_bottom(),
-                    sel_draw_rect.right_bottom(),
-                ] {
-                    box_painter.circle(
-                        corner,
-                        3.5,
-                        Color32::WHITE,
-                        Stroke::new(0.75, Color32::from_rgb(0x20, 0x20, 0x24)),
-                    );
-                }
-            }
+            // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
+            // rotated `1px #FFFFFF` selection frame, `16×16` top-left delete button (`close2.svg`),
+            // `9×9` corner scale dots (`dotRT/dotLB/dotRB`), `16×16` bottom rotate handle (`rotation.svg`),
+            // `70×24` white rotation angle pill, and custom rotated `30×20` `cursor_shape.svg` cursor.
+            paint_player_edit_control_overlay(
+                ui,
+                canvas_rect,
+                base_rect,
+                canvas_w,
+                canvas_h,
+                state,
+                ui_state,
+                edit_hovered_corner,
+                editor_icons,
+                cleartype_text,
+            );
+        } else {
+            ui_state.player_edit_drag = None;
         }
+    } else {
+        ui_state.player_edit_drag = None;
     }
 
     // CapCut `EditPanel.qml:115-145` + `VECreator.dll` `MiniMapView` (`0x1823c0680`/`0x1823c0750`/
@@ -14731,6 +14814,1136 @@ fn paint_and_interact_player_minimap(
     );
 }
 
+/// CapCut 10.0 `EditControl.qml` + `EditPanel.qml` interactive Player canvas transform constants.
+const PLAYER_EDIT_ABSOR_DISTANCE_PX: f32 = 5.0; // EditControl.qml:44 `absorDistance: 5`
+const PLAYER_EDIT_ABSOR_ANGLE_DEG: f32 = 4.0; // EditControl.qml:43 `absorAngle: 4`
+const PLAYER_EDIT_DOT_WIDTH: f32 = 9.0; // EditControl.qml:45 `dotWidth: 9`
+const PLAYER_EDIT_CLOSE_DOT_WIDTH: f32 = 16.0; // EditControl.qml:50 `closeDotWidth: 16`
+const PLAYER_EDIT_CLOSE_ICON_SIZE: f32 = 10.0; // EditControl.qml:1564-1565 `width: 10; height: 10`
+const PLAYER_EDIT_ROT_BTN_WIDTH: f32 = 16.0; // EditControl.qml:1885 `width: 16`
+const PLAYER_EDIT_ROT_TOP_MARGIN: f32 = 11.0; // EditControl.qml:53 `rotationTopMargin: 11`
+const PLAYER_EDIT_DOT_HIT_MARGIN: f32 = 4.0; // EditControl.qml:1451, 1906 `anchors.margins: -4`
+const PLAYER_EDIT_ROT_PILL_MIN_W: f32 = 70.0; // EditControl.qml:2166 `width: 70`
+const PLAYER_EDIT_ROT_PILL_H: f32 = 24.0; // EditControl.qml:2167 `height: 24`
+const PLAYER_EDIT_ROT_PILL_TOP_MARGIN: f32 = 12.0; // EditControl.qml:2170 `anchors.topMargin: 12`
+const PLAYER_EDIT_MIN_SIZE_PX: f32 = 10.0; // EditControl.qml:149-150 `minWidth/minHeight: 10`
+const PLAYER_EDIT_DOT_VISIBLE_MIN_PX: f32 = 20.0; // EditControl.qml:147 `>= 20`
+const PLAYER_EDIT_DOT_COLOR: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0); // LVColor.Text_Primary
+const PLAYER_EDIT_SNAP_LINE_COLOR: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD); // LVColor.Brand_Primary_Default
+const PLAYER_EDIT_SCALE_MIN_PCT: f32 = 1.0; // EditControl.qml:514 `0.01`
+const PLAYER_EDIT_SCALE_MAX_PCT: f32 = 5000.0; // CapCut 10.0 50x max scale
+const PLAYER_EDIT_ROT_MIN_DEG: f32 = -9999.0; // EditControl.qml:110
+const PLAYER_EDIT_ROT_MAX_DEG: f32 = 9999.0; // EditControl.qml:109
+const PLAYER_EDIT_CURSOR_W: f32 = 30.0; // EditControl.qml:1537 `sourceSize: Qt.size(30, 20)`
+const PLAYER_EDIT_CURSOR_H: f32 = 20.0;
+
+/// Paints a textured quad rotated clockwise by `angle_rad` around `center`.
+fn paint_rotated_image(
+    painter: &egui::Painter,
+    texture_id: egui::TextureId,
+    center: Pos2,
+    size: Vec2,
+    angle_rad: f32,
+    tint: Color32,
+) {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return;
+    }
+    let hw = size.x * 0.5;
+    let hh = size.y * 0.5;
+    let (s, c) = angle_rad.sin_cos();
+    let rot = |lx: f32, ly: f32| -> Pos2 {
+        Pos2::new(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
+    };
+    let mut mesh = egui::Mesh::with_texture(texture_id);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(-hw, -hh),
+        uv: Pos2::new(0.0, 0.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(hw, -hh),
+        uv: Pos2::new(1.0, 0.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(hw, hh),
+        uv: Pos2::new(1.0, 1.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(-hw, hh),
+        uv: Pos2::new(0.0, 1.0),
+        color: tint,
+    });
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Rotated screen-space geometry of CapCut 10.0 `EditControl.qml` (`editArea`, `segmentOverArea`,
+/// `dotLT`/`dotRT`/`dotLB`/`dotRB`, and `rotationBtn`).
+#[derive(Debug, Clone, Copy)]
+struct PlayerEditControlGeometry {
+    center: Pos2,
+    size: Vec2,
+    rotation_deg: f32,
+    lt: Pos2,
+    rt: Pos2,
+    rb: Pos2,
+    lb: Pos2,
+    rot_btn_center: Pos2,
+    dots_visible: bool,
+}
+
+impl PlayerEditControlGeometry {
+    #[must_use]
+    const fn corner_pos(self, corner: PlayerEditCorner) -> Pos2 {
+        match corner {
+            PlayerEditCorner::Rt => self.rt,
+            PlayerEditCorner::Lb => self.lb,
+            PlayerEditCorner::Rb => self.rb,
+        }
+    }
+}
+
+/// Computes exact CapCut 10.0 `EditControl.qml` corner and rotation handle screen coordinates.
+#[must_use]
+fn compute_player_edit_geometry(draw_rect: Rect, rotation_deg: f32) -> PlayerEditControlGeometry {
+    let center = draw_rect.center();
+    let size = draw_rect.size();
+    let hw = size.x * 0.5;
+    let hh = size.y * 0.5;
+    let (s, c) = rotation_deg.to_radians().sin_cos();
+    let rot = |lx: f32, ly: f32| -> Pos2 {
+        Pos2::new(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
+    };
+    let rot_btn_offset_y =
+        hh + PLAYER_EDIT_DOT_WIDTH * 0.5 + PLAYER_EDIT_ROT_TOP_MARGIN + PLAYER_EDIT_ROT_BTN_WIDTH * 0.5;
+    PlayerEditControlGeometry {
+        center,
+        size,
+        rotation_deg,
+        lt: rot(-hw, -hh),
+        rt: rot(hw, -hh),
+        rb: rot(hw, hh),
+        lb: rot(-hw, hh),
+        rot_btn_center: rot(0.0, rot_btn_offset_y),
+        dots_visible: size.x >= PLAYER_EDIT_DOT_VISIBLE_MIN_PX
+            && size.y >= PLAYER_EDIT_DOT_VISIBLE_MIN_PX,
+    }
+}
+
+/// Tests whether screen point `p` falls inside the rotated rectangle centered at `center`.
+#[must_use]
+fn point_in_rotated_box(p: Pos2, center: Pos2, size: Vec2, rotation_deg: f32) -> bool {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return false;
+    }
+    let d = p - center;
+    let (s, c) = rotation_deg.to_radians().sin_cos();
+    let lx = d.x * c + d.y * s;
+    let ly = -d.x * s + d.y * c;
+    lx.abs() <= size.x * 0.5 && ly.abs() <= size.y * 0.5
+}
+
+#[must_use]
+fn is_right_angle_rotation(deg: f32) -> bool {
+    let r = deg.rem_euclid(90.0);
+    r < 0.05 || (90.0 - r) < 0.05
+}
+
+#[must_use]
+fn is_half_turn_rotation(deg: f32) -> bool {
+    let r = deg.rem_euclid(180.0);
+    r < 0.05 || (180.0 - r) < 0.05
+}
+
+/// CapCut 10.0 `EditControl.qml:857-943` drag-move magnetic snapping (`absorDistance: 5px`,
+/// `lineV`/`lineH` canvas center, `lineL`/`lineR`/`lineT`/`lineB` canvas edges when `rot % 90 == 0`,
+/// optional 5%/10% operator safe-area guides, `±0.004` center deadzone, and `Ctrl` bypass).
+#[must_use]
+fn apply_player_edit_move_snap(
+    candidate_center: Pos2,
+    clip_size: Vec2,
+    rotation_deg: f32,
+    base_rect: Rect,
+    operator_safe_area: bool,
+    ctrl_held: bool,
+) -> (Pos2, PlayerEditSnapGuides) {
+    let mut guides = PlayerEditSnapGuides::default();
+    if ctrl_held || !base_rect.is_positive() {
+        return (candidate_center, guides);
+    }
+
+    let mut offset_x = 0.0_f32;
+    let mut offset_y = 0.0_f32;
+    let mut has_x = false;
+    let mut has_y = false;
+
+    let cx = base_rect.center().x;
+    if (candidate_center.x - cx).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+        offset_x = cx - candidate_center.x;
+        guides.line_v = true;
+        has_x = true;
+    }
+    let cy = base_rect.center().y;
+    if (candidate_center.y - cy).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+        offset_y = cy - candidate_center.y;
+        guides.line_h = true;
+        has_y = true;
+    }
+
+    if operator_safe_area {
+        for frac in [0.05_f32, 0.10, 0.90, 0.95] {
+            if !has_x {
+                let lx = base_rect.min.x + base_rect.width() * frac;
+                if (candidate_center.x - lx).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    offset_x = lx - candidate_center.x;
+                    has_x = true;
+                }
+            }
+            if !has_y {
+                let ly = base_rect.min.y + base_rect.height() * frac;
+                if (candidate_center.y - ly).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    offset_y = ly - candidate_center.y;
+                    has_y = true;
+                }
+            }
+        }
+    }
+
+    if is_right_angle_rotation(rotation_deg) {
+        let (eff_w, eff_h) = if is_half_turn_rotation(rotation_deg) {
+            (clip_size.x, clip_size.y)
+        } else {
+            (clip_size.y, clip_size.x)
+        };
+        let p1_x = candidate_center.x - eff_w * 0.5;
+        let p4_x = candidate_center.x + eff_w * 0.5;
+        let p1_y = candidate_center.y - eff_h * 0.5;
+        let p4_y = candidate_center.y + eff_h * 0.5;
+
+        for edge_x in [p1_x, p4_x] {
+            if !has_x {
+                if (edge_x - base_rect.max.x).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    offset_x = base_rect.max.x - edge_x;
+                    guides.line_r = true;
+                    has_x = true;
+                } else if (edge_x - base_rect.min.x).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    offset_x = base_rect.min.x - edge_x;
+                    guides.line_l = true;
+                    has_x = true;
+                } else if operator_safe_area {
+                    for frac in [0.05_f32, 0.10, 0.90, 0.95] {
+                        let lx = base_rect.min.x + base_rect.width() * frac;
+                        if (edge_x - lx).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                            offset_x = lx - edge_x;
+                            has_x = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for edge_y in [p1_y, p4_y] {
+            if !has_y {
+                if (edge_y - base_rect.min.y).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    offset_y = base_rect.min.y - edge_y;
+                    guides.line_t = true;
+                    has_y = true;
+                } else if (edge_y - base_rect.max.y).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    offset_y = base_rect.max.y - edge_y;
+                    guides.line_b = true;
+                    has_y = true;
+                } else if operator_safe_area {
+                    for frac in [0.05_f32, 0.10, 0.90, 0.95] {
+                        let ly = base_rect.min.y + base_rect.height() * frac;
+                        if (edge_y - ly).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                            offset_y = ly - edge_y;
+                            has_y = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Light up any coincident edge guides after the final offset is chosen (e.g. centered full-size clip).
+        let final_l = p1_x + offset_x;
+        let final_r = p4_x + offset_x;
+        let final_t = p1_y + offset_y;
+        let final_b = p4_y + offset_y;
+        if (final_l - base_rect.min.x).abs() <= 0.5 || (final_r - base_rect.min.x).abs() <= 0.5 {
+            guides.line_l = true;
+        }
+        if (final_r - base_rect.max.x).abs() <= 0.5 || (final_l - base_rect.max.x).abs() <= 0.5 {
+            guides.line_r = true;
+        }
+        if (final_t - base_rect.min.y).abs() <= 0.5 || (final_b - base_rect.min.y).abs() <= 0.5 {
+            guides.line_t = true;
+        }
+        if (final_b - base_rect.max.y).abs() <= 0.5 || (final_t - base_rect.max.y).abs() <= 0.5 {
+            guides.line_b = true;
+        }
+    }
+
+    let mut snapped = candidate_center + Vec2::new(offset_x, offset_y);
+    if is_right_angle_rotation(rotation_deg) {
+        if ((snapped.x - base_rect.center().x) / base_rect.width().max(1.0)).abs() < 0.004 {
+            snapped.x = base_rect.center().x;
+        }
+        if ((snapped.y - base_rect.center().y) / base_rect.height().max(1.0)).abs() < 0.004 {
+            snapped.y = base_rect.center().y;
+        }
+    }
+    (snapped, guides)
+}
+
+/// CapCut 10.0 `EditControl.qml:511-628` corner-scale snapping (`99%..101% -> 100%`,
+/// `absorDistance: 5px` canvas edge snapping on `lineL`/`lineR`/`lineT`/`lineB`, uniform aspect
+/// preservation, `minWidth/minHeight >= 10px`, and `Ctrl` bypass).
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+fn apply_player_edit_scale_snap(
+    raw_scale_x_pct: f32,
+    raw_scale_y_pct: f32,
+    uniform_scale: bool,
+    center: Pos2,
+    orig_fit_size: Vec2,
+    rotation_deg: f32,
+    base_rect: Rect,
+    operator_safe_area: bool,
+    ctrl_held: bool,
+) -> (f32, f32, PlayerEditSnapGuides) {
+    let min_x_pct =
+        ((PLAYER_EDIT_MIN_SIZE_PX / orig_fit_size.x.max(1.0)) * 100.0).max(PLAYER_EDIT_SCALE_MIN_PCT);
+    let min_y_pct =
+        ((PLAYER_EDIT_MIN_SIZE_PX / orig_fit_size.y.max(1.0)) * 100.0).max(PLAYER_EDIT_SCALE_MIN_PCT);
+    let mut sx = raw_scale_x_pct.clamp(min_x_pct, PLAYER_EDIT_SCALE_MAX_PCT);
+    let mut sy = if uniform_scale {
+        sx
+    } else {
+        raw_scale_y_pct.clamp(min_y_pct, PLAYER_EDIT_SCALE_MAX_PCT)
+    };
+    let mut guides = PlayerEditSnapGuides::default();
+
+    if ctrl_held || !base_rect.is_positive() || !is_right_angle_rotation(rotation_deg) {
+        return (sx, sy, guides);
+    }
+
+    if sx > 99.0 && sx < 101.0 {
+        sx = 100.0;
+        if uniform_scale {
+            sy = 100.0;
+        }
+    }
+    if !uniform_scale && sy > 99.0 && sy < 101.0 {
+        sy = 100.0;
+    }
+
+    let half_turn = is_half_turn_rotation(rotation_deg);
+    let extents = |scale_x: f32, scale_y: f32| -> (f32, f32, f32, f32) {
+        let w = orig_fit_size.x * (scale_x / 100.0);
+        let h = orig_fit_size.y * (scale_y / 100.0);
+        let (ew, eh) = if half_turn { (w, h) } else { (h, w) };
+        (
+            center.x - ew * 0.5,
+            center.x + ew * 0.5,
+            center.y - eh * 0.5,
+            center.y + eh * 0.5,
+        )
+    };
+
+    let (l, r, t, b) = extents(sx, sy);
+    let denom_x = if half_turn { orig_fit_size.x } else { orig_fit_size.y }.max(1.0);
+    let denom_y = if half_turn { orig_fit_size.y } else { orig_fit_size.x }.max(1.0);
+
+    let find_snap_x = |edge: f32| -> Option<f32> {
+        if (edge - base_rect.max.x).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+            return Some(base_rect.max.x);
+        }
+        if (edge - base_rect.min.x).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+            return Some(base_rect.min.x);
+        }
+        if operator_safe_area {
+            for frac in [0.05_f32, 0.10, 0.90, 0.95] {
+                let gx = base_rect.min.x + base_rect.width() * frac;
+                if (edge - gx).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    return Some(gx);
+                }
+            }
+        }
+        None
+    };
+    let find_snap_y = |edge: f32| -> Option<f32> {
+        if (edge - base_rect.min.y).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+            return Some(base_rect.min.y);
+        }
+        if (edge - base_rect.max.y).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+            return Some(base_rect.max.y);
+        }
+        if operator_safe_area {
+            for frac in [0.05_f32, 0.10, 0.90, 0.95] {
+                let gy = base_rect.min.y + base_rect.height() * frac;
+                if (edge - gy).abs() <= PLAYER_EDIT_ABSOR_DISTANCE_PX {
+                    return Some(gy);
+                }
+            }
+        }
+        None
+    };
+
+    // Exact priority order matching `EditControl.qml:570-612`: p1.x -> p1.y -> p4.x -> p4.y.
+    let mut snapped_axis: Option<(bool, f32)> = None; // (is_x_axis_snapped, new_pct_on_that_axis)
+    if let Some(gx) = find_snap_x(l) {
+        let pct = ((center.x - gx) * 2.0 / denom_x) * 100.0;
+        snapped_axis = Some((true, pct));
+    } else if let Some(gy) = find_snap_y(t) {
+        let pct = ((center.y - gy) * 2.0 / denom_y) * 100.0;
+        snapped_axis = Some((false, pct));
+    } else if let Some(gx) = find_snap_x(r) {
+        let pct = ((gx - center.x) * 2.0 / denom_x) * 100.0;
+        snapped_axis = Some((true, pct));
+    } else if let Some(gy) = find_snap_y(b) {
+        let pct = ((gy - center.y) * 2.0 / denom_y) * 100.0;
+        snapped_axis = Some((false, pct));
+    }
+
+    if let Some((is_x_axis, new_pct)) = snapped_axis {
+        let clamped = new_pct.clamp(
+            if is_x_axis == half_turn { min_x_pct } else { min_y_pct },
+            PLAYER_EDIT_SCALE_MAX_PCT,
+        );
+        if uniform_scale {
+            sx = clamped.clamp(min_x_pct, PLAYER_EDIT_SCALE_MAX_PCT);
+            sy = sx;
+        } else if is_x_axis == half_turn {
+            sx = clamped;
+        } else {
+            sy = clamped;
+        }
+    }
+
+    // Re-evaluate all 4 edges (`retryHandleAbsor`, `EditControl.qml:556-562, 609`) to display
+    // every coincident cyan guide line (`lineL`/`lineR`/`lineT`/`lineB`).
+    let (fl, fr, ft, fb) = extents(sx, sy);
+    if (fl - base_rect.min.x).abs() <= 0.75 || (fr - base_rect.min.x).abs() <= 0.75 {
+        guides.line_l = true;
+    }
+    if (fr - base_rect.max.x).abs() <= 0.75 || (fl - base_rect.max.x).abs() <= 0.75 {
+        guides.line_r = true;
+    }
+    if (ft - base_rect.min.y).abs() <= 0.75 || (fb - base_rect.min.y).abs() <= 0.75 {
+        guides.line_t = true;
+    }
+    if (fb - base_rect.max.y).abs() <= 0.75 || (ft - base_rect.max.y).abs() <= 0.75 {
+        guides.line_b = true;
+    }
+
+    (sx, sy, guides)
+}
+
+/// CapCut 10.0 `EditControl.qml:1989-2012` rotation magnetic snapping (`absorAngle: 4°` to any
+/// exact multiple of `90°`, clamped to `[-9999°, 9999°]`, bypassed while holding `Ctrl`).
+#[must_use]
+fn apply_player_edit_rotate_snap(raw_deg: f32, ctrl_held: bool) -> f32 {
+    let mut deg = raw_deg.clamp(PLAYER_EDIT_ROT_MIN_DEG, PLAYER_EDIT_ROT_MAX_DEG);
+    if !ctrl_held {
+        let rem = deg % 90.0;
+        let abs_rem_round = rem.abs().round();
+        if rem.abs() > 1e-4 {
+            if abs_rem_round < PLAYER_EDIT_ABSOR_ANGLE_DEG {
+                deg -= rem;
+            } else if abs_rem_round > 90.0 - PLAYER_EDIT_ABSOR_ANGLE_DEG {
+                if rem < 0.0 {
+                    deg -= 90.0 + rem;
+                } else {
+                    deg += 90.0 - rem;
+                }
+            }
+        }
+    }
+    let clamped = deg.clamp(PLAYER_EDIT_ROT_MIN_DEG, PLAYER_EDIT_ROT_MAX_DEG);
+    if clamped.abs() < 1e-4 {
+        0.0
+    } else {
+        clamped
+    }
+}
+
+/// Exact CapCut 10.0 `EditControl.qml:2899-2911` `getRealPlayerRotation(rotation) + "°"` formatter
+/// shown inside the floating `70×24` white rotation angle pill (`rotationInfo`).
+#[must_use]
+fn format_capcut_player_rotation(deg: f32) -> String {
+    let clamped = deg.clamp(PLAYER_EDIT_ROT_MIN_DEG, PLAYER_EDIT_ROT_MAX_DEG);
+    if clamped.abs() < 0.005 {
+        return "0.00°".to_owned();
+    }
+    let sign = if clamped < 0.0 { "-" } else { "" };
+    let abs_deg = clamped.abs();
+    let turns = (abs_deg / 360.0).floor() as i32;
+    let rem = abs_deg - (turns as f32) * 360.0;
+    if turns > 0 {
+        format!("{sign}{turns} | {rem:.2}°")
+    } else {
+        format!("{sign}{rem:.2}°")
+    }
+}
+
+/// Collects visible Timeline clips spanning the current playhead, ordered topmost-track first.
+fn active_visible_clips_at_playhead(state: &EditorWorkspaceState) -> Vec<u64> {
+    let total = state.timeline_duration_secs();
+    let mut clips: Vec<(usize, u64)> = state
+        .timeline_clips
+        .iter()
+        .filter(|c| !state.is_track_hidden(c.track_index))
+        .filter(|c| {
+            (state.timeline_playhead_secs >= c.start_secs
+                && state.timeline_playhead_secs < c.end_secs())
+                || (total > 0.0
+                    && state.timeline_playhead_secs >= total - 0.05
+                    && (state.timeline_playhead_secs - c.end_secs()).abs() <= 0.05)
+        })
+        .map(|c| (c.track_index, c.id))
+        .collect();
+    clips.sort_by(|a, b| b.cmp(a));
+    clips.into_iter().map(|(_, id)| id).collect()
+}
+
+/// Resolves a clip's `(src_w, src_h, media_fit, draw_rect, geometry)` on the Player canvas.
+fn resolve_clip_edit_layout(
+    state: &EditorWorkspaceState,
+    clip: &TimelineClip,
+    base_rect: Rect,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> (f32, Rect, Rect, PlayerEditControlGeometry) {
+    let (src_w, src_h) = state
+        .media_by_id(clip.media_id)
+        .filter(|a| a.width > 0 && a.height > 0)
+        .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
+    let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
+    let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
+    let geom = compute_player_edit_geometry(draw_rect, clip.transform.rotate_deg);
+    (src_w, media_fit, draw_rect, geom)
+}
+
+/// Runs CapCut 10.0 `EditControl.qml` pointer interaction (drag-move, corner scale, rotate,
+/// top-left close/delete, and canvas click-to-select/deselect). Returns the active or hovered
+/// scale corner `(corner, clip_rotation_deg)` for drawing the custom `30×20` `cursor_shape.svg`.
+#[allow(clippy::too_many_arguments)]
+fn update_player_edit_control_interaction(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    base_rect: Rect,
+    canvas_w: f32,
+    canvas_h: f32,
+    minimap_rect: Option<Rect>,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) -> Option<(PlayerEditCorner, f32)> {
+    let (pointer_pos, primary_pressed, primary_down, ctrl_held, esc_pressed) = ui.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.modifiers.ctrl || i.modifiers.command,
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+
+    // 1. Continue, cancel, or commit an active Player EditControl drag.
+    if let Some(mut drag) = ui_state.player_edit_drag.take() {
+        if esc_pressed {
+            state.timeline_clips = drag.undo_snapshot;
+            ui.ctx().request_repaint();
+            return None;
+        }
+        let clip_exists = state.timeline_clips.iter().any(|c| c.id == drag.clip_id);
+        if !clip_exists {
+            return None;
+        }
+        if !primary_down {
+            let moved = match drag.mode {
+                PlayerEditDragMode::Move { moved, .. }
+                | PlayerEditDragMode::Scale { moved, .. }
+                | PlayerEditDragMode::Rotate { moved, .. } => moved,
+            };
+            if moved && state.timeline_clips != drag.undo_snapshot {
+                state.timeline_undo_stack.push(drag.undo_snapshot);
+                state.timeline_redo_stack.clear();
+            }
+            ui.ctx().request_repaint();
+            return None;
+        }
+
+        if let Some(pos) = pointer_pos {
+            let clip_snapshot = state
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == drag.clip_id)
+                .cloned();
+            if let Some(clip_snap) = clip_snapshot {
+                let (src_w, media_fit, draw_rect, _) =
+                    resolve_clip_edit_layout(state, &clip_snap, base_rect, canvas_w, canvas_h);
+                let unit = (media_fit.width() / src_w.max(1.0)).max(1e-5);
+                let uniform_scale = clip_snap.transform.uniform_scale;
+                let cur_rot = clip_snap.transform.rotate_deg;
+
+                match &mut drag.mode {
+                    PlayerEditDragMode::Move {
+                        grab_offset,
+                        press_pos,
+                        moved,
+                    } => {
+                        if *moved || (pos - *press_pos).length() >= 1.5 {
+                            *moved = true;
+                            let candidate_center = pos - *grab_offset;
+                            let (snapped_center, guides) = apply_player_edit_move_snap(
+                                candidate_center,
+                                draw_rect.size(),
+                                cur_rot,
+                                base_rect,
+                                ui_state.player_operator_safe_area,
+                                ctrl_held,
+                            );
+                            drag.guides = guides;
+                            if let Some(c) =
+                                state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                            {
+                                c.transform.pos_x = ((snapped_center.x - media_fit.center().x) / unit)
+                                    .clamp(-9999.0, 9999.0);
+                                c.transform.pos_y = (-(snapped_center.y - media_fit.center().y) / unit)
+                                    .clamp(-9999.0, 9999.0);
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    PlayerEditDragMode::Scale {
+                        start_pos,
+                        center_pos,
+                        offset_pos,
+                        overturn,
+                        start_scale_x,
+                        start_scale_y,
+                        moved,
+                        ..
+                    } => {
+                        if *moved || (pos - *start_pos).length() >= 0.5 {
+                            *moved = true;
+                            let radio_w = (pos.x - start_pos.x) * overturn.x / offset_pos.x.max(1.0);
+                            let radio_h = (pos.y - start_pos.y) * overturn.y / offset_pos.y.max(1.0);
+                            let (raw_sx, raw_sy) = if uniform_scale {
+                                let radio = (radio_w + radio_h) * 0.5;
+                                (*start_scale_x * (1.0 + radio), *start_scale_y * (1.0 + radio))
+                            } else {
+                                (
+                                    *start_scale_x * (1.0 + radio_w),
+                                    *start_scale_y * (1.0 + radio_h),
+                                )
+                            };
+                            let (sx, sy, guides) = apply_player_edit_scale_snap(
+                                raw_sx,
+                                raw_sy,
+                                uniform_scale,
+                                *center_pos,
+                                media_fit.size(),
+                                cur_rot,
+                                base_rect,
+                                ui_state.player_operator_safe_area,
+                                ctrl_held,
+                            );
+                            drag.guides = guides;
+                            if let Some(c) =
+                                state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                            {
+                                c.transform.scale_x = sx;
+                                c.transform.scale_y = if uniform_scale { sx } else { sy };
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    PlayerEditDragMode::Rotate {
+                        center_pos,
+                        last_vec,
+                        base_deg,
+                        unwrapped_delta_deg,
+                        moved,
+                    } => {
+                        let cur_vec = pos - *center_pos;
+                        if cur_vec.length_sq() > 4.0 && last_vec.length_sq() > 4.0 {
+                            let cross = last_vec.x * cur_vec.y - last_vec.y * cur_vec.x;
+                            let dot = last_vec.x * cur_vec.x + last_vec.y * cur_vec.y;
+                            let step_deg = cross.atan2(dot).to_degrees();
+                            if step_deg.abs() > 1e-4 {
+                                *moved = true;
+                                *unwrapped_delta_deg += step_deg;
+                                *last_vec = cur_vec;
+                                let raw_deg = *base_deg + *unwrapped_delta_deg;
+                                let snapped_deg = apply_player_edit_rotate_snap(raw_deg, ctrl_held);
+                                if let Some(c) =
+                                    state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
+                                {
+                                    c.transform.rotate_deg = snapped_deg;
+                                }
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let active_cursor = match drag.mode {
+            PlayerEditDragMode::Scale { corner, .. } => state
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == drag.clip_id)
+                .map(|c| (corner, c.transform.rotate_deg)),
+            _ => None,
+        };
+        ui_state.player_edit_drag = Some(drag);
+        return active_cursor;
+    }
+
+    // 2. Idle state: check hover & press inside `canvas_rect` (respecting popups, minimap, and other drags).
+    let blocked = ui_state.player_menu_open
+        || ui_state.player_bar_popup.is_some()
+        || ui_state.menu_open
+        || ui_state.modify_dialog_open
+        || ui_state.shortcuts_dialog_open
+        || ui_state.playhead_scrubbing
+        || ui_state.dragging_media_id.is_some()
+        || ui_state.dragging_timeline_clip.is_some()
+        || ui_state.trimming_clip.is_some()
+        || ui_state.dragging_volume_clip_id.is_some()
+        || ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
+    if blocked {
+        return None;
+    }
+
+    let Some(pos) = pointer_pos else {
+        return None;
+    };
+    if !canvas_rect.contains(pos) || minimap_rect.is_some_and(|r| r.contains(pos)) {
+        return None;
+    }
+
+    let active_ids = active_visible_clips_at_playhead(state);
+    let selected_clip = active_ids
+        .iter()
+        .copied()
+        .find(|id| state.is_timeline_clip_selected(*id))
+        .and_then(|id| state.timeline_clips.iter().find(|c| c.id == id).cloned());
+
+    let dot_hit_r = PLAYER_EDIT_DOT_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
+    let close_hit_r = PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5 + 2.0;
+    let rot_hit_r = PLAYER_EDIT_ROT_BTN_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
+
+    let mut hovered_corner: Option<(PlayerEditCorner, f32)> = None;
+    if let Some(ref sel) = selected_clip {
+        if !state.is_track_locked(sel.track_index) {
+            let (_, _, _, geom) =
+                resolve_clip_edit_layout(state, sel, base_rect, canvas_w, canvas_h);
+            if geom.dots_visible && pos.distance(geom.lt) > close_hit_r {
+                for corner in [
+                    PlayerEditCorner::Rb,
+                    PlayerEditCorner::Rt,
+                    PlayerEditCorner::Lb,
+                ] {
+                    if pos.distance(geom.corner_pos(corner)) <= dot_hit_r {
+                        hovered_corner = Some((corner, geom.rotation_deg));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !primary_pressed {
+        return hovered_corner;
+    }
+
+    let pause_playback = |state: &mut EditorWorkspaceState, ui_state: &mut EditorUiState| {
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.timeline_follow_suppressed = false;
+            ui_state.stop_playback();
+            ui_state.scrub_cache.set_playback_active(false);
+        }
+    };
+
+    // Priority 1–4: active selected clip's `dotLT` (delete), scale corners, `rotationBtn`, or body.
+    if let Some(ref sel) = selected_clip {
+        let (_, _, _, geom) = resolve_clip_edit_layout(state, sel, base_rect, canvas_w, canvas_h);
+        let locked = state.is_track_locked(sel.track_index);
+
+        if !locked && pos.distance(geom.lt) <= close_hit_r {
+            // CapCut `EditControl.qml:1574`: top-left `×` button deletes selected clip with undo.
+            if state.delete_selected_timeline_clip() {
+                if state.timeline_clips.is_empty() {
+                    pause_playback(state, ui_state);
+                }
+                ui_state.timeline_still_key = None;
+                ui.ctx().request_repaint();
+            }
+            return None;
+        }
+
+        if !locked && geom.dots_visible {
+            if let Some((corner, rot_deg)) = hovered_corner {
+                pause_playback(state, ui_state);
+                let d = pos - geom.center;
+                let overturn = Vec2::new(
+                    if d.x > 0.0 { 1.0 } else { -1.0 },
+                    if d.y > 0.0 { 1.0 } else { -1.0 },
+                );
+                let mut offset = Vec2::new(d.x.abs(), d.y.abs());
+                if offset.x > offset.y {
+                    offset.y += offset.x;
+                } else {
+                    offset.x += offset.y;
+                }
+                offset.x = offset.x.max(1.0);
+                offset.y = offset.y.max(1.0);
+                ui_state.player_edit_drag = Some(PlayerEditDragState {
+                    clip_id: sel.id,
+                    undo_snapshot: state.timeline_clips.clone(),
+                    mode: PlayerEditDragMode::Scale {
+                        corner,
+                        start_pos: pos,
+                        center_pos: geom.center,
+                        offset_pos: offset,
+                        overturn,
+                        start_scale_x: sel.transform.scale_x,
+                        start_scale_y: if sel.transform.uniform_scale {
+                            sel.transform.scale_x
+                        } else {
+                            sel.transform.scale_y
+                        },
+                        moved: false,
+                    },
+                    guides: PlayerEditSnapGuides::default(),
+                });
+                ui.ctx().request_repaint();
+                return Some((corner, rot_deg));
+            }
+        }
+
+        if !locked && pos.distance(geom.rot_btn_center) <= rot_hit_r {
+            pause_playback(state, ui_state);
+            let mut init_vec = pos - geom.center;
+            if init_vec.length_sq() < 4.0 {
+                init_vec = Vec2::new(0.0, 24.0);
+            }
+            ui_state.player_edit_drag = Some(PlayerEditDragState {
+                clip_id: sel.id,
+                undo_snapshot: state.timeline_clips.clone(),
+                mode: PlayerEditDragMode::Rotate {
+                    center_pos: geom.center,
+                    last_vec: init_vec,
+                    base_deg: sel.transform.rotate_deg,
+                    unwrapped_delta_deg: 0.0,
+                    moved: false,
+                },
+                guides: PlayerEditSnapGuides::default(),
+            });
+            ui.ctx().request_repaint();
+            return None;
+        }
+
+        if point_in_rotated_box(pos, geom.center, geom.size, geom.rotation_deg) {
+            if !locked {
+                pause_playback(state, ui_state);
+                ui_state.player_edit_drag = Some(PlayerEditDragState {
+                    clip_id: sel.id,
+                    undo_snapshot: state.timeline_clips.clone(),
+                    mode: PlayerEditDragMode::Move {
+                        grab_offset: pos - geom.center,
+                        press_pos: pos,
+                        moved: false,
+                    },
+                    guides: PlayerEditSnapGuides::default(),
+                });
+                ui.ctx().request_repaint();
+            }
+            return None;
+        }
+    }
+
+    // Priority 5: click an unselected visible clip at the playhead to select & immediately drag it,
+    // or click empty canvas space outside all clips to deselect (`EditControl.qml:657-660`).
+    let mut hit_clip: Option<(u64, Pos2, bool)> = None;
+    for cid in active_ids {
+        if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) {
+            let (_, _, _, geom) =
+                resolve_clip_edit_layout(state, clip, base_rect, canvas_w, canvas_h);
+            if point_in_rotated_box(pos, geom.center, geom.size, geom.rotation_deg) {
+                hit_clip = Some((cid, geom.center, state.is_track_locked(clip.track_index)));
+                break;
+            }
+        }
+    }
+
+    if let Some((cid, center, locked)) = hit_clip {
+        state.select_single_timeline_clip(cid);
+        if !locked {
+            pause_playback(state, ui_state);
+            ui_state.player_edit_drag = Some(PlayerEditDragState {
+                clip_id: cid,
+                undo_snapshot: state.timeline_clips.clone(),
+                mode: PlayerEditDragMode::Move {
+                    grab_offset: pos - center,
+                    press_pos: pos,
+                    moved: false,
+                },
+                guides: PlayerEditSnapGuides::default(),
+            });
+        }
+        ui.ctx().request_repaint();
+    } else if state.selected_timeline_clip().is_some() {
+        state.clear_timeline_selection();
+        ui.ctx().request_repaint();
+    }
+    None
+}
+
+/// Paints CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides, rotated
+/// `1px #FFFFFF` selection box, top-left `16×16` delete circle (`close2.svg`), `9×9` scale corner
+/// dots (hiding non-dragged corners while scaling), `16×16` bottom rotate handle (`rotation.svg`),
+/// `70×24` white rotation angle pill, and custom rotated `30×20` `cursor_shape.svg` pointer.
+#[allow(clippy::too_many_arguments)]
+fn paint_player_edit_control_overlay(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    base_rect: Rect,
+    canvas_w: f32,
+    canvas_h: f32,
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+    hovered_corner: Option<(PlayerEditCorner, f32)>,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let edit_painter = ui.painter().with_clip_rect(canvas_rect);
+
+    // 1. Cyan `1px #00C1CD` magnetic snap guide lines (`EditPanel.qml:647-711`).
+    if let Some(ref drag) = ui_state.player_edit_drag {
+        let g = drag.guides;
+        if g.line_l {
+            edit_painter.rect_filled(
+                Rect::from_min_size(base_rect.left_top(), Vec2::new(1.0, base_rect.height())),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_r {
+            edit_painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(base_rect.max.x - 1.0, base_rect.min.y),
+                    Vec2::new(1.0, base_rect.height()),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_t {
+            edit_painter.rect_filled(
+                Rect::from_min_size(base_rect.left_top(), Vec2::new(base_rect.width(), 1.0)),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_b {
+            edit_painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(base_rect.min.x, base_rect.max.y - 1.0),
+                    Vec2::new(base_rect.width(), 1.0),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_h {
+            edit_painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(
+                        base_rect.min.x,
+                        (base_rect.min.y + (base_rect.height() - 1.0) * 0.5).round(),
+                    ),
+                    Vec2::new(base_rect.width(), 1.0),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_v {
+            edit_painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(
+                        (base_rect.min.x + (base_rect.width() - 1.0) * 0.5).round(),
+                        base_rect.min.y,
+                    ),
+                    Vec2::new(1.0, base_rect.height()),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+    }
+
+    // 2. Active selected visible clip bounding frame & handles (`EditControl.qml:1003-1908`).
+    let active_ids = active_visible_clips_at_playhead(state);
+    let selected_clip = active_ids
+        .iter()
+        .copied()
+        .find(|id| state.is_timeline_clip_selected(*id))
+        .and_then(|id| state.timeline_clips.iter().find(|c| c.id == id));
+
+    let Some(sel) = selected_clip else {
+        return;
+    };
+    let (_, _, draw_rect, geom) =
+        resolve_clip_edit_layout(state, sel, base_rect, canvas_w, canvas_h);
+    let rot_rad = geom.rotation_deg.to_radians();
+
+    if geom.rotation_deg.abs() < 1e-4 {
+        edit_painter.rect_stroke(
+            draw_rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::WHITE),
+            StrokeKind::Inside,
+        );
+    } else {
+        edit_painter.add(Shape::closed_line(
+            vec![geom.lt, geom.rt, geom.rb, geom.lb],
+            Stroke::new(1.0, Color32::WHITE),
+        ));
+    }
+
+    let dragging_scale_corner = ui_state.player_edit_drag.as_ref().and_then(|d| {
+        if d.clip_id == sel.id {
+            match d.mode {
+                PlayerEditDragMode::Scale { corner, .. } => Some(corner),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    });
+    let dragging_rotate = ui_state.player_edit_drag.as_ref().is_some_and(|d| {
+        d.clip_id == sel.id && matches!(d.mode, PlayerEditDragMode::Rotate { .. })
+    });
+
+    // Top-left `dotLT`: `16×16` `#E0E0E0` circle + `10×10` `close2.svg` (always visible, `EditControl.qml:1546-1579`).
+    edit_painter.circle_filled(
+        geom.lt,
+        PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5,
+        PLAYER_EDIT_DOT_COLOR,
+    );
+    paint_rotated_image(
+        &edit_painter,
+        editor_icons.player_edit_close.id(),
+        geom.lt,
+        Vec2::splat(PLAYER_EDIT_CLOSE_ICON_SIZE),
+        rot_rad,
+        Color32::WHITE,
+    );
+
+    // 3 corner scale dots (`dotRT`, `dotLB`, `dotRB`, `9×9` `#E0E0E0`): while dragging ONE corner,
+    // hide the other 2 corners (`EditControl.qml:1581-1624` + `changeDotState`).
+    if geom.dots_visible {
+        for corner in [
+            PlayerEditCorner::Rt,
+            PlayerEditCorner::Lb,
+            PlayerEditCorner::Rb,
+        ] {
+            let visible = match dragging_scale_corner {
+                Some(active) => active == corner,
+                None => true,
+            };
+            if visible {
+                edit_painter.circle_filled(
+                    geom.corner_pos(corner),
+                    PLAYER_EDIT_DOT_WIDTH * 0.5,
+                    PLAYER_EDIT_DOT_COLOR,
+                );
+            }
+        }
+    }
+
+    // Bottom-center `rotationBtn` (`16×16` `#FFFFFF` circle + `rotation.svg`, `EditControl.qml:1876-1902`):
+    // hidden while dragging a scale corner dot (`!root.duringDotPressed`).
+    if dragging_scale_corner.is_none() {
+        edit_painter.circle_filled(
+            geom.rot_btn_center,
+            PLAYER_EDIT_ROT_BTN_WIDTH * 0.5,
+            Color32::WHITE,
+        );
+        paint_rotated_image(
+            &edit_painter,
+            editor_icons.player_edit_rotate.id(),
+            geom.rot_btn_center,
+            Vec2::splat(PLAYER_EDIT_ROT_BTN_WIDTH),
+            rot_rad,
+            Color32::WHITE,
+        );
+    }
+
+    // 3. Floating white rotation angle pill (`rotationInfo`, `EditControl.qml:2163-2184`):
+    // `70×24`, `radius: 12`, `#FFFFFF` fill, `#000000` `12px` Regular text at `topMargin: 12`.
+    if dragging_rotate {
+        let label = format_capcut_player_rotation(geom.rotation_deg);
+        let text_w = cleartype_text.measure_width(
+            ui,
+            &label,
+            12.0,
+            CtWeight::Regular,
+            Color32::BLACK,
+            Color32::WHITE,
+        );
+        let pill_w = (text_w + 18.0).max(PLAYER_EDIT_ROT_PILL_MIN_W).round();
+        let pill_rect = Rect::from_min_size(
+            Pos2::new(
+                (canvas_rect.center().x - pill_w * 0.5).round(),
+                (canvas_rect.min.y + PLAYER_EDIT_ROT_PILL_TOP_MARGIN).round(),
+            ),
+            Vec2::new(pill_w, PLAYER_EDIT_ROT_PILL_H),
+        );
+        edit_painter.rect_filled(pill_rect, CornerRadius::same(12), Color32::WHITE);
+        cleartype_text.paint_center_w(
+            ui,
+            pill_rect.center(),
+            &label,
+            12.0,
+            CtWeight::Regular,
+            Color32::BLACK,
+            Color32::WHITE,
+        );
+    }
+
+    // 4. Custom rotated `30×20` diagonal double-arrow cursor (`cursor_shape.svg`, `EditControl.qml:1522-1543`):
+    // replaces the OS cursor (`CursorIcon::None`) on scale-dot hover and throughout scale dragging.
+    if let Some((corner, clip_rot_deg)) = hovered_corner {
+        if let Some(pointer) = ui.input(|i| i.pointer.latest_pos()) {
+            ui.ctx().set_cursor_icon(CursorIcon::None);
+            let cursor_deg = clip_rot_deg + if corner.is_diag_nwse() { 45.0 } else { -45.0 };
+            let cursor_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::NULL.with("ed_player_edit_cursor"),
+            ));
+            paint_rotated_image(
+                &cursor_painter,
+                editor_icons.player_edit_cursor_scale.id(),
+                pointer,
+                Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
+                cursor_deg.to_radians(),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
 /// Computes CapCut `ControlItem.qml:343-351` `180×37` Zoom popup position: displays **below** the
 /// `[🔍]` button by default (`let y = scale.height; scale.mapToGlobal(x, y)`) and flips **above**
 /// (`pos.y - nHeight - scale.height`) when near the bottom edge of the window.
@@ -15223,6 +16436,7 @@ fn enter_player_fullscreen(ui: &egui::Ui, ui_state: &mut EditorUiState) {
     ui_state.player_fullscreen_last_activity = ui.input(|i| i.time);
     ui_state.player_bar_popup = None;
     ui_state.player_menu_open = false;
+    ui_state.player_edit_drag = None;
     ui_state.timeline_still_key = None;
     ui_state.player_still_req_key = None;
     ui.send_viewport_cmd(ViewportCommand::Fullscreen(true));
@@ -15336,6 +16550,7 @@ fn show_player_fullscreen_overlay(
         );
     }
     if let Some(ref asset) = selected_asset {
+        ui_state.player_edit_drag = None;
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
             (asset.width as f32, asset.height as f32)
         } else {
@@ -15521,9 +16736,19 @@ fn show_player_fullscreen_overlay(
                 let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
                 if let Some(tex) = preview_tex {
                     if visible_clip.is_positive() {
-                        ui.painter()
-                            .with_clip_rect(visible_clip)
-                            .image(tex.id(), draw_rect, uv, Color32::WHITE);
+                        let clip_painter = ui.painter().with_clip_rect(visible_clip);
+                        if clip.transform.rotate_deg.abs() < 1e-4 {
+                            clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                        } else {
+                            paint_rotated_image(
+                                &clip_painter,
+                                tex.id(),
+                                draw_rect.center(),
+                                draw_rect.size(),
+                                clip.transform.rotate_deg.to_radians(),
+                                Color32::WHITE,
+                            );
+                        }
                     }
                 }
             }
@@ -19109,5 +20334,112 @@ mod tests {
             .unwrap()
             .gain;
         assert_eq!(spec_gain, 0.0);
+    }
+
+    #[test]
+    fn player_edit_control_geometry_and_snapping_match_capcut_rea() {
+        let base_rect = Rect::from_min_size(Pos2::new(100.0, 40.0), Vec2::new(288.0, 512.0));
+
+        // 1. Exact `EditControl.qml` handle geometry (unrotated & rotated -15.76°).
+        let g0 = compute_player_edit_geometry(base_rect, 0.0);
+        assert_eq!(g0.lt, base_rect.left_top());
+        assert_eq!(g0.rt, base_rect.right_top());
+        assert_eq!(g0.rb, base_rect.right_bottom());
+        assert_eq!(g0.lb, base_rect.left_bottom());
+        // `rotationBtn` center sits `dotWidth/2 (4.5) + rotationTopMargin (11) + 8 = 23.5px` below bottom edge.
+        assert!((g0.rot_btn_center.x - base_rect.center().x).abs() < 1e-4);
+        assert!((g0.rot_btn_center.y - (base_rect.max.y + 23.5)).abs() < 1e-4);
+        assert!(g0.dots_visible);
+        assert!(point_in_rotated_box(base_rect.center(), g0.center, g0.size, 0.0));
+        assert!(!point_in_rotated_box(
+            Pos2::new(base_rect.min.x - 5.0, base_rect.center().y),
+            g0.center,
+            g0.size,
+            0.0,
+        ));
+
+        // Negative rotation (`-15.76°`, matching CapCut recording frame `p_16`) tilts CCW:
+        // top-right rises (smaller Y), top-left drops (larger Y), bottom rotate handle swings right (+X).
+        let g_ccw = compute_player_edit_geometry(base_rect, -15.76);
+        assert!(g_ccw.rt.y < base_rect.min.y);
+        assert!(g_ccw.lt.y > base_rect.min.y);
+        assert!(g_ccw.rot_btn_center.x > base_rect.center().x);
+        assert!(point_in_rotated_box(g_ccw.center, g_ccw.center, g_ccw.size, -15.76));
+
+        // Tiny clips (`< 20px`) hide corner scale dots (`EditControl.qml:147`).
+        let tiny = compute_player_edit_geometry(
+            Rect::from_center_size(base_rect.center(), Vec2::new(18.0, 18.0)),
+            0.0,
+        );
+        assert!(!tiny.dots_visible);
+
+        // 2. Move snapping (`absorDistance: 5px`, center `lineV`/`lineH`, edges `lineL`/`lineR`/`lineT`/`lineB`, `Ctrl` bypass).
+        let small_size = Vec2::new(144.0, 256.0);
+        let near_center = base_rect.center() + Vec2::new(3.5, -4.0);
+        let (snapped_c, guides_c) =
+            apply_player_edit_move_snap(near_center, small_size, 0.0, base_rect, false, false);
+        assert!((snapped_c.x - base_rect.center().x).abs() < 1e-4);
+        assert!((snapped_c.y - base_rect.center().y).abs() < 1e-4);
+        assert!(guides_c.line_v && guides_c.line_h);
+
+        let (free_c, guides_free) =
+            apply_player_edit_move_snap(near_center, small_size, 0.0, base_rect, false, true);
+        assert_eq!(free_c, near_center);
+        assert_eq!(guides_free, PlayerEditSnapGuides::default());
+
+        let near_left_top = Pos2::new(
+            base_rect.min.x + small_size.x * 0.5 + 3.0,
+            base_rect.min.y + small_size.y * 0.5 + 4.0,
+        );
+        let (snapped_lt, guides_lt) =
+            apply_player_edit_move_snap(near_left_top, small_size, 0.0, base_rect, false, false);
+        assert!((snapped_lt.x - (base_rect.min.x + small_size.x * 0.5)).abs() < 1e-4);
+        assert!((snapped_lt.y - (base_rect.min.y + small_size.y * 0.5)).abs() < 1e-4);
+        assert!(guides_lt.line_l && guides_lt.line_t);
+
+        // 3. Scale snapping (`99..101 -> 100`, canvas edge snap + `lineL`/`lineR`/`lineT`/`lineB`, `Ctrl` bypass).
+        let (sx_100, sy_100, guides_100) = apply_player_edit_scale_snap(
+            100.6,
+            100.6,
+            true,
+            base_rect.center(),
+            base_rect.size(),
+            0.0,
+            base_rect,
+            false,
+            false,
+        );
+        assert_eq!(sx_100, 100.0);
+        assert_eq!(sy_100, 100.0);
+        assert!(guides_100.line_l && guides_100.line_r && guides_100.line_t && guides_100.line_b);
+
+        let (sx_ctrl, sy_ctrl, guides_ctrl) = apply_player_edit_scale_snap(
+            100.6,
+            100.6,
+            true,
+            base_rect.center(),
+            base_rect.size(),
+            0.0,
+            base_rect,
+            false,
+            true,
+        );
+        assert!((sx_ctrl - 100.6).abs() < 1e-4);
+        assert!((sy_ctrl - 100.6).abs() < 1e-4);
+        assert_eq!(guides_ctrl, PlayerEditSnapGuides::default());
+
+        // 4. Rotation snapping (`absorAngle: 4°` to multiples of `90°`, `Ctrl` bypass) & pill label formatting.
+        assert_eq!(apply_player_edit_rotate_snap(-3.2, false), 0.0);
+        assert_eq!(apply_player_edit_rotate_snap(87.0, false), 90.0);
+        assert_eq!(apply_player_edit_rotate_snap(-92.8, false), -90.0);
+        assert!((apply_player_edit_rotate_snap(-15.76, false) - (-15.76)).abs() < 1e-4);
+        assert!((apply_player_edit_rotate_snap(-2.5, true) - (-2.5)).abs() < 1e-4);
+
+        assert_eq!(format_capcut_player_rotation(0.0), "0.00°");
+        assert_eq!(format_capcut_player_rotation(-0.001), "0.00°");
+        assert_eq!(format_capcut_player_rotation(-15.76), "-15.76°");
+        assert_eq!(format_capcut_player_rotation(-6.16), "-6.16°");
+        assert_eq!(format_capcut_player_rotation(372.5), "1 | 12.50°");
+        assert_eq!(format_capcut_player_rotation(-372.5), "-1 | 12.50°");
     }
 }
