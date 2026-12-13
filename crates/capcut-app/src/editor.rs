@@ -8243,6 +8243,97 @@ struct TimelineClipPassOut {
     started_body_drag: Option<TimelineClipDragState>,
 }
 
+/// CapCut 10.0 `MainTimeLineSegment.qml` (L99, L1345–1589) + `MainTimeLineSegmentVideo.qml`
+/// (L1110/L1116/L2676) + `VECreator.dll` `L-L.svg` (`0x958af90`), `R-L.svg` (`0x9591367`),
+/// `L-S.svg` (`0x958cd1b`), `R-S.svg` (`0x955c037`), `L-XS.svg` (`0x958a253`) exact selection frame.
+const TIMELINE_RANGE_SLIDER_W: f32 = 3.0;
+const TIMELINE_RANGE_SLIDER_BAR_H: f32 = 1.0;
+const TIMELINE_RANGE_SLIDER_RADIUS: u8 = 3;
+const TIMELINE_RANGE_SLIDER_DOT_COLOR: Color32 = Color32::from_rgb(0xB2, 0xB2, 0xB2);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TimelineSelectionBorderRects {
+    left_handle: Rect,
+    right_handle: Rect,
+    top_bar: Rect,
+    bottom_bar: Rect,
+    dot_step: f32,
+}
+
+/// Computes CapCut's exact `rangeSliderLeft` / `rangeSliderRight` (`3px` outer rounded white caps
+/// sitting at `[x - 3, x]` and `[x + w, x + w + 3]`) and `rangeSliderTop` / `rangeSliderBottom`
+/// (`1px` flush horizontal white bars connecting them).
+fn compute_timeline_selection_border_rects(clip_rect: Rect) -> TimelineSelectionBorderRects {
+    let left_handle = Rect::from_min_size(
+        Pos2::new(clip_rect.min.x - TIMELINE_RANGE_SLIDER_W, clip_rect.min.y),
+        Vec2::new(TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
+    );
+    let right_handle = Rect::from_min_size(
+        Pos2::new(clip_rect.max.x, clip_rect.min.y),
+        Vec2::new(TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
+    );
+    let top_bar = Rect::from_min_size(
+        clip_rect.min,
+        Vec2::new(clip_rect.width(), TIMELINE_RANGE_SLIDER_BAR_H),
+    );
+    let bottom_bar = Rect::from_min_size(
+        Pos2::new(clip_rect.min.x, clip_rect.max.y - TIMELINE_RANGE_SLIDER_BAR_H),
+        Vec2::new(clip_rect.width(), TIMELINE_RANGE_SLIDER_BAR_H),
+    );
+    let dot_step = if clip_rect.height() < 26.0 { 1.5 } else { 2.0 };
+    TimelineSelectionBorderRects {
+        left_handle,
+        right_handle,
+        top_bar,
+        bottom_bar,
+        dot_step,
+    }
+}
+
+/// Paints CapCut's exact selected-clip range-slider border (`L-L.svg` / `R-L.svg` + `1px` top/bottom
+/// white lines + 5 vertical `#B2B2B2` center grip dots per handle).
+fn paint_timeline_selection_border(ui: &egui::Ui, clip_rect: Rect) {
+    let b = compute_timeline_selection_border_rects(clip_rect);
+    let p = ui.painter();
+
+    p.rect_filled(b.top_bar, CornerRadius::ZERO, Color32::WHITE);
+    p.rect_filled(b.bottom_bar, CornerRadius::ZERO, Color32::WHITE);
+
+    p.rect_filled(
+        b.left_handle,
+        CornerRadius {
+            nw: TIMELINE_RANGE_SLIDER_RADIUS,
+            sw: TIMELINE_RANGE_SLIDER_RADIUS,
+            ne: 0,
+            se: 0,
+        },
+        Color32::WHITE,
+    );
+    p.rect_filled(
+        b.right_handle,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: TIMELINE_RANGE_SLIDER_RADIUS,
+            se: TIMELINE_RANGE_SLIDER_RADIUS,
+        },
+        Color32::WHITE,
+    );
+
+    // 5 centered 1×1 `#B2B2B2` grip dots inside each 3px white cap (`L-L.svg` / `R-L.svg` / `L-S.svg`).
+    if clip_rect.height() >= 14.0 {
+        let cy = clip_rect.center().y;
+        for handle in [b.left_handle, b.right_handle] {
+            let cx = handle.min.x + 1.5;
+            for k in -2..=2 {
+                let dy = cy + (k as f32) * b.dot_step;
+                let dot = Rect::from_center_size(Pos2::new(cx, dy), Vec2::splat(1.0));
+                p.rect_filled(dot, CornerRadius::ZERO, TIMELINE_RANGE_SLIDER_DOT_COLOR);
+            }
+        }
+    }
+}
+
 /// Renders one Z-pass of Timeline clips (either overlay clips `main_pass == false` clipped above
 /// `bottomAdsorbRect`, or main-track clips `main_pass == true` clipped to `canvas_clip`).
 #[allow(clippy::too_many_arguments)]
@@ -8267,6 +8358,7 @@ fn show_timeline_clips_pass(
         return;
     }
     let primary_down = ui.input(|i| i.pointer.primary_down());
+    let mut selected_border_rect: Option<Rect> = None;
 
     for clip in clips {
         if (clip.track_index == 0) != main_pass {
@@ -8294,6 +8386,7 @@ fn show_timeline_clips_pass(
         if !vis.is_positive() {
             continue;
         }
+        let is_currently_selected = state.selected_timeline_clip_id == Some(clip.id);
         let pointer_in_clip = pointer.is_some_and(|p| vis.contains(p));
         if pointer_in_clip {
             out.over_any_clip = true;
@@ -8308,14 +8401,28 @@ fn show_timeline_clips_pass(
             out.clicked_clip = Some(clip.id);
         }
 
-        // Left / right `6px` clip edge trim handles (`MainTimeLineSegmentVideo.qml`: `cursor_cut_left`/`right`).
+        // Left / right clip edge trim handles (`MainTimeLineSegment.qml` L99-101, L1352, L1563):
+        // when selected, hot zone covers the `3px` outer `L-L`/`R-L` white cap + `4px` inner edge;
+        // when unselected, `6px` inner edge (`rangeSliderNoBorderLoader`).
         let mut edge_hovered = false;
         if !track_locked
             && clip_rect.width() >= 14.0
             && !ui_state.dragging_timeline_clip.is_some_and(|d| d.active)
         {
             for is_left in [true, false] {
-                let edge_rect = if is_left {
+                let edge_rect = if is_currently_selected {
+                    if is_left {
+                        Rect::from_min_size(
+                            Pos2::new(clip_rect.min.x - TIMELINE_RANGE_SLIDER_W, clip_rect.min.y),
+                            Vec2::new(TIMELINE_RANGE_SLIDER_W + 4.0, clip_rect.height()),
+                        )
+                    } else {
+                        Rect::from_min_size(
+                            Pos2::new(clip_rect.max.x - 4.0, clip_rect.min.y),
+                            Vec2::new(4.0 + TIMELINE_RANGE_SLIDER_W, clip_rect.height()),
+                        )
+                    }
+                } else if is_left {
                     Rect::from_min_size(clip_rect.min, Vec2::new(6.0, clip_rect.height()))
                 } else {
                     Rect::from_min_size(
@@ -8476,22 +8583,15 @@ fn show_timeline_clips_pass(
                 waveform_size,
                 track_muted,
                 vol_hovered_or_dragged,
+                selected,
                 ui_state,
                 cleartype_text,
             );
             if track_hidden || track_locked {
                 ui.painter().rect_filled(
                     clip_rect,
-                    CornerRadius::same(4),
+                    if selected { CornerRadius::ZERO } else { CornerRadius::same(4) },
                     Color32::from_rgba_unmultiplied(0, 0, 0, 110),
-                );
-            }
-            if selected {
-                ui.painter().rect_stroke(
-                    clip_rect,
-                    CornerRadius::same(4),
-                    Stroke::new(2.0, Color32::WHITE),
-                    StrokeKind::Inside,
                 );
             }
             // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L402-436:
@@ -8507,6 +8607,18 @@ fn show_timeline_clips_pass(
                         .circle_filled(center, 2.0, Color32::from_rgb(0x14, 0x14, 0x14));
                 }
             }
+        });
+        if selected {
+            selected_border_rect = Some(clip_rect);
+        }
+    }
+
+    // Paint CapCut `rangeSliderZ = 20` selected border (`L-L`/`R-L` 3px outer white caps + 1px
+    // top/bottom bars) ON TOP of all clips in this pass, clipped strictly to `clip_bounds`.
+    if let Some(sel_rect) = selected_border_rect {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(clip_bounds), |ui| {
+            ui.set_clip_rect(clip_bounds);
+            paint_timeline_selection_border(ui, sel_rect);
         });
     }
 }
@@ -9347,15 +9459,11 @@ fn show_main_track_content(
                             waveform_size,
                             track_muted,
                             false,
+                            true,
                             ui_state,
                             cleartype_text,
                         );
-                        ui.painter().rect_stroke(
-                            float_rect,
-                            CornerRadius::same(4),
-                            Stroke::new(2.0, Color32::WHITE),
-                            StrokeKind::Inside,
-                        );
+                        paint_timeline_selection_border(ui, float_rect);
                         if float_rect.width() >= 24.0 {
                             let wave_h = waveform_size
                                 .waveform_height_px(float_rect.height(), TIMELINE_CLIP_HEAD_H);
@@ -9643,6 +9751,7 @@ fn paint_timeline_clip(
     waveform_size: AudioWaveformSize,
     track_muted: bool,
     vol_line_active: bool,
+    selected: bool,
     ui_state: &EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
@@ -9655,11 +9764,23 @@ fn paint_timeline_clip(
     let strip = Rect::from_min_size(Pos2::new(rect.min.x, head.max.y), Vec2::new(rect.width(), strip_h));
     let wave = Rect::from_min_max(Pos2::new(rect.min.x, strip.max.y), rect.max);
 
-    ui.painter().rect_filled(head, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, head_bg);
+    // `MainTimeLineSegmentVideo.qml` L2676 (`radius: viewModel.selected ? 0 : 4`): square corners
+    // when selected so `L-L`/`R-L` outer 3px caps and 1px top/bottom bars meet with zero dark gap.
+    let head_radius = if selected {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }
+    };
+    let wave_radius = if selected {
+        CornerRadius::ZERO
+    } else {
+        CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }
+    };
+    ui.painter().rect_filled(head, head_radius, head_bg);
     if strip_h > 0.5 {
         ui.painter().rect_filled(strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
     }
-    ui.painter().rect_filled(wave, CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }, wave_bg);
+    ui.painter().rect_filled(wave, wave_radius, wave_bg);
 
     // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut (`MainTimeLineSegmentVideo.qml` L2829-2833:
     // `leftMargin: 4`, `topMargin: 2`, `pill_h: 14`, pinned cleanly when scrolled).
@@ -13638,5 +13759,37 @@ mod tests {
         let gains_hidden = build_timeline_live_gains(&state);
         let over_gain_hidden = gains_hidden.iter().find(|&&(id, _)| id == over_id).unwrap().1;
         assert!((over_gain_hidden - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn timeline_selection_range_sliders_match_capcut_qml_and_svg_rea() {
+        // Exact CapCut 10.0 `MainTimeLineSegment.qml` (L99, L1352, L1537, L1548, L1563) &
+        // `VECreator.dll` `L-L.svg` (`0x958af90`), `R-L.svg` (`0x9591367`), `L-S.svg` (`0x958cd1b`).
+        assert_eq!(TIMELINE_RANGE_SLIDER_W, 3.0);
+        assert_eq!(TIMELINE_RANGE_SLIDER_BAR_H, 1.0);
+        assert_eq!(TIMELINE_RANGE_SLIDER_RADIUS, 3);
+        assert_eq!(TIMELINE_RANGE_SLIDER_DOT_COLOR, Color32::from_rgb(0xB2, 0xB2, 0xB2));
+
+        // Main Track (`74px` height): 3px outer left/right caps + 1px top/bottom bars + 2px dot pitch.
+        let main_clip = Rect::from_min_size(Pos2::new(180.0, 520.0), Vec2::new(220.0, 74.0));
+        let mb = compute_timeline_selection_border_rects(main_clip);
+        assert_eq!(mb.left_handle, Rect::from_min_size(Pos2::new(177.0, 520.0), Vec2::new(3.0, 74.0)));
+        assert_eq!(mb.right_handle, Rect::from_min_size(Pos2::new(400.0, 520.0), Vec2::new(3.0, 74.0)));
+        assert_eq!(mb.top_bar, Rect::from_min_size(Pos2::new(180.0, 520.0), Vec2::new(220.0, 1.0)));
+        assert_eq!(mb.bottom_bar, Rect::from_min_size(Pos2::new(180.0, 593.0), Vec2::new(220.0, 1.0)));
+        assert_eq!(mb.dot_step, 2.0);
+
+        // Overlay Track (`50px` height): identical 3px outer left/right caps + 1px top/bottom bars + 2px dot pitch.
+        let ov_clip = Rect::from_min_size(Pos2::new(210.0, 462.0), Vec2::new(220.0, 50.0));
+        let ob = compute_timeline_selection_border_rects(ov_clip);
+        assert_eq!(ob.left_handle, Rect::from_min_size(Pos2::new(207.0, 462.0), Vec2::new(3.0, 50.0)));
+        assert_eq!(ob.right_handle, Rect::from_min_size(Pos2::new(430.0, 462.0), Vec2::new(3.0, 50.0)));
+        assert_eq!(ob.top_bar.height(), 1.0);
+        assert_eq!(ob.bottom_bar.height(), 1.0);
+        assert_eq!(ob.dot_step, 2.0);
+
+        // Compact track (`18px`, matching `L-XS.svg` `0x958a253`): tighter 1.5px dot pitch.
+        let xs_clip = Rect::from_min_size(Pos2::new(180.0, 440.0), Vec2::new(100.0, 18.0));
+        assert_eq!(compute_timeline_selection_border_rects(xs_clip).dot_step, 1.5);
     }
 }
