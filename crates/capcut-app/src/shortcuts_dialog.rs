@@ -1803,21 +1803,21 @@ fn show_shortcuts_alert_modal(
             ));
             // White `!` inside triangle
             ui.painter().rect_filled(
-                Rect::from_center_size(Pos2::new(icon_center.x, icon_center.y - 1.5), Vec2::new(3.2, 12.0)),
+                Rect::from_center_size(Pos2::new(icon_center.x, icon_center.y - 2.0), Vec2::new(3.6, 15.0)),
                 CornerRadius::same(1),
                 Color32::WHITE,
             );
             ui.painter().circle_filled(
-                Pos2::new(icon_center.x, icon_center.y + 9.5),
-                2.0,
+                Pos2::new(icon_center.x, icon_center.y + 10.5),
+                2.2,
                 Color32::WHITE,
             );
             // Bottom-right white rounded-square badge with AlurStudio brand mark
             let badge_rect = Rect::from_min_size(
-                Pos2::new(icon_center.x + 5.0, icon_center.y - 1.0),
-                Vec2::splat(26.0),
+                Pos2::new(icon_center.x + 3.0, icon_center.y - 2.0),
+                Vec2::splat(28.0),
             );
-            ui.painter().rect_filled(badge_rect, CornerRadius::same(6), Color32::WHITE);
+            ui.painter().rect_filled(badge_rect, CornerRadius::same(7), Color32::WHITE);
             crate::icons::draw_fallback_brand_mark(
                 ui.painter(),
                 badge_rect.shrink(4.5),
