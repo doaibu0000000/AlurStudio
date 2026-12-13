@@ -4072,6 +4072,16 @@ fn show_media_panel(
                 );
 
                 // Priority interactive rough-cut trim handles (`ResourceInfoView.qml` L126-484).
+                // Register the base card interaction FIRST (bottom hit layer) so outside trim
+                // handles and the hover `+` (`Add to track`) circle button registered above it
+                // always win hover, tooltip, and click priority (`ResourceInfoView.qml`).
+                let hit_rect = card_rect.intersect(grid_rect);
+                let resp = ui.interact(
+                    hit_rect,
+                    egui::Id::NULL.with(("ed_media_item", asset.id)),
+                    Sense::click_and_drag(),
+                );
+
                 let mut handle_active = false;
                 let mut handle_dragging = false;
                 if show_selected_chrome && asset.kind != MediaAssetKind::Photo {
@@ -4188,12 +4198,6 @@ fn show_media_panel(
                     }
                 }
 
-                let hit_rect = card_rect.intersect(grid_rect);
-                let resp = ui.interact(
-                    hit_rect,
-                    egui::Id::NULL.with(("ed_media_item", asset.id)),
-                    Sense::click_and_drag(),
-                );
                 let card_hovered =
                     (pointer_over_thumb || add_btn_hovered) && !handle_active && !dragging_media;
                 // Record a potential drag-out press (left or right button) on the card thumbnail (`VEDataItem.qml`).
@@ -4212,7 +4216,7 @@ fn show_media_panel(
                         });
                     }
                 }
-                if !handle_active && !add_btn_clicked && !dragging_media {
+                if !handle_active && !add_btn_hovered && !add_btn_clicked && !dragging_media {
                     if let Some(outcome) = resolve_media_card_interaction(
                         is_selected,
                         state.is_playing,
@@ -14642,6 +14646,8 @@ mod tests {
             "07:19:00".into(),
         );
         let c1_id = st.add_media_to_timeline(mid, 0.0, 1.0, "07:19:01".into()).unwrap();
+        // Move playhead to end of Clip 1 (`20.2s`) so clicking `+` appends Clip 2 at `20.2..40.4`.
+        st.timeline_playhead_secs = 20.2;
         let c2_id = st.add_media_to_timeline(mid, 0.0, 1.0, "07:19:02".into()).unwrap();
         let ov_id = st
             .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 8.0, true, "07:19:03".into())

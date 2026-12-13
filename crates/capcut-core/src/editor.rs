@@ -983,8 +983,18 @@ impl EditorWorkspaceState {
         self.sync_overlay_tracks();
     }
 
-    /// Adds an imported media asset onto the Timeline main track (matching CapCut `+` button & main-track drop),
-    /// selects the newly placed clip, deselects the Media bin card, and records an Undo snapshot.
+    /// Adds an imported media asset onto the Timeline via the Media card `+` (`Add to track`)
+    /// button, matching CapCut 10.0 `MainTimeLineCanvasUtilsModelImpl::clickResourcesAdd`
+    /// (`VECreator.dll` `0x1827a063b..0x1827a09ad`) + `lvve::DraftUpdate::insert_segment`
+    /// (`videoeditor.dll` `0x1810e1110`):
+    /// - Empty timeline or (`main_track_magnet` ON and Main Track unlocked): inserts on Main Track
+    ///   (`track_index = 0`) at `timeline_playhead_secs` using the clip-midpoint seam rule,
+    ///   ripple-compacts Main Track, and preserves linked overlay positions when `linkage` is ON.
+    /// - Free-layer mode (`!main_track_magnet`) or locked Main Track: places at
+    ///   `timeline_playhead_secs` on the lowest unlocked video track without overlap (or creates a
+    ///   new overlay track above).
+    /// Selects the newly placed clip, deselects the Media bin card, keeps the playhead stationary
+    /// (unless timeline was empty -> `0.0`), and records an Undo snapshot.
     pub fn add_media_to_timeline(
         &mut self,
         media_id: u64,
@@ -992,8 +1002,57 @@ impl EditorWorkspaceState {
         out_ratio: f32,
         saved_hms: String,
     ) -> Option<u64> {
-        let start = self.main_track_duration_secs();
-        self.add_media_to_timeline_on_track(media_id, in_ratio, out_ratio, 0, start, false, saved_hms)
+        let asset = self.media_by_id(media_id)?;
+        let dur = asset.duration_secs.max(0.1);
+        let in_r = in_ratio.clamp(0.0, 0.99) as f64;
+        let out_r = out_ratio.clamp((in_r + 0.01) as f32, 1.0) as f64;
+        let clip_dur = (out_r * dur - in_r * dur).max(0.1);
+
+        let was_empty = self.timeline_clips.is_empty();
+        let target_start = if was_empty {
+            0.0
+        } else {
+            self.timeline_playhead_secs.max(0.0)
+        };
+
+        if was_empty || (self.timeline.main_track_magnet && !self.is_track_locked(0)) {
+            return self.add_media_to_timeline_on_track(
+                media_id,
+                in_ratio,
+                out_ratio,
+                0,
+                target_start,
+                false,
+                saved_hms,
+            );
+        }
+
+        let max_existing = self.overlay_track_count();
+        let first_candidate = usize::from(self.is_track_locked(0));
+        for track_idx in first_candidate..=max_existing {
+            if !self.is_track_locked(track_idx)
+                && !self.has_overlap_on_track(track_idx, target_start, clip_dur, None)
+            {
+                return self.add_media_to_timeline_on_track(
+                    media_id,
+                    in_ratio,
+                    out_ratio,
+                    track_idx,
+                    target_start,
+                    false,
+                    saved_hms,
+                );
+            }
+        }
+        self.add_media_to_timeline_on_track(
+            media_id,
+            in_ratio,
+            out_ratio,
+            max_existing + 1,
+            target_start,
+            true,
+            saved_hms,
+        )
     }
 
     /// Adds an imported media asset onto either the main track (`track_index == 0`) or an overlay
@@ -1045,29 +1104,81 @@ impl EditorWorkspaceState {
             }
         }
 
-        let placed_start = if effective_track == 0 {
-            if self.timeline.main_track_magnet || was_empty {
-                self.main_track_duration_secs()
-            } else {
-                start_secs.max(0.0)
-            }
-        } else {
-            start_secs.max(0.0)
-        };
-
         let clip_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
 
-        self.timeline_clips.push(TimelineClip {
-            id: clip_id,
-            media_id,
-            track_index: effective_track,
-            start_secs: placed_start,
-            trim_in_secs,
-            trim_out_secs,
-            transform: VideoTransform::default(),
-            volume_db: 0.0,
-        });
+        if effective_track == 0 && self.timeline.main_track_magnet && !was_empty {
+            // Exact CapCut 10.0 `lvve::DraftUpdate::insert_segment` (`videoeditor.dll` `0x1810e1110`)
+            // + `adjust_track_target_start_time` (`0x181110220`) + `LinkageEngine`:
+            // find the first Main Track clip whose midpoint (`start + dur * 0.5`) is `>= target_start`
+            // (or append if `target_start >= last.end`), ripple-compact Main Track from `0.0`, and
+            // shift linked overlay clips whose owner clip moved right.
+            let target_start = start_secs.max(0.0);
+            let mut main_clips: Vec<TimelineClip> = Vec::new();
+            let mut other_clips: Vec<TimelineClip> = Vec::new();
+            for c in self.timeline_clips.drain(..) {
+                if c.track_index == 0 {
+                    main_clips.push(c);
+                } else {
+                    other_clips.push(c);
+                }
+            }
+            main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+            let insert_pos = if let Some(last) = main_clips.last() {
+                if target_start >= last.end_secs() - 1e-4 {
+                    main_clips.len()
+                } else {
+                    main_clips
+                        .iter()
+                        .position(|c| target_start <= c.start_secs + c.duration_secs() * 0.5 + 1e-4)
+                        .unwrap_or(main_clips.len())
+                }
+            } else {
+                0
+            };
+            let shifted_old_start = main_clips.get(insert_pos).map(|c| c.start_secs);
+            let new_clip = TimelineClip {
+                id: clip_id,
+                media_id,
+                track_index: 0,
+                start_secs: target_start,
+                trim_in_secs,
+                trim_out_secs,
+                transform: VideoTransform::default(),
+                volume_db: 0.0,
+            };
+            let new_clip_dur = new_clip.duration_secs();
+            main_clips.insert(insert_pos, new_clip);
+
+            let mut cursor = 0.0;
+            for c in &mut main_clips {
+                c.start_secs = cursor;
+                cursor = c.end_secs();
+            }
+            if self.timeline.linkage {
+                if let Some(shift_from) = shifted_old_start {
+                    for c in &mut other_clips {
+                        if c.start_secs >= shift_from - 1e-4 {
+                            c.start_secs += new_clip_dur;
+                        }
+                    }
+                }
+            }
+            self.timeline_clips = main_clips;
+            self.timeline_clips.extend(other_clips);
+        } else {
+            let placed_start = if was_empty { 0.0 } else { start_secs.max(0.0) };
+            self.timeline_clips.push(TimelineClip {
+                id: clip_id,
+                media_id,
+                track_index: effective_track,
+                start_secs: placed_start,
+                trim_in_secs,
+                trim_out_secs,
+                transform: VideoTransform::default(),
+                volume_db: 0.0,
+            });
+        }
 
         self.sync_overlay_tracks();
         self.selected_media_id = None;
@@ -2134,5 +2245,97 @@ mod tests {
         assert!(state.undo_timeline());
         assert_eq!(state.timeline_clips.len(), 3);
         assert_eq!(state.overlay_track_count(), 2);
+    }
+
+    #[test]
+    fn click_add_to_track_inserts_at_playhead_midpoint_and_preserves_linkage_matching_capcut_rea() {
+        // Mirrors exact CapCut 10.0 `MainTimeLineCanvasUtilsModelImpl::clickResourcesAdd`
+        // (`VECreator.dll` `0x1827a063b..0x1827a09ad`) + `lvve::DraftUpdate::insert_segment`
+        // (`videoeditor.dll` `0x1810e1110`) + `adjust_track_target_start_time` (`0x181110220`).
+        let mut state = EditorWorkspaceState::new_project("1213 (1)", "C:/Drafts");
+        let mid = state.add_imported_media(
+            "C:/Videos/1212_jernih_hd_1080p.mp4".to_owned(),
+            "1212_jernih_hd_1080p.mp4".to_owned(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "09:24:59".to_owned(),
+        );
+
+        // 1. Empty timeline -> `+` places C1 at `0..20.2`, selected, playhead stays `0.0`.
+        let c1 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:13".to_owned()).unwrap();
+        assert_eq!(state.selected_timeline_clip_id, Some(c1));
+        assert!((state.timeline_playhead_secs - 0.0).abs() < 1e-6);
+
+        // 2. Playhead still at `0.0` -> `+` inserts C2 BEFORE C1 (`0..20.2`), shifts C1 to `20.2..40.4`,
+        //    selects newly inserted C2, playhead stays `0.0`.
+        let c2 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:16".to_owned()).unwrap();
+        assert_eq!(state.selected_timeline_clip_id, Some(c2));
+        assert!((state.timeline_playhead_secs - 0.0).abs() < 1e-6);
+        let main_order = |s: &EditorWorkspaceState| -> Vec<(u64, f64)> {
+            let mut v: Vec<(u64, f64)> = s
+                .timeline_clips
+                .iter()
+                .filter(|c| c.track_index == 0)
+                .map(|c| (c.id, (c.start_secs * 10.0).round() / 10.0))
+                .collect();
+            v.sort_by(|a, b| a.1.total_cmp(&b.1));
+            v
+        };
+        assert_eq!(main_order(&state), vec![(c2, 0.0), (c1, 20.2)]);
+
+        // 3. Move playhead to `40.4` (end) -> `+` appends C3 at `40.4..60.6`, selects C3, playhead stays `40.4`.
+        state.timeline_playhead_secs = 40.4;
+        let c3 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:21".to_owned()).unwrap();
+        assert_eq!(state.selected_timeline_clip_id, Some(c3));
+        assert!((state.timeline_playhead_secs - 40.4).abs() < 1e-6);
+        assert_eq!(main_order(&state), vec![(c2, 0.0), (c1, 20.2), (c3, 40.4)]);
+
+        // 4. Drag overlay C4 onto Track 1 (`0..20.2`), move playhead to seam `20.2`, click `+`:
+        //    C5 inserts on Main Track at `20.2..40.4`, shifts C1 (`40.4`) & C3 (`60.6`),
+        //    overlay C4 (`start = 0.0 < 20.2`) stays pinned at `0.0`, C5 is selected, playhead stays `20.2`.
+        let ov_left = state
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 0.0, true, "09:25:26".to_owned())
+            .unwrap();
+        let ov_right = state
+            .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 25.0, false, "09:25:26".to_owned())
+            .unwrap();
+        state.timeline_playhead_secs = 20.2;
+        let c5 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:29".to_owned()).unwrap();
+        assert_eq!(state.selected_timeline_clip_id, Some(c5));
+        assert!((state.timeline_playhead_secs - 20.2).abs() < 1e-6);
+        assert_eq!(
+            main_order(&state),
+            vec![(c2, 0.0), (c5, 20.2), (c1, 40.4), (c3, 60.6)]
+        );
+        let ov_left_clip = state.timeline_clips.iter().find(|c| c.id == ov_left).unwrap();
+        let ov_right_clip = state.timeline_clips.iter().find(|c| c.id == ov_right).unwrap();
+        assert!((ov_left_clip.start_secs - 0.0).abs() < 1e-4, "overlay left of seam must stay at 0.0");
+        assert!(
+            (ov_right_clip.start_secs - 45.2).abs() < 1e-4,
+            "linked overlay anchored to shifted Main Track clip must shift +20.2s"
+        );
+
+        // 5. Midpoint seam rule (`0x1810e1110`): playhead > midpoint of C2 (`15.0 > 10.1`) inserts AFTER C2
+        //    (at index 1, `20.2`), while `linkage = false` leaves overlays stationary.
+        state.timeline.linkage = false;
+        state.timeline_playhead_secs = 15.0;
+        let c6 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:35".to_owned()).unwrap();
+        assert_eq!(
+            main_order(&state),
+            vec![(c2, 0.0), (c6, 20.2), (c5, 40.4), (c1, 60.6), (c3, 80.8)]
+        );
+        let ov_right_unlinked = state.timeline_clips.iter().find(|c| c.id == ov_right).unwrap();
+        assert!((ov_right_unlinked.start_secs - 45.2).abs() < 1e-4);
+
+        // 6. Free-layer mode (`main_track_magnet = false`): `+` places at playhead on lowest free track.
+        state.timeline.main_track_magnet = false;
+        state.timeline_playhead_secs = 2.0;
+        let free_clip = state.add_media_to_timeline(mid, 0.0, 0.25, "09:25:40".to_owned()).unwrap();
+        let fc = state.timeline_clips.iter().find(|c| c.id == free_clip).unwrap();
+        assert_eq!(fc.track_index, 2, "Main Track & Track 1 both occupied at 2.0s -> creates Track 2");
+        assert!((fc.start_secs - 2.0).abs() < 1e-4);
     }
 }
