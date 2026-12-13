@@ -1001,8 +1001,8 @@ pub fn show_shortcuts_dialog(
                 ui,
                 Pos2::new(dlg_rect.min.x + 16.0, layout.titlebar_rect.center().y.round()),
                 "Shortcuts",
-                12.0,
-                CtWeight::Regular,
+                12.5,
+                CtWeight::SemiBold,
                 Color32::from_rgb(0xD6, 0xDC, 0xDF),
                 title_bg,
             );
@@ -1065,7 +1065,7 @@ pub fn show_shortcuts_dialog(
                     ui,
                     trect.center().round(),
                     tab.label(),
-                    11.0,
+                    11.5,
                     CtWeight::SemiBold,
                     tfg,
                     tbg,
@@ -1955,7 +1955,7 @@ fn paint_wrapped_shortcut_label(
     fg: Color32,
     bg: Color32,
 ) {
-    let size = 12.0;
+    let size = 12.5;
     if cleartype_text.measure_width(ui, text, size, CtWeight::Regular, fg, bg) <= max_w {
         cleartype_text.paint_left_center_w(
             ui,
@@ -2172,7 +2172,7 @@ fn paint_shortcut_keycaps(
                     ui,
                     Pos2::new(cx, cy),
                     text,
-                    12.5,
+                    13.0,
                     CtWeight::SemiBold,
                     glyph_fg,
                     list_bg,
