@@ -2098,7 +2098,7 @@ const OPS_SHORTCUT_CLEAR: &[DrawOp] = &[
 
 // CapCut 10.0 REA SVG: `GeneralBiz/help_dialog/Shortcut/Resources/left_mouse_button.svg` (`24×24`, `#FAFAFA`)
 const OPS_SHORTCUT_LEFT_MOUSE: &[DrawOp] = &[
-    DrawOp::Stroke { path: "M7.35986 6.00879L16.6399 11.9888L13.5599 13.7588L15.4499 17.0288L12.8599 18.5288L10.9699 15.2588L8.08986 16.9188L7.35986 6.00879Z", width: 1.3, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
+    DrawOp::Stroke { path: "M7.35986 6.00879L16.6399 11.9888L13.5599 13.7588L15.4499 17.0288L12.8599 18.5288L10.9699 15.2588L8.08986 16.9188L7.35986 6.00879Z", width: 1.8, color: Color32::from_rgb(0xFA, 0xFA, 0xFA) },
 ];
 
 // CapCut 10.0 REA SVG: `GeneralBiz/help_dialog/Shortcut/Resources/Left.svg` (`28×28`, `#E5E5E5`)
