@@ -28,6 +28,7 @@ pub struct EditorIconTextures {
     pub layout_arrow_down: TextureHandle,
     pub layout_arrow_up: TextureHandle,
     pub menu_check_cyan: TextureHandle,
+    pub combobox_hook_cyan: TextureHandle,
     pub shortcut_keyboard: TextureHandle,
     pub shortcut_clear: TextureHandle,
     pub shortcut_left_mouse: TextureHandle,
@@ -236,6 +237,7 @@ impl EditorIconTextures {
             layout_arrow_down: upload("ed_layout_arrow_down", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_DOWN),
             layout_arrow_up: upload("ed_layout_arrow_up", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_UP),
             menu_check_cyan: upload("ed_menu_check_cyan", 28.0, 28.0, 28, 28, OPS_MENU_CHECK_CYAN),
+            combobox_hook_cyan: upload("ed_combobox_hook_cyan", 12.0, 12.0, 24, 24, OPS_COMBOBOX_HOOK_CYAN),
             shortcut_keyboard: upload("ed_shortcut_keyboard", 20.0, 20.0, 22, 22, OPS_SHORTCUT_KEYBOARD),
             shortcut_clear: upload("ed_shortcut_clear", 18.0, 18.0, 18, 18, OPS_SHORTCUT_CLEAR),
             shortcut_left_mouse: upload("ed_shortcut_left_mouse", 24.0, 24.0, 24, 24, OPS_SHORTCUT_LEFT_MOUSE),
@@ -825,6 +827,12 @@ const OPS_LAYOUT_ARROW_UP: &[DrawOp] = &[
 // CapCut 9.9 REA SVG: `checkedMenuItem.svg` from `FusionUI.dll` (viewBox `0 0 28 28`, `#00C1CD`)
 const OPS_MENU_CHECK_CYAN: &[DrawOp] = &[
     DrawOp::Stroke { path: "M17.712 11.652L12.939 16.425L10.288 13.773", width: 1.500, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+];
+
+// CapCut 10.0 REA SVG: `GeneralBizUI/resources/controls/combobox/hook.svg` from `VECreator.dll`
+// (`PopupItem.qml:54-59`: viewBox `0 0 12 12`, `sourceSize: 24×24`, `#00C1CD`).
+const OPS_COMBOBOX_HOOK_CYAN: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M5.1 9.1L2 6L3.1 5L5.1 7L9.2 2.9L10.3 4Z", color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
 ];
 
 // CapCut 9.9 REA SVG: `btn_help.svg` (viewBox `0 0 20 20` rendered at `22×22` -> exact `18×14` visible)
@@ -1906,6 +1914,7 @@ mod tests {
             ("layout_arrow_down", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_DOWN),
             ("layout_arrow_up", 14.0, 8.0, 12, 7, OPS_LAYOUT_ARROW_UP),
             ("menu_check_cyan", 28.0, 28.0, 28, 28, OPS_MENU_CHECK_CYAN),
+            ("combobox_hook_cyan", 12.0, 12.0, 24, 24, OPS_COMBOBOX_HOOK_CYAN),
             ("shortcut_keyboard", 20.0, 20.0, 22, 22, OPS_SHORTCUT_KEYBOARD),
             ("shortcut_clear", 18.0, 18.0, 18, 18, OPS_SHORTCUT_CLEAR),
             ("shortcut_left_mouse", 24.0, 24.0, 24, 24, OPS_SHORTCUT_LEFT_MOUSE),
