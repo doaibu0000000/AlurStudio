@@ -176,6 +176,8 @@ pub struct EditorIconTextures {
     pub voiceover_vip_subscribed: TextureHandle,
     pub voiceover_combo_down: TextureHandle,
     pub voiceover_combo_up: TextureHandle,
+    pub voiceover_spin_up: TextureHandle,
+    pub voiceover_spin_down: TextureHandle,
     pub quick_edit_entry: TextureHandle,
     pub editpilot_logo: TextureHandle,
     pub tl_placeholder_film: TextureHandle,
@@ -404,6 +406,8 @@ impl EditorIconTextures {
             voiceover_vip_subscribed: upload("ed_voiceover_vip_subscribed", 12.0, 12.0, 12, 12, OPS_VOICEOVER_VIP_SUBSCRIBED),
             voiceover_combo_down: upload("ed_voiceover_combo_down", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_DOWN),
             voiceover_combo_up: upload("ed_voiceover_combo_up", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_UP),
+            voiceover_spin_up: upload("ed_voiceover_spin_up", 12.0, 8.0, 12, 8, OPS_VOICEOVER_SPIN_UP),
+            voiceover_spin_down: upload("ed_voiceover_spin_down", 12.0, 8.0, 12, 8, OPS_VOICEOVER_SPIN_DOWN),
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
@@ -2094,6 +2098,22 @@ const OPS_VOICEOVER_COMBO_UP: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `GeneralBizUI/resources/controls/spinbox/new_color_table_upIcon.svg` (`12×8`, `#EBEBEB`)
+const OPS_VOICEOVER_SPIN_UP: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M8.6 6.3C8.4 6.3 8.2 6.2 8.1 6.1L5.8 4.3L3.6 6.1C3.2 6.4 2.7 6.3 2.4 6C2.1 5.6 2.1 5 2.5 4.7L5.3 2.5C5.6 2.2 6.1 2.2 6.4 2.5L9.2 4.7C9.5 5 9.6 5.6 9.3 6C9.1 6.2 8.9 6.3 8.6 6.3Z",
+        color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+    },
+];
+
+// CapCut 10.0 REA SVG: `GeneralBizUI/resources/controls/spinbox/new_color_table_downIcon.svg` (`12×8`, `#EBEBEB`)
+const OPS_VOICEOVER_SPIN_DOWN: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M5.8 6C5.6 6 5.5 5.9 5.3 5.8L2.5 3.6C2.1 3.3 2.1 2.7 2.4 2.4C2.7 2 3.2 1.9 3.6 2.2L5.8 4L8 2.2C8.4 1.9 9 2 9.3 2.4C9.6 2.8 9.5 3.3 9.2 3.6L6.4 5.8C6.2 5.9 6 6 5.8 6Z",
+        color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2293,6 +2313,8 @@ mod tests {
             ("voiceover_vip_subscribed", 12.0, 12.0, 12, 12, OPS_VOICEOVER_VIP_SUBSCRIBED),
             ("voiceover_combo_down", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_DOWN),
             ("voiceover_combo_up", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_UP),
+            ("voiceover_spin_up", 12.0, 8.0, 12, 8, OPS_VOICEOVER_SPIN_UP),
+            ("voiceover_spin_down", 12.0, 8.0, 12, 8, OPS_VOICEOVER_SPIN_DOWN),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);
