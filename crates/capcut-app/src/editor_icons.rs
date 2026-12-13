@@ -171,6 +171,11 @@ pub struct EditorIconTextures {
     pub linkage_icon_effect: TextureHandle,
     pub linkage_icon_filter: TextureHandle,
     pub linkage_icon_adjust: TextureHandle,
+    pub voiceover_mic_warning: TextureHandle,
+    pub voiceover_win_close: TextureHandle,
+    pub voiceover_vip_subscribed: TextureHandle,
+    pub voiceover_combo_down: TextureHandle,
+    pub voiceover_combo_up: TextureHandle,
     pub quick_edit_entry: TextureHandle,
     pub editpilot_logo: TextureHandle,
     pub tl_placeholder_film: TextureHandle,
@@ -394,6 +399,11 @@ impl EditorIconTextures {
             linkage_icon_effect: upload("ed_linkage_icon_effect", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_EFFECT),
             linkage_icon_filter: upload("ed_linkage_icon_filter", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_FILTER),
             linkage_icon_adjust: upload("ed_linkage_icon_adjust", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_ADJUST),
+            voiceover_mic_warning: upload("ed_voiceover_mic_warning", 10.0, 11.0, 10, 11, OPS_VOICEOVER_MIC_WARNING),
+            voiceover_win_close: upload("ed_voiceover_win_close", 32.0, 32.0, 32, 32, OPS_VOICEOVER_WIN_CLOSE),
+            voiceover_vip_subscribed: upload("ed_voiceover_vip_subscribed", 12.0, 12.0, 12, 12, OPS_VOICEOVER_VIP_SUBSCRIBED),
+            voiceover_combo_down: upload("ed_voiceover_combo_down", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_DOWN),
+            voiceover_combo_up: upload("ed_voiceover_combo_up", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_UP),
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
@@ -2027,6 +2037,63 @@ const OPS_LINKAGE_ICON_ADJUST: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `TimeLine/resources/ToolBar/mic_status_warning.svg` (`10×11`, `#D4A500`)
+const OPS_VOICEOVER_MIC_WARNING: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M3.72518 2.18242C4.29881 1.16382 5.7655 1.1638 6.33915 2.18237L9.63122 8.02771C10.1944 9.02762 9.47183 10.2638 8.32424 10.2638H1.74034C0.592774 10.2638 -0.129759 9.02766 0.433348 8.02775L3.72518 2.18242ZM4.35008 6.55856C4.36856 6.96534 4.60266 7.18723 5.00308 7.18723C5.39734 7.18723 5.63144 6.96534 5.64992 6.55239L5.74232 4.01305C5.76696 3.58161 5.45279 3.28577 4.99692 3.28577C4.54105 3.28577 4.23304 3.57545 4.25768 4.00689L4.35008 6.55856ZM4.18991 8.55551C4.18991 8.99312 4.54721 9.2828 5.00308 9.2828C5.45895 9.2828 5.81009 8.99312 5.81009 8.55551C5.81009 8.11791 5.46511 7.82206 5.00308 7.82206C4.54721 7.82206 4.18991 8.11791 4.18991 8.55551Z",
+        color: Color32::from_rgb(0xD4, 0xA5, 0x00),
+    },
+];
+
+// CapCut 10.0 REA SVG: `FusionUI/res/window/winCloseBtn.svg` (`32×32`, `#D4D4D4`)
+const OPS_VOICEOVER_WIN_CLOSE: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M16.708 16L21 20.292L20.292 21L16 16.708L11.708 21L11 20.292L15.292 16L11 11.708L11.708 11L16 15.292L20.292 11L21 11.708L16.708 16Z",
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
+// CapCut 10.0 REA SVG: `VipBiz/core/component/resources/cc/svip/svip_subscribed_small.svg` (`12×12`)
+const OPS_VOICEOVER_VIP_SUBSCRIBED: &[DrawOp] = &[
+    DrawOp::FillMultiLinearGradient {
+        path: "M8.95657 2.25C9.12967 2.25 9.29045 2.33953 9.38161 2.48668L10.6665 4.56065C10.7605 4.71247 10.7646 4.89871 10.6868 5.05125C10.6603 5.10329 10.6113 5.13833 10.5611 5.16823C9.50662 5.79657 8.64468 6.52617 8.03359 7.11574C7.89276 7.25161 7.67515 7.27111 7.51541 7.15808L7.1545 6.90269C6.74941 6.61603 6.19675 6.66269 5.84546 7.01321C5.46517 7.39266 5.44371 8.00196 5.79743 8.40712C5.93401 8.56356 6.14001 8.80141 6.36777 9.0708C6.44925 9.16719 6.44276 9.30994 6.3533 9.39897C6.15824 9.59311 5.84295 9.59311 5.64789 9.39897L1.40707 5.17836C1.24225 5.01433 1.21227 4.75832 1.33473 4.56065L2.61958 2.48668C2.71074 2.33953 2.87152 2.25 3.04462 2.25H8.95657Z",
+        x0: 8.91803,
+        y0: 2.39589,
+        x1: 5.99991,
+        y1: 9.69019,
+        stops: &[
+            (0.0, [0x9B, 0x70, 0xFF, 0xFF]),
+            (1.0, [0x75, 0x8C, 0xFF, 0xFF]),
+        ],
+    },
+    DrawOp::FillNonZero {
+        path: "M6.47266 4.44946C7.30326 4.44946 8.13794 5.29979 8.13794 6.09077C8.13794 5.30425 8.97511 4.44946 9.78793 4.44946C8.97511 4.44946 8.13794 3.61456 8.13794 2.79077C8.13794 3.61494 7.31217 4.44946 6.47266 4.44946Z",
+        color: Color32::WHITE,
+    },
+    DrawOp::FillNonZero {
+        path: "M11.1581 5.8865C11.1244 5.80142 11.023 5.76599 10.9445 5.81282C9.47097 6.69081 8.38915 7.78451 7.89054 8.34302L6.72069 7.51521C6.61359 7.43942 6.46748 7.45176 6.37461 7.54443C6.27361 7.64521 6.26799 7.80669 6.36183 7.91417C6.65028 8.24457 7.25605 8.94673 7.72732 9.54897C7.85446 9.71144 8.10464 9.70681 8.22353 9.5382C8.94217 8.51905 9.739 7.52463 11.1444 6.09707C11.1861 6.05468 11.1995 5.9912 11.1776 5.93588L11.1581 5.8865Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `GeneralBizUI/resources/controls/combobox/new_color_table_downPull.svg` (`14×8`)
+const OPS_VOICEOVER_COMBO_DOWN: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M4.066 1.919L6.839 4.107L9.612 1.919",
+        width: 1.75,
+        color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+    },
+];
+
+// CapCut 10.0 REA SVG: `GeneralBizUI/resources/controls/combobox/new_color_table_upPull.svg` (`14×8`)
+const OPS_VOICEOVER_COMBO_UP: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M4.066 5.419L6.839 3.232L9.612 5.419",
+        width: 1.75,
+        color: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2221,6 +2288,11 @@ mod tests {
             ("proj_enhance_voice", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_VOICE),
             ("proj_retouch", 24.0, 24.0, 24, 24, OPS_PROJ_RETOUCH),
             ("proj_enhance_quality", 24.0, 24.0, 24, 24, OPS_PROJ_ENHANCE_QUALITY),
+            ("voiceover_mic_warning", 10.0, 11.0, 10, 11, OPS_VOICEOVER_MIC_WARNING),
+            ("voiceover_win_close", 32.0, 32.0, 32, 32, OPS_VOICEOVER_WIN_CLOSE),
+            ("voiceover_vip_subscribed", 12.0, 12.0, 12, 12, OPS_VOICEOVER_VIP_SUBSCRIBED),
+            ("voiceover_combo_down", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_DOWN),
+            ("voiceover_combo_up", 14.0, 8.0, 14, 8, OPS_VOICEOVER_COMBO_UP),
         ];
         for &(name, vb_w, vb_h, w, h, ops) in specs {
             let img = rasterize_linear_rect(vb_w, vb_h, w, h, ops);

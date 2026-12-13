@@ -196,6 +196,8 @@ pub struct EditorUiState {
     pub linkage_dialog_open: bool,
     pub linkage_dialog_draft: Option<MainTrackLinkageSettings>,
     pub linkage_overlay_frame_tex: Option<egui::TextureHandle>,
+    /// CapCut 10.0 `RecordDialog.qml` floating Voiceover recorder state.
+    pub voiceover_dialog: crate::voiceover_dialog::VoiceoverDialogState,
     pub editing_title: bool,
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
@@ -957,9 +959,13 @@ pub fn show_editor_workspace(
 
     // Reset per-frame CapCut REA deselection tracking before rendering titlebar/popups/panels.
     ui_state.media_click_deselect_requested = false;
+    let pointer_over_voiceover = ui
+        .input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
+        .is_some_and(|p| ui_state.voiceover_dialog.contains_point(p));
     ui_state.media_click_over_popup = ui_state.modify_dialog_open
         || ui_state.shortcuts_dialog_open
-        || ui_state.linkage_dialog_open;
+        || ui_state.linkage_dialog_open
+        || pointer_over_voiceover;
 
     let mut command: Option<EditorCommand> = None;
 
@@ -1188,6 +1194,21 @@ pub fn show_editor_workspace(
                 ui_state.linkage_dialog_open = false;
             }
         }
+    }
+    if ui_state.voiceover_dialog.open {
+        let (vo_now, vo_dt) = ui.input(|i| (i.time, i.stable_dt.clamp(0.0, 0.25)));
+        if let Some(msg) = crate::voiceover_dialog::show_voiceover_dialog(
+            ui,
+            full,
+            &mut ui_state.voiceover_dialog,
+            editor_icons,
+            cleartype_text,
+            vo_now,
+            vo_dt,
+        ) {
+            ui_state.show_toast(&msg, vo_now);
+        }
+        sync_track_live_audio(state, ui_state);
     }
 
     // CapCut 9.9 REA deselection rules (`VECreator.dll` `ResourceGlobalSelect::unselectResources`
@@ -1585,6 +1606,7 @@ fn poll_media_imports_and_playback(
         && !ui_state.modify_dialog_open
         && !ui_state.shortcuts_dialog_open
         && !ui_state.linkage_dialog_open
+        && !ui_state.voiceover_dialog.open
         && !ui.ctx().egui_wants_keyboard_input()
     {
         dispatch_editor_shortcuts(ui, state, ui_state);
@@ -1886,7 +1908,12 @@ fn start_timeline_playback_engine(
 ) {
     let start_secs = state.timeline_playhead_secs;
     let total = state.timeline_duration_secs();
-    let audio_clips = build_timeline_audio_specs(state);
+    let mut audio_clips = build_timeline_audio_specs(state);
+    if ui_state.voiceover_dialog.should_mute_project_audio() {
+        for spec in &mut audio_clips {
+            spec.gain = 0.0;
+        }
+    }
     let active_vis = state.active_visible_video_clip_at(start_secs);
     let initial_video = active_vis
         .and_then(|(c, a)| build_timeline_video_spec(c, a, ui_state.player_target_phys_size));
@@ -1984,7 +2011,12 @@ fn drive_timeline_playback(
         .and_then(|(t, c, a)| {
             build_timeline_video_spec(c, a, ui_state.player_target_phys_size).map(|spec| (t, spec))
         });
-    let live_gains = build_timeline_live_gains(state);
+    let mut live_gains = build_timeline_live_gains(state);
+    if ui_state.voiceover_dialog.should_mute_project_audio() {
+        for (_, gain) in &mut live_gains {
+            *gain = 0.0;
+        }
+    }
 
     let upd = ui_state
         .timeline_playback
@@ -7196,7 +7228,7 @@ fn show_timeline_panel(
         resp
     };
 
-    // 1. Voiceover microphone (`audioRecord`, `voiceover.svg`, 24×24).
+    // 1. Voiceover microphone (`audioRecord`, `voiceover.svg`, 24×24 -> `RecordDialog.qml`).
     if draw_right_btn(
         ui,
         "tl_voiceover",
@@ -7207,7 +7239,11 @@ fn show_timeline_panel(
     )
     .clicked()
     {
-        ui_state.show_toast("Voiceover recorder ready", now);
+        if ui_state.voiceover_dialog.open {
+            ui_state.voiceover_dialog.close();
+        } else {
+            ui_state.voiceover_dialog.open_and_scan();
+        }
     }
 
     // 2. Top-anchored vertical separator (`MainTimeLineToolBar.qml` L957-962: `1×16`, `#3B3B3B`, y = 0).
@@ -7392,6 +7428,7 @@ fn show_timeline_panel(
         && !ui_state.modify_dialog_open
         && !ui_state.shortcuts_dialog_open
         && !ui_state.linkage_dialog_open
+        && !ui_state.voiceover_dialog.open
         && !ui.ctx().egui_wants_keyboard_input()
         && !state.timeline_clips.is_empty()
     {
@@ -10284,9 +10321,10 @@ fn paint_track_header_button_mask(
 
 /// Pushes updated per-track mute/hide gains into the active `TimelinePlaybackEngine` on the exact click frame.
 fn sync_track_live_audio(state: &EditorWorkspaceState, ui_state: &mut EditorUiState) {
+    let mute_all = ui_state.voiceover_dialog.should_mute_project_audio();
     if let Some(tpb) = ui_state.timeline_playback.as_ref() {
         for (cid, gain) in build_timeline_live_gains(state) {
-            tpb.set_clip_gain(cid, gain);
+            tpb.set_clip_gain(cid, if mute_all { 0.0 } else { gain });
         }
     }
 }
@@ -15566,7 +15604,10 @@ fn update_player_edit_control_interaction(
     let Some(pos) = pointer_pos else {
         return None;
     };
-    if !canvas_rect.contains(pos) || minimap_rect.is_some_and(|r| r.contains(pos)) {
+    if !canvas_rect.contains(pos)
+        || minimap_rect.is_some_and(|r| r.contains(pos))
+        || ui_state.voiceover_dialog.contains_point(pos)
+    {
         return None;
     }
 
