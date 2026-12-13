@@ -24,6 +24,7 @@ pub enum CtWeight {
 enum TextFill {
     Solid(Color32),
     UltraGradient,
+    AiClipperGradient,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -217,6 +218,121 @@ impl ClearTypeTextCache {
         );
     }
 
+    /// Paints a smooth left-centered label filled with CapCut 10.0 `AIClipperStatusBar.qml`
+    /// `LVGradientText` horizontal 5-stop gradient (`#57D5FF` -> `#34DBF8` -> `#00E1EC` -> `#00E5DB` -> `#18E9C7`).
+    /// Returns the logical horizontal advance of the rendered label.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_left_center_ai_clipper(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        bg: Color32,
+    ) -> f32 {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render(
+                ui.ctx(),
+                text,
+                pixel_size,
+                weight,
+                TextFill::AiClipperGradient,
+                bg,
+            ) {
+                let baseline_y = (pos.y + entry.cap_height_logical * 0.5).round();
+                let left = (pos.x + entry.offset_from_baseline.x).round();
+                let top = (baseline_y + entry.offset_from_baseline.y).round();
+                let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                let adv = entry.logical_advance;
+                ui.painter()
+                    .image(entry.texture.id(), rect, uv, Color32::WHITE);
+                return adv;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = bg;
+        let galley = ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())),
+            Color32::from_rgb(0x00, 0xE1, 0xEC),
+        );
+        let adv = galley.size().x;
+        ui.painter().text(
+            pos,
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())),
+            Color32::from_rgb(0x00, 0xE1, 0xEC),
+        );
+        adv
+    }
+
+    /// Paints a smooth centered label at `center` whose DirectWrite ClearType subpixel antialiasing
+    /// samples the exact per-pixel background color via `sample_bg(rel_x, rel_y)` relative to a
+    /// container origin (with `center_rel` giving `center` relative to that container).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_center_w_bg_fn<F>(
+        &mut self,
+        ui: &egui::Ui,
+        center: Pos2,
+        center_rel: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        tint_alpha: u8,
+        bg_tag: u64,
+        sample_bg: F,
+    ) where
+        F: Fn(f32, f32) -> Color32,
+    {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(entry) = self.get_or_render_bg_fn(
+                ui.ctx(),
+                text,
+                pixel_size,
+                weight,
+                TextFill::Solid(fg),
+                bg_tag,
+                center_rel,
+                &sample_bg,
+            ) {
+                let origin_x = (center.x - entry.logical_advance * 0.5).round();
+                let baseline_y = (center.y + entry.cap_height_logical * 0.5).round();
+                let left = (origin_x + entry.offset_from_baseline.x).round();
+                let top = (baseline_y + entry.offset_from_baseline.y).round();
+                let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                ui.painter().image(
+                    entry.texture.id(),
+                    rect,
+                    uv,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, tint_alpha),
+                );
+                return;
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (center_rel, bg_tag, sample_bg);
+        let family = match weight {
+            CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
+            CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
+            CtWeight::SemiBold | CtWeight::Bold => crate::app::HERO_FONT_FAMILY,
+        };
+        let col = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), tint_alpha);
+        ui.painter().text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
+            col,
+        );
+    }
+
     /// Paints a smooth centered label at `center` (Medium weight `500`).
     pub fn paint_center(
         &mut self,
@@ -399,6 +515,7 @@ impl ClearTypeTextCache {
             let ftag = match fill {
                 TextFill::Solid(fg) => format!("{:02x}{:02x}{:02x}", fg.r(), fg.g(), fg.b()),
                 TextFill::UltraGradient => "ultra".to_owned(),
+                TextFill::AiClipperGradient => "aiclip".to_owned(),
             };
             let tex_id = format!(
                 "dw_lbl_{}_{}_{}_{}_{:02x}{:02x}{:02x}",
@@ -532,6 +649,39 @@ mod win_dwrite {
             let c = STOPS[0].1;
             return Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8);
         }
+        for pair in STOPS.windows(2) {
+            let (t0, c0) = pair[0];
+            let (t1, c1) = pair[1];
+            if t <= t1 {
+                let f = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                return Color32::from_rgb(
+                    (c0[0] + (c1[0] - c0[0]) * f).round() as u8,
+                    (c0[1] + (c1[1] - c0[1]) * f).round() as u8,
+                    (c0[2] + (c1[2] - c0[2]) * f).round() as u8,
+                );
+            }
+        }
+        let c = STOPS[STOPS.len() - 1].1;
+        Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+    }
+
+    /// Evaluates CapCut 10.0 `AIClipperStatusBar.qml:237-245` `LVGradientText` horizontal gradient:
+    /// `#57D5FF` (0.00) -> `#34DBF8` (0.25) -> `#00E1EC` (0.50) -> `#00E5DB` (0.75) -> `#18E9C7` (1.00).
+    #[inline]
+    fn sample_ai_clipper_text_gradient(x: usize, w: usize) -> Color32 {
+        let wf = (w.max(1) as f32) - 1.0;
+        let t = if wf > 0.0 {
+            (x as f32 / wf).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        const STOPS: [(f32, [f32; 3]); 5] = [
+            (0.00, [0x57 as f32, 0xD5 as f32, 0xFF as f32]), // #57D5FF
+            (0.25, [0x34 as f32, 0xDB as f32, 0xF8 as f32]), // #34DBF8
+            (0.50, [0x00 as f32, 0xE1 as f32, 0xEC as f32]), // #00E1EC
+            (0.75, [0x00 as f32, 0xE5 as f32, 0xDB as f32]), // #00E5DB
+            (1.00, [0x18 as f32, 0xE9 as f32, 0xC7 as f32]), // #18E9C7
+        ];
         for pair in STOPS.windows(2) {
             let (t0, c0) = pair[0];
             let (t1, c1) = pair[1];
@@ -1095,7 +1245,7 @@ mod win_dwrite {
             // Ultra gradient text so `#EFAEFF -> #43E0FF -> #A7FFA1` stays pure without brown edges).
             let subpixel_fringe_level: f32 = match fill {
                 TextFill::Solid(_) => 0.85,
-                TextFill::UltraGradient => 0.30,
+                TextFill::UltraGradient | TextFill::AiClipperGradient => 0.30,
             };
             let baseline_rel_y = (pos_rel.y + cap_height_logical * 0.5).round();
             let left_rel = (pos_rel.x + bounds.left as f32 / ppp).round();
@@ -1113,6 +1263,7 @@ mod win_dwrite {
                     let fg = match fill {
                         TextFill::Solid(c) => c,
                         TextFill::UltraGradient => sample_ultra_text_gradient(px_x, px_y, w, h),
+                        TextFill::AiClipperGradient => sample_ai_clipper_text_gradient(px_x, w),
                     };
                     let bg = sample_bg(
                         left_rel + (px_x as f32 + 0.5) / ppp,
@@ -1233,6 +1384,32 @@ mod win_dwrite {
                 "unexpected Create project cap height: {}",
                 hero.cap_height_logical
             );
+
+            // CapCut 10.0 `AIClipperStatusBar.qml:230-246` `LVGradientText` (`"AI clipper"`, 12px Medium, `#57D5FF -> #18E9C7`)
+            let clipper_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+            let clipper = rasterize_dwrite_label(
+                "AI clipper",
+                12.0,
+                CtWeight::Medium,
+                1.0,
+                TextFill::AiClipperGradient,
+                Pos2::ZERO,
+                &|_, _| clipper_bg,
+            )
+            .expect("AI clipper gradient label should rasterize");
+            let cpx = clipper.image.pixels();
+            let left_sky = cpx
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| (*i % clipper.phys_w) < clipper.phys_w / 3 && p.a() == 255 && p.b() > p.g() && p.b() > 160)
+                .count();
+            let right_mint = cpx
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| (*i % clipper.phys_w) > (clipper.phys_w * 2) / 3 && p.a() == 255 && p.g() > p.b() && p.g() > 160)
+                .count();
+            assert!(left_sky > 4, "expected #57D5FF sky-cyan pixels on left of AI clipper label");
+            assert!(right_mint > 4, "expected #18E9C7 mint-teal pixels on right of AI clipper label");
         }
     }
 }
