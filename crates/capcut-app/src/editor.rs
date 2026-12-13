@@ -1060,16 +1060,21 @@ fn poll_media_imports_and_playback(
         && !ui_state.shortcuts_dialog_open
         && !ui.ctx().egui_wants_keyboard_input()
     {
-        let (space, del, undo, redo, split) = ui.input(|i| {
+        let (space, del, undo, redo, split, toggle_snap) = ui.input(|i| {
             let cmd = i.modifiers.command || i.modifiers.ctrl;
+            let no_mods = !cmd && !i.modifiers.shift && !i.modifiers.alt;
             (
                 i.key_pressed(egui::Key::Space),
                 i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
                 cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 cmd && i.modifiers.shift && i.key_pressed(egui::Key::Z),
                 cmd && i.key_pressed(egui::Key::B),
+                no_mods && i.key_pressed(egui::Key::N),
             )
         });
+        if toggle_snap {
+            state.timeline.auto_snapping = !state.timeline.auto_snapping;
+        }
         if space {
             if state.selected_media().is_some() {
                 toggle_media_preview_playback(state, ui_state, ui.ctx());
@@ -7286,8 +7291,55 @@ impl TimelineDragTarget {
     }
 }
 
+/// CapCut Desktop 10.0 `MainTimeLineAdsorbModelImpl` (`VECreator.dll` `0x18b0064f0`, loaded in
+/// `adsorbSegment` `0x182b2e8e0` and all adsorb entry points): universal `6.0` logical-pixel
+/// magnetic snap threshold (`6.0 / px_per_sec` seconds, `|delta| <= thresh`), toggled by
+/// `Auto snapping (N)`.
+const TIMELINE_ADSORB_RADIUS_PX: f32 = 6.0;
+
+/// CapCut `MainTimeLineCursorModelImpl::xToAdsorbedTime` (`0x182a09d40`) ->
+/// `MainTimeLineAdsorbModelImpl::adsorbSegment` (`0x182b2e8e0`, `duration = 0`, `6.0` logical px):
+/// magnetically snaps a Timeline playhead timestamp to `00:00` or any clip's start/end edge across
+/// all tracks within `TIMELINE_ADSORB_RADIUS_PX` when `state.timeline.auto_snapping` is enabled.
+/// Prefers clip start edges on exact-seam ties so `active_visible_video_clip_at(t)` always lands
+/// squarely on the incoming clip's frame #0.
+fn snap_playhead_secs(
+    raw_secs: f64,
+    px_per_sec: f32,
+    state: &EditorWorkspaceState,
+) -> Option<f64> {
+    if !state.timeline.auto_snapping || state.timeline_clips.is_empty() {
+        return None;
+    }
+    let pps = f64::from(px_per_sec.max(0.01));
+    let max_px = f64::from(TIMELINE_ADSORB_RADIUS_PX) + 1e-4;
+    let mut best: Option<(f64, bool, f64)> = None;
+    let mut consider = |cand: f64, is_start: bool| {
+        let cand = cand.max(0.0);
+        let dist_px = (raw_secs - cand).abs() * pps;
+        if dist_px > max_px {
+            return;
+        }
+        let replace = match best {
+            None => true,
+            Some((b_dist, b_start, _)) => {
+                dist_px + 1e-6 < b_dist || ((dist_px - b_dist).abs() <= 1e-6 && is_start && !b_start)
+            }
+        };
+        if replace {
+            best = Some((dist_px, is_start, cand));
+        }
+    };
+    consider(0.0, true);
+    for c in &state.timeline_clips {
+        consider(c.start_secs, true);
+        consider(c.end_secs(), false);
+    }
+    best.map(|(_, _, cand)| cand)
+}
+
 /// Snaps a dragged clip's start timestamp against `00:00`, the playhead, and existing clip edges
-/// when `auto_snapping` is enabled (`8px` magnetic threshold).
+/// when `auto_snapping` is enabled (CapCut `MainTimeLineAdsorbModelImpl` `6.0px` threshold).
 fn snap_drag_start_secs(
     pointer_x: f32,
     origin_x: f32,
@@ -7301,7 +7353,7 @@ fn snap_drag_start_secs(
     if !state.timeline.auto_snapping {
         return (raw_t, None);
     }
-    let thresh_secs = f64::from(8.0 / pps);
+    let thresh_secs = (f64::from(TIMELINE_ADSORB_RADIUS_PX) + 1e-4) / f64::from(pps);
     let mut candidates = Vec::with_capacity(2 + state.timeline_clips.len() * 2);
     candidates.push(0.0_f64);
     candidates.push(state.timeline_playhead_secs.max(0.0));
@@ -7319,7 +7371,7 @@ fn snap_drag_start_secs(
 
     for cand in candidates {
         let d_left = (raw_t - cand).abs();
-        if d_left < best_dist {
+        if d_left <= best_dist {
             best_dist = d_left;
             snapped_start = cand.max(0.0);
             snap_x = Some((origin_x + (cand as f32) * pps).round());
@@ -7327,7 +7379,7 @@ fn snap_drag_start_secs(
         let cand_from_right = cand - clip_dur_secs;
         if cand_from_right >= 0.0 {
             let d_right = (raw_t - cand_from_right).abs();
-            if d_right < best_dist {
+            if d_right <= best_dist {
                 best_dist = d_right;
                 snapped_start = cand_from_right;
                 snap_x = Some((origin_x + (cand as f32) * pps).round());
@@ -8157,8 +8209,9 @@ fn resolve_playhead_scrub_step(
 }
 
 /// Moves the Timeline playhead to pointer `x`, switching the Player to `Player-Timeline 01`.
-/// When zoomed into CapCut frame view (`px_per_sec > RULER_PIXEL_SIZE_1S`), snaps cleanly onto
-/// discrete frame ticks so the playhead stem and 1-frame highlight box lock between adjacent frames.
+/// Applies CapCut `MainTimeLineCursorModelImpl::xToAdsorbedTime` (`6.0px` magnetic snap to clip
+/// start/end edges & `00:00` when `Auto snapping` is ON), falling back to discrete frame ticks
+/// when zoomed into CapCut frame view (`px_per_sec > RULER_PIXEL_SIZE_1S`).
 fn scrub_timeline_playhead(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -8169,7 +8222,9 @@ fn scrub_timeline_playhead(
 ) {
     let total = state.timeline_duration_secs();
     let raw_t = (f64::from((x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
-    let t = if px_per_sec > RULER_PIXEL_SIZE_1S {
+    let t = if let Some(snapped) = snap_playhead_secs(raw_t, px_per_sec, state) {
+        snapped.clamp(0.0, total)
+    } else if px_per_sec > RULER_PIXEL_SIZE_1S {
         let fps = f64::from(active_timeline_fps(state));
         ((raw_t * fps).round() / fps).clamp(0.0, total)
     } else {
@@ -13853,5 +13908,85 @@ mod tests {
                 c2.min.x - c1.max.x
             );
         }
+    }
+
+    #[test]
+    fn timeline_playhead_auto_snapping_matches_capcut_adsorb_rea() {
+        // Exact CapCut 10.0 `MainTimeLineCursorModelImpl::xToAdsorbedTime` (`0x182a09d40`) ->
+        // `MainTimeLineAdsorbModelImpl::adsorbSegment` (`0x182b2e8e0`, `[0x18b0064f0] = 6.0` px).
+        assert_eq!(TIMELINE_ADSORB_RADIUS_PX, 6.0);
+
+        let mut st = EditorWorkspaceState::new_project("Snap Test", "C:/Drafts");
+        let mid = st.add_imported_media(
+            "clip.mp4".into(),
+            "clip.mp4".into(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "07:19:00".into(),
+        );
+        let c1_id = st.add_media_to_timeline(mid, 0.0, 1.0, "07:19:01".into()).unwrap();
+        let c2_id = st.add_media_to_timeline(mid, 0.0, 1.0, "07:19:02".into()).unwrap();
+        let ov_id = st
+            .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 8.0, true, "07:19:03".into())
+            .unwrap();
+        assert_ne!(c1_id, c2_id);
+        assert_ne!(c2_id, ov_id);
+
+        let mut ui_st = EditorUiState::default();
+        let ctx = egui::Context::default();
+        let origin_x = 180.0_f32;
+        let pps = 38.0_f32; // Matches CapCut recording zoom (~47.6 phys px/s @ 125% DPI)
+        let seam_x = origin_x + 20.2 * pps;
+
+        // 1. Approaching seam from left: `6.5px` away does NOT snap; `6.0px..0px..+6.0px` locks
+        //    dead-on `20.2s` and shows Clip 2 frame #0 (`src_time == 0.0`), then breaks at `+6.5px`.
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x - 6.5, &ctx);
+        assert!((st.timeline_playhead_secs - 20.2).abs() > 0.1);
+        assert_eq!(st.active_visible_video_clip_at(st.timeline_playhead_secs).unwrap().0.id, c1_id);
+
+        for offset_px in [-6.0_f32, -3.0, -0.5, 0.0, 2.5, 6.0] {
+            scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x + offset_px, &ctx);
+            assert!(
+                (st.timeline_playhead_secs - 20.2).abs() < 1e-9,
+                "expected snap to 20.2 at offset {offset_px}px, got {}",
+                st.timeline_playhead_secs
+            );
+            let (active, _) = st.active_visible_video_clip_at(st.timeline_playhead_secs).unwrap();
+            assert_eq!(active.id, c2_id, "seam snap must display incoming Clip 2 frame #0");
+            assert_eq!(
+                timeline_clip_source_secs(
+                    active.start_secs,
+                    active.trim_in_secs,
+                    active.trim_out_secs,
+                    st.timeline_playhead_secs,
+                ),
+                0.0
+            );
+        }
+
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x + 6.5, &ctx);
+        assert!(st.timeline_playhead_secs > 20.3);
+
+        // 2. Also snaps to overlay clip start (`8.0s`) and end (`18.1s`) edges across tracks.
+        let ov_start_x = origin_x + 8.0 * pps;
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, ov_start_x - 4.0, &ctx);
+        assert!((st.timeline_playhead_secs - 8.0).abs() < 1e-9);
+        let ov_end_x = origin_x + 18.1 * pps;
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, ov_end_x + 4.0, &ctx);
+        assert!((st.timeline_playhead_secs - 18.1).abs() < 1e-9);
+
+        // 3. High-zoom frame mode (`840 px/s`): seam snap still locks dead-on `20.2s` within `6px`.
+        let zoom_seam_x = origin_x + 20.2 * 840.0;
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, 840.0, zoom_seam_x - 5.0, &ctx);
+        assert!((st.timeline_playhead_secs - 20.2).abs() < 1e-9);
+
+        // 4. Turning `Auto snapping (N)` OFF disables playhead snapping completely.
+        st.timeline.auto_snapping = false;
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x - 3.0, &ctx);
+        let expected_free = 20.2 - f64::from(3.0 / pps);
+        assert!((st.timeline_playhead_secs - expected_free).abs() < 1e-4);
     }
 }
