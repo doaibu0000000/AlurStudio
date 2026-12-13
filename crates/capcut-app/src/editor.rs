@@ -8585,6 +8585,13 @@ fn compute_clip_drag_target_and_float(
     state: &EditorWorkspaceState,
 ) -> (Rect, TimelineDragTarget) {
     let clip_w = ((clip_dur_secs as f32) * px_per_sec).round().max(8.0);
+    // Match `MainTimeLineSegment.qml` L451 (`shadowBkg` `anchors.rightMargin: root.width > 2 ? 1 : 0`)
+    // so the floating clip keeps the exact pixel width of its stationary `shadowBkg` without jumping 1px.
+    let float_w = if clip_w > 2.0 {
+        (clip_w - TIMELINE_CLIP_SEAM_RIGHT_MARGIN).max(1.0)
+    } else {
+        clip_w
+    };
     let raw_left_x = pointer.x - grab_offset_x;
     let (snapped_start, snap_line_x) = snap_drag_start_secs(
         raw_left_x,
@@ -8600,7 +8607,7 @@ fn compute_clip_drag_target_and_float(
         raw_left_x.max(origin_x).round()
     };
     let float_y = (pointer.y - grab_offset_y).round();
-    let float_rect = Rect::from_min_size(Pos2::new(float_x, float_y), Vec2::new(clip_w, orig_clip_h));
+    let float_rect = Rect::from_min_size(Pos2::new(float_x, float_y), Vec2::new(float_w, orig_clip_h));
     let probe_y = float_rect.center().y;
 
     let cur_track = state
@@ -11052,40 +11059,46 @@ fn show_main_track_content(
                 }
             }
 
-            // Paint the actual dragged clip floating freely at `drag.float_rect` (`z: 5` on top).
+            // Paint the actual dragged clip floating freely at `drag.float_rect` (`z: 5` on top),
+            // strictly clipping `videoContent` (`head` title pills, filmstrip, waveform, fade anchors)
+            // to `float_vis` (`MainTimeLineSegmentVideo.qml` L1366 `clip: true`), then painting the
+            // outer `3px` `L-L`/`R-L` selection frame on `canvas_clip` (`MainTimeLineSegment.qml` L1350/L1562 `z: 20`).
             if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == drag.clip_id).cloned() {
                 if let Some(asset) = state.media_by_id(clip.media_id).cloned() {
                     let track_muted = state.is_track_muted(clip.track_index);
                     let float_rect = drag.float_rect;
                     let float_vis = float_rect.intersect(canvas_clip);
                     if float_vis.is_positive() {
-                        paint_timeline_clip(
-                            ui,
-                            float_rect,
-                            &clip,
-                            &asset,
-                            px_per_sec,
-                            waveform_size,
-                            track_muted,
-                            false,
-                            true,
-                            ui_state,
-                            cleartype_text,
-                        );
-                        paint_timeline_selection_border(ui, float_rect);
-                        if float_rect.width() >= 24.0 {
-                            let wave_h = waveform_size
-                                .waveform_height_px(float_rect.height(), TIMELINE_CLIP_HEAD_H);
-                            let anchor_y = (float_rect.max.y - wave_h.max(12.0))
-                                .clamp(float_rect.min.y + 20.0, float_rect.max.y - 6.0)
-                                .round();
-                            for ax in [float_rect.min.x + 5.0, float_rect.max.x - 5.0] {
-                                let center = Pos2::new(ax.round(), anchor_y);
-                                ui.painter().circle_filled(center, 4.0, Color32::WHITE);
-                                ui.painter()
-                                    .circle_filled(center, 2.0, Color32::from_rgb(0x14, 0x14, 0x14));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(float_vis), |ui| {
+                            ui.set_clip_rect(float_vis);
+                            paint_timeline_clip(
+                                ui,
+                                float_rect,
+                                &clip,
+                                &asset,
+                                px_per_sec,
+                                waveform_size,
+                                track_muted,
+                                false,
+                                true,
+                                ui_state,
+                                cleartype_text,
+                            );
+                            if float_rect.width() >= 24.0 {
+                                let wave_h = waveform_size
+                                    .waveform_height_px(float_rect.height(), TIMELINE_CLIP_HEAD_H);
+                                let anchor_y = (float_rect.max.y - wave_h.max(12.0))
+                                    .clamp(float_rect.min.y + 20.0, float_rect.max.y - 6.0)
+                                    .round();
+                                for ax in [float_rect.min.x + 5.0, float_rect.max.x - 5.0] {
+                                    let center = Pos2::new(ax.round(), anchor_y);
+                                    ui.painter().circle_filled(center, 4.0, Color32::WHITE);
+                                    ui.painter()
+                                        .circle_filled(center, 2.0, Color32::from_rgb(0x14, 0x14, 0x14));
+                                }
                             }
-                        }
+                        });
+                        paint_timeline_selection_border(ui, float_rect);
                     }
                 }
             }
@@ -11391,6 +11404,14 @@ fn push_crisp_quad(mesh: &mut egui::Mesh, rect: Rect, color: Color32) {
 
 const TIMELINE_CLIP_HEAD_H: f32 = 18.0; // `MainTimeLineSegmentVideo.qml` L2831-2833 (`topMargin: 2 + height: 16`), aligning thumbnail top with `Cover`.
 
+/// Computes the strict clip rectangle for a timeline clip's `18px` caption band
+/// (`MainTimeLineSegmentVideo.qml` L1366 `videoContent { clip: true; anchors.fill: parent }`),
+/// ensuring filename and duration pills never overflow narrow or dragged clips.
+#[inline]
+fn compute_timeline_clip_head_clip_rect(head: Rect, parent_clip: Rect) -> Rect {
+    head.intersect(parent_clip)
+}
+
 /// Paints one Timeline video clip block (`MainTimeLineSegmentVideo.qml`): `#004D52` `18px` title bar
 /// with `#1A5F64` filename + `HH:MM:SS:FF` timecode pills, tiled filmstrip, `#004D52` audio waveform strip
 /// with `#00777E` / `#F08A34` / `#EA3223` peak-colored bars, and `SegmentKeyFrameAudioLine`.
@@ -11437,48 +11458,58 @@ fn paint_timeline_clip(
     }
     ui.painter().rect_filled(wave, wave_radius, wave_bg);
 
-    // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut (`MainTimeLineSegmentVideo.qml` L2829-2833:
-    // `leftMargin: 4`, `topMargin: 2`, `pill_h: 14`, pinned cleanly when scrolled).
+    // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut 10.0 (`MainTimeLineSegmentVideo.qml`
+    // L1366 `videoContent { clip: true }` + L1711-1740 `captionItem` `leftMargin: 4`, `topMargin: 2`,
+    // `pill_h: 14`, strictly clipped inside `head` so narrow or dragged clips never bleed out).
     let vis_clip = rect.intersect(ui.clip_rect());
-    let fg = Color32::from_rgb(0xF0, 0xF0, 0xF0);
-    let tc = ImportedMediaAsset::format_timecode(clip.duration_secs(), asset.fps);
-    let name_w = cleartype_text.measure_width(ui, &asset.file_name, 10.0, CtWeight::Regular, fg, pill_bg);
-    let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
-    let pill_y = (head.min.y + 2.0).round();
-    let pill_h = 14.0;
-    let pill_left = (rect.min.x.max(vis_clip.min.x) + 4.0)
-        .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
-        .round();
-    let name_pill = Rect::from_min_size(
-        Pos2::new(pill_left, pill_y),
-        Vec2::new((name_w + 6.0).round(), pill_h),
-    );
-    ui.painter().rect_filled(name_pill, CornerRadius::same(2), pill_bg);
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(name_pill.min.x + 3.0, name_pill.center().y.round()),
-        &asset.file_name,
-        10.0,
-        CtWeight::Regular,
-        fg,
-        pill_bg,
-    );
-    let tc_x = (name_pill.max.x + 4.0).round();
-    if tc_x + 24.0 < rect.max.x {
-        let tc_pill = Rect::from_min_size(
-            Pos2::new(tc_x, pill_y),
-            Vec2::new((tc_w + 6.0).round(), pill_h),
-        );
-        ui.painter().rect_filled(tc_pill, CornerRadius::same(2), pill_bg);
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(tc_pill.min.x + 3.0, tc_pill.center().y.round()),
-            &tc,
-            10.0,
-            CtWeight::Regular,
-            fg,
-            pill_bg,
-        );
+    let vis_head = compute_timeline_clip_head_clip_rect(head, ui.clip_rect());
+    if vis_head.is_positive() {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(vis_head), |ui| {
+            ui.set_clip_rect(vis_head);
+            let fg = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+            let tc = ImportedMediaAsset::format_timecode(clip.duration_secs(), asset.fps);
+            let name_w =
+                cleartype_text.measure_width(ui, &asset.file_name, 10.0, CtWeight::Regular, fg, pill_bg);
+            let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
+            let pill_y = (head.min.y + 2.0).round();
+            let pill_h = 14.0;
+            let pill_left = (rect.min.x.max(vis_clip.min.x) + 4.0)
+                .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
+                .round();
+            if pill_left < vis_head.max.x {
+                let name_pill = Rect::from_min_size(
+                    Pos2::new(pill_left, pill_y),
+                    Vec2::new((name_w + 6.0).round(), pill_h),
+                );
+                ui.painter().rect_filled(name_pill, CornerRadius::same(2), pill_bg);
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(name_pill.min.x + 3.0, name_pill.center().y.round()),
+                    &asset.file_name,
+                    10.0,
+                    CtWeight::Regular,
+                    fg,
+                    pill_bg,
+                );
+                let tc_x = (name_pill.max.x + 4.0).round();
+                if tc_x + 24.0 < rect.max.x && tc_x < vis_head.max.x {
+                    let tc_pill = Rect::from_min_size(
+                        Pos2::new(tc_x, pill_y),
+                        Vec2::new((tc_w + 6.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(tc_pill, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(tc_pill.min.x + 3.0, tc_pill.center().y.round()),
+                        &tc,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                }
+            }
+        });
     }
 
     // Filmstrip tiles sampled at their timeline position, inset `1px` on left & right (`frameContent`
@@ -15380,6 +15411,83 @@ mod tests {
             &st,
         );
         assert!(matches!(t_t1_peek, TimelineDragTarget::ExistingTrack { track_index: 1, .. }));
+    }
+
+    #[test]
+    fn dragged_narrow_timeline_clip_clips_caption_inside_shadow_bkg_matching_capcut_10_rea() {
+        let mut st = EditorWorkspaceState::new_project("1213", "C:/tmp");
+        let mid = st.add_imported_media(
+            "1212_jernih_hd_1080p.mp4".into(),
+            "C:/tmp/1212_jernih_hd_1080p.mp4".into(),
+            MediaAssetKind::Video,
+            20.2,
+            1080,
+            1920,
+            30.0,
+            "13:04:00".into(),
+        );
+        let clip_id = st
+            .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "13:04:01".into())
+            .unwrap();
+        let panel = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 274.0));
+        let tb = Rect::from_min_size(
+            panel.min,
+            Vec2::new(panel.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+        );
+        let canvas = compute_timeline_canvas_layout_ex(panel, tb, 0.0, false, true);
+        let origin_x = canvas.playhead_min_x;
+        // Zoomed out so a 20.2s clip renders at ~36px wide (far narrower than its ~140px filename pill).
+        let pps = 1.8_f32;
+        let stack = compute_timeline_track_stack(
+            panel,
+            &canvas,
+            TrackHeightMode::Default.clip_height_px(),
+            0,
+            0.0,
+            0.0,
+        );
+        let stationary = compute_timeline_clip_rect(
+            origin_x,
+            0.0,
+            20.2,
+            pps,
+            stack.main_clip_min_y,
+            stack.main_clip_h,
+        );
+        let (float_rect, _) = compute_clip_drag_target_and_float(
+            Pos2::new(origin_x + 40.0, stack.main.lane.min.y - 30.0),
+            18.0,
+            25.0,
+            TIMELINE_OVERLAY_CLIP_H,
+            clip_id,
+            20.2,
+            origin_x,
+            pps,
+            &stack,
+            &st,
+        );
+        // `MainTimeLineSegment.qml` L451 (`shadowBkg` `rightMargin: 1`): dragged clip width matches stationary width.
+        assert_eq!(float_rect.width(), stationary.width());
+
+        // Even when parent clip is the full timeline canvas (`canvas_clip`), `compute_timeline_clip_head_clip_rect`
+        // strictly confines title pills inside `float_rect`'s `18px` header (`MainTimeLineSegmentVideo.qml` L1366).
+        let canvas_clip = Rect::from_min_max(
+            Pos2::new(canvas.header_divider.max.x, canvas.header_divider.min.y),
+            Pos2::new(panel.max.x - 6.0, canvas.scrollbar_rect.min.y - 2.0),
+        );
+        let float_head = Rect::from_min_size(
+            float_rect.min,
+            Vec2::new(float_rect.width(), TIMELINE_CLIP_HEAD_H),
+        );
+        let vis_head = compute_timeline_clip_head_clip_rect(float_head, canvas_clip);
+        assert_eq!(vis_head.min.x, float_rect.min.x);
+        assert_eq!(vis_head.max.x, float_rect.max.x);
+        assert_eq!(vis_head.height(), TIMELINE_CLIP_HEAD_H);
+
+        // Selection handles (`rangeSliderLeft`/`Right`, `MainTimeLineSegment.qml` L1350/L1562) stay outside `float_rect`.
+        let border = compute_timeline_selection_border_rects(float_rect);
+        assert_eq!(border.left_handle.max.x, float_rect.min.x);
+        assert_eq!(border.right_handle.min.x, float_rect.max.x);
     }
 
     #[test]
