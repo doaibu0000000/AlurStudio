@@ -1830,7 +1830,7 @@ fn show_shortcuts_alert_modal(
                 ui,
                 Pos2::new(rect.center().x.round(), title_y),
                 title,
-                14.5,
+                16.0,
                 CtWeight::SemiBold,
                 Color32::WHITE,
                 modal_bg,
