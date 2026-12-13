@@ -1731,7 +1731,7 @@ fn show_shortcuts_alert_modal(
             );
         });
 
-    let modal_w = 280.0;
+    let modal_w = 260.0;
     let body_w = modal_w - 32.0;
     let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
     let sub_fg = Color32::from_rgb(0x9E, 0x9E, 0x9E);
