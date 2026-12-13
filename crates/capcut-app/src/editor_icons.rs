@@ -166,6 +166,11 @@ pub struct EditorIconTextures {
     pub player_edit_close: TextureHandle,
     pub player_edit_rotate: TextureHandle,
     pub player_edit_cursor_scale: TextureHandle,
+    pub checkbox_checked: TextureHandle,
+    pub checkbox_partial: TextureHandle,
+    pub linkage_icon_effect: TextureHandle,
+    pub linkage_icon_filter: TextureHandle,
+    pub linkage_icon_adjust: TextureHandle,
     pub quick_edit_entry: TextureHandle,
     pub editpilot_logo: TextureHandle,
     pub tl_placeholder_film: TextureHandle,
@@ -384,6 +389,11 @@ impl EditorIconTextures {
             player_edit_close: upload_linear("ed_player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
             player_edit_rotate: upload_linear("ed_player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
             player_edit_cursor_scale: upload_linear("ed_player_edit_cursor_scale", 30.0, 20.0, 60, 40, OPS_PLAYER_EDIT_CURSOR_SCALE),
+            checkbox_checked: upload("ed_checkbox_checked", 12.0, 12.0, 12, 12, OPS_CHECKBOX_CHECKED),
+            checkbox_partial: upload("ed_checkbox_partial", 12.0, 12.0, 12, 12, OPS_CHECKBOX_PARTIAL),
+            linkage_icon_effect: upload("ed_linkage_icon_effect", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_EFFECT),
+            linkage_icon_filter: upload("ed_linkage_icon_filter", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_FILTER),
+            linkage_icon_adjust: upload("ed_linkage_icon_adjust", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_ADJUST),
             quick_edit_entry: upload("ed_quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
@@ -1951,6 +1961,72 @@ const OPS_PLAYER_EDIT_CURSOR_SCALE: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `FusionUI/res/controls/checked.svg` (`12×12`, `#FAFAFA`, `LVCheckBox.qml:58`)
+const OPS_CHECKBOX_CHECKED: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M9.07377 4.54759L5.43459 8.18677L3.42472 6.17691",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.0 REA SVG: `FusionUI/res/controls/partiallyChecked.svg` (`12×12`, `#FAFAFA`, `LVCheckBox.qml:56`)
+const OPS_CHECKBOX_PARTIAL: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M8.5733 6L3.42672 6",
+        width: 1.4,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
+// CapCut 10.0 REA SVG: `TimeLine/resources/Canvas/icoclipColorEffect.svg` (`14×14`, `#FFFFFF`, rotated `-40°`)
+const OPS_LINKAGE_ICON_EFFECT: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M7.953 8.385L6.736 11.322L5.152 8.597L1.991 8.378L4.114 6.004L3.377 2.933L6.274 4.191L8.98 2.512L8.646 5.664L11.055 7.697Z",
+        width: 1.1,
+        color: Color32::WHITE,
+    },
+    DrawOp::Stroke {
+        path: "M8.868 9.343L10.665 11.484",
+        width: 1.1,
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `TimeLine/resources/Canvas/icoclipColorFilter.svg` (`14×14`, `#FFFFFF`)
+const OPS_LINKAGE_ICON_FILTER: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M9.3,12.1c-0.5,0-1-0.1-1.5-0.4C6.6,11,6,9.6,6.3,8.2l0.9,0.2c-0.2,1,0.2,2,1.1,2.5c0.5,0.3,1.1,0.3,1.7,0.2c0.6-0.2,1-0.5,1.3-1.1c0.6-1.1,0.2-2.4-0.9-3l0.4-0.8c1.5,0.8,2,2.7,1.2,4.2c-0.4,0.7-1.1,1.3-1.9,1.5C9.9,12,9.6,12.1,9.3,12.1z M4.7,12c-0.2,0-0.4,0-0.6-0.1c-0.8-0.2-1.5-0.6-2-1.3C1.2,9.2,1.6,7.2,3,6.3c1.1-0.8,2.6-0.7,3.6,0.1L6,7.1C5.3,6.5,4.3,6.5,3.5,7c-1,0.7-1.3,2.1-0.6,3.1c0.3,0.5,0.8,0.8,1.4,0.9c0.6,0.1,1.2,0,1.6-0.3l0.5,0.7C5.9,11.8,5.3,12,4.7,12z M8.1,8L7.9,7.1C8.8,6.9,9.5,6,9.4,5c0-0.6-0.3-1.1-0.7-1.5C8.3,3,7.7,2.8,7.2,2.8C6.6,2.8,6,3.1,5.6,3.5C5.2,3.9,5,4.5,5,5.1l-0.9,0c0-0.8,0.3-1.6,0.8-2.2c0.6-0.6,1.3-1,2.2-1c0.8,0,1.6,0.3,2.2,0.8s0.9,1.3,1,2.2C10.4,6.3,9.5,7.6,8.1,8z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `TimeLine/resources/Canvas/adjustIcon.svg` (`14×14`, `#FAFAFA`)
+const OPS_LINKAGE_ICON_ADJUST: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M0 2C0 0.89543 0.895431 0 2 0H12C13.1046 0 14 0.895431 14 2V12C14 13.1046 13.1046 14 12 14H2C0.89543 14 0 13.1046 0 12V2Z",
+        color: rgba(0xFF, 0xFF, 0xFF, 51),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M7.15972 3.55005H1.5V4.85005H7.15972C7.05772 4.65581 7 4.43467 7 4.20005C7 3.96543 7.05772 3.74429 7.15972 3.55005ZM9.64028 4.85005H12.0809V3.55005H9.64028C9.74229 3.74429 9.8 3.96543 9.8 4.20005C9.8 4.43467 9.74229 4.65581 9.64028 4.85005Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::FillEvenOdd {
+        path: "M3.65971 9.15002H1.5V10.45H3.65973C3.55772 10.2558 3.5 10.0346 3.5 9.8C3.5 9.56539 3.55771 9.34426 3.65971 9.15002ZM6.14027 10.45H12.0809V9.15002H6.14029C6.24229 9.34426 6.3 9.56539 6.3 9.8C6.3 10.0346 6.24228 10.2558 6.14027 10.45Z",
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M4.9 8.40002C5.6732 8.40002 6.3 9.02683 6.3 9.80002C6.3 10.5732 5.6732 11.2 4.9 11.2C4.1268 11.2 3.5 10.5732 3.5 9.80002C3.5 9.02683 4.1268 8.40002 4.9 8.40002Z",
+        width: 1.25,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+    DrawOp::Stroke {
+        path: "M8.40005 2.80005C9.17325 2.80005 9.80005 3.42685 9.80005 4.20005C9.80005 4.97325 9.17325 5.60005 8.40005 5.60005C7.62685 5.60005 7.00005 4.97325 7.00005 4.20005C7.00005 3.42685 7.62685 2.80005 8.40005 2.80005Z",
+        width: 1.25,
+        color: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2088,6 +2164,11 @@ mod tests {
             ("player_edit_close", 16.0, 16.0, 20, 20, OPS_PLAYER_EDIT_CLOSE),
             ("player_edit_rotate", 20.0, 20.0, 32, 32, OPS_PLAYER_EDIT_ROTATE),
             ("player_edit_cursor_scale", 30.0, 20.0, 60, 40, OPS_PLAYER_EDIT_CURSOR_SCALE),
+            ("checkbox_checked", 12.0, 12.0, 12, 12, OPS_CHECKBOX_CHECKED),
+            ("checkbox_partial", 12.0, 12.0, 12, 12, OPS_CHECKBOX_PARTIAL),
+            ("linkage_icon_effect", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_EFFECT),
+            ("linkage_icon_filter", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_FILTER),
+            ("linkage_icon_adjust", 14.0, 14.0, 14, 14, OPS_LINKAGE_ICON_ADJUST),
             ("quick_edit_entry", 20.0, 20.0, 20, 20, OPS_QUICK_EDIT_ENTRY),
             ("editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             ("tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
