@@ -1541,8 +1541,103 @@ fn drive_timeline_playback(
     }
 }
 
-/// Renders the `"From device"` / `"From library"` popup anchored below either the empty dropzone
-/// or the compact `+ Import` toolbar pill.
+/// CapCut 10.0 `AddAssetSourceMenu.qml` + `LVPopupMenu.qml` + `LVMenu.qml` + `LVMenuItem.qml`
+/// + `VEShortcutMenuItem.qml` + `FusionUI.dll` exact metrics and colors for the `"From device"`
+/// / `"From library"` import popup menu.
+const MEDIA_IMPORT_POPUP_CONTENT_PAD: f32 = 6.0;
+const MEDIA_IMPORT_POPUP_MENU_SPACING: f32 = 4.0;
+const MEDIA_IMPORT_POPUP_ITEM_PREFER_W: f32 = 170.0;
+const MEDIA_IMPORT_POPUP_ITEM_HEIGHT: f32 = 28.0;
+const MEDIA_IMPORT_POPUP_ITEM_PAD_X: f32 = 8.0;
+const MEDIA_IMPORT_POPUP_ICON_SIZE: f32 = 18.0;
+const MEDIA_IMPORT_POPUP_TEXT_LEFT_MARGIN: f32 = 8.0;
+const MEDIA_IMPORT_POPUP_RADIUS: u8 = 8;
+const MEDIA_IMPORT_POPUP_WIDTH: f32 = MEDIA_IMPORT_POPUP_ITEM_PREFER_W + 2.0 * MEDIA_IMPORT_POPUP_CONTENT_PAD;
+const MEDIA_IMPORT_POPUP_TOP_PAD: f32 = MEDIA_IMPORT_POPUP_CONTENT_PAD - MEDIA_IMPORT_POPUP_MENU_SPACING * 0.5;
+const MEDIA_IMPORT_POPUP_HEIGHT: f32 = 2.0 * MEDIA_IMPORT_POPUP_TOP_PAD + 2.0 * MEDIA_IMPORT_POPUP_ITEM_HEIGHT;
+const MEDIA_IMPORT_POPUP_DROPZONE_Y_OFFSET: f32 = 5.0;
+const MEDIA_IMPORT_POPUP_TOOLBAR_Y_OFFSET: f32 = 10.0;
+const MEDIA_IMPORT_POPUP_TEXT_PX: f32 = 11.5;
+/// `FusionUI.dll`: `LVColor.Fill_Background_Level4` `#303030`, `LVColor.White0_Text_Primary` `#E0E0E0`,
+/// `LVColor.Alpha8W_White_008` (`8%` white over `#303030` = `#414141`).
+const MEDIA_IMPORT_POPUP_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+const MEDIA_IMPORT_POPUP_TEXT_FG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+const MEDIA_IMPORT_POPUP_HOVER_BG: Color32 = Color32::from_rgb(0x41, 0x41, 0x41);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MediaImportPopupRowLayout {
+    hit_rect: Rect,
+    hover_rect: Rect,
+    icon_rect: Rect,
+    text_pos: Pos2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MediaImportPopupLayout {
+    pop_rect: Rect,
+    rows: [MediaImportPopupRowLayout; 2],
+}
+
+/// CapCut 10.0 `LocalMediaImport2.qml:3051-3053`:
+/// `point = barImportViewBtn2.mapToItem(parentItem, width/2, height/2)`
+/// `addAssetSourceMenu.popupInWindowEx(..., point.x - width/2, point.y + 5)`.
+fn compute_media_import_popup_pos_for_dropzone(import_rect: Rect) -> Pos2 {
+    Pos2::new(
+        (import_rect.center().x - MEDIA_IMPORT_POPUP_WIDTH * 0.5).round(),
+        (import_rect.center().y + MEDIA_IMPORT_POPUP_DROPZONE_Y_OFFSET).round(),
+    )
+}
+
+/// CapCut 10.0 `LocalMediaImport2.qml:2603-2605`:
+/// `point = barImportViewBtn.mapToItem(parentItem, 0, barImportViewBtn.height)`
+/// `addAssetSourceMenu.popupInWindowEx(..., point.x, point.y + 10)`.
+fn compute_media_import_popup_pos_for_toolbar(imp_btn_rect: Rect) -> Pos2 {
+    Pos2::new(
+        imp_btn_rect.min.x.round(),
+        (imp_btn_rect.max.y + MEDIA_IMPORT_POPUP_TOOLBAR_Y_OFFSET).round(),
+    )
+}
+
+fn compute_media_import_popup_layout(pop_pos: Pos2) -> MediaImportPopupLayout {
+    let pop_rect = Rect::from_min_size(
+        pop_pos,
+        Vec2::new(MEDIA_IMPORT_POPUP_WIDTH, MEDIA_IMPORT_POPUP_HEIGHT),
+    );
+    let hover_inset_y = MEDIA_IMPORT_POPUP_MENU_SPACING * 0.5;
+    let icon_x = (pop_rect.min.x + MEDIA_IMPORT_POPUP_CONTENT_PAD + MEDIA_IMPORT_POPUP_ITEM_PAD_X).round();
+    let text_x = (icon_x + MEDIA_IMPORT_POPUP_ICON_SIZE + MEDIA_IMPORT_POPUP_TEXT_LEFT_MARGIN).round();
+    let make_row = |idx: usize| -> MediaImportPopupRowLayout {
+        let hit_rect = Rect::from_min_size(
+            Pos2::new(
+                pop_rect.min.x + MEDIA_IMPORT_POPUP_CONTENT_PAD,
+                pop_rect.min.y + MEDIA_IMPORT_POPUP_TOP_PAD + (idx as f32) * MEDIA_IMPORT_POPUP_ITEM_HEIGHT,
+            ),
+            Vec2::new(MEDIA_IMPORT_POPUP_ITEM_PREFER_W, MEDIA_IMPORT_POPUP_ITEM_HEIGHT),
+        );
+        let hover_rect = Rect::from_min_max(
+            Pos2::new(hit_rect.min.x, hit_rect.min.y + hover_inset_y),
+            Pos2::new(hit_rect.max.x, hit_rect.max.y - hover_inset_y),
+        );
+        let cy = hit_rect.center().y.round();
+        let icon_rect = Rect::from_min_size(
+            Pos2::new(icon_x, (cy - MEDIA_IMPORT_POPUP_ICON_SIZE * 0.5).round()),
+            Vec2::splat(MEDIA_IMPORT_POPUP_ICON_SIZE),
+        );
+        MediaImportPopupRowLayout {
+            hit_rect,
+            hover_rect,
+            icon_rect,
+            text_pos: Pos2::new(text_x, cy),
+        }
+    };
+    MediaImportPopupLayout {
+        pop_rect,
+        rows: [make_row(0), make_row(1)],
+    }
+}
+
+/// Renders the CapCut 10.0 `AddAssetSourceMenu` (`"From device"` / `"From library"`) popup
+/// anchored to either the empty `Import` dropzone or the compact `+ Import` toolbar button.
 #[allow(clippy::too_many_arguments)]
 fn show_media_import_popup(
     ui: &mut egui::Ui,
@@ -1554,9 +1649,8 @@ fn show_media_import_popup(
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
 ) {
-    let pop_w = 154.0;
-    let pop_h = 72.0;
-    let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+    let layout = compute_media_import_popup_layout(pop_pos);
+    let pop_rect = layout.pop_rect;
     if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
         ui_state.media_click_over_popup = true;
     }
@@ -1566,42 +1660,33 @@ fn show_media_import_popup(
         .fixed_pos(pop_pos)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
-            let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-            paint_lv_menu_surface(ui.painter(), rect, 6);
+            let (rect, _) = ui.allocate_exact_size(pop_rect.size(), Sense::hover());
+            let menu_bg = MEDIA_IMPORT_POPUP_BG;
+            paint_lv_menu_surface(ui.painter(), rect, MEDIA_IMPORT_POPUP_RADIUS);
             for (idx, label) in ["From device", "From library"].into_iter().enumerate() {
-                let row = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 6.0, rect.min.y + 8.0 + (idx as f32) * 28.0),
-                    Vec2::new(rect.width() - 12.0, 28.0),
-                );
-                let resp = ui.interact(row, egui::Id::NULL.with(("ed_imp_opt", idx)), Sense::click());
+                let row = layout.rows[idx];
+                let resp = ui.interact(row.hit_rect, egui::Id::NULL.with(("ed_imp_opt", idx)), Sense::click());
                 let rbg = if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                    ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                    h
+                    ui.painter()
+                        .rect_filled(row.hover_rect, CornerRadius::same(4), MEDIA_IMPORT_POPUP_HOVER_BG);
+                    MEDIA_IMPORT_POPUP_HOVER_BG
                 } else {
                     menu_bg
                 };
-                let fg = rgb(EditorPalette::TEXT_PRIMARY);
-                let ic_cy = row.center().y.round();
-                let ic_rect = Rect::from_min_size(
-                    Pos2::new((row.min.x + 10.0).round(), (ic_cy - 8.0).round()),
-                    Vec2::splat(16.0),
-                );
                 let ic_tex = if idx == 0 {
                     editor_icons.import_from_device.id()
                 } else {
                     editor_icons.import_from_library.id()
                 };
-                ui.painter().image(ic_tex, ic_rect, uv, Color32::WHITE);
+                ui.painter().image(ic_tex, row.icon_rect, uv, Color32::WHITE);
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new((row.min.x + 31.0).round(), ic_cy),
+                    row.text_pos,
                     label,
-                    11.5,
+                    MEDIA_IMPORT_POPUP_TEXT_PX,
                     CtWeight::Regular,
-                    fg,
+                    MEDIA_IMPORT_POPUP_TEXT_FG,
                     rbg,
                 );
                 if resp.clicked() {
@@ -2563,29 +2648,29 @@ fn show_main_menu_popup(
     }
 }
 
-/// Paints CapCut 9.9's `LVMenu.qml` popup chrome: smooth GPU Gaussian `DropShadow`
-/// (`verticalOffset: 30, radius: 50, Alpha50B`), `#303030` surface, crisp dark `#181818`
-/// outer border (`Line_Level0`), and whisper-subtle inner `Line_Level3` rim.
+/// Paints CapCut 10.0's `LVMenu.qml:157-190` popup chrome: deep soft `DropShadow`
+/// (`verticalOffset: 30, radius: 50, Alpha50B = #80000000`), `#303030` (`Fill_Background_Level4`),
+/// `0.5px` `#000000` outer border (`Line_Level0`), and `0.5px` `#1FFFFFFF` inner rim (`Line_Level3`).
 pub(crate) fn paint_lv_menu_surface(painter: &egui::Painter, rect: Rect, radius: u8) {
     let corner = CornerRadius::same(radius);
     let shadow = egui::Shadow {
-        offset: [0, 6],
-        blur: 24,
+        offset: [0, 12],
+        blur: 36,
         spread: 0,
-        color: Color32::from_rgba_unmultiplied(0, 0, 0, 75),
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
     };
     painter.add(shadow.as_shape(rect, corner));
-    painter.rect(
-        rect,
-        corner,
-        Color32::from_rgb(0x30, 0x30, 0x30),
-        Stroke::new(0.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x14, 150)),
-        StrokeKind::Outside,
-    );
+    painter.rect_filled(rect, corner, Color32::from_rgb(0x30, 0x30, 0x30));
     painter.rect_stroke(
         rect,
         corner,
-        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 8)),
+        Stroke::new(0.5, Color32::BLACK),
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        CornerRadius::same(radius.saturating_sub(1)),
+        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 31)),
         StrokeKind::Inside,
     );
 }
@@ -5100,7 +5185,7 @@ fn show_media_panel(
             show_media_import_popup(
                 ui,
                 imp_btn_rect,
-                Pos2::new(imp_btn_rect.min.x, (imp_btn_rect.max.y + 4.0).round()),
+                compute_media_import_popup_pos_for_toolbar(imp_btn_rect),
                 state,
                 ui_state,
                 editor_icons,
@@ -5297,7 +5382,7 @@ fn show_media_panel(
         // Large Import dropzone (`SubtitlesImportItem.qml:85-93`: radius 8, `#3B3B3B` idle / `#4F4F4F` hover,
         // `1px` dashed `[1, 2]` border).
         let imp_resp = ui.interact(import_rect, egui::Id::NULL.with("ed_import_box"), Sense::click());
-        let imp_bg = if imp_resp.hovered() {
+        let imp_bg = if imp_resp.hovered() && !ui_state.media_import_menu_open {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             EMPTY_MEDIA_IMPORT_HOVER_BG
         } else {
@@ -5394,14 +5479,10 @@ fn show_media_panel(
             ui_state.media_import_menu_open = !ui_state.media_import_menu_open;
         }
         if ui_state.media_import_menu_open {
-            let pop_w = 154.0;
             show_media_import_popup(
                 ui,
                 import_rect,
-                Pos2::new(
-                    (import_rect.center().x - pop_w * 0.5).round(),
-                    (row_cy + 15.0).round(),
-                ),
+                compute_media_import_popup_pos_for_dropzone(import_rect),
                 state,
                 ui_state,
                 editor_icons,
@@ -15051,5 +15132,44 @@ mod tests {
         assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
         assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT, 6.0);
         assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
+    }
+
+    #[test]
+    fn media_import_popup_matches_capcut_10_add_asset_source_menu_rea() {
+        // Exact CapCut 10.0 `AddAssetSourceMenu.qml` + `LVPopupMenu.qml` + `LVMenu.qml`
+        // + `LVMenuItem.qml` + `VEShortcutMenuItem.qml` + `LocalMediaImport2.qml`.
+        let dropzone = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 138.0));
+        let pop_pos = compute_media_import_popup_pos_for_dropzone(dropzone);
+        // `point = (width/2, height/2)`, `x = point.x - 182/2`, `y = point.y + 5`.
+        assert_eq!(pop_pos, Pos2::new(205.0, 136.0));
+
+        let layout = compute_media_import_popup_layout(pop_pos);
+        assert_eq!(layout.pop_rect.width(), 182.0);
+        assert_eq!(layout.pop_rect.height(), 64.0);
+        assert_eq!(MEDIA_IMPORT_POPUP_RADIUS, 8);
+
+        // 2 rows: `6px` side padding (`170px` wide), `4px` top/bottom padding (`28px` each),
+        // `24px` hover pills with `4px` vertical spacing (`menuSpacing: 4`).
+        assert_eq!(layout.rows[0].hit_rect.width(), 170.0);
+        assert_eq!(layout.rows[0].hit_rect.height(), 28.0);
+        assert_eq!(layout.rows[0].hit_rect.min.y - layout.pop_rect.min.y, 4.0);
+        assert_eq!(layout.rows[1].hit_rect.min.y - layout.rows[0].hit_rect.max.y, 0.0);
+        assert_eq!(layout.rows[0].hover_rect.height(), 24.0);
+        assert_eq!(layout.rows[1].hover_rect.min.y - layout.rows[0].hover_rect.max.y, 4.0);
+
+        // `18×18` icon at `contentPadding (6) + itemPadding (8) = +14px`, text at `+14 + 18 + 8 = +40px`.
+        assert_eq!(layout.rows[0].icon_rect.width(), 18.0);
+        assert_eq!(layout.rows[0].icon_rect.height(), 18.0);
+        assert_eq!(layout.rows[0].icon_rect.min.x - layout.pop_rect.min.x, 14.0);
+        assert_eq!(layout.rows[0].text_pos.x - layout.pop_rect.min.x, 40.0);
+        assert_eq!(layout.rows[1].icon_rect.min.x - layout.pop_rect.min.x, 14.0);
+        assert_eq!(layout.rows[1].text_pos.x - layout.pop_rect.min.x, 40.0);
+
+        // Compact toolbar `+ Import` anchor (`LocalMediaImport2.qml:2603-2605`: `point.x, point.y + 10`).
+        let tb_btn = Rect::from_min_size(Pos2::new(133.0, 56.0), Vec2::new(66.0, 24.0));
+        assert_eq!(
+            compute_media_import_popup_pos_for_toolbar(tb_btn),
+            Pos2::new(133.0, 90.0)
+        );
     }
 }
