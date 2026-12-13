@@ -1385,8 +1385,8 @@ pub fn show_editor_workspace(
     // 5. Optional Modify Project Settings & Shortcuts modal dialogs.
     if ui_state.modify_dialog_open {
         show_modify_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
-        show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     }
+    show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
         crate::shortcuts_dialog::show_shortcuts_dialog(
