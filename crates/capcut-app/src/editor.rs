@@ -315,6 +315,16 @@ pub struct EditorUiState {
     /// Normalized viewport pan offset (`x, y in [-1.0..=1.0]`) driven by CapCut's `MiniMapView`
     /// when `player_zoom > 100%`; automatically resets to `(0, 0)` when `zoom <= 100%`.
     pub player_pan_norm: Vec2,
+    /// Active CapCut 10.0 Player Fullscreen Preview mode (`Player.qml:938` `videoEntity.showFullScreen(true)`
+    /// + floating `FullScreenToolBar.qml` over a pure `#000000` full-screen stage).
+    pub player_fullscreen_active: bool,
+    /// Saved OS window fullscreen state (`ba_full_screen`) before entering Player Fullscreen.
+    pub player_fullscreen_prev_window_fs: bool,
+    /// Timestamp (`ui.input().time`) of the latest pointer/key activity in Player Fullscreen for
+    /// CapCut's `1000ms` (`VECreator.dll:0x1823ce92e`) `FullScreenToolBar` auto-hide timer.
+    pub player_fullscreen_last_activity: f64,
+    /// True while dragging the `FullScreenToolBar` seekbar (`FullScreenToolBar.qml:610`).
+    pub player_fullscreen_seeking: bool,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
@@ -867,6 +877,10 @@ pub fn show_editor_workspace(
     ui.ctx().set_cursor_image(None);
     poll_media_imports_and_playback(ui, state, ui_state);
     let full = ui.max_rect();
+    if ui_state.player_fullscreen_active {
+        show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
+        return None;
+    }
     ui.painter().rect_filled(full, CornerRadius::ZERO, rgb(EditorPalette::WINDOW_BG));
 
     // Reset per-frame CapCut REA deselection tracking before rendering titlebar/popups/panels.
@@ -9611,9 +9625,21 @@ fn dispatch_editor_shortcuts(
         state.active_media_tab = MediaMainTab::ALL[(cur_idx + 1) % MediaMainTab::ALL.len()];
         return;
     }
-    if pressed("pl_fullscreen") || pressed("ba_full_screen") {
-        ui_state.fullscreen_active = !ui_state.fullscreen_active;
-        ui.send_viewport_cmd(ViewportCommand::Fullscreen(ui_state.fullscreen_active));
+    if pressed("pl_fullscreen") {
+        if ui_state.player_fullscreen_active {
+            exit_player_fullscreen(ui, ui_state);
+        } else if state.selected_media().is_some() || !state.timeline_clips.is_empty() {
+            enter_player_fullscreen(ui, ui_state);
+        }
+        return;
+    }
+    if pressed("ba_full_screen") {
+        if ui_state.player_fullscreen_active {
+            exit_player_fullscreen(ui, ui_state);
+        } else {
+            ui_state.fullscreen_active = !ui_state.fullscreen_active;
+            ui.send_viewport_cmd(ViewportCommand::Fullscreen(ui_state.fullscreen_active));
+        }
         return;
     }
     if pressed("pl_zoom_in") {
@@ -9635,10 +9661,16 @@ fn dispatch_editor_shortcuts(
         ui_state.show_toast("Zoom 100%", now);
         return;
     }
-    if pressed("ba_exit_full_screen") && ui_state.fullscreen_active {
-        ui_state.fullscreen_active = false;
-        ui.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-        return;
+    if pressed("ba_exit_full_screen") {
+        if ui_state.player_fullscreen_active {
+            exit_player_fullscreen(ui, ui_state);
+            return;
+        }
+        if ui_state.fullscreen_active {
+            ui_state.fullscreen_active = false;
+            ui.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+            return;
+        }
     }
 
     // --- Timeline Frame / Cut / Marker Navigation & Selection ---
@@ -13993,9 +14025,11 @@ fn show_player_panel(
         if fs_enabled { Color32::WHITE } else { disabled_icon_tint },
     );
     if fs_resp.clicked() && fs_enabled {
-        ui_state.player_bar_popup = None;
-        ui_state.fullscreen_active = !ui_state.fullscreen_active;
-        ui.send_viewport_cmd(ViewportCommand::Fullscreen(ui_state.fullscreen_active));
+        if ui_state.player_fullscreen_active {
+            exit_player_fullscreen(ui, ui_state);
+        } else {
+            enter_player_fullscreen(ui, ui_state);
+        }
     }
 
     if let Some((tip_pos, tip_text)) = hover_tip {
@@ -15105,6 +15139,640 @@ fn show_player_ratio_popup(
     });
     if close || clicked_out || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         ui_state.player_bar_popup = None;
+    }
+}
+
+/// CapCut 10.0 `FullScreenToolBar.qml` + `VECreator.dll` (`0x1823ce924`/`0x1823ce92e`) constants:
+/// `577×44`, `bottomMargin: 66`, `radius: 6`, `#E6070709` (`Black0A`), auto-hide `1000ms`.
+const FULLSCREEN_TOOLBAR_WIDTH: f32 = 577.0;
+const FULLSCREEN_TOOLBAR_HEIGHT: f32 = 44.0;
+const FULLSCREEN_TOOLBAR_BOTTOM_MARGIN: f32 = 66.0;
+const FULLSCREEN_TOOLBAR_RADIUS: u8 = 6;
+const FULLSCREEN_TOOLBAR_HIDE_TIMEOUT_SECS: f64 = 1.0;
+const FULLSCREEN_TOOLBAR_BG_RGBA: [u8; 4] = [0x07, 0x07, 0x09, 0xE6];
+const FULLSCREEN_TOOLBAR_TRACK_BG: Color32 = Color32::from_rgb(0x25, 0x25, 0x28);
+const FULLSCREEN_TOOLBAR_SEP_FG: Color32 = Color32::from_rgb(0x6C, 0x6C, 0x6C);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FullScreenToolBarLayout {
+    bar_rect: Rect,
+    play_rect: Rect,
+    cur_tc_x: f32,
+    slash_x: f32,
+    total_tc_x: f32,
+    track_rect: Rect,
+    sep2_x: f32,
+    quit_rect: Rect,
+}
+
+fn compute_fullscreen_toolbar_layout(
+    screen_rect: Rect,
+    cur_tc_w: f32,
+    slash_w: f32,
+    total_tc_w: f32,
+) -> FullScreenToolBarLayout {
+    let bar_w = FULLSCREEN_TOOLBAR_WIDTH
+        .min((screen_rect.width() - 40.0).max(260.0))
+        .round();
+    let bar_h = FULLSCREEN_TOOLBAR_HEIGHT;
+    let bar_x = (screen_rect.center().x - bar_w * 0.5).round();
+    let bar_y = (screen_rect.max.y - FULLSCREEN_TOOLBAR_BOTTOM_MARGIN - bar_h)
+        .clamp(screen_rect.min.y + 8.0, (screen_rect.max.y - bar_h - 8.0).max(screen_rect.min.y + 8.0))
+        .round();
+    let bar_rect = Rect::from_min_size(Pos2::new(bar_x, bar_y), Vec2::new(bar_w, bar_h));
+    let cy = bar_rect.center().y.round();
+
+    // `FullScreenToolBar.qml:462-544, 711-720, 804-827`
+    let play_rect = Rect::from_min_size(
+        Pos2::new(bar_rect.min.x + 8.0, (cy - 14.0).round()),
+        Vec2::splat(28.0),
+    );
+    let cur_tc_x = play_rect.max.x + 4.0;
+    let slash_x = cur_tc_x + cur_tc_w + 4.0;
+    let total_tc_x = slash_x + slash_w + 8.0;
+    let total_tc_right = total_tc_x + total_tc_w + 15.0;
+
+    let quit_rect = Rect::from_min_size(
+        Pos2::new(bar_rect.max.x - 8.0 - 28.0, (cy - 14.0).round()),
+        Vec2::splat(28.0),
+    );
+    let sep2_x = quit_rect.min.x - 8.0 - 1.0;
+
+    let track_left = (total_tc_right + 8.0).round();
+    let track_right = (sep2_x - 8.0).max(track_left + 16.0).round();
+    let track_rect = Rect::from_min_max(
+        Pos2::new(track_left, cy - 1.0),
+        Pos2::new(track_right, cy + 1.0),
+    );
+    FullScreenToolBarLayout {
+        bar_rect,
+        play_rect,
+        cur_tc_x,
+        slash_x,
+        total_tc_x,
+        track_rect,
+        sep2_x,
+        quit_rect,
+    }
+}
+
+fn enter_player_fullscreen(ui: &egui::Ui, ui_state: &mut EditorUiState) {
+    ui_state.player_fullscreen_prev_window_fs = ui_state.fullscreen_active;
+    ui_state.player_fullscreen_active = true;
+    ui_state.player_fullscreen_seeking = false;
+    ui_state.player_fullscreen_last_activity = ui.input(|i| i.time);
+    ui_state.player_bar_popup = None;
+    ui_state.player_menu_open = false;
+    ui_state.timeline_still_key = None;
+    ui_state.player_still_req_key = None;
+    ui.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+}
+
+fn exit_player_fullscreen(ui: &egui::Ui, ui_state: &mut EditorUiState) {
+    ui_state.player_fullscreen_active = false;
+    ui_state.player_fullscreen_seeking = false;
+    ui_state.timeline_still_key = None;
+    ui_state.player_still_req_key = None;
+    ui.send_viewport_cmd(ViewportCommand::Fullscreen(
+        ui_state.player_fullscreen_prev_window_fs,
+    ));
+}
+
+/// CapCut 10.0 Fullscreen Video Preview (`Player.qml:938` `videoEntity.showFullScreen(true)` +
+/// `FullScreenToolBar.qml` floating bottom bar over a pure `#000000` full-screen stage).
+fn show_player_fullscreen_overlay(
+    ui: &mut egui::Ui,
+    full: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let now = ui.input(|i| i.time);
+    ui.painter().rect_filled(full, CornerRadius::ZERO, Color32::BLACK);
+
+    let selected_asset = state.selected_media().cloned();
+    let has_timeline = !state.timeline_clips.is_empty();
+    let active_timeline = selected_asset.is_none().then(|| {
+        state
+            .active_visible_video_clip_at(state.timeline_playhead_secs)
+            .map(|(c, a)| (c.clone(), a.clone()))
+    }).flatten();
+
+    // CapCut `FullScreenToolBar.qml:180-278` shortcuts (`Esc`, `Ctrl+Shift+F`, `Ctrl+F`,
+    // `Space`, `Left`/`Right`, `J`/`K`/`L`).
+    let sc = ui_state.shortcuts_state.clone();
+    let pressed = |id: &str| ui.input(|i| sc.matches_pressed(i, id));
+    if pressed("ba_exit_full_screen") || pressed("pl_fullscreen") || pressed("ba_full_screen") {
+        exit_player_fullscreen(ui, ui_state);
+        return;
+    }
+    if pressed("pl_play_pause") {
+        ui_state.shuttle_speed = 0.0;
+        ui_state.player_fullscreen_last_activity = now;
+        if selected_asset.is_some() {
+            toggle_media_preview_playback(state, ui_state, ui.ctx());
+        } else if has_timeline {
+            toggle_timeline_playback(state, ui_state, ui.ctx());
+        }
+    } else if pressed("tl_shuttle_stop") {
+        ui_state.shuttle_speed = 0.0;
+        ui_state.player_fullscreen_last_activity = now;
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.stop_playback();
+        }
+    } else if pressed("tl_shuttle_right") {
+        ui_state.player_fullscreen_last_activity = now;
+        ui_state.shuttle_speed = match ui_state.shuttle_speed as i32 {
+            ..=0 => 1.0,
+            1 => 2.0,
+            _ => 4.0,
+        };
+        if !state.is_playing {
+            if selected_asset.is_some() {
+                toggle_media_preview_playback(state, ui_state, ui.ctx());
+            } else if has_timeline {
+                toggle_timeline_playback(state, ui_state, ui.ctx());
+            }
+        }
+    } else if pressed("tl_shuttle_left") {
+        ui_state.player_fullscreen_last_activity = now;
+        ui_state.shuttle_speed = match ui_state.shuttle_speed as i32 {
+            0.. => -1.0,
+            -1 => -2.0,
+            _ => -4.0,
+        };
+    } else if pressed("tl_prev_frame") || pressed("tl_next_frame") {
+        let dir = if pressed("tl_next_frame") { 1.0 } else { -1.0 };
+        ui_state.player_fullscreen_last_activity = now;
+        ui_state.shuttle_speed = 0.0;
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.stop_playback();
+        }
+        if let Some(ref asset) = selected_asset {
+            let fps = f64::from(asset.fps.max(1.0));
+            state.preview_time_secs =
+                (state.preview_time_secs + dir / fps).clamp(0.0, asset.duration_secs.max(0.0));
+            ui_state.player_still_req_key = None;
+        } else if has_timeline {
+            let fps = f64::from(active_timeline_fps(state)).max(1.0);
+            let total = state.timeline_duration_secs();
+            state.timeline_playhead_secs =
+                (state.timeline_playhead_secs + dir / fps).clamp(0.0, total);
+            ui_state.timeline_seek_dirty = true;
+        }
+        ui.ctx().request_repaint();
+    }
+
+    // 1. Full-screen video stage (`1:1` physical pixel fit over `#000000`).
+    let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+    if full.is_positive() {
+        ui_state.player_canvas_phys_size = (
+            ((full.width() * ppp).floor() as u32).max(2),
+            ((full.height() * ppp).floor() as u32).max(2),
+        );
+    }
+    if let Some(ref asset) = selected_asset {
+        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+            (asset.width as f32, asset.height as f32)
+        } else {
+            ui_state
+                .player_live_texture
+                .as_ref()
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .or_else(|| ui_state.media_textures.get(&asset.id))
+                .map_or((0.0, 0.0), |tex| {
+                    let ts = tex.resolution_vec2();
+                    (ts.x, ts.y)
+                })
+        };
+        if src_w > 0.0 && src_h > 0.0 && full.is_positive() {
+            let (frame_rect, raw_phys) =
+                compute_player_frame_rect_zoomed(full, src_w, src_h, 1.0, ppp);
+            let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
+            ui_state.player_target_phys_size = frame_phys;
+            if asset.kind == MediaAssetKind::Video {
+                ui_state
+                    .scrub_cache
+                    .ensure_cached(asset, frame_phys, ui.ctx().clone());
+            }
+            if asset.kind == MediaAssetKind::Video && !state.is_playing {
+                let target_phys = media_playback::compute_viewport_playback_dimensions(
+                    asset.width,
+                    asset.height,
+                    frame_phys.0,
+                    frame_phys.1,
+                );
+                if ui_state.player_fullscreen_seeking {
+                    ui_state.player_still_req_key = None;
+                    if !ui_state.apply_cached_scrub_frame(
+                        ui.ctx(),
+                        asset.id,
+                        state.preview_time_secs,
+                        0.35,
+                    ) {
+                        let bucket = (state.preview_time_secs * 30.0).round() as i64;
+                        if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                            ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                            ui_state.seek_worker.request(
+                                asset.id,
+                                asset.path.clone(),
+                                state.preview_time_secs,
+                                target_phys,
+                                SeekMode::FastScrub,
+                                ui.ctx().clone(),
+                            );
+                        }
+                    }
+                } else {
+                    let req_key = (asset.id, target_phys.0, target_phys.1);
+                    let live_matches = ui_state.player_live_texture.as_ref().is_some_and(|(id, tex)| {
+                        if *id != asset.id {
+                            return false;
+                        }
+                        let [tw, th] = tex.resolution();
+                        (tw as i32 - target_phys.0 as i32).abs() <= 4
+                            && (th as i32 - target_phys.1 as i32).abs() <= 4
+                    });
+                    if (!live_matches && ui_state.player_still_req_key != Some(req_key))
+                        || ui_state.player_still_req_key.is_none()
+                    {
+                        ui_state.player_still_req_key = Some(req_key);
+                        ui_state.last_fast_scrub_key = None;
+                        ui_state.seek_worker.request(
+                            asset.id,
+                            asset.path.clone(),
+                            state.preview_time_secs,
+                            target_phys,
+                            SeekMode::Exact,
+                            ui.ctx().clone(),
+                        );
+                    }
+                }
+            }
+            let preview_tex = ui_state
+                .player_live_texture
+                .as_ref()
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .or_else(|| ui_state.media_textures.get(&asset.id));
+            if let Some(tex) = preview_tex {
+                let stage_painter = ui.painter().with_clip_rect(full);
+                stage_painter.image(tex.id(), frame_rect, uv, Color32::WHITE);
+                if ui_state.player_operator_safe_area {
+                    paint_player_safe_area_overlay(&stage_painter, frame_rect, full, true, None);
+                }
+            }
+        }
+    } else if has_timeline {
+        let canvas_dims = state.timeline_canvas_dimensions().or_else(|| {
+            active_timeline
+                .as_ref()
+                .and_then(|(_, a)| (a.width > 0 && a.height > 0).then_some((a.width, a.height)))
+        });
+        let (canvas_w, canvas_h) = canvas_dims.map_or((0.0, 0.0), |(w, h)| (w as f32, h as f32));
+        let is_portrait = canvas_h > canvas_w && canvas_w > 0.0;
+        if canvas_w > 0.0 && canvas_h > 0.0 && full.is_positive() {
+            let (base_rect, raw_phys) =
+                compute_player_frame_rect_zoomed(full, canvas_w, canvas_h, 1.0, ppp);
+            let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
+            ui_state.player_target_phys_size = frame_phys;
+            let visible_clip = base_rect.intersect(full);
+            let stage_painter = ui.painter().with_clip_rect(full);
+            stage_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
+
+            if let Some((ref clip, ref asset)) = active_timeline {
+                let src_w = if asset.width > 0 { asset.width as f32 } else { canvas_w };
+                let src_h = if asset.height > 0 { asset.height as f32 } else { canvas_h };
+                let src_time = timeline_clip_source_secs(
+                    clip.start_secs,
+                    clip.trim_in_secs,
+                    clip.trim_out_secs,
+                    state.timeline_playhead_secs,
+                );
+                if asset.kind == MediaAssetKind::Video {
+                    ui_state
+                        .scrub_cache
+                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
+                }
+                if asset.kind == MediaAssetKind::Video && !state.is_playing {
+                    let target_phys = media_playback::compute_viewport_playback_dimensions(
+                        asset.width,
+                        asset.height,
+                        frame_phys.0,
+                        frame_phys.1,
+                    );
+                    if ui_state.player_fullscreen_seeking {
+                        ui_state.timeline_still_key = None;
+                        ui_state.timeline_seek_dirty = false;
+                        if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, src_time, 0.35) {
+                            let bucket = (src_time * 30.0).round() as i64;
+                            if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                                ui_state.seek_worker.request(
+                                    asset.id,
+                                    asset.path.clone(),
+                                    src_time,
+                                    target_phys,
+                                    SeekMode::FastScrub,
+                                    ui.ctx().clone(),
+                                );
+                            }
+                        }
+                    } else {
+                        let src_ms = (src_time * 1000.0).round() as i64;
+                        let req_key = (clip.id, target_phys.0, target_phys.1, src_ms);
+                        if ui_state.timeline_still_key != Some(req_key) {
+                            ui_state.timeline_still_key = Some(req_key);
+                            ui_state.last_fast_scrub_key = None;
+                            if ui_state.timeline_seek_dirty
+                                || ui_state
+                                    .player_live_texture
+                                    .as_ref()
+                                    .is_none_or(|(id, _)| *id != asset.id)
+                            {
+                                let _ = ui_state.apply_cached_scrub_frame(
+                                    ui.ctx(),
+                                    asset.id,
+                                    src_time,
+                                    0.35,
+                                );
+                            }
+                            ui_state.timeline_seek_dirty = false;
+                            ui_state.seek_worker.request(
+                                asset.id,
+                                asset.path.clone(),
+                                src_time,
+                                target_phys,
+                                SeekMode::Exact,
+                                ui.ctx().clone(),
+                            );
+                        }
+                    }
+                }
+                let preview_tex = ui_state
+                    .player_live_texture
+                    .as_ref()
+                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                    .or_else(|| ui_state.media_textures.get(&asset.id));
+                let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
+                let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
+                if let Some(tex) = preview_tex {
+                    if visible_clip.is_positive() {
+                        ui.painter()
+                            .with_clip_rect(visible_clip)
+                            .image(tex.id(), draw_rect, uv, Color32::WHITE);
+                    }
+                }
+            }
+            let active_social = if is_portrait {
+                ui_state.player_safe_area
+            } else {
+                PlayerSocialSafeArea::None
+            };
+            let social_tex = ui_state.social_safe_area_texture(ui.ctx(), active_social);
+            if ui_state.player_operator_safe_area || social_tex.is_some() {
+                paint_player_safe_area_overlay(
+                    &stage_painter,
+                    base_rect,
+                    full,
+                    ui_state.player_operator_safe_area,
+                    social_tex,
+                );
+            }
+        }
+    }
+
+    // 2. Compute `FullScreenToolBar` geometry (`577×44`, `bottomMargin: 66`, auto-hide `1000ms`).
+    let (cur_secs, total_secs, fps) = if let Some(ref asset) = selected_asset {
+        (state.preview_time_secs, asset.duration_secs.max(0.0), asset.fps.max(1.0))
+    } else if has_timeline {
+        let fps = active_timeline
+            .as_ref()
+            .map_or_else(|| active_timeline_fps(state), |(_, a)| a.fps.max(1.0));
+        (state.timeline_playhead_secs, state.timeline_duration_secs(), fps)
+    } else {
+        (0.0, 0.0, 30.0)
+    };
+    let cur_str = ImportedMediaAsset::format_timecode(cur_secs, fps);
+    let total_str = ImportedMediaAsset::format_timecode(total_secs, fps);
+    let bar_blend_bg = Color32::from_rgb(0x07, 0x07, 0x09);
+    let cur_w = cleartype_text.measure_width_tabular(
+        ui,
+        "00:00:00:00",
+        11.0,
+        CtWeight::Regular,
+        PLAYER_TIMECODE_CURRENT_FG,
+        bar_blend_bg,
+    );
+    let slash_w = cleartype_text.measure_width(
+        ui,
+        "/",
+        11.0,
+        CtWeight::Regular,
+        FULLSCREEN_TOOLBAR_SEP_FG,
+        bar_blend_bg,
+    );
+    let total_w = cleartype_text.measure_width_tabular(
+        ui,
+        &total_str,
+        11.0,
+        CtWeight::Regular,
+        PLAYER_TIMECODE_TOTAL_FG,
+        bar_blend_bg,
+    );
+    let layout = compute_fullscreen_toolbar_layout(full, cur_w, slash_w, total_w);
+
+    let (pointer_pos, pointer_moved, any_pressed) = ui.input(|i| {
+        (
+            i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()),
+            i.pointer.delta().length_sq() > 0.25,
+            i.pointer.any_pressed(),
+        )
+    });
+    let pointer_in_bar = pointer_pos.is_some_and(|p| layout.bar_rect.contains(p));
+    if pointer_moved || pointer_in_bar || any_pressed || ui_state.player_fullscreen_seeking {
+        ui_state.player_fullscreen_last_activity = now;
+    }
+    let toolbar_visible = ui_state.player_fullscreen_seeking
+        || pointer_in_bar
+        || (now - ui_state.player_fullscreen_last_activity) <= FULLSCREEN_TOOLBAR_HIDE_TIMEOUT_SECS;
+
+    if toolbar_visible {
+        if !ui_state.player_fullscreen_seeking && !pointer_in_bar {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        let bar = layout.bar_rect;
+        let cy = bar.center().y.round();
+        let [br, bg, bb, ba] = FULLSCREEN_TOOLBAR_BG_RGBA;
+        ui.painter().rect_filled(
+            bar,
+            CornerRadius::same(FULLSCREEN_TOOLBAR_RADIUS),
+            Color32::from_rgba_unmultiplied(br, bg, bb, ba),
+        );
+
+        // Play / Pause (`FullScreenToolBar.qml:462-483`: `28×28`, `leftMargin: 8`).
+        let play_resp = ui.interact(
+            layout.play_rect,
+            egui::Id::NULL.with("ed_fs_play"),
+            Sense::click(),
+        );
+        if play_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let play_tex = if state.is_playing {
+            &editor_icons.player_pause
+        } else {
+            &editor_icons.player_play
+        };
+        ui.painter().image(
+            play_tex.id(),
+            layout.play_rect,
+            uv,
+            if play_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0xE0, 0xE0, 0xE6)
+            },
+        );
+        if play_resp.clicked() {
+            if selected_asset.is_some() {
+                toggle_media_preview_playback(state, ui_state, ui.ctx());
+            } else if has_timeline {
+                toggle_timeline_playback(state, ui_state, ui.ctx());
+            }
+        }
+
+        // Timecode `00:00:00:00 / 00:00:11:00` (`FullScreenToolBar.qml:485-529`).
+        cleartype_text.paint_left_center_tabular_w(
+            ui,
+            Pos2::new(layout.cur_tc_x.round(), cy),
+            &cur_str,
+            11.0,
+            CtWeight::Regular,
+            PLAYER_TIMECODE_CURRENT_FG,
+            bar_blend_bg,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(layout.slash_x.round(), cy),
+            "/",
+            11.0,
+            CtWeight::Regular,
+            FULLSCREEN_TOOLBAR_SEP_FG,
+            bar_blend_bg,
+        );
+        cleartype_text.paint_left_center_tabular_w(
+            ui,
+            Pos2::new(layout.total_tc_x.round(), cy),
+            &total_str,
+            11.0,
+            CtWeight::Regular,
+            PLAYER_TIMECODE_TOTAL_FG,
+            bar_blend_bg,
+        );
+
+        // Seekbar (`FullScreenToolBar.qml:531-670`: `height: 2`, `#252528` bg, `#00C1CD` fill, `8×8` `progressbtn.svg`).
+        let track = layout.track_rect;
+        let track_hit = Rect::from_min_max(
+            Pos2::new(track.min.x - 4.0, bar.min.y + 8.0),
+            Pos2::new(track.max.x + 4.0, bar.max.y - 8.0),
+        );
+        let seek_resp = ui.interact(
+            track_hit,
+            egui::Id::NULL.with("ed_fs_seekbar"),
+            Sense::click_and_drag(),
+        );
+        if seek_resp.hovered() || seek_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let dragging_now = seek_resp.dragged();
+        let clicked_now = seek_resp.clicked();
+        if dragging_now || clicked_now {
+            if let Some(pos) = seek_resp.interact_pointer_pos() {
+                let frac = f64::from(((pos.x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0));
+                let target_t = (frac * total_secs).clamp(0.0, total_secs);
+                if state.is_playing {
+                    state.is_playing = false;
+                    ui_state.stop_playback();
+                    ui_state.scrub_cache.set_playback_active(false);
+                }
+                if selected_asset.is_some() {
+                    state.preview_time_secs = target_t;
+                    ui_state.player_still_req_key = None;
+                } else if has_timeline {
+                    state.timeline_playhead_secs = target_t;
+                    ui_state.timeline_seek_dirty = true;
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+        ui_state.player_fullscreen_seeking = dragging_now;
+
+        let cur_for_bar = if selected_asset.is_some() {
+            state.preview_time_secs
+        } else {
+            state.timeline_playhead_secs
+        };
+        let progress = if total_secs > 1e-6 {
+            (cur_for_bar / total_secs).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let fill_x = (track.min.x + progress * track.width()).round();
+        ui.painter()
+            .rect_filled(track, CornerRadius::same(1), FULLSCREEN_TOOLBAR_TRACK_BG);
+        if fill_x > track.min.x {
+            ui.painter().rect_filled(
+                Rect::from_min_max(track.min, Pos2::new(fill_x, track.max.y)),
+                CornerRadius::same(1),
+                PLAYER_TIMECODE_CURRENT_FG,
+            );
+        }
+        let dot_rect = Rect::from_center_size(Pos2::new(fill_x, cy), Vec2::splat(8.0));
+        ui.painter()
+            .image(editor_icons.player_progress_dot.id(), dot_rect, uv, Color32::WHITE);
+
+        // Right separator `|` (`FullScreenToolBar.qml:711-720`: `#6C6C6C`).
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(layout.sep2_x.round(), cy - 6.0), Vec2::new(1.0, 12.0)),
+            CornerRadius::ZERO,
+            FULLSCREEN_TOOLBAR_SEP_FG,
+        );
+
+        // Exit Fullscreen button (`FullScreenToolBar.qml:804-827`: `28×28`, `quitfullscreen.svg`).
+        let quit_resp = ui.interact(
+            layout.quit_rect,
+            egui::Id::NULL.with("ed_fs_quit"),
+            Sense::click(),
+        );
+        if quit_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            paint_instant_lv_tooltip(
+                ui,
+                Pos2::new(layout.quit_rect.center().x, bar.min.y - 35.0),
+                full,
+                "Exit full screen",
+                cleartype_text,
+            );
+        }
+        ui.painter().image(
+            editor_icons.player_quit_fullscreen.id(),
+            layout.quit_rect,
+            uv,
+            if quit_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0xE0, 0xE0, 0xE6)
+            },
+        );
+        if quit_resp.clicked() {
+            exit_player_fullscreen(ui, ui_state);
+        }
     }
 }
 
@@ -18152,6 +18820,23 @@ mod tests {
         assert_eq!(rpop.row_rects[10].max.y, rpop.popup_rect.max.y - 5.0);
         assert_eq!(PLAYER_RATIO_MENU_ITEMS.len(), 11);
         assert_eq!(PLAYER_RATIO_MENU_ITEMS[10], ("1:1", Some((16.0, 16.0))));
+
+        // Exact CapCut 10.0 `FullScreenToolBar.qml` + `VECreator.dll` (`0x1823ce924`: `66px`
+        // bottom margin, `577×44` centered floating bar, `28×28` play & quit buttons, `#E6070709`).
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+        let fs = compute_fullscreen_toolbar_layout(screen, 62.0, 5.0, 62.0);
+        assert_eq!(fs.bar_rect.size(), Vec2::new(577.0, 44.0));
+        assert_eq!(screen.max.y - fs.bar_rect.max.y, 66.0);
+        assert!((fs.bar_rect.center().x - screen.center().x).abs() <= 0.5);
+        assert_eq!(fs.play_rect.min.x - fs.bar_rect.min.x, 8.0);
+        assert_eq!(fs.play_rect.size(), Vec2::splat(28.0));
+        assert_eq!(fs.bar_rect.max.x - fs.quit_rect.max.x, 8.0);
+        assert_eq!(fs.quit_rect.size(), Vec2::splat(28.0));
+        assert_eq!(fs.quit_rect.min.x - (fs.sep2_x + 1.0), 8.0);
+        assert_eq!(fs.track_rect.height(), 2.0);
+        assert!(fs.track_rect.width() > 250.0);
+        assert_eq!(FULLSCREEN_TOOLBAR_BG_RGBA, [0x07, 0x07, 0x09, 0xE6]);
+        assert_eq!(FULLSCREEN_TOOLBAR_HIDE_TIMEOUT_SECS, 1.0);
     }
 
     #[test]
