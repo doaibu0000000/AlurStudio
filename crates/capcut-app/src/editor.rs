@@ -11646,6 +11646,69 @@ fn compute_player_frame_rect(
     (rect, (draw_w_px, draw_h_px))
 }
 
+/// CapCut 10.0 `Player.qml:622` + `ControlItem.qml:124-188` + `FusionUI.dll` REA metrics & colors
+/// for the Player bottom-left timecode (`00:00:16:12 / 00:01:20:24`) and audio meter gap.
+const PLAYER_TIMECODE_LEFT_MARGIN: f32 = 8.0;
+const PLAYER_TIMECODE_FONT_PX: f32 = 11.0;
+const PLAYER_TIMECODE_SEP_FONT_PX: f32 = 12.0;
+const PLAYER_TIMECODE_ROW_SPACING: f32 = 4.0;
+const PLAYER_AUDIO_INDICATOR_GAP: f32 = 12.0;
+/// `FusionUI.dll:0x18001bda0` (`LVColor.Brand_Primary_Default`): `#00C1CD`.
+const PLAYER_TIMECODE_CURRENT_FG: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD);
+/// `FusionUI.dll:0x18001f5a0` (`LVColor.Line_Level3`): `#1FFFFFFF` composited over `#262626` (`#404040`).
+const PLAYER_TIMECODE_SEP_FG: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
+/// `FusionUI.dll:0x180021d60` (`LVColor.Text_Primary`): `#E0E0E0`.
+const PLAYER_TIMECODE_TOTAL_FG: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+/// `ControlItem.qml:140, 158` disabled timecode color: `"#343435"`.
+const PLAYER_TIMECODE_DISABLED_FG: Color32 = Color32::from_rgb(0x34, 0x34, 0x35);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PlayerTimecodeLayout {
+    cur_pos: Pos2,
+    sep_pos: Pos2,
+    tot_pos: Pos2,
+    meter_x: f32,
+}
+
+/// Computes exact horizontal & vertical positions of CapCut 10.0 `ControlItem.qml:124-188`
+/// (`timeTextRowLayout`: `progressText` -> `4px` -> `sepLine "/"` -> `4px` -> `totalTextEntity`
+/// -> `12px` -> `AudioIndicatorIcon`), using fixed `LVFont.getTextRect(font, "00:00:00:00").width`
+/// slots so `/` and total duration never jitter horizontally during playback or scrubbing.
+fn compute_player_timecode_layout(
+    ctrl_rect: Rect,
+    slot_w: f32,
+    sep_w: f32,
+) -> PlayerTimecodeLayout {
+    let cy = ctrl_rect.center().y.round();
+    let cur_x = (ctrl_rect.min.x + PLAYER_TIMECODE_LEFT_MARGIN).round();
+    let sep_x = (cur_x + slot_w + PLAYER_TIMECODE_ROW_SPACING).round();
+    let tot_x = (sep_x + sep_w + PLAYER_TIMECODE_ROW_SPACING).round();
+    let meter_x = (tot_x + slot_w + PLAYER_AUDIO_INDICATOR_GAP).round();
+    PlayerTimecodeLayout {
+        cur_pos: Pos2::new(cur_x, cy),
+        sep_pos: Pos2::new(sep_x, cy),
+        tot_pos: Pos2::new(tot_x, cy),
+        meter_x,
+    }
+}
+
+fn resolve_player_timecode_colors(enabled: bool) -> (Color32, Color32, Color32) {
+    if enabled {
+        (
+            PLAYER_TIMECODE_CURRENT_FG,
+            PLAYER_TIMECODE_SEP_FG,
+            PLAYER_TIMECODE_TOTAL_FG,
+        )
+    } else {
+        // `ControlItem.qml:151`: `sepLine` stays `LVColor.Line_Level3` even when disabled.
+        (
+            PLAYER_TIMECODE_DISABLED_FG,
+            PLAYER_TIMECODE_SEP_FG,
+            PLAYER_TIMECODE_DISABLED_FG,
+        )
+    }
+}
+
 /// Panel 4: Right Full-Height Player (`Player.qml` + `ControlItem.qml` + `AudioIndicatorIcon.qml`).
 fn show_player_panel(
     ui: &mut egui::Ui,
@@ -11971,7 +12034,6 @@ fn show_player_panel(
     }
 
     let cy = ctrl_rect.center().y.round();
-    let tc_x = (ctrl_rect.min.x + 10.0).round();
     let timecode_spec: Option<(f64, f64, f32)> = if let Some(ref asset) = selected_asset {
         Some((state.preview_time_secs, asset.duration_secs, asset.fps))
     } else if has_timeline {
@@ -11990,40 +12052,66 @@ fn show_player_panel(
     } else {
         None
     };
-    let tc_w = if let Some((cur_secs, tot_secs, fps)) = timecode_spec {
-        let cur_tc = ImportedMediaAsset::format_timecode(cur_secs, fps);
-        let sep = " / ";
-        let tot_tc = ImportedMediaAsset::format_timecode(tot_secs, fps);
-        let cyan = rgb(EditorPalette::BRAND_CYAN);
-        let muted = Color32::from_rgb(0x6E, 0x6E, 0x74);
-        let tot_fg = rgb(EditorPalette::TEXT_SECONDARY);
-        let w1 = cleartype_text.measure_width(ui, &cur_tc, 11.0, CtWeight::Regular, cyan, panel_bg);
-        let w2 = cleartype_text.measure_width(ui, sep, 11.0, CtWeight::Regular, muted, panel_bg);
-        let w3 = cleartype_text.measure_width(ui, &tot_tc, 11.0, CtWeight::Regular, tot_fg, panel_bg);
-        cleartype_text.paint_left_center_w(ui, Pos2::new(tc_x, cy), &cur_tc, 11.0, CtWeight::Regular, cyan, panel_bg);
-        cleartype_text.paint_left_center_w(ui, Pos2::new(tc_x + w1, cy), sep, 11.0, CtWeight::Regular, muted, panel_bg);
-        cleartype_text.paint_left_center_w(ui, Pos2::new(tc_x + w1 + w2, cy), &tot_tc, 11.0, CtWeight::Regular, tot_fg, panel_bg);
-        w1 + w2 + w3
+    let (cur_tc, tot_tc, enabled_tc) = if let Some((cur_secs, tot_secs, fps)) = timecode_spec {
+        (
+            ImportedMediaAsset::format_timecode(cur_secs, fps),
+            ImportedMediaAsset::format_timecode(tot_secs, fps),
+            true,
+        )
     } else {
-        let tc_color = rgb(EditorPalette::TIMECODE_DISABLED);
-        let tc_text = "00:00:00:00 / 00:00:00:00";
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(tc_x, cy),
-            tc_text,
-            11.0,
-            CtWeight::Regular,
-            tc_color,
-            panel_bg,
-        );
-        cleartype_text.measure_width(ui, tc_text, 11.0, CtWeight::Regular, tc_color, panel_bg)
+        ("00:00:00:00".to_owned(), "00:00:00:00".to_owned(), false)
     };
+    let (cur_fg, sep_fg, tot_fg) = resolve_player_timecode_colors(enabled_tc);
+    let slot_w = cleartype_text.measure_width_tabular(
+        ui,
+        "00:00:00:00",
+        PLAYER_TIMECODE_FONT_PX,
+        CtWeight::Regular,
+        tot_fg,
+        panel_bg,
+    );
+    let sep_w = cleartype_text.measure_width(
+        ui,
+        "/",
+        PLAYER_TIMECODE_SEP_FONT_PX,
+        CtWeight::Regular,
+        sep_fg,
+        panel_bg,
+    );
+    let tc_layout = compute_player_timecode_layout(ctrl_rect, slot_w, sep_w);
+    cleartype_text.paint_left_center_tabular_w(
+        ui,
+        tc_layout.cur_pos,
+        &cur_tc,
+        PLAYER_TIMECODE_FONT_PX,
+        CtWeight::Regular,
+        cur_fg,
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        tc_layout.sep_pos,
+        "/",
+        PLAYER_TIMECODE_SEP_FONT_PX,
+        CtWeight::Regular,
+        sep_fg,
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_tabular_w(
+        ui,
+        tc_layout.tot_pos,
+        &tot_tc,
+        PLAYER_TIMECODE_FONT_PX,
+        CtWeight::Regular,
+        tot_fg,
+        panel_bg,
+    );
 
     // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml` / `VECreator.dll` `0x9449701`
     // `dBToRatio(db)`: 2 columns × 5 blocks; unlit `#373636`, green `#1C6F1C`, orange `#AC5702`,
     // red `#BE0301`; single clip lights 3 green bars, overlapping mixed tracks push into orange/red).
     const METER_THRESHOLDS: [f32; 5] = [0.85, 0.70, 0.44, 0.28, 0.10];
-    let meter_x = (tc_x + tc_w + 10.0).round();
+    let meter_x = tc_layout.meter_x;
     let meter_top = (cy - 7.0).round();
     let active_transport = selected_asset.is_some() || has_timeline;
     let active_meter = active_transport;
@@ -14819,5 +14907,33 @@ mod tests {
         assert_eq!(sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, 0.0), Color32::from_rgb(0xA8, 0x75, 0xFF));
         assert_eq!(sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, 1.0), Color32::from_rgb(0x6D, 0x8C, 0xFF));
         assert_eq!(composite_white_overlay(Color32::from_rgb(0x00, 0xE1, 0xEC), 0x33), Color32::from_rgb(0x33, 0xE7, 0xF0));
+    }
+
+    #[test]
+    fn player_timecode_layout_and_colors_match_capcut_10_qml_and_rea() {
+        // Exact CapCut 10.0 `Player.qml:622` + `ControlItem.qml:124-188` + `FusionUI.dll` REA:
+        // - `leftMargin = 8`, `spacing = 4` on both sides of `/`, `AudioIndicatorIcon leftMargin = 8` (+4 spacing = 12)
+        // - `progressText` (`11px` tabular) `#00C1CD`, `sepLine` (`12px` taller default font) `#404040` (`#1FFFFFFF` over `#262626`),
+        //   `totalTextEntity` (`11px` tabular) `#E0E0E0`; disabled uses `#343435` while `/` stays `#404040`.
+        let ctrl_rect = Rect::from_min_max(Pos2::new(400.0, 360.0), Pos2::new(860.0, 396.0));
+        let layout = compute_player_timecode_layout(ctrl_rect, 64.7, 4.3);
+
+        assert_eq!(layout.cur_pos, Pos2::new(408.0, 378.0));
+        assert_eq!(layout.sep_pos, Pos2::new(477.0, 378.0)); // relX = 77 matching CapCut screenshot
+        assert_eq!(layout.tot_pos, Pos2::new(485.0, 378.0)); // relX = 85 matching CapCut screenshot
+        assert_eq!(layout.meter_x, 562.0); // tot_x(485) + slot_w(64.7) + 12.0 -> 562
+
+        let (cur_en, sep_en, tot_en) = resolve_player_timecode_colors(true);
+        assert_eq!(cur_en, Color32::from_rgb(0x00, 0xC1, 0xCD));
+        assert_eq!(sep_en, Color32::from_rgb(0x40, 0x40, 0x40));
+        assert_eq!(tot_en, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+
+        let (cur_dis, sep_dis, tot_dis) = resolve_player_timecode_colors(false);
+        assert_eq!(cur_dis, Color32::from_rgb(0x34, 0x34, 0x35));
+        assert_eq!(sep_dis, Color32::from_rgb(0x40, 0x40, 0x40));
+        assert_eq!(tot_dis, Color32::from_rgb(0x34, 0x34, 0x35));
+
+        assert_eq!(PLAYER_TIMECODE_FONT_PX, 11.0);
+        assert_eq!(PLAYER_TIMECODE_SEP_FONT_PX, 12.0);
     }
 }

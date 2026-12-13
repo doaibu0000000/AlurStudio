@@ -32,6 +32,7 @@ struct CacheKey {
     text: String,
     pixel_size_tenths: u16,
     weight: CtWeight,
+    tabular_digits: bool,
     fill: TextFill,
     bg: Color32,
     bg_tag: u64,
@@ -81,11 +82,48 @@ impl ClearTypeTextCache {
         fg: Color32,
         bg: Color32,
     ) {
+        self.paint_left_center_impl(ui, pos, text, pixel_size, weight, false, fg, bg);
+    }
+
+    /// Paints a smooth left-centered label with tabular equal-width ASCII digits (`0..9`),
+    /// matching CapCut's non-jittering Player timecode (`ControlItem.qml`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_left_center_tabular_w(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) {
+        self.paint_left_center_impl(ui, pos, text, pixel_size, weight, true, fg, bg);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_left_center_impl(
+        &mut self,
+        ui: &egui::Ui,
+        pos: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        tabular_digits: bool,
+        fg: Color32,
+        bg: Color32,
+    ) {
         #[cfg(target_os = "windows")]
         {
-            if let Some(entry) =
-                self.get_or_render(ui.ctx(), text, pixel_size, weight, TextFill::Solid(fg), bg)
-            {
+            if let Some(entry) = self.get_or_render_impl(
+                ui.ctx(),
+                text,
+                pixel_size,
+                weight,
+                tabular_digits,
+                TextFill::Solid(fg),
+                bg,
+            ) {
                 let baseline_y = (pos.y + entry.cap_height_logical * 0.5).round();
                 let left = (pos.x + entry.offset_from_baseline.x).round();
                 let top = (baseline_y + entry.offset_from_baseline.y).round();
@@ -97,7 +135,7 @@ impl ClearTypeTextCache {
             }
         }
         #[cfg(not(target_os = "windows"))]
-        let _ = bg;
+        let _ = (bg, tabular_digits);
         let family = match weight {
             CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
             CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
@@ -400,15 +438,48 @@ impl ClearTypeTextCache {
         fg: Color32,
         bg: Color32,
     ) -> f32 {
+        self.measure_width_impl(ui, text, pixel_size, weight, false, fg, bg)
+    }
+
+    /// Returns the logical advance width of a single-line label rendered with tabular ASCII digits.
+    pub fn measure_width_tabular(
+        &mut self,
+        ui: &egui::Ui,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+    ) -> f32 {
+        self.measure_width_impl(ui, text, pixel_size, weight, true, fg, bg)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn measure_width_impl(
+        &mut self,
+        ui: &egui::Ui,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        tabular_digits: bool,
+        fg: Color32,
+        bg: Color32,
+    ) -> f32 {
         #[cfg(target_os = "windows")]
         {
-            if let Some(entry) =
-                self.get_or_render(ui.ctx(), text, pixel_size, weight, TextFill::Solid(fg), bg)
-            {
+            if let Some(entry) = self.get_or_render_impl(
+                ui.ctx(),
+                text,
+                pixel_size,
+                weight,
+                tabular_digits,
+                TextFill::Solid(fg),
+                bg,
+            ) {
                 return entry.logical_advance;
             }
         }
-        let _ = (fg, bg);
+        let _ = (fg, bg, tabular_digits);
         let family = match weight {
             CtWeight::Regular => crate::app::BODY_FONT_FAMILY,
             CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
@@ -480,6 +551,21 @@ impl ClearTypeTextCache {
         fill: TextFill,
         bg: Color32,
     ) -> Option<&CachedLabel> {
+        self.get_or_render_impl(ctx, text, pixel_size, weight, false, fill, bg)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[allow(clippy::too_many_arguments)]
+    fn get_or_render_impl(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        tabular_digits: bool,
+        fill: TextFill,
+        bg: Color32,
+    ) -> Option<&CachedLabel> {
         let ppp = ctx.pixels_per_point().max(0.5);
         let scale_key = (ppp * 100.0).round() as u32;
         if self.scale_key != scale_key {
@@ -492,15 +578,21 @@ impl ClearTypeTextCache {
             text: text.to_owned(),
             pixel_size_tenths: (pixel_size * 10.0).round() as u16,
             weight,
+            tabular_digits,
             fill,
             bg: qbg,
             bg_tag: 0,
         };
         if !self.entries.contains_key(&key) {
+            if tabular_digits && self.entries.len() > 256 {
+                // Prevent live 30fps timecode playback from growing texture cache unboundedly.
+                self.entries.retain(|k, _| !k.tabular_digits);
+            }
             let rendered = win_dwrite::rasterize_dwrite_label(
                 text,
                 pixel_size,
                 weight,
+                tabular_digits,
                 ppp,
                 fill,
                 Pos2::ZERO,
@@ -512,15 +604,17 @@ impl ClearTypeTextCache {
                 CtWeight::SemiBold => "sb",
                 CtWeight::Bold => "b",
             };
+            let ttag = if tabular_digits { "t" } else { "p" };
             let ftag = match fill {
                 TextFill::Solid(fg) => format!("{:02x}{:02x}{:02x}", fg.r(), fg.g(), fg.b()),
                 TextFill::UltraGradient => "ultra".to_owned(),
                 TextFill::AiClipperGradient => "aiclip".to_owned(),
             };
             let tex_id = format!(
-                "dw_lbl_{}_{}_{}_{}_{:02x}{:02x}{:02x}",
+                "dw_lbl_{}_{}_{}_{}_{}_{:02x}{:02x}{:02x}",
                 text,
                 wtag,
+                ttag,
                 key.pixel_size_tenths,
                 ftag,
                 qbg.r(),
@@ -571,6 +665,7 @@ impl ClearTypeTextCache {
             text: text.to_owned(),
             pixel_size_tenths: (pixel_size * 10.0).round() as u16,
             weight,
+            tabular_digits: false,
             fill,
             bg: Color32::TRANSPARENT,
             bg_tag: bg_tag.max(1),
@@ -580,6 +675,7 @@ impl ClearTypeTextCache {
                 text,
                 pixel_size,
                 weight,
+                false,
                 ppp,
                 fill,
                 pos_rel,
@@ -774,13 +870,20 @@ mod win_dwrite {
     }
 
     #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct DWriteGlyphOffset {
+        advance_offset: f32,
+        ascender_offset: f32,
+    }
+
+    #[repr(C)]
     struct DWriteGlyphRun {
         font_face: *mut c_void,
         font_em_size: f32,
         glyph_count: u32,
         glyph_indices: *const u16,
         glyph_advances: *const f32,
-        glyph_offsets: *const c_void,
+        glyph_offsets: *const DWriteGlyphOffset,
         is_sideways: i32,
         bidi_level: u32,
     }
@@ -889,10 +992,12 @@ mod win_dwrite {
         pub cap_height_logical: f32,
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn rasterize_dwrite_label(
         text: &str,
         pixel_size: f32,
         weight: CtWeight,
+        tabular_digits: bool,
         ppp: f32,
         fill: TextFill,
         pos_rel: Pos2,
@@ -1119,10 +1224,31 @@ mod win_dwrite {
                 return None;
             }
 
-            let advances: Vec<f32> = gmetrics
+            let mut advances: Vec<f32> = gmetrics
                 .iter()
                 .map(|m| m.advance_width as f32 * scale_em)
                 .collect();
+            let mut offsets: Vec<DWriteGlyphOffset> = Vec::new();
+            if tabular_digits {
+                let zero_cp = '0' as u32;
+                let mut zero_glyph: u16 = 0;
+                let mut zero_metrics = DWriteGlyphMetrics::default();
+                if get_indices(font_face, &zero_cp, 1, &mut zero_glyph) >= 0
+                    && get_gmetrics(font_face, &zero_glyph, 1, &mut zero_metrics, 0) >= 0
+                    && zero_metrics.advance_width > 0
+                {
+                    let tab_adv = zero_metrics.advance_width as f32 * scale_em;
+                    offsets.resize(glyph_indices.len(), DWriteGlyphOffset::default());
+                    for (idx, (&cp, adv)) in codepoints.iter().zip(advances.iter_mut()).enumerate()
+                    {
+                        if ('0' as u32..='9' as u32).contains(&cp) {
+                            let own_adv = *adv;
+                            *adv = tab_adv;
+                            offsets[idx].advance_offset = (tab_adv - own_adv) * 0.5;
+                        }
+                    }
+                }
+            }
             let advance_logical: f32 = advances.iter().sum();
 
             let run = DWriteGlyphRun {
@@ -1131,7 +1257,11 @@ mod win_dwrite {
                 glyph_count: glyph_indices.len() as u32,
                 glyph_indices: glyph_indices.as_ptr(),
                 glyph_advances: advances.as_ptr(),
-                glyph_offsets: std::ptr::null(),
+                glyph_offsets: if offsets.is_empty() {
+                    std::ptr::null()
+                } else {
+                    offsets.as_ptr()
+                },
                 is_sideways: 0,
                 bidi_level: 0,
             };
@@ -1316,6 +1446,7 @@ mod win_dwrite {
                     text,
                     sz,
                     weight,
+                    false,
                     1.0,
                     TextFill::Solid(fg),
                     Pos2::ZERO,
@@ -1339,6 +1470,7 @@ mod win_dwrite {
                 "Pendukung",
                 12.0,
                 CtWeight::Medium,
+                false,
                 1.0,
                 TextFill::UltraGradient,
                 Pos2::ZERO,
@@ -1368,6 +1500,7 @@ mod win_dwrite {
                 "Create project",
                 24.0,
                 CtWeight::Bold,
+                false,
                 1.0,
                 TextFill::Solid(Color32::from_rgb(13, 13, 13)),
                 Pos2::ZERO,
@@ -1391,6 +1524,7 @@ mod win_dwrite {
                 "AI clipper",
                 12.0,
                 CtWeight::Medium,
+                false,
                 1.0,
                 TextFill::AiClipperGradient,
                 Pos2::ZERO,
@@ -1410,6 +1544,79 @@ mod win_dwrite {
                 .count();
             assert!(left_sky > 4, "expected #57D5FF sky-cyan pixels on left of AI clipper label");
             assert!(right_mint > 4, "expected #18E9C7 mint-teal pixels on right of AI clipper label");
+
+            // CapCut 10.0 `ControlItem.qml:124-173` Player timecode: tabular digits ensure identical
+            // advance width across `00:00:16:12`, `00:01:20:24`, and `00:00:00:00` (~63px ink),
+            // while default-font `/` (`12.0px`) renders taller than the `11.0px` digits.
+            let tc_bg = Color32::from_rgb(0x26, 0x26, 0x26);
+            let tc_cur = rasterize_dwrite_label(
+                "00:00:16:12",
+                11.0,
+                CtWeight::Regular,
+                true,
+                1.0,
+                TextFill::Solid(Color32::from_rgb(0x00, 0xC1, 0xCD)),
+                Pos2::ZERO,
+                &|_, _| tc_bg,
+            )
+            .expect("tabular current timecode should rasterize");
+            let tc_tot = rasterize_dwrite_label(
+                "00:01:20:24",
+                11.0,
+                CtWeight::Regular,
+                true,
+                1.0,
+                TextFill::Solid(Color32::from_rgb(0xE0, 0xE0, 0xE0)),
+                Pos2::ZERO,
+                &|_, _| tc_bg,
+            )
+            .expect("tabular total timecode should rasterize");
+            let tc_zero = rasterize_dwrite_label(
+                "00:00:00:00",
+                11.0,
+                CtWeight::Regular,
+                true,
+                1.0,
+                TextFill::Solid(Color32::from_rgb(0x34, 0x34, 0x35)),
+                Pos2::ZERO,
+                &|_, _| tc_bg,
+            )
+            .expect("tabular zero timecode should rasterize");
+            let tc_sep = rasterize_dwrite_label(
+                "/",
+                12.0,
+                CtWeight::Regular,
+                false,
+                1.0,
+                TextFill::Solid(Color32::from_rgb(0x40, 0x40, 0x40)),
+                Pos2::ZERO,
+                &|_, _| tc_bg,
+            )
+            .expect("timecode slash separator should rasterize");
+            assert!(
+                (tc_cur.advance_logical - tc_tot.advance_logical).abs() < 1e-4,
+                "tabular 00:00:16:12 ({}) and 00:01:20:24 ({}) must match exactly",
+                tc_cur.advance_logical,
+                tc_tot.advance_logical
+            );
+            assert!(
+                (tc_cur.advance_logical - tc_zero.advance_logical).abs() < 1e-4,
+                "tabular 00:00:16:12 ({}) and 00:00:00:00 ({}) must match exactly",
+                tc_cur.advance_logical,
+                tc_zero.advance_logical
+            );
+            assert!(
+                (61..=66).contains(&tc_cur.phys_w) && (61..=66).contains(&tc_tot.phys_w),
+                "CapCut timecode ink width should match ~63px: cur={} tot={}",
+                tc_cur.phys_w,
+                tc_tot.phys_w
+            );
+            assert!(
+                tc_sep.phys_h > tc_cur.phys_h && (10..=12).contains(&tc_sep.phys_h),
+                "ControlItem.qml default-font `/` (phys_h={}) must extend taller than 11px digits (phys_h={})",
+                tc_sep.phys_h,
+                tc_cur.phys_h
+            );
         }
     }
 }
