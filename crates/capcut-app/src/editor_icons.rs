@@ -145,6 +145,8 @@ pub struct EditorIconTextures {
     pub tl_zoom_in: TextureHandle,
     pub tl_playhead: TextureHandle,
     pub tl_playhead_pressed: TextureHandle,
+    pub tl_playhead_adsorb: TextureHandle,
+    pub tl_playhead_adsorb_pressed: TextureHandle,
     pub player_menu: TextureHandle,
     pub player_play: TextureHandle,
     pub player_pause: TextureHandle,
@@ -375,6 +377,8 @@ impl EditorIconTextures {
             tl_zoom_in: upload("ed_tl_zoom_in", 24.0, 24.0, 24, 24, OPS_TL_ZOOM_IN),
             tl_playhead: upload("ed_tl_playhead", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD),
             tl_playhead_pressed: upload("ed_tl_playhead_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_PRESSED),
+            tl_playhead_adsorb: upload("ed_tl_playhead_adsorb", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB),
+            tl_playhead_adsorb_pressed: upload("ed_tl_playhead_adsorb_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB_PRESSED),
             player_menu: upload("ed_player_menu", 28.0, 28.0, 30, 32, OPS_PLAYER_MENU),
             player_play: upload("ed_player_play", 28.0, 28.0, 28, 28, OPS_PLAYER_PLAY),
             player_pause: upload("ed_player_pause", 28.0, 28.0, 28, 28, OPS_PLAYER_PAUSE),
@@ -1670,6 +1674,17 @@ const OPS_TL_PLAYHEAD_PRESSED: &[DrawOp] = &[
     DrawOp::Stroke { path: "M10 1C10.3 1 10.5 1.1 10.7 1.3C10.9 1.5 11 1.7 11 2L11 2L11 9C11 10.1 10.6 11.1 9.8 11.8C9.1 12.6 8.1 13 7 13C5.9 13 4.9 12.6 4.2 11.8C3.4 11.1 3 10.1 3 9L3 9L3 2C3 1.7 3.1 1.5 3.3 1.3C3.5 1.1 3.7 1 4 1L4 1L10 1Z", width: 2.000, color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
 ];
 
+// CapCut 10.0 REA SVG: `TimeLine\resources\Cursor\header_adsorb.svg` (`14×14`, `#00C1CD` snapped cap)
+const OPS_TL_PLAYHEAD_ADSORB: &[DrawOp] = &[
+    DrawOp::Stroke { path: "M10 1C10.3 1 10.5 1.1 10.7 1.3C10.9 1.5 11 1.7 11 2L11 2L11 9C11 10.1 10.6 11.1 9.8 11.8C9.1 12.6 8.1 13 7 13C5.9 13 4.9 12.6 4.2 11.8C3.4 11.1 3 10.1 3 9L3 9L3 2C3 1.7 3.1 1.5 3.3 1.3C3.5 1.1 3.7 1 4 1L4 1L10 1Z", width: 2.000, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+];
+
+// CapCut 10.0 REA SVG: `TimeLine\resources\Cursor\header_adsorb_pressed.svg` (`14×14`, solid `#00C1CD` snapped cap)
+const OPS_TL_PLAYHEAD_ADSORB_PRESSED: &[DrawOp] = &[
+    DrawOp::FillNonZero { path: "M10 1C10.3 1 10.5 1.1 10.7 1.3C10.9 1.5 11 1.7 11 2L11 2L11 9C11 10.1 10.6 11.1 9.8 11.8C9.1 12.6 8.1 13 7 13C5.9 13 4.9 12.6 4.2 11.8C3.4 11.1 3 10.1 3 9L3 9L3 2C3 1.7 3.1 1.5 3.3 1.3C3.5 1.1 3.7 1 4 1L4 1L10 1Z", color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+    DrawOp::Stroke { path: "M10 1C10.3 1 10.5 1.1 10.7 1.3C10.9 1.5 11 1.7 11 2L11 2L11 9C11 10.1 10.6 11.1 9.8 11.8C9.1 12.6 8.1 13 7 13C5.9 13 4.9 12.6 4.2 11.8C3.4 11.1 3 10.1 3 9L3 9L3 2C3 1.7 3.1 1.5 3.3 1.3C3.5 1.1 3.7 1 4 1L4 1L10 1Z", width: 2.000, color: Color32::from_rgb(0x00, 0xC1, 0xCD) },
+];
+
 // CapCut 9.9 REA SVG: `TimeLine\resources\Cursor\movable_cursor.svg` (`25×25`, horizontal scrub cursor)
 const OPS_CURSOR_MOVABLE_HORIZONTAL: &[DrawOp] = &[
     DrawOp::FillEvenOdd { path: "M10.592 4.602L10.592 10.608L9.571 10.608L9.571 7.142L3.592 12.614L9.571 18.075L9.571 14.597L10.592 14.597L10.592 20.602L10.612 20.602L14.573 20.602L14.573 14.596L15.631 14.596L15.631 18.063L21.592 12.59L15.631 7.129L15.631 10.607L14.573 10.607L14.573 4.602L10.592 4.602Z", color: Color32::from_rgb(0xFF, 0xFF, 0xFF) },
@@ -2298,6 +2313,8 @@ mod tests {
             ("cursor_cut_left", 24.0, 24.0, 24, 24, OPS_CURSOR_CUT_LEFT),
             ("cursor_cut_right", 24.0, 24.0, 24, 24, OPS_CURSOR_CUT_RIGHT),
             ("tl_playhead_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_PRESSED),
+            ("tl_playhead_adsorb", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB),
+            ("tl_playhead_adsorb_pressed", 14.0, 14.0, 14, 14, OPS_TL_PLAYHEAD_ADSORB_PRESSED),
             ("cursor_movable_horizontal", 25.0, 25.0, 24, 24, OPS_CURSOR_MOVABLE_HORIZONTAL),
             ("cursor_drag_copy", 32.0, 32.0, 32, 32, OPS_CURSOR_DRAG_COPY),
             ("proj_analyze_star", 16.0, 16.0, 16, 16, OPS_PROJ_ANALYZE_STAR),

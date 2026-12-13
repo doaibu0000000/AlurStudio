@@ -6,8 +6,9 @@
 //! microphone device detection (`Test again`) and real-time input level metering with zero
 //! external Cargo dependencies.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use eframe::egui::{
@@ -87,47 +88,100 @@ pub enum MicrophoneStatus {
     DeviceInUse,
 }
 
-/// Optional live WinMM `waveIn` monitor handle for real-time VU bar levels while recording.
+/// Saved `.wav` artifact produced when a Voiceover recording finishes cleanly.
+#[derive(Debug, Clone)]
+pub struct RecordedVoiceover {
+    pub path: String,
+    pub file_name: String,
+    pub duration_secs: f64,
+    pub start_secs: f64,
+    /// CapCut `.waveDataV2` (`2,100 Hz`, 21-sample) peak buckets computed directly from captured PCM.
+    pub waveform_peaks: Vec<f32>,
+}
+
+/// Result returned per frame by `show_voiceover_dialog`.
+#[derive(Debug, Default)]
+pub struct VoiceoverDialogOutcome {
+    pub toast: Option<String>,
+    pub recorded: Option<RecordedVoiceover>,
+}
+
+const VOICEOVER_SAMPLE_RATE: u32 = 44_100;
+
+/// Optional live WinMM `waveIn` monitor + PCM recorder handle while recording.
 struct WinMmInputMonitor {
     stop: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
+    gain_bits: Arc<AtomicU32>,
     peak_bits: Arc<AtomicU32>,
     device_in_use: Arc<AtomicBool>,
+    pcm_samples: Arc<Mutex<Vec<i16>>>,
     join: Option<JoinHandle<()>>,
 }
 
 impl WinMmInputMonitor {
     #[cfg(target_os = "windows")]
-    fn start(device_index: u32) -> Self {
+    fn start(device_index: u32, initial_gain: f32) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let capturing = Arc::new(AtomicBool::new(false));
+        let gain_bits = Arc::new(AtomicU32::new(initial_gain.clamp(0.0, 2.0).to_bits()));
         let peak_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let device_in_use = Arc::new(AtomicBool::new(false));
+        let pcm_samples = Arc::new(Mutex::new(Vec::<i16>::new()));
         let stop_bg = Arc::clone(&stop);
+        let cap_bg = Arc::clone(&capturing);
+        let gain_bg = Arc::clone(&gain_bits);
         let peak_bg = Arc::clone(&peak_bits);
         let in_use_bg = Arc::clone(&device_in_use);
+        let pcm_bg = Arc::clone(&pcm_samples);
 
         let join = std::thread::Builder::new()
             .name("alurstudio-winmm-mic".into())
             .spawn(move || {
-                run_winmm_input_monitor(device_index, stop_bg, peak_bg, in_use_bg);
+                run_winmm_input_monitor(device_index, stop_bg, cap_bg, gain_bg, peak_bg, in_use_bg, pcm_bg);
             })
             .ok();
 
         Self {
             stop,
+            capturing,
+            gain_bits,
             peak_bits,
             device_in_use,
+            pcm_samples,
             join,
         }
     }
 
     #[cfg(not(target_os = "windows"))]
-    fn start(_device_index: u32) -> Self {
+    fn start(_device_index: u32, initial_gain: f32) -> Self {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
+            capturing: Arc::new(AtomicBool::new(false)),
+            gain_bits: Arc::new(AtomicU32::new(initial_gain.clamp(0.0, 2.0).to_bits())),
             peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             device_in_use: Arc::new(AtomicBool::new(false)),
+            pcm_samples: Arc::new(Mutex::new(Vec::new())),
             join: None,
         }
+    }
+
+    fn set_capturing(&self, active: bool) {
+        self.capturing.store(active, Ordering::Release);
+    }
+
+    fn set_gain(&self, gain: f32) {
+        self.gain_bits
+            .store(gain.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+    }
+
+    fn stop_and_take_samples(mut self) -> Vec<i16> {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+        let mut guard = self.pcm_samples.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
     }
 
     fn current_level(&self) -> f32 {
@@ -162,6 +216,7 @@ pub struct VoiceoverDialogState {
     pub mute_project: bool,
     pub enhance_voice: bool,
     pub record_status: VoiceoverRecordStatus,
+    pub record_timeline_start_secs: f64,
     pub smoothed_vu_level: f32,
     pub last_dialog_rect: Option<Rect>,
     pub last_popup_rect: Option<Rect>,
@@ -183,6 +238,7 @@ impl Default for VoiceoverDialogState {
             mute_project: false,
             enhance_voice: false,
             record_status: VoiceoverRecordStatus::NotStart,
+            record_timeline_start_secs: 0.0,
             smoothed_vu_level: 0.0,
             last_dialog_rect: None,
             last_popup_rect: None,
@@ -262,26 +318,40 @@ impl VoiceoverDialogState {
         self.volume = val.clamp(VOICEOVER_VOLUME_MIN, VOICEOVER_VOLUME_MAX);
     }
 
-    /// Toggles Start/Stop recording (`RecordDialog.qml:64-98`). Returns an optional toast message
-    /// if recording cannot start (e.g. `"Microphone not detected"`).
-    pub fn toggle_record(&mut self, now: f64) -> Option<&'static str> {
+    /// Toggles Start/Stop recording (`RecordDialog.qml:64-98`). When stopping an active recording,
+    /// flushes captured 16-bit PCM into a `.wav` file inside `save_dir` (or temp dir) and returns it.
+    pub fn toggle_record(
+        &mut self,
+        now: f64,
+        timeline_playhead_secs: f64,
+        save_dir: Option<&str>,
+    ) -> VoiceoverDialogOutcome {
         if self.is_recording_or_countdown() {
-            self.stop_recording();
-            return None;
+            let recorded = self.stop_and_save_recording(save_dir);
+            return VoiceoverDialogOutcome {
+                toast: recorded
+                    .as_ref()
+                    .map(|_| "Voiceover added to timeline".to_string()),
+                recorded,
+            };
         }
         if self.input_devices.is_empty() || self.selected_device_idx.is_none() {
             self.mic_status = MicrophoneStatus::EmptyDevice;
-            return Some("Microphone not detected");
+            return VoiceoverDialogOutcome {
+                toast: Some("Microphone not detected".to_string()),
+                recorded: None,
+            };
         }
         let dev_idx = self.selected_device_idx.unwrap_or(0) as u32;
         self.device_dropdown_open = false;
         self.volume_edit_buf = None;
+        self.record_timeline_start_secs = timeline_playhead_secs.max(0.0);
         self.record_status = VoiceoverRecordStatus::Ready { started_at: now };
-        self.monitor = Some(WinMmInputMonitor::start(dev_idx));
-        None
+        self.monitor = Some(WinMmInputMonitor::start(dev_idx, (self.volume as f32) / 100.0));
+        VoiceoverDialogOutcome::default()
     }
 
-    /// Stops any active recording/countdown and restores expanded dialog height.
+    /// Stops any active recording/countdown without saving.
     pub fn stop_recording(&mut self) {
         self.record_status = VoiceoverRecordStatus::NotStart;
         self.smoothed_vu_level = 0.0;
@@ -291,7 +361,50 @@ impl VoiceoverDialogState {
         }
     }
 
-    /// Advances the 3-second countdown and live VU meter smoothing.
+    /// Stops active recording and writes captured PCM samples into a RIFF/WAVE `.wav` file.
+    pub fn stop_and_save_recording(&mut self, save_dir: Option<&str>) -> Option<RecordedVoiceover> {
+        let was_recording = matches!(self.record_status, VoiceoverRecordStatus::Start { .. });
+        let start_secs = self.record_timeline_start_secs;
+        self.record_status = VoiceoverRecordStatus::NotStart;
+        self.smoothed_vu_level = 0.0;
+        let monitor = self.monitor.take();
+        if !self.input_devices.is_empty() && self.mic_status == MicrophoneStatus::DeviceInUse {
+            self.mic_status = MicrophoneStatus::Listening;
+        }
+        if !was_recording {
+            return None;
+        }
+        let samples = monitor?.stop_and_take_samples();
+        // Require at least `0.15s` of captured audio so accidental double-clicks don't create empty clips.
+        if samples.len() < (VOICEOVER_SAMPLE_RATE as usize) * 15 / 100 {
+            return None;
+        }
+        let duration_secs = (samples.len() as f64) / f64::from(VOICEOVER_SAMPLE_RATE);
+        let dir = save_dir
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .filter(|p| std::fs::create_dir_all(p).is_ok())
+            .unwrap_or_else(std::env::temp_dir);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let file_name = format!("Voiceover_{stamp}.wav");
+        let full_path = dir.join(&file_name);
+        let wav_bytes = encode_wav_pcm16_mono(&samples, VOICEOVER_SAMPLE_RATE);
+        if std::fs::write(&full_path, wav_bytes).is_err() {
+            return None;
+        }
+        let waveform_peaks = compute_pcm16_waveform_peaks(&samples);
+        Some(RecordedVoiceover {
+            path: full_path.to_string_lossy().into_owned(),
+            file_name,
+            duration_secs,
+            start_secs,
+            waveform_peaks,
+        })
+    }
+
+    /// Advances the 3-second countdown, PCM capture toggle, and live VU meter smoothing.
     pub fn tick(&mut self, now: f64, dt: f32) {
         if let Some(ref mon) = self.monitor {
             if mon.is_device_in_use() {
@@ -300,6 +413,7 @@ impl VoiceoverDialogState {
                 return;
             }
             let gain = (self.volume as f32) / 100.0;
+            mon.set_gain(gain);
             let raw = (mon.current_level() * gain).clamp(0.0, 1.0);
             if raw >= self.smoothed_vu_level {
                 self.smoothed_vu_level = raw;
@@ -313,6 +427,9 @@ impl VoiceoverDialogState {
         if let VoiceoverRecordStatus::Ready { started_at } = self.record_status {
             if (now - started_at) >= VOICEOVER_COUNTDOWN_SECS {
                 self.record_status = VoiceoverRecordStatus::Start { started_at: now };
+                if let Some(ref mon) = self.monitor {
+                    mon.set_capturing(true);
+                }
             }
         }
     }
@@ -568,21 +685,23 @@ pub fn compute_voiceover_dialog_layout(
 }
 
 /// Renders the CapCut 10.0 `Voiceover` floating tool window (`RecordDialog.qml`).
-/// Returns an optional toast message when an action triggers feedback (e.g. missing mic).
+/// Returns optional toast feedback and any newly saved `.wav` recording when stopped.
 #[allow(clippy::too_many_arguments)]
 pub fn show_voiceover_dialog(
     ui: &egui::Ui,
     window_rect: Rect,
     vo: &mut VoiceoverDialogState,
+    timeline_playhead_secs: f64,
+    save_dir: Option<&str>,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     now: f64,
     dt: f32,
-) -> Option<String> {
+) -> VoiceoverDialogOutcome {
     if !vo.open {
         vo.last_dialog_rect = None;
         vo.last_popup_rect = None;
-        return None;
+        return VoiceoverDialogOutcome::default();
     }
 
     vo.tick(now, dt);
@@ -590,14 +709,12 @@ pub fn show_voiceover_dialog(
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
 
-    let mut toast_msg: Option<String> = None;
+    let mut outcome = VoiceoverDialogOutcome::default();
 
     // `RecordDialog.qml:736-746`: `Space` toggles Start/Stop recording while Voiceover is open
     // (unless inline typing in the Volume spinbox).
     if vo.volume_edit_buf.is_none() && ui.input(|i| i.key_pressed(egui::Key::Space)) {
-        if let Some(msg) = vo.toggle_record(now) {
-            toast_msg = Some(msg.to_string());
-        }
+        outcome = vo.toggle_record(now, timeline_playhead_secs, save_dir);
     }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if vo.device_dropdown_open {
@@ -606,7 +723,7 @@ pub fn show_voiceover_dialog(
             vo.volume_edit_buf = None;
         } else {
             vo.close();
-            return toast_msg;
+            return outcome;
         }
     }
 
@@ -728,8 +845,12 @@ pub fn show_voiceover_dialog(
                 ui.painter().circle_filled(rec_center, 18.0 * press_scale, dot_color);
             }
             if rec_resp.clicked() {
-                if let Some(msg) = vo.toggle_record(now) {
-                    toast_msg = Some(msg.to_string());
+                let res = vo.toggle_record(now, timeline_playhead_secs, save_dir);
+                if res.toast.is_some() {
+                    outcome.toast = res.toast;
+                }
+                if res.recorded.is_some() {
+                    outcome.recorded = res.recorded;
                 }
             }
 
@@ -920,9 +1041,9 @@ pub fn show_voiceover_dialog(
                         if action_resp.clicked() {
                             vo.refresh_input_devices();
                             if vo.input_devices.is_empty() {
-                                toast_msg = Some("Microphone not detected".to_string());
+                                outcome.toast = Some("Microphone not detected".to_string());
                             } else {
-                                toast_msg = Some("Microphone connected".to_string());
+                                outcome.toast = Some("Microphone connected".to_string());
                             }
                         }
                     }
@@ -1521,7 +1642,33 @@ pub fn show_voiceover_dialog(
         }
     }
 
-    toast_msg
+    outcome
+}
+
+/// Encodes 16-bit signed little-endian mono PCM samples as a standard 44-byte RIFF/WAVE file.
+#[must_use]
+pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sample_rate * 2;
+    let mut out = Vec::with_capacity(44 + samples.len() * 2);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_size.to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
 }
 
 fn paint_voiceover_checkbox(
@@ -1627,8 +1774,11 @@ pub fn enumerate_audio_input_devices() -> Vec<String> {
 fn run_winmm_input_monitor(
     device_index: u32,
     stop: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
+    gain_bits: Arc<AtomicU32>,
     peak_bits: Arc<AtomicU32>,
     device_in_use: Arc<AtomicBool>,
+    pcm_samples: Arc<Mutex<Vec<i16>>>,
 ) {
     use std::ffi::c_void;
 
@@ -1734,10 +1884,30 @@ fn run_winmm_input_monitor(
             if (hdrs[idx].dw_flags & WHDR_DONE) != 0 {
                 got_any = true;
                 let recorded = (hdrs[idx].dw_bytes_recorded as usize).min(BUF_BYTES);
+                let is_cap = capturing.load(Ordering::Acquire);
+                let gain = f32::from_bits(gain_bits.load(Ordering::Relaxed)).clamp(0.0, 2.0);
                 let mut peak = 0.0_f32;
+                let mut chunk_pcm = if is_cap {
+                    Vec::with_capacity(recorded / 2)
+                } else {
+                    Vec::new()
+                };
                 for chunk in buffers[idx][..recorded].chunks_exact(2) {
-                    let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
+                    let raw_i16 = i16::from_le_bytes([chunk[0], chunk[1]]);
+                    let s = raw_i16 as f32 / 32768.0;
                     peak = peak.max(s.abs());
+                    if is_cap {
+                        let scaled = (f32::from(raw_i16) * gain).clamp(-32768.0, 32767.0).round() as i16;
+                        chunk_pcm.push(scaled);
+                    }
+                }
+                if !chunk_pcm.is_empty() {
+                    if let Ok(mut guard) = pcm_samples.lock() {
+                        // Cap buffer at ~10 minutes mono 44.1kHz (~52 MB) to prevent runaway RAM.
+                        if guard.len() < (VOICEOVER_SAMPLE_RATE as usize) * 600 {
+                            guard.extend_from_slice(&chunk_pcm);
+                        }
+                    }
                 }
                 peak_bits.store(peak.to_bits(), Ordering::Relaxed);
                 hdrs[idx].dw_bytes_recorded = 0;
@@ -1760,6 +1930,40 @@ fn run_winmm_input_monitor(
         }
         let _ = waveInClose(hwi);
     }
+}
+
+/// Computes CapCut `.waveDataV2` (`21`-frame / `2,100 Hz` at `44.1 kHz`) normalized peak buckets
+/// directly from captured 16-bit mono PCM samples (`max(|s|) / 32768.0`, capped at `262_144` buckets).
+#[must_use]
+pub fn compute_pcm16_waveform_peaks(samples: &[i16]) -> Vec<f32> {
+    const FRAMES_PER_PEAK: usize = 21;
+    const MAX_PEAKS: usize = 262_144;
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let mut peaks = Vec::with_capacity(samples.len().div_ceil(FRAMES_PER_PEAK));
+    for chunk in samples.chunks(FRAMES_PER_PEAK) {
+        let mut bucket_peak = 0.0_f32;
+        for &s in chunk {
+            let mag = (f32::from(s).abs() / 32768.0).min(1.0);
+            if mag > bucket_peak {
+                bucket_peak = mag;
+            }
+        }
+        peaks.push(bucket_peak);
+    }
+    while peaks.len() > MAX_PEAKS {
+        let mut next = Vec::with_capacity(peaks.len().div_ceil(2));
+        for pair in peaks.chunks(2) {
+            next.push(if pair.len() == 2 {
+                pair[0].max(pair[1])
+            } else {
+                pair[0]
+            });
+        }
+        peaks = next;
+    }
+    peaks
 }
 
 #[cfg(test)]
@@ -1807,7 +2011,9 @@ mod tests {
         assert_eq!(vo.status_text(0.0), "Recording not started");
 
         // Trying to start recording with no mic refuses cleanly with CapCut's message.
-        assert_eq!(vo.toggle_record(10.0), Some("Microphone not detected"));
+        let res = vo.toggle_record(10.0, 2.0, None);
+        assert_eq!(res.toast.as_deref(), Some("Microphone not detected"));
+        assert!(res.recorded.is_none());
         assert!(!vo.is_recording_or_countdown());
 
         // Detecting a device switches label & status to `Microphone connected`.
@@ -1834,5 +2040,20 @@ mod tests {
         assert_eq!(format_record_timecode(1_000), "00:00:01:00");
         assert_eq!(format_record_timecode(65_500), "00:01:05:15");
         assert_eq!(format_record_timecode(3_661_990), "01:01:01:29");
+
+        // RIFF/WAVE mono 16-bit PCM encoder writes an exact 44-byte header + sample payload.
+        let wav = encode_wav_pcm16_mono(&[0, 16384, -16384, 32767], 44_100);
+        assert_eq!(wav.len(), 44 + 8);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes([wav[4], wav[5], wav[6], wav[7]]), 44);
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[12..16], b"fmt ");
+        assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 44_100);
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]), 8);
+        let peaks = compute_pcm16_waveform_peaks(&[0; 21].into_iter().chain([16384; 21]).collect::<Vec<_>>());
+        assert_eq!(peaks.len(), 2);
+        assert_eq!(peaks[0], 0.0);
+        assert!((peaks[1] - 0.5).abs() < 1e-4);
     }
 }
