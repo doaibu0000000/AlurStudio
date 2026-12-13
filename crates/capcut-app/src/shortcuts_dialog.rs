@@ -1770,9 +1770,9 @@ fn show_shortcuts_alert_modal(
             // Yellow warning triangle emblem (`AlertDialogIcon` centered at top) with
             // white `!` and bottom-right rounded-square app badge, matching CapCut 10.0.
             let icon_center = Pos2::new(rect.center().x.round(), (rect.min.y + 16.0 + 22.0).round());
-            let tri_top = Pos2::new(icon_center.x, icon_center.y - 19.0);
-            let tri_bl = Pos2::new(icon_center.x - 21.0, icon_center.y + 17.0);
-            let tri_br = Pos2::new(icon_center.x + 21.0, icon_center.y + 17.0);
+            let tri_top = Pos2::new(icon_center.x, icon_center.y - 22.0);
+            let tri_bl = Pos2::new(icon_center.x - 24.5, icon_center.y + 18.5);
+            let tri_br = Pos2::new(icon_center.x + 24.5, icon_center.y + 18.5);
             ui.painter().add(egui::Shape::convex_polygon(
                 vec![tri_top, tri_br, tri_bl],
                 Color32::from_rgb(0xF5, 0xB8, 0x18),
