@@ -9,8 +9,8 @@ use capcut_core::APP_NAME;
 use capcut_core::editor::{
     AudioWaveformSize, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState,
     ImportedMediaAsset, MainTrackLinkageSettings, MediaAssetKind, MediaMainTab, MediaTreeChild,
-    MediaTreeGroup, ProjectInspectorTab, TimelineClip, TimelineSelectTool, TrackHeightMode,
-    VideoInspectorTab, VideoTransform,
+    MediaTreeGroup, ProjectInspectorTab, TextTreeChild, TextTreeGroup, TextTreeSelection,
+    TimelineClip, TimelineSelectTool, TrackHeightMode, VideoInspectorTab, VideoTransform,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{
@@ -385,6 +385,8 @@ pub struct EditorUiState {
     pub title_draft: String,
     pub media_tab_scroll_x: f32,
     pub media_tree_scroll_y: f32,
+    pub text_tree_scroll_y: f32,
+    pub default_text_card_selected: bool,
     pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
     pub media_list_mode: bool,
@@ -4267,180 +4269,183 @@ fn show_media_panel(
         Color32::from_rgb(0x07, 0x07, 0x09),
     );
 
-    // Left Tree Accordion (`Import ^` -> Media / Timeline / Subprojects; `Yours v`; `Generate v [AI]`;
-    // `Spaces v`; `Library v`; `Dreamina v`). Measured 1:1 from CapCut 10.0 at `1268×650`:
-    // top margin `15px`, uniform `24px` pill height + `8px` gap (`32px` pitch) for all group & child
-    // items (`relY = 15, 47, 79, 111, 143, 175, 207, 239, 271`), `#3B3B3B` pill fill on groups &
-    // selected child (`Media`), clipping `Dreamina` cleanly at `relY = 282` (`12px` visible).
+    // Left Tree Accordion: switches between Media (`NewMediaInspector.qml`) and Text
+    // (`NewTextInspector.qml`: `Add text`, `Yours v`, `Text effects v`, `Text template v`,
+    // `Auto captions`, `Local captions`). Measured 1:1 from CapCut 10.0 at `1268×650`:
+    // top margin `15px`, uniform `24px` pill height + `8px` gap (`32px` pitch), `#3B3B3B` pill fill.
     let panel_bg = rgb(EditorPalette::PANEL_BG);
-    let mut tree_row_count: usize = 0;
-    for g in MediaTreeGroup::ALL {
-        tree_row_count += 1;
-        if state.is_group_expanded(g) {
-            tree_row_count += g.children().len();
-        }
-    }
-    let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0;
-    let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
-    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.1 {
-            ui_state.media_tree_scroll_y = (ui_state.media_tree_scroll_y - dy).clamp(0.0, tree_max_scroll);
-        }
+    if state.active_media_tab == MediaMainTab::Text {
+        show_text_left_tree(ui, tree_rect, state, ui_state, cleartype_text, panel_bg);
     } else {
-        ui_state.media_tree_scroll_y = ui_state.media_tree_scroll_y.clamp(0.0, tree_max_scroll);
-    }
-
-    ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
-        ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 15.0 - ui_state.media_tree_scroll_y).round();
-        let row_x = (tree_rect.min.x + 8.0).round();
-        let row_w = (tree_rect.width() - 16.0).max(40.0);
-
-        for group in MediaTreeGroup::ALL {
-            let expanded = state.is_group_expanded(group);
-            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
-            let hit = group_rect.intersect(tree_rect);
-            let resp = if hit.is_positive() {
-                ui.interact(hit, egui::Id::NULL.with(("ed_tgrp", group as usize)), Sense::click())
-            } else {
-                ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_tgrp", group as usize)), Sense::hover())
-            };
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        let mut tree_row_count: usize = 0;
+        for g in MediaTreeGroup::ALL {
+            tree_row_count += 1;
+            if state.is_group_expanded(g) {
+                tree_row_count += g.children().len();
             }
-            if resp.clicked() {
-                state.toggle_group(group);
-                if state.is_group_expanded(group) {
-                    if group == MediaTreeGroup::Dreamina {
-                        state.selected_tree_child = MediaTreeChild::DreaminaAssets;
-                    } else if !group.children().contains(&state.selected_tree_child) {
-                        if let Some(&first) = group.children().first() {
-                            state.selected_tree_child = first;
+        }
+        let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0;
+        let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
+        if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.1 {
+                ui_state.media_tree_scroll_y = (ui_state.media_tree_scroll_y - dy).clamp(0.0, tree_max_scroll);
+            }
+        } else {
+            ui_state.media_tree_scroll_y = ui_state.media_tree_scroll_y.clamp(0.0, tree_max_scroll);
+        }
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
+            ui.set_clip_rect(tree_rect);
+            let mut y = (tree_rect.min.y + 15.0 - ui_state.media_tree_scroll_y).round();
+            let row_x = (tree_rect.min.x + 8.0).round();
+            let row_w = (tree_rect.width() - 16.0).max(40.0);
+
+            for group in MediaTreeGroup::ALL {
+                let expanded = state.is_group_expanded(group);
+                let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                let hit = group_rect.intersect(tree_rect);
+                let resp = if hit.is_positive() {
+                    ui.interact(hit, egui::Id::NULL.with(("ed_tgrp", group as usize)), Sense::click())
+                } else {
+                    ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_tgrp", group as usize)), Sense::hover())
+                };
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    state.toggle_group(group);
+                    if state.is_group_expanded(group) {
+                        if group == MediaTreeGroup::Dreamina {
+                            state.selected_tree_child = MediaTreeChild::DreaminaAssets;
+                        } else if !group.children().contains(&state.selected_tree_child) {
+                            if let Some(&first) = group.children().first() {
+                                state.selected_tree_child = first;
+                            }
                         }
                     }
                 }
-            }
-            let group_bg = if resp.hovered() {
-                Color32::from_rgb(0x45, 0x45, 0x48)
-            } else {
-                rgb(EditorPalette::TREE_GROUP_BG)
-            };
-            ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
-            let is_group_active = if group == MediaTreeGroup::Dreamina {
-                state.selected_tree_child == MediaTreeChild::DreaminaAssets
-            } else {
-                group.children().contains(&state.selected_tree_child)
-            };
-            let text_fg = if is_group_active {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                rgb(EditorPalette::TEXT_PRIMARY)
-            };
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
-                group.label(),
-                11.0,
-                if is_group_active { CtWeight::Medium } else { CtWeight::Regular },
-                text_fg,
-                group_bg,
-            );
-            // Tiny crisp chevron (`^` when expanded, `v` when collapsed).
-            paint_small_chevron(
-                ui.painter(),
-                Pos2::new(group_rect.max.x - 11.0, group_rect.center().y.round()),
-                expanded,
-                if is_group_active {
+                let group_bg = if resp.hovered() {
+                    Color32::from_rgb(0x45, 0x45, 0x48)
+                } else {
+                    rgb(EditorPalette::TREE_GROUP_BG)
+                };
+                ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
+                let is_group_active = if group == MediaTreeGroup::Dreamina {
+                    state.selected_tree_child == MediaTreeChild::DreaminaAssets
+                } else {
+                    group.children().contains(&state.selected_tree_child)
+                };
+                let text_fg = if is_group_active {
                     rgb(EditorPalette::BRAND_CYAN)
                 } else {
-                    Color32::from_rgb(0x8E, 0x8E, 0x94)
-                },
-            );
-            // Cyan `AI` corner badge on `Generate`.
-            if group.has_ai_badge() {
-                let badge = Rect::from_min_size(
-                    Pos2::new((group_rect.max.x - 14.0).round(), (group_rect.min.y - 3.0).round()),
-                    Vec2::new(15.0, 11.0),
+                    rgb(EditorPalette::TEXT_PRIMARY)
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
+                    group.label(),
+                    11.0,
+                    if is_group_active { CtWeight::Medium } else { CtWeight::Regular },
+                    text_fg,
+                    group_bg,
                 );
-                let badge_bg = Color32::from_rgb(0x00, 0xD6, 0xE2);
-                ui.painter().rect_filled(badge, CornerRadius::same(2), badge_bg);
-                ui.painter().text(
-                    badge.center(),
-                    Align2::CENTER_CENTER,
-                    "AI",
-                    FontId::new(8.0, FontFamily::Proportional),
-                    Color32::from_rgb(0x0B, 0x18, 0x1A),
-                );
-            }
-            y += 32.0;
-
-            if expanded {
-                for &child in group.children() {
-                    let child_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
-                    let chit = child_rect.intersect(tree_rect);
-                    let cresp = if chit.is_positive() {
-                        ui.interact(chit, egui::Id::NULL.with(("ed_tchild", child as usize)), Sense::click())
-                    } else {
-                        ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_tchild", child as usize)), Sense::hover())
-                    };
-                    let selected = state.selected_tree_child == child;
-                    if cresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if cresp.clicked() {
-                        state.selected_tree_child = child;
-                    }
-                    let cbg = if selected {
-                        let c = if cresp.hovered() {
-                            Color32::from_rgb(0x45, 0x45, 0x48)
-                        } else {
-                            rgb(EditorPalette::TREE_ACTIVE_BG)
-                        };
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else if cresp.hovered() {
-                        let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else {
-                        panel_bg
-                    };
-                    let cfg = if selected {
+                // Tiny crisp chevron (`^` when expanded, `v` when collapsed).
+                paint_small_chevron(
+                    ui.painter(),
+                    Pos2::new(group_rect.max.x - 11.0, group_rect.center().y.round()),
+                    expanded,
+                    if is_group_active {
                         rgb(EditorPalette::BRAND_CYAN)
                     } else {
-                        rgb(EditorPalette::TEXT_SECONDARY)
-                    };
-                    let weight = if selected { CtWeight::Medium } else { CtWeight::Regular };
-                    let max_lbl_w = (child_rect.width() - 14.0).max(24.0);
-                    let raw_lbl = child.label();
-                    let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, cfg, cbg) <= max_lbl_w {
-                        raw_lbl.to_owned()
-                    } else {
-                        let mut s = String::new();
-                        for ch in raw_lbl.chars() {
-                            let cand = format!("{s}{ch}...");
-                            if cleartype_text.measure_width(ui, &cand, 11.0, weight, cfg, cbg) > max_lbl_w {
-                                break;
-                            }
-                            s.push(ch);
-                        }
-                        format!("{s}...")
-                    };
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
-                        &disp_lbl,
-                        11.0,
-                        weight,
-                        cfg,
-                        cbg,
+                        Color32::from_rgb(0x8E, 0x8E, 0x94)
+                    },
+                );
+                // Cyan `AI` corner badge on `Generate`.
+                if group.has_ai_badge() {
+                    let badge = Rect::from_min_size(
+                        Pos2::new((group_rect.max.x - 14.0).round(), (group_rect.min.y - 3.0).round()),
+                        Vec2::new(15.0, 11.0),
                     );
-                    y += 32.0;
+                    let badge_bg = Color32::from_rgb(0x00, 0xD6, 0xE2);
+                    ui.painter().rect_filled(badge, CornerRadius::same(2), badge_bg);
+                    ui.painter().text(
+                        badge.center(),
+                        Align2::CENTER_CENTER,
+                        "AI",
+                        FontId::new(8.0, FontFamily::Proportional),
+                        Color32::from_rgb(0x0B, 0x18, 0x1A),
+                    );
+                }
+                y += 32.0;
+
+                if expanded {
+                    for &child in group.children() {
+                        let child_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                        let chit = child_rect.intersect(tree_rect);
+                        let cresp = if chit.is_positive() {
+                            ui.interact(chit, egui::Id::NULL.with(("ed_tchild", child as usize)), Sense::click())
+                        } else {
+                            ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_tchild", child as usize)), Sense::hover())
+                        };
+                        let selected = state.selected_tree_child == child;
+                        if cresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if cresp.clicked() {
+                            state.selected_tree_child = child;
+                        }
+                        let cbg = if selected {
+                            let c = if cresp.hovered() {
+                                Color32::from_rgb(0x45, 0x45, 0x48)
+                            } else {
+                                rgb(EditorPalette::TREE_ACTIVE_BG)
+                            };
+                            ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                            c
+                        } else if cresp.hovered() {
+                            let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
+                            ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                            c
+                        } else {
+                            panel_bg
+                        };
+                        let cfg = if selected {
+                            rgb(EditorPalette::BRAND_CYAN)
+                        } else {
+                            rgb(EditorPalette::TEXT_SECONDARY)
+                        };
+                        let weight = if selected { CtWeight::Medium } else { CtWeight::Regular };
+                        let max_lbl_w = (child_rect.width() - 14.0).max(24.0);
+                        let raw_lbl = child.label();
+                        let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, cfg, cbg) <= max_lbl_w {
+                            raw_lbl.to_owned()
+                        } else {
+                            let mut s = String::new();
+                            for ch in raw_lbl.chars() {
+                                let cand = format!("{s}{ch}...");
+                                if cleartype_text.measure_width(ui, &cand, 11.0, weight, cfg, cbg) > max_lbl_w {
+                                    break;
+                                }
+                                s.push(ch);
+                            }
+                            format!("{s}...")
+                        };
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
+                            &disp_lbl,
+                            11.0,
+                            weight,
+                            cfg,
+                            cbg,
+                        );
+                        y += 32.0;
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 
     // --- 1C. Right Content Area (`LocalMediaImport2.qml`: 12px padding -> 325×161 dropzone + 18px divider + 80px 3 cards) ---
     let pad_x = 12.0;
@@ -6961,8 +6966,21 @@ fn show_media_panel(
         if resp.clicked() {
             ui_state.show_toast("Syncing assets from Dreamina...", now);
         }
+    } else if state.active_media_tab == MediaMainTab::Text {
+        show_text_panel_content(
+            ui,
+            content_rect,
+            inner,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+        );
     } else {
-        // Clean empty state when switching to Audio / Text / Stickers / Effects / Subprojects.
+        // Clean empty state when switching to Audio / Stickers / Effects / Subprojects.
         let heading = format!(
             "{} · {}",
             state.active_media_tab.label(),
@@ -6986,6 +7004,412 @@ fn show_media_panel(
             rgb(EditorPalette::TEXT_MUTED),
             panel_bg,
         );
+    }
+}
+
+/// CapCut 10.0 `Text` tab left navigation sidebar (`NewTextInspector.qml` L48-111 & L320-353):
+/// `Add text` (leaf, active cyan), `Yours v`, `Text effects v`, `Text template v`,
+/// `Auto captions` (leaf), `Local captions` (leaf).
+fn show_text_left_tree(
+    ui: &mut egui::Ui,
+    tree_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) {
+    let mut tree_row_count: usize = 0;
+    for g in TextTreeGroup::ALL {
+        tree_row_count += 1;
+        if state.is_text_group_expanded(g) {
+            tree_row_count += g.children().len();
+        }
+    }
+    let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0;
+    let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            ui_state.text_tree_scroll_y = (ui_state.text_tree_scroll_y - dy).clamp(0.0, tree_max_scroll);
+        }
+    } else {
+        ui_state.text_tree_scroll_y = ui_state.text_tree_scroll_y.clamp(0.0, tree_max_scroll);
+    }
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
+        ui.set_clip_rect(tree_rect);
+        let mut y = (tree_rect.min.y + 15.0 - ui_state.text_tree_scroll_y).round();
+        let row_x = (tree_rect.min.x + 8.0).round();
+        let row_w = (tree_rect.width() - 16.0).max(40.0);
+
+        for group in TextTreeGroup::ALL {
+            let expanded = state.is_text_group_expanded(group);
+            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+            let hit = group_rect.intersect(tree_rect);
+            let resp = if hit.is_positive() {
+                ui.interact(hit, egui::Id::NULL.with(("ed_txt_grp", group as usize)), Sense::click())
+            } else {
+                ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_txt_grp", group as usize)), Sense::hover())
+            };
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                state.click_text_group(group);
+            }
+            let group_bg = if resp.hovered() {
+                Color32::from_rgb(0x45, 0x45, 0x48)
+            } else {
+                rgb(EditorPalette::TREE_GROUP_BG)
+            };
+            ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
+            let is_group_active = state.is_text_group_active(group);
+            let text_fg = if is_group_active {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                rgb(EditorPalette::TEXT_PRIMARY)
+            };
+            let weight = if is_group_active { CtWeight::Medium } else { CtWeight::Regular };
+            let right_reserve = if group.has_children() { 22.0 } else { 10.0 };
+            let max_lbl_w = (group_rect.width() - right_reserve).max(24.0);
+            let raw_lbl = group.label();
+            let disp_lbl = if cleartype_text.measure_width(ui, raw_lbl, 11.0, weight, text_fg, group_bg) <= max_lbl_w {
+                raw_lbl.to_owned()
+            } else {
+                let mut s = String::new();
+                for ch in raw_lbl.chars() {
+                    let cand = format!("{s}{ch}...");
+                    if cleartype_text.measure_width(ui, &cand, 11.0, weight, text_fg, group_bg) > max_lbl_w {
+                        break;
+                    }
+                    s.push(ch);
+                }
+                format!("{s}...")
+            };
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
+                &disp_lbl,
+                11.0,
+                weight,
+                text_fg,
+                group_bg,
+            );
+            // Disclosure chevron only on expandable groups (`Yours`, `Text effects`, `Text template`),
+            // matching `NewTextInspector.qml` L345 `setMarkAlwaysVisibleKeys`.
+            if group.has_children() {
+                paint_small_chevron(
+                    ui.painter(),
+                    Pos2::new(group_rect.max.x - 11.0, group_rect.center().y.round()),
+                    expanded,
+                    if is_group_active {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::from_rgb(0xB8, 0xB8, 0xBE)
+                    },
+                );
+            }
+            y += 32.0;
+
+            if expanded {
+                for &child in group.children() {
+                    let child_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                    let chit = child_rect.intersect(tree_rect);
+                    let cresp = if chit.is_positive() {
+                        ui.interact(chit, egui::Id::NULL.with(("ed_txt_child", child as usize)), Sense::click())
+                    } else {
+                        ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_txt_child", child as usize)), Sense::hover())
+                    };
+                    let selected = state.selected_text_nav == TextTreeSelection::GroupChild(group, child);
+                    if cresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if cresp.clicked() {
+                        state.select_text_child(group, child);
+                    }
+                    let cbg = if selected {
+                        let c = if cresp.hovered() {
+                            Color32::from_rgb(0x45, 0x45, 0x48)
+                        } else {
+                            rgb(EditorPalette::TREE_ACTIVE_BG)
+                        };
+                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                        c
+                    } else if cresp.hovered() {
+                        let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
+                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                        c
+                    } else {
+                        panel_bg
+                    };
+                    let cfg = if selected {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        rgb(EditorPalette::TEXT_SECONDARY)
+                    };
+                    let cweight = if selected { CtWeight::Medium } else { CtWeight::Regular };
+                    let cmax_w = (child_rect.width() - 14.0).max(24.0);
+                    let craw = child.label();
+                    let cdisp = if cleartype_text.measure_width(ui, craw, 11.0, cweight, cfg, cbg) <= cmax_w {
+                        craw.to_owned()
+                    } else {
+                        let mut s = String::new();
+                        for ch in craw.chars() {
+                            let cand = format!("{s}{ch}...");
+                            if cleartype_text.measure_width(ui, &cand, 11.0, cweight, cfg, cbg) > cmax_w {
+                                break;
+                            }
+                            s.push(ch);
+                        }
+                        format!("{s}...")
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
+                        &cdisp,
+                        11.0,
+                        cweight,
+                        cfg,
+                        cbg,
+                    );
+                    y += 32.0;
+                }
+            }
+        }
+    });
+}
+
+/// Exact CapCut 10.0 `Add text` -> `Default text` card geometry (`LVCommonCollectionPanel.qml`
+/// `itemWidth: 86, itemHeight: 86, leftMargin: 12, topMargin: 8 + headerExtraMargin(4)` +
+/// `ImportButton.qml` `18×18`, `rightMargin: 4, bottomMargin: 4`).
+#[derive(Debug, Clone, Copy)]
+struct DefaultTextCardLayout {
+    card_rect: Rect,
+    add_btn_rect: Rect,
+}
+
+fn compute_default_text_card_layout(content_rect: Rect) -> DefaultTextCardLayout {
+    // `content_rect.min.x` sits on the `1px` `#070709` vertical divider; add `1px` divider + `12px` left margin.
+    let card_min = Pos2::new(
+        (content_rect.min.x + 1.0 + 12.0).round(),
+        (content_rect.min.y + 12.0).round(),
+    );
+    let card_rect = Rect::from_min_size(card_min, Vec2::new(86.0, 86.0));
+    let add_btn_rect = Rect::from_min_size(
+        Pos2::new(
+            (card_rect.max.x - 4.0 - 18.0).round(),
+            (card_rect.max.y - 4.0 - 18.0).round(),
+        ),
+        Vec2::splat(18.0),
+    );
+    DefaultTextCardLayout {
+        card_rect,
+        add_btn_rect,
+    }
+}
+
+/// Right content pane for the `Text` tab (`NewTextInspector.qml` + `TextCreateAndPresetPanelView.qml`
+/// + `TextCreateInfoView2.qml` + `ImportButton.qml`).
+#[allow(clippy::too_many_arguments)]
+fn show_text_panel_content(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    inner: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    match state.selected_text_nav {
+        TextTreeSelection::AddText => {
+            let layout = compute_default_text_card_layout(content_rect);
+            let card_rect = layout.card_rect;
+            let add_btn_rect = layout.add_btn_rect;
+            let mut add_btn_tooltip: Option<Pos2> = None;
+
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                ui.set_clip_rect(content_rect);
+
+                // Register card body FIRST and bottom-right `18×18` cyan `+` button SECOND so `+`
+                // sits on top of egui's hit-test stack and captures clicks cleanly.
+                let card_hit = card_rect.intersect(content_rect);
+                let card_resp = if card_hit.is_positive() {
+                    ui.interact(card_hit, egui::Id::NULL.with("ed_txt_default_card"), Sense::click())
+                } else {
+                    ui.interact(Rect::NOTHING, egui::Id::NULL.with("ed_txt_default_card"), Sense::hover())
+                };
+                let add_hit = add_btn_rect.intersect(content_rect);
+                let add_resp = if add_hit.is_positive() {
+                    ui.interact(add_hit, egui::Id::NULL.with("ed_txt_default_add"), Sense::click())
+                } else {
+                    ui.interact(Rect::NOTHING, egui::Id::NULL.with("ed_txt_default_add"), Sense::hover())
+                };
+
+                let add_hovered = add_resp.hovered();
+                let card_hovered = card_resp.hovered() || add_hovered;
+                if card_hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+
+                if add_resp.clicked() || card_resp.double_clicked() {
+                    ui_state.default_text_card_selected = true;
+                    ui_state.show_toast("Added Default text to track", now);
+                } else if card_resp.clicked() {
+                    ui_state.default_text_card_selected = true;
+                } else if ui.input(|i| {
+                    i.pointer.primary_clicked()
+                        && i.pointer.interact_pos().is_some_and(|p| content_rect.contains(p) && !card_rect.contains(p))
+                }) {
+                    ui_state.default_text_card_selected = false;
+                }
+
+                // `TextCreateInfoView2.qml`: `radius: 8`, `color: LVColor.Fill_Background_Level5` (`#3B3B3B`).
+                let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+                ui.painter().rect_filled(card_rect, CornerRadius::same(8), card_bg);
+
+                if ui_state.default_text_card_selected {
+                    // `CommonItemView.qml` L30-31: `borderColor: LVColor.Brand_Primary_Default`, `borderWidth: 1.5`.
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                        StrokeKind::Inside,
+                    );
+                } else if card_hovered {
+                    ui.painter().rect_stroke(
+                        card_rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, Color32::from_rgb(0x5A, 0x5A, 0x60)),
+                        StrokeKind::Inside,
+                    );
+                }
+
+                // Centered `"Default text"` label (`TextCreateInfoView2.qml` L33-45: `LVFont.SubtitleRegular12`, `white`).
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(card_rect.center().x.round(), card_rect.center().y.round()),
+                    "Default text",
+                    12.0,
+                    CtWeight::Regular,
+                    Color32::WHITE,
+                    card_bg,
+                );
+
+                // Always-visible bottom-right `18×18` cyan `+` circle (`ImportButton.qml` + `add.svg`).
+                let btn_fill = if add_hovered {
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().circle_filled(add_btn_rect.center(), 9.0, btn_fill);
+                ui.painter().image(
+                    editor_icons.media_card_add.id(),
+                    add_btn_rect,
+                    uv,
+                    Color32::WHITE,
+                );
+
+                if add_hovered {
+                    add_btn_tooltip = Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.max.y + 6.0));
+                }
+            });
+
+            if let Some(tip_anchor) = add_btn_tooltip {
+                let tip_text = "Add to track";
+                let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
+                let tip_w =
+                    cleartype_text.measure_width(ui, tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg)
+                        + 12.0;
+                let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), tip_anchor.y.round());
+                egui::Area::new(egui::Id::NULL.with("ed_txt_add_btn_tip"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(tip_pos)
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        let (tr, _) = ui.allocate_exact_size(Vec2::new(tip_w, 20.0), Sense::hover());
+                        ui.painter().rect(
+                            tr,
+                            CornerRadius::same(4),
+                            tip_bg,
+                            Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
+                            StrokeKind::Inside,
+                        );
+                        cleartype_text.paint_center_w(
+                            ui,
+                            tr.center(),
+                            tip_text,
+                            10.0,
+                            CtWeight::Regular,
+                            Color32::WHITE,
+                            tip_bg,
+                        );
+                    });
+            }
+        }
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets) => {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(inner.center().x.round(), (inner.center().y - 8.0).round()),
+                "My presets",
+                12.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_SECONDARY),
+                panel_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(inner.center().x.round(), (inner.center().y + 12.0).round()),
+                "Your presets will appear here.",
+                11.0,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_MUTED),
+                panel_bg,
+            );
+        }
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::BrandPresets) => {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(inner.center().x.round(), (inner.center().y - 8.0).round()),
+                "Brand presets",
+                12.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_SECONDARY),
+                panel_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(inner.center().x.round(), (inner.center().y + 12.0).round()),
+                "Sign in to use brand kit",
+                11.0,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_MUTED),
+                panel_bg,
+            );
+        }
+        other => {
+            let heading = format!("Text · {}", other.display_label());
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(inner.center().x.round(), (inner.center().y - 8.0).round()),
+                &heading,
+                12.5,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::TEXT_SECONDARY),
+                panel_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(inner.center().x.round(), (inner.center().y + 12.0).round()),
+                "No items in this category yet",
+                11.0,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_MUTED),
+                panel_bg,
+            );
+        }
     }
 }
 
@@ -24063,5 +24487,101 @@ mod tests {
         sim_time += 0.05;
         step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m4_end));
         assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+    }
+
+    #[test]
+    fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
+        // Verify exact CapCut 10.0 `LVCommonCollectionPanel.qml` + `TextCreateInfoView2.qml` +
+        // `ImportButton.qml` metrics (`86×86` card at `+12,+12` past the `1px` divider, `18×18`
+        // bottom-right cyan `+` circle with `4px` right/bottom inset).
+        let content_rect = Rect::from_min_size(Pos2::new(120.0, 79.0), Vec2::new(340.0, 210.0));
+        let layout = compute_default_text_card_layout(content_rect);
+        assert_eq!(layout.card_rect.min, Pos2::new(133.0, 91.0));
+        assert_eq!(layout.card_rect.size(), Vec2::new(86.0, 86.0));
+        assert_eq!(layout.add_btn_rect.size(), Vec2::new(18.0, 18.0));
+        assert_eq!(layout.card_rect.max.x - layout.add_btn_rect.max.x, 4.0);
+        assert_eq!(layout.card_rect.max.y - layout.add_btn_rect.max.y, 4.0);
+
+        // Headless egui interaction: click `Default text` card -> selects it; click `+` -> toast;
+        // click empty background -> deselects; click `Yours` in left tree -> expands & activates `Favorites`.
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+        st.active_media_tab = MediaMainTab::Text;
+        let mut ui_st = EditorUiState::default();
+        let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 300.0));
+
+        let step = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+            raw.time = Some(t);
+            raw.events = events;
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            });
+            out.textures_delta.clear();
+        };
+
+        let click_at = |pos: Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+
+        // Initial render so hit areas are registered.
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+        assert_eq!(st.selected_text_nav, TextTreeSelection::AddText);
+        assert!(!ui_st.default_text_card_selected);
+
+        // Compute exact content_rect inside panel_rect (`header_height = 42`, `tree_w = 120`).
+        let actual_content = Rect::from_min_max(
+            Pos2::new(panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT),
+            panel_rect.max,
+        );
+        let actual_layout = compute_default_text_card_layout(actual_content);
+
+        // Click card center -> selects `Default text`.
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(actual_layout.card_rect.center()));
+        assert!(ui_st.default_text_card_selected);
+
+        // Click empty background to the right of card -> deselects.
+        let empty_pt = Pos2::new(actual_layout.card_rect.max.x + 40.0, actual_layout.card_rect.center().y);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(empty_pt));
+        assert!(!ui_st.default_text_card_selected);
+
+        // Click cyan `+` button -> selects card and emits toast.
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(actual_layout.add_btn_rect.center()));
+        assert!(ui_st.default_text_card_selected);
+        assert!(ui_st.status_toast.as_ref().is_some_and(|(m, _)| m.contains("Default text")));
+
+        // Click `Yours` row in left tree (`top_margin 15 + pitch 32 = y + 47`, row height 24 -> center y + 59).
+        let yours_pt = Pos2::new(
+            panel_rect.min.x + 60.0,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 15.0 + 32.0 + 12.0,
+        );
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, click_at(yours_pt));
+        assert!(st.is_text_group_expanded(TextTreeGroup::Yours));
+        assert_eq!(
+            st.selected_text_nav,
+            TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+        );
     }
 }

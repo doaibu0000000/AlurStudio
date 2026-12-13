@@ -239,6 +239,174 @@ impl MediaTreeChild {
     }
 }
 
+/// Top-level left sidebar entries inside the Editor `Text` tab (`NewTextInspector.qml` L48-111 & L345):
+/// `Add text` (leaf), `Yours` (`v`), `Text effects` (`v`), `Text template` (`v`),
+/// `Auto captions` (leaf), and `Local captions` (leaf).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextTreeGroup {
+    AddText,
+    Yours,
+    TextEffects,
+    TextTemplate,
+    AutoCaptions,
+    LocalCaptions,
+}
+
+impl TextTreeGroup {
+    pub const ALL: [Self; 6] = [
+        Self::AddText,
+        Self::Yours,
+        Self::TextEffects,
+        Self::TextTemplate,
+        Self::AutoCaptions,
+        Self::LocalCaptions,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AddText => "Add text",
+            Self::Yours => "Yours",
+            Self::TextEffects => "Text effects",
+            Self::TextTemplate => "Text template",
+            Self::AutoCaptions => "Auto captions",
+            Self::LocalCaptions => "Local captions",
+        }
+    }
+
+    /// Returns `true` for accordion groups that display a disclosure chevron (`NewTextInspector.qml`
+    /// L345: `setMarkAlwaysVisibleKeys([tabKeyMyText, tabKeyTextFlower, tabKeyTextTemplate])`).
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        !self.children().is_empty()
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [TextTreeChild] {
+        match self {
+            Self::AddText | Self::AutoCaptions | Self::LocalCaptions => &[],
+            Self::Yours => &[
+                TextTreeChild::Favorites,
+                TextTreeChild::MyPresets,
+                TextTreeChild::BrandPresets,
+                TextTreeChild::AiFonts,
+            ],
+            Self::TextEffects => &[
+                TextTreeChild::EffectsTrending,
+                TextTreeChild::EffectsBasic,
+                TextTreeChild::EffectsLuminance,
+                TextTreeChild::EffectsMulticolor,
+                TextTreeChild::EffectsShadow,
+                TextTreeChild::EffectsGlow,
+                TextTreeChild::EffectsNeon,
+                TextTreeChild::EffectsRetro,
+                TextTreeChild::EffectsComic,
+                TextTreeChild::EffectsWordArt,
+            ],
+            Self::TextTemplate => &[
+                TextTreeChild::TemplateTrending,
+                TextTreeChild::TemplateTitle,
+                TextTreeChild::TemplateVlog,
+                TextTreeChild::TemplateSubtitle,
+                TextTreeChild::TemplateSocialMedia,
+                TextTreeChild::TemplateSpark,
+                TextTreeChild::TemplateNews,
+                TextTreeChild::TemplateMessage,
+            ],
+        }
+    }
+}
+
+/// Sub-category leaf items nested under expandable `TextTreeGroup` sections (`Yours`, `Text effects`, `Text template`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextTreeChild {
+    Favorites,
+    MyPresets,
+    BrandPresets,
+    AiFonts,
+    EffectsTrending,
+    EffectsBasic,
+    EffectsLuminance,
+    EffectsMulticolor,
+    EffectsShadow,
+    EffectsGlow,
+    EffectsNeon,
+    EffectsRetro,
+    EffectsComic,
+    EffectsWordArt,
+    TemplateTrending,
+    TemplateTitle,
+    TemplateVlog,
+    TemplateSubtitle,
+    TemplateSocialMedia,
+    TemplateSpark,
+    TemplateNews,
+    TemplateMessage,
+}
+
+impl TextTreeChild {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::MyPresets => "My presets",
+            Self::BrandPresets => "Brand presets",
+            Self::AiFonts => "AI fonts",
+            Self::EffectsTrending | Self::TemplateTrending => "Trending",
+            Self::EffectsBasic => "Basic",
+            Self::EffectsLuminance => "Luminance",
+            Self::EffectsMulticolor => "Multicolor",
+            Self::EffectsShadow => "Shadow",
+            Self::EffectsGlow => "Glow",
+            Self::EffectsNeon => "Neon",
+            Self::EffectsRetro => "Retro",
+            Self::EffectsComic => "Comic",
+            Self::EffectsWordArt => "WordArt",
+            Self::TemplateTitle => "Title",
+            Self::TemplateVlog => "Vlog",
+            Self::TemplateSubtitle => "Subtitle",
+            Self::TemplateSocialMedia => "Social media",
+            Self::TemplateSpark => "Spark",
+            Self::TemplateNews => "News",
+            Self::TemplateMessage => "Message",
+        }
+    }
+}
+
+/// Active selection inside the Editor `Text` tab left navigation tree (`NewTextInspector.qml` L351).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextTreeSelection {
+    #[default]
+    AddText,
+    GroupChild(TextTreeGroup, TextTreeChild),
+    AutoCaptions,
+    LocalCaptions,
+}
+
+impl TextTreeSelection {
+    /// Returns the owning top-level `TextTreeGroup` for this selection.
+    #[must_use]
+    pub const fn group(self) -> TextTreeGroup {
+        match self {
+            Self::AddText => TextTreeGroup::AddText,
+            Self::GroupChild(group, _) => group,
+            Self::AutoCaptions => TextTreeGroup::AutoCaptions,
+            Self::LocalCaptions => TextTreeGroup::LocalCaptions,
+        }
+    }
+
+    /// Human-readable heading for non-`Add text` empty/category panels.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::AddText => "Add text",
+            Self::GroupChild(_, child) => child.label(),
+            Self::AutoCaptions => "Auto captions",
+            Self::LocalCaptions => "Local captions",
+        }
+    }
+}
+
 /// Active pointer/selection mode in the Timeline toolbar (`statusSwitchBtn` in `MainTimeLineToolBar.qml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TimelineSelectTool {
@@ -979,6 +1147,8 @@ pub struct EditorWorkspaceState {
     pub active_media_tab: MediaMainTab,
     pub selected_tree_child: MediaTreeChild,
     pub expanded_groups: [bool; 6],
+    pub selected_text_nav: TextTreeSelection,
+    pub expanded_text_groups: [bool; 6],
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -1031,6 +1201,9 @@ impl EditorWorkspaceState {
             selected_tree_child: MediaTreeChild::Media,
             // Only `Import` expanded on launch, matching CapCut 9.9 (`Yours`, `Generate`, `Spaces`, `Library`, `Dreamina` collapsed).
             expanded_groups: [true, false, false, false, false, false],
+            // CapCut 10.0 `NewTextInspector.qml` L351: `Add text` selected by default; all expandable groups collapsed.
+            selected_text_nav: TextTreeSelection::AddText,
+            expanded_text_groups: [false; 6],
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -4201,6 +4374,53 @@ impl EditorWorkspaceState {
         self.expanded_groups[idx] = !self.expanded_groups[idx];
     }
 
+    /// Returns whether the given `Text` tab left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_text_group_expanded(&self, group: TextTreeGroup) -> bool {
+        group.has_children() && self.expanded_text_groups[group as usize]
+    }
+
+    /// Returns whether the given `Text` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_text_group_active(&self, group: TextTreeGroup) -> bool {
+        self.selected_text_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Text` tab left navigation tree
+    /// (`NewTextInspector.qml` `tabControl`): leaf items (`Add text`, `Auto captions`,
+    /// `Local captions`) activate directly; expandable groups (`Yours`, `Text effects`,
+    /// `Text template`) toggle expansion and select their first child when opened.
+    pub fn click_text_group(&mut self, group: TextTreeGroup) {
+        match group {
+            TextTreeGroup::AddText => {
+                self.selected_text_nav = TextTreeSelection::AddText;
+            }
+            TextTreeGroup::AutoCaptions => {
+                self.selected_text_nav = TextTreeSelection::AutoCaptions;
+            }
+            TextTreeGroup::LocalCaptions => {
+                self.selected_text_nav = TextTreeSelection::LocalCaptions;
+            }
+            TextTreeGroup::Yours | TextTreeGroup::TextEffects | TextTreeGroup::TextTemplate => {
+                let idx = group as usize;
+                self.expanded_text_groups[idx] = !self.expanded_text_groups[idx];
+                if self.expanded_text_groups[idx] && self.selected_text_nav.group() != group {
+                    if let Some(&first) = group.children().first() {
+                        self.selected_text_nav = TextTreeSelection::GroupChild(group, first);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Selects a sub-category child under an expandable `Text` tab group.
+    pub fn select_text_child(&mut self, group: TextTreeGroup, child: TextTreeChild) {
+        if group.children().contains(&child) {
+            self.expanded_text_groups[group as usize] = true;
+            self.selected_text_nav = TextTreeSelection::GroupChild(group, child);
+        }
+    }
+
     /// Sanitizes and applies a renamed project title matching `MainWindowStyleTitleBar.qml`.
     pub fn rename_project(&mut self, raw: &str) -> bool {
         let filtered: String = raw
@@ -5501,5 +5721,64 @@ mod tests {
         assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap().track_index, 1);
         assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap().track_index, 2);
         assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap().track_index, 2);
+    }
+
+    #[test]
+    fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
+        let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+
+        // CapCut 10.0 `NewTextInspector.qml`: 6 top-level rows, `Add text` active by default,
+        // and only `Yours`, `Text effects`, `Text template` have disclosure chevrons/children.
+        let labels: Vec<&str> = TextTreeGroup::ALL.iter().map(|g| g.label()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Add text",
+                "Yours",
+                "Text effects",
+                "Text template",
+                "Auto captions",
+                "Local captions",
+            ]
+        );
+        assert!(!TextTreeGroup::AddText.has_children());
+        assert!(TextTreeGroup::Yours.has_children());
+        assert!(TextTreeGroup::TextEffects.has_children());
+        assert!(TextTreeGroup::TextTemplate.has_children());
+        assert!(!TextTreeGroup::AutoCaptions.has_children());
+        assert!(!TextTreeGroup::LocalCaptions.has_children());
+
+        assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
+        assert!(state.is_text_group_active(TextTreeGroup::AddText));
+        for g in TextTreeGroup::ALL {
+            assert!(!state.is_text_group_expanded(g));
+        }
+
+        // Clicking expandable group `Yours` expands it and activates its first child (`Favorites`).
+        state.click_text_group(TextTreeGroup::Yours);
+        assert!(state.is_text_group_expanded(TextTreeGroup::Yours));
+        assert_eq!(
+            state.selected_text_nav,
+            TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+        );
+        assert!(state.is_text_group_active(TextTreeGroup::Yours));
+
+        // Selecting a sibling child updates active selection.
+        state.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+        assert_eq!(
+            state.selected_text_nav,
+            TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets)
+        );
+
+        // Clicking leaf items `Auto captions` / `Local captions` / `Add text` switches directly without expanding.
+        state.click_text_group(TextTreeGroup::AutoCaptions);
+        assert_eq!(state.selected_text_nav, TextTreeSelection::AutoCaptions);
+        assert!(!state.is_text_group_expanded(TextTreeGroup::AutoCaptions));
+
+        state.click_text_group(TextTreeGroup::LocalCaptions);
+        assert_eq!(state.selected_text_nav, TextTreeSelection::LocalCaptions);
+
+        state.click_text_group(TextTreeGroup::AddText);
+        assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
     }
 }
