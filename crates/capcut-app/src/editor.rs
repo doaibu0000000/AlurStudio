@@ -8130,7 +8130,7 @@ fn show_timeline_panel(
 
     // --- 3B. Track-Header Divider, Empty Dropzone, Playhead Cursor & Bottom Scrollbar (`MainTimeLine.qml`) ---
     let dragging_media = ui_state.dragging_media_id;
-    let tl_pointer = ui.input(|i| i.pointer.latest_pos());
+    let tl_pointer = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()));
     let canvas_area = Rect::from_min_max(Pos2::new(rect.min.x, tb_rect.max.y), rect.max);
     let dragging_over_timeline =
         dragging_media.is_some() && tl_pointer.is_some_and(|p| canvas_area.contains(p));
@@ -8403,9 +8403,12 @@ fn show_timeline_panel(
 
     let timeline_fps = active_timeline_fps(state);
     // 2b. Ruler + main track content (`TimelineRuler`, `TimeLineTrackHeader.qml`, `MainTimeLineSegmentVideo.qml`).
+    // CapCut 10.0 `MainTimeLine.qml:1415,1430-1432,1456` (`rulerHeightSpan = 27px`, zero gap to
+    // `timelineContainer.top`): clicking/dragging anywhere in `tb_rect.max.y .. header_divider.min.y`
+    // seeks/scrubs the playhead while preserving active clip selection (verified `f_047`, `f_052`).
     let ruler_rect = Rect::from_min_max(
-        Pos2::new(tl_canvas.header_divider.max.x, tb_rect.max.y),
-        Pos2::new(rect.max.x - 4.0, tb_rect.max.y + RULER_HEIGHT_EXPANDED),
+        Pos2::new(origin_x.max(tl_canvas.header_divider.max.x), tb_rect.max.y),
+        Pos2::new(rect.max.x - 4.0, tl_canvas.header_divider.min.y),
     );
     if show_ruler {
         paint_timeline_ruler(
@@ -8473,7 +8476,7 @@ fn show_timeline_panel(
         Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
         Pos2::new(rect.max.x, tl_canvas.playhead_stem.max.y),
     );
-    let in_head = pointer_pos.is_some_and(|p| cur_head.expand(4.0).intersect(playhead_clip).contains(p));
+    let in_head = pointer_pos.is_some_and(|p| cur_head.intersect(playhead_clip).contains(p));
     let in_stem = show_ruler
         && !over_any_clip
         && pointer_pos.is_some_and(|p| cur_stem_hit.intersect(playhead_clip).contains(p));
@@ -11532,14 +11535,15 @@ fn show_timeline_clips_pass(
 
         // Left / right clip edge trim handles (`MainTimeLineSegment.qml` L99-101, L1074-1086, L1352, L1563):
         // Active in `Select`, `Select leftward`, and `Select rightward` (disabled only in `Split` mode!).
-        // When hovering a selected clip's trim handle while `multi_selected_count > 1`, displays CapCut 10.0's
-        // exact `multi_cutLeft.svg` / `multi_cutRight.svg` (`40×40`) multi-clip trim cursor!
+        // Keep the active trim widget alive even if the cursor passes over the adjacent fade anchor
+        // mid-drag so `ui_state.trimming_clip` can never deadlock marquee/deselect interactions.
         let mut edge_hovered = false;
+        let trimming_this_clip = ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id);
         if !split_mode
             && !track_locked
             && !marquee_in_progress
-            && !fade_anchor_hovered
-            && clip_rect.width() >= 14.0
+            && (!fade_anchor_hovered || trimming_this_clip)
+            && (clip_rect.width() >= 14.0 || trimming_this_clip)
             && !ui_state.dragging_timeline_clip.as_ref().is_some_and(|d| d.active)
             && !group_drag_active
         {
@@ -11571,8 +11575,12 @@ fn show_timeline_clips_pass(
                 let eresp = ui.interact(
                     edge_vis,
                     egui::Id::NULL.with(("ed_tl_clip_trim", clip.id, is_left)),
-                    Sense::drag(),
+                    Sense::click_and_drag(),
                 );
+                if eresp.clicked() && !marquee_in_progress {
+                    out.clicked_clip = Some(clip.id);
+                    out.clicked_clip_x = eresp.interact_pointer_pos().or(pointer).map(|p| p.x);
+                }
                 if eresp.hovered() || eresp.dragged() {
                     edge_hovered = true;
                     out.over_any_clip = true;
@@ -11622,8 +11630,8 @@ fn show_timeline_clips_pass(
         {
             let cur_vol_y = wave_rect.min.y + volume_db_to_y(live_clip.volume_db, wave_rect.height());
             let vol_hit = Rect::from_min_max(
-                Pos2::new(clip_rect.min.x + 6.0, cur_vol_y - 4.0),
-                Pos2::new(clip_rect.max.x - 6.0, cur_vol_y + 4.0),
+                Pos2::new(clip_rect.min.x + 6.0, cur_vol_y - 3.0),
+                Pos2::new(clip_rect.max.x - 6.0, cur_vol_y + 3.0),
             )
             .intersect(clip_bounds);
             let is_dragging_this = ui_state.dragging_volume_clip_id == Some(clip.id);
@@ -11834,6 +11842,7 @@ fn show_main_track_content(
     ) && !alt_held;
 
     let mut just_finished_clip_drag = false;
+    let mut released_clip_click: Option<u64> = None;
 
     // Process active CapCut 10.0 horizontal directional group drag (`Select leftward` / `Select rightward` —
     // `MainTimeLine.qml:892-996`, `Y` locked to `lastInNull.y`):
@@ -11940,12 +11949,22 @@ fn show_main_track_content(
                             state.timeline_redo_stack.clear();
                         }
                         if state.overlay_track_count() > prev_ov {
-                            ui_state.timeline_scroll_y = 0.0;
+                            // Keep newly inserted top overlay track cleanly visible below the ruler
+                            // (`f_016`: `scroll_y = 0`; `f_095`: Track 3 at `vp_top + 4` = `scroll_y <= 43`)
+                            // without slamming already-scrolled lower tracks behind `bottomAdsorbRect`.
+                            ui_state.timeline_scroll_y = ui_state
+                                .timeline_scroll_y
+                                .min((TIMELINE_UPPER_RESERVED_AREA - 4.0).max(0.0));
                         }
                         ui_state.reset_player_cache();
                         recompute_stack = true;
                     }
                 }
+            } else {
+                // Exact CapCut 10.0 `MainTimeLineSegment.qml:906-919` (`onReleased` when `!dragging`):
+                // ALWAYS dispatch clip click selection regardless of hold duration (`> 0.8s`) or
+                // sub-threshold diagonal jitter where `egui::Response::clicked()` may return `false`.
+                released_clip_click = Some(drag.clip_id);
             }
         } else if let Some(p) = pointer {
             if !drag.active
@@ -12014,6 +12033,7 @@ fn show_main_track_content(
         Pos2::new(canvas.header_divider.min.x, canvas.scrollbar_rect.min.y),
     );
     let mut header_tip: Option<(Pos2, &'static str)> = None;
+    let mut header_icon_interacted = false;
     ui_state.pending_timeline_drop = None;
 
     // Process active CapCut `MainTimeLine.qml` L604-768 marquee box drag BEFORE rendering lanes/clips
@@ -12218,6 +12238,7 @@ fn show_main_track_content(
                                     let pressed = resp.is_pointer_button_down_on();
                                     let muted_blocked = code == 3 && ov_hidden;
                                     if resp.hovered() || pressed {
+                                        header_icon_interacted = true;
                                         if !muted_blocked {
                                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         }
@@ -12246,6 +12267,7 @@ fn show_main_track_content(
                                         }
                                     }
                                     if resp.clicked() {
+                                        header_icon_interacted = true;
                                         match code {
                                             1 | 2 | 3 => handle_track_header_toggle(
                                                 state,
@@ -12475,6 +12497,7 @@ fn show_main_track_content(
                         let pressed = resp.is_pointer_button_down_on();
                         let muted_blocked = code == 3 && state.main_track.hidden;
                         if resp.hovered() || pressed {
+                            header_icon_interacted = true;
                             if !muted_blocked {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
@@ -12503,6 +12526,7 @@ fn show_main_track_content(
                             }
                         }
                         if resp.clicked() {
+                            header_icon_interacted = true;
                             match code {
                                 1 | 2 | 3 => handle_track_header_toggle(
                                     state,
@@ -12533,6 +12557,9 @@ fn show_main_track_content(
         let hit = r.expand(1.0);
         let resp = ui.interact(hit, egui::Id::NULL.with("ed_th_fold_more"), Sense::click());
         let pressed = resp.is_pointer_button_down_on();
+        if resp.hovered() || pressed {
+            header_icon_interacted = true;
+        }
         if resp.hovered() || ui_state.track_fold_menu_open || pressed {
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -12552,6 +12579,7 @@ fn show_main_track_content(
         }
         ui.painter().image(editor_icons.th_more.id(), r, uv, Color32::WHITE);
         if resp.clicked() {
+            header_icon_interacted = true;
             ui_state.track_fold_menu_open = !ui_state.track_fold_menu_open;
             ui_state.track_fold_anchor = Pos2::new((panel_rect.min.x + 10.0).round(), (hit.max.y + 4.0).round());
             ui_state.track_more_menu_open = false;
@@ -12767,6 +12795,12 @@ fn show_main_track_content(
             ui_state.trimming_clip = None;
             ui_state.trim_snap_line_x = None;
         }
+    } else if !primary_down {
+        // Safety release guard matching `dragging_volume_clip_id` (L12696): releasing the mouse
+        // anywhere (even after touching a fade anchor or leaving the viewport) MUST clear `trimming_clip`
+        // so marquee selection, clip dragging, and click-to-deselect can never deadlock.
+        ui_state.trimming_clip = None;
+        ui_state.trim_snap_line_x = None;
     } else if ui_state.trimming_clip.is_none() {
         ui_state.trim_snap_line_x = None;
     }
@@ -12782,6 +12816,17 @@ fn show_main_track_content(
             );
         }
     }
+
+    let vsb_track_rect = (stack.max_scroll_y > 0.5).then(|| {
+        Rect::from_min_max(
+            Pos2::new(panel_rect.max.x - 5.0, canvas.header_divider.min.y + 2.0),
+            Pos2::new(
+                panel_rect.max.x - 1.0,
+                (canvas.scrollbar_rect.min.y - 4.0).max(canvas.header_divider.min.y + 26.0),
+            ),
+        )
+    });
+    let vsb_hit_rect = vsb_track_rect.map(|r| r.expand2(Vec2::new(3.0, 0.0)));
 
     if !ui_state.playhead_scrubbing {
         if directional_mode
@@ -12802,9 +12847,12 @@ fn show_main_track_content(
             // WITHOUT moving the playhead, and arms horizontal group dragging (`6px` threshold).
             if let Some(p) = pointer.filter(|p| canvas_clip.contains(*p)) {
                 let ph_x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
-                let over_playhead_stem = !over_any_clip && (p.x - ph_x).abs() <= 7.0;
+                let over_playhead_stem = !over_any_clip
+                    && (p.x - ph_x).abs() <= 7.0
+                    && p.y <= canvas.playhead_stem.max.y;
                 let over_cover = cover_hit.is_positive() && cover_hit.contains(p);
-                if !over_playhead_stem && !over_cover {
+                let over_vscroll = vsb_hit_rect.is_some_and(|r| r.contains(p));
+                if !over_playhead_stem && !over_cover && !over_vscroll {
                     let cursor_t = f64::from((p.x - origin_x) / px_per_sec.max(0.01)).max(0.0);
                     let selected_ids = if select_tool == TimelineSelectTool::SelectLeftward {
                         state.select_timeline_clips_leftward(cursor_t)
@@ -12826,7 +12874,10 @@ fn show_main_track_content(
                     ui.ctx().request_repaint();
                 }
             }
-        } else if let Some(id) = clicked_clip.filter(|_| !just_finished_clip_drag) {
+        } else if let Some(id) = clicked_clip
+            .or(released_clip_click)
+            .filter(|_| !just_finished_clip_drag)
+        {
             if split_mode {
                 let click_x = clicked_clip_x.or_else(|| pointer.map(|p| p.x)).unwrap_or(origin_x);
                 handle_split_mode_clip_click(state, ui_state, id, click_x, origin_x, px_per_sec, now);
@@ -12837,6 +12888,7 @@ fn show_main_track_content(
                 } else {
                     state.select_single_timeline_clip(id);
                 }
+                ui.ctx().request_repaint();
             }
         } else if primary_pressed
             && ui_state.timeline_marquee.is_none()
@@ -12851,9 +12903,11 @@ fn show_main_track_content(
         {
             if let Some(p) = pointer.filter(|p| canvas_clip.contains(*p)) {
                 let ph_x = (origin_x + (state.timeline_playhead_secs as f32) * px_per_sec).round();
-                let over_playhead_stem = (p.x - ph_x).abs() <= 7.0;
+                let over_playhead_stem =
+                    (p.x - ph_x).abs() <= 7.0 && p.y <= canvas.playhead_stem.max.y;
                 let over_cover = cover_hit.is_positive() && cover_hit.contains(p);
-                if !over_playhead_stem && !over_cover {
+                let over_vscroll = vsb_hit_rect.is_some_and(|r| r.contains(p));
+                if !over_playhead_stem && !over_cover && !over_vscroll {
                     if split_mode {
                         // CapCut 10.0 `MainTimeLine.qml:752`: no marquee box in `Split (B)` mode;
                         // clicking empty canvas simply seeks the playhead.
@@ -12878,17 +12932,41 @@ fn show_main_track_content(
                             state.clear_timeline_selection();
                             state.project_inspector_tab = ProjectInspectorTab::Project;
                         }
-                        ui_state.timeline_marquee = Some(TimelineMarqueeState {
-                            start_time_x: p.x - origin_x,
-                            start_screen_y: p.y,
-                            start_scroll_y: ui_state.timeline_scroll_y,
-                            started_in_bottom_adsorb,
-                            additive: ctrl_held,
-                            base_selection,
-                            active: false,
-                            current_rect: Rect::from_min_size(p, Vec2::ZERO),
-                        });
+                        if primary_down {
+                            ui_state.timeline_marquee = Some(TimelineMarqueeState {
+                                start_time_x: p.x - origin_x,
+                                start_screen_y: p.y,
+                                start_scroll_y: ui_state.timeline_scroll_y,
+                                started_in_bottom_adsorb,
+                                additive: ctrl_held,
+                                base_selection,
+                                active: false,
+                                current_rect: Rect::from_min_size(p, Vec2::ZERO),
+                            });
+                        } else {
+                            // Fast single-frame click+release tap: seek playhead immediately without
+                            // leaving a 1-frame stale `timeline_marquee` waiting for the next pointer move.
+                            scrub_timeline_playhead(
+                                state,
+                                ui_state,
+                                origin_x,
+                                px_per_sec,
+                                p.x.clamp(canvas_clip.min.x, canvas_clip.max.x),
+                                ui.ctx(),
+                            );
+                        }
+                        ui.ctx().request_repaint();
                     }
+                }
+            } else if let Some(p) = pointer.filter(|p| main_header_clip.contains(*p)) {
+                // Exact CapCut 10.0 `MainTimeLine.qml:2067-2074` (`trackHeaderMouseArea` ->
+                // `trackHeaderEmptyClicked` -> `VECreator.dll` `0x1827101e0` / `0x1824c6500`):
+                // left-clicking blank space in `timeLineHeader` (outside Lock/Hide/Mute/More buttons
+                // and `foldLine`) deselects all Timeline clips WITHOUT moving the playhead.
+                if !header_icon_interacted && !ctrl_held && p.x < canvas.header_divider.min.x - 4.0 {
+                    state.clear_timeline_selection();
+                    state.project_inspector_tab = ProjectInspectorTab::Project;
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -13127,7 +13205,45 @@ fn show_main_track_content(
                             }
                         }
                     }
-                    TimelineDragTarget::ExistingTrack { .. } => {}
+                    TimelineDragTarget::ExistingTrack { track_index, .. } => {
+                        // CapCut 10.0 `MainTimeLineHighlightTipsSegment.qml` (verified `f_124.png`):
+                        // per-clip dark gray rounded placeholder slots behind floating overlay clips.
+                        let anchor_old_track = dragged_clips
+                            .iter()
+                            .find(|c| c.id == drag.clip_id)
+                            .map_or(track_index, |c| c.track_index);
+                        let same_src = dragged_clips.iter().all(|c| c.track_index == anchor_old_track);
+                        let track_delta = track_index as isize - anchor_old_track as isize;
+                        for c in &dragged_clips {
+                            let dst_track = if same_src {
+                                track_index
+                            } else {
+                                (c.track_index as isize + track_delta).max(1) as usize
+                            };
+                            let (band_min_y, band_h) = stack.clip_vertical_band(dst_track);
+                            let s = (c.start_secs + drag.commit_delta_secs).max(0.0);
+                            let ph = compute_timeline_clip_rect(
+                                origin_x,
+                                s,
+                                s + c.duration_secs(),
+                                px_per_sec,
+                                band_min_y,
+                                band_h,
+                            );
+                            if ph.intersect(overlay_canvas_clip).is_positive() {
+                                ui.scope_builder(egui::UiBuilder::new().max_rect(overlay_canvas_clip), |ui| {
+                                    ui.set_clip_rect(overlay_canvas_clip);
+                                    ui.painter().rect(
+                                        ph,
+                                        CornerRadius::same(4),
+                                        Color32::from_rgb(0x3A, 0x3A, 0x3A),
+                                        Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x44)),
+                                        StrokeKind::Inside,
+                                    );
+                                });
+                            }
+                        }
+                    }
                     TimelineDragTarget::InsertOverlayTrack { insert_line_y, .. } => {
                         ui.painter().rect_filled(
                             Rect::from_min_size(
@@ -13367,11 +13483,7 @@ fn show_main_track_content(
     }
 
     // Right-edge draggable vertical scrollbar when overlay tracks exceed viewport height (`MainTimeLine.qml`).
-    if stack.max_scroll_y > 0.5 {
-        let vsb_track = Rect::from_min_max(
-            Pos2::new(panel_rect.max.x - 5.0, canvas.header_divider.min.y + 2.0),
-            Pos2::new(panel_rect.max.x - 1.0, (canvas.scrollbar_rect.min.y - 4.0).max(canvas.header_divider.min.y + 26.0)),
-        );
+    if let (Some(vsb_track), Some(vsb_hit)) = (vsb_track_rect, vsb_hit_rect) {
         let vp_h = (canvas_clip.height()).max(40.0);
         let ratio = (vp_h / (vp_h + stack.max_scroll_y)).clamp(0.15, 0.92);
         let thumb_h = (vsb_track.height() * ratio)
@@ -13385,7 +13497,7 @@ fn show_main_track_content(
             Vec2::new(vsb_track.width(), thumb_h),
         );
         let vsb_resp = ui.interact(
-            vsb_track.expand2(Vec2::new(3.0, 0.0)),
+            vsb_hit,
             egui::Id::NULL.with("ed_tl_vscroll"),
             Sense::click_and_drag(),
         );
@@ -18607,6 +18719,7 @@ fn update_player_edit_control_interaction(
         ui.ctx().request_repaint();
     } else if state.selected_timeline_clip().is_some() {
         state.clear_timeline_selection();
+        state.project_inspector_tab = ProjectInspectorTab::Project;
         ui.ctx().request_repaint();
     }
     None
@@ -23616,5 +23729,339 @@ mod tests {
 
         // 5. Preview axis uses exact `FusionUI.dll` `State_Warning_Default` `#D4A500` (solid outside Split mode).
         assert_eq!(PREVIEW_AXIS_COLOR, Color32::from_rgb(0xD4, 0xA5, 0x00));
+    }
+
+    #[test]
+    fn capcut_10_timeline_reselection_marquee_ruler_keep_and_deselect_zones_e2e_rea() {
+        // Real headless `egui::Context` multi-frame replay of CapCut 10.0 recording
+        // `media_1797168365030_6dfc5f9d.mp4` (`f_001..f_136`) + `MainTimeLine.qml` + `VECreator.dll`:
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+
+        let mut st = EditorWorkspaceState::new_project("ReselectRea", "C:/Projects");
+        let mid_main = st.add_imported_media(
+            "C:/Videos/main.mp4".into(),
+            "main.mp4".into(),
+            MediaAssetKind::Video,
+            30.6,
+            1920,
+            1080,
+            30.0,
+            "20:25:00".into(),
+        );
+        let mid_ov = st.add_imported_media(
+            "C:/Videos/ov.mp4".into(),
+            "ov.mp4".into(),
+            MediaAssetKind::Video,
+            21.0,
+            1080,
+            1920,
+            30.0,
+            "20:25:01".into(),
+        );
+        let _main_id = st.add_media_to_timeline(mid_main, 0.0, 1.0, "20:25:02".into()).unwrap();
+        let c1 = st
+            .add_media_to_timeline_on_track(mid_ov, 0.0, 1.0, 1, 0.0, true, "20:25:03".into())
+            .unwrap();
+        // Split Track 1 into 5 contiguous clips (`c1..c5`) matching the CapCut recording.
+        assert!(st.split_timeline_clip_at_time(c1, 7.6));
+        let c2 = st.selected_timeline_clip_id.unwrap();
+        assert!(st.split_timeline_clip_at_time(c2, 10.6));
+        let c3 = st.selected_timeline_clip_id.unwrap();
+        assert!(st.split_timeline_clip_at_time(c3, 13.8));
+        let c4 = st.selected_timeline_clip_id.unwrap();
+        assert!(st.split_timeline_clip_at_time(c4, 17.2));
+        let c5 = st.selected_timeline_clip_id.unwrap();
+        st.clear_timeline_selection();
+        st.timeline_playhead_secs = 7.0;
+        st.timeline.zoom_level = 0.28;
+
+        let mut ui_st = EditorUiState::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+        let panel_rect = Rect::from_min_max(Pos2::new(8.0, 366.0), Pos2::new(848.0, 642.0));
+        let tb_rect = Rect::from_min_size(
+            panel_rect.min,
+            Vec2::new(panel_rect.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+        );
+        let pps = timeline_px_per_sec(st.timeline.zoom_level);
+        let canvas = compute_timeline_canvas_layout_ex(panel_rect, tb_rect, 0.0, false, true);
+        let origin_x = canvas.playhead_min_x.round();
+        let mut sim_time = 1.0_f64;
+
+        let step = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+            });
+            out.textures_delta.clear();
+        };
+
+        let press_ev = |p: Pos2| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let move_ev = |p: Pos2| vec![egui::Event::PointerMoved(p)];
+        let release_ev = |p: Pos2| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+
+        // Prime initial frame so egui widget rects exist.
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(300.0, 440.0)));
+        sim_time += 0.05;
+
+        // 1. Marquee-select `c2..c5` on Track 1 starting in empty upper band above Track 1 (`f_004..f_008`).
+        let stack1 = compute_timeline_track_stack(panel_rect, &canvas, st.main_track.height_mode.clip_height_px(), 1, 0.0, 0.0);
+        let t1_mid_y = stack1.overlays[0].lane.center().y;
+        let m1_start = Pos2::new(origin_x + 8.0 * pps, canvas.header_divider.min.y + 12.0);
+        let m1_end = Pos2::new(origin_x + 20.5 * pps, t1_mid_y + 10.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m1_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m1_end));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m1_end));
+        sim_time += 0.05;
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c2, c3, c4, c5]);
+
+        // 2. Drag `c2..c5` UP above Track 1 to create Track 2 (`f_010..f_016`).
+        let drag1_start = Pos2::new(origin_x + 18.5 * pps, t1_mid_y);
+        let drag1_end = Pos2::new(origin_x + 18.5 * pps, stack1.overlays[0].lane.min.y - 16.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(drag1_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(drag1_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(drag1_end));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(drag1_end));
+        sim_time += 0.05;
+        assert_eq!(st.overlay_track_count(), 2);
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c2, c3, c4, c5]);
+
+        // 3. Click empty canvas above Track 2 -> DESELECTS all 4 clips & jumps playhead (`f_018..f_020`).
+        let desel1 = Pos2::new(origin_x + 15.0 * pps, canvas.header_divider.min.y + 12.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(desel1));
+        sim_time += 0.05;
+        assert!(st.selected_timeline_clip_ids_effective().is_empty(), "empty canvas press must immediately deselect");
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(desel1));
+        sim_time += 0.05;
+        assert!((st.timeline_playhead_secs - 15.0).abs() < 0.5);
+
+        // 4. Re-select `c4 & c5` via marquee (outside playhead stem `±7px`), then verify clicking RULER
+        //    (including `y = tb_rect.max.y + 25.0` inside the previously broken 24..27 band!)
+        //    moves playhead AND KEEPS `c4 & c5` SELECTED (`f_047`, `f_052`)!
+        let stack2 = compute_timeline_track_stack(panel_rect, &canvas, st.main_track.height_mode.clip_height_px(), 2, 0.0, ui_st.timeline_scroll_y);
+        let t2_mid_y = stack2.overlays.iter().find(|o| o.track_index == 2).unwrap().lane.center().y;
+        let m2_start = Pos2::new(origin_x + 13.9 * pps, canvas.header_divider.min.y + 10.0);
+        let m2_end = Pos2::new(origin_x + 20.5 * pps, t2_mid_y + 10.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m2_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m2_end));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m2_end));
+        sim_time += 0.05;
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+
+        // Click Ruler at `y = tb_rect.max.y + 25.0` (2px above `header_divider.min.y = tb + 27.0`, matching `f_047`!):
+        let ruler_click = Pos2::new(origin_x + 4.0 * pps, tb_rect.max.y + 25.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(ruler_click));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(ruler_click));
+        sim_time += 0.05;
+        assert_eq!(
+            st.selected_timeline_clip_ids_effective(),
+            vec![c4, c5],
+            "clicking timeline ruler must KEEP clip selection (CapCut f_047/f_052)"
+        );
+        assert!(
+            (st.timeline_playhead_secs - 4.0).abs() < 0.5,
+            "clicking ruler at y=tb+25 must jump playhead cleanly, got {}",
+            st.timeline_playhead_secs
+        );
+
+        // 5. While `c4 & c5` are ALREADY selected, start a NEW marquee immediately on empty canvas ->
+        //    MUST clear `c4 & c5` and select `c2 & c3` cleanly ("select lagi" works every time!).
+        let m3_start = Pos2::new(origin_x + 8.0 * pps, canvas.header_divider.min.y + 10.0);
+        let m3_end = Pos2::new(origin_x + 12.5 * pps, t2_mid_y + 10.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m3_start));
+        sim_time += 0.05;
+        assert!(st.selected_timeline_clip_ids_effective().is_empty());
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m3_end));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m3_end));
+        sim_time += 0.05;
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c2, c3]);
+
+        // 6. Slow click (`1.2s` hold) with `(4.5, 4.5)` diagonal jitter on `c3` (`hypot=6.36 > 6px`
+        //    while Chebyshev `<= 6px`): MUST select ONLY `c3` (`MainTimeLineSegment.qml:906-919`)!
+        let c3_pt = Pos2::new(origin_x + 12.0 * pps, t2_mid_y);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(c3_pt));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(c3_pt));
+        sim_time += 1.20;
+        let c3_jitter = Pos2::new(c3_pt.x + 4.5, c3_pt.y + 4.5);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(c3_jitter));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(c3_jitter));
+        sim_time += 0.05;
+        assert_eq!(
+            st.selected_timeline_clip_ids_effective(),
+            vec![c3],
+            "slow/jittered click on clip must select only that clip"
+        );
+
+        // 7. Clicking empty space in left Track Header (`timeLineHeader` outside buttons & `foldLine`)
+        //    DESELECTS `c3` WITHOUT moving playhead (`MainTimeLine.qml:2072` `trackHeaderEmptyClicked`)!
+        let ph_before_hdr = st.timeline_playhead_secs;
+        let hdr_empty = Pos2::new(panel_rect.min.x + 20.0, canvas.header_divider.min.y + 12.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(hdr_empty));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(hdr_empty));
+        sim_time += 0.05;
+        assert!(st.selected_timeline_clip_ids_effective().is_empty());
+        assert!((st.timeline_playhead_secs - ph_before_hdr).abs() < 1e-6);
+
+        // 8. Trim-handle release deadlock regression: even if `trimming_clip` was set and mouse is
+        //    released elsewhere (e.g. over fade anchor), it MUST auto-clear on `!primary_down` so
+        //    subsequent marquee selection & empty-canvas deselect NEVER lock up!
+        st.select_single_timeline_clip(c4);
+        ui_st.trimming_clip = Some((c4, false));
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(origin_x + 17.0 * pps, t2_mid_y)));
+        sim_time += 0.05;
+        assert!(ui_st.trimming_clip.is_none(), "trimming_clip must auto-clear when !primary_down");
+        // Now fast single-frame click+release tap on empty canvas MUST immediately deselect & seek!
+        let fast_tap = Pos2::new(origin_x + 2.0 * pps, canvas.header_divider.min.y + 12.0);
+        let mut tap_events = press_ev(fast_tap);
+        tap_events.extend(release_ev(fast_tap));
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, tap_events);
+        assert!(st.selected_timeline_clip_ids_effective().is_empty());
+        assert!(ui_st.timeline_marquee.is_none());
+        assert!((st.timeline_playhead_secs - 2.0).abs() < 0.5);
+        sim_time += 0.05;
+
+        // 9. Clicking Track Header Mute icon (`code = 3`) KEEPS selection, while clicking neutral
+        //    ruler-strip gap left of `00:00` (above `Cover`) ALSO keeps selection without jumping playhead!
+        st.set_timeline_clip_selection(vec![c4, c5]);
+        let stack2_now = compute_timeline_track_stack(
+            panel_rect,
+            &canvas,
+            st.main_track.height_mode.clip_height_px(),
+            2,
+            0.0,
+            ui_st.timeline_scroll_y,
+        );
+        let mute_icon_pt = stack2_now
+            .overlays
+            .iter()
+            .find(|o| o.track_index == 2)
+            .unwrap()
+            .header_icons[3]
+            .center();
+        let ph_keep = st.timeline_playhead_secs;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(mute_icon_pt));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(mute_icon_pt));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(mute_icon_pt));
+        sim_time += 0.05;
+        assert!(st.is_track_muted(2));
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+        assert!((st.timeline_playhead_secs - ph_keep).abs() < 1e-6);
+
+        let left_of_zero_ruler = Pos2::new(canvas.header_divider.max.x + 12.0, tb_rect.max.y + 14.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(left_of_zero_ruler));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(left_of_zero_ruler));
+        sim_time += 0.05;
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+        assert!((st.timeline_playhead_secs - ph_keep).abs() < 1e-6);
+
+        // 10. Drag `c4 & c5` UP to create Track 3 while scrolled (`scroll_y = 46`), then verify:
+        //     - `timeline_scroll_y <= TIMELINE_UPPER_RESERVED_AREA - 4.0` (`43.0`) so Track 3 stays visible;
+        //     - clicking the vertical scrollbar KEEPS `c4 & c5` selected;
+        //     - after scrolling to top (`scroll_y = 0`), marquee above Track 3 re-selects `c4 & c5`!
+        ui_st.timeline_scroll_y = 46.0;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(origin_x + 18.0 * pps, canvas.header_divider.min.y + 20.0)));
+        sim_time += 0.05;
+        let stack2_sc = compute_timeline_track_stack(
+            panel_rect,
+            &canvas,
+            st.main_track.height_mode.clip_height_px(),
+            2,
+            0.0,
+            ui_st.timeline_scroll_y,
+        );
+        let t2_sc_lane = stack2_sc.overlays.iter().find(|o| o.track_index == 2).unwrap().lane;
+        let d3_start = Pos2::new(origin_x + 18.5 * pps, t2_sc_lane.center().y);
+        let d3_end = Pos2::new(origin_x + 18.5 * pps, t2_sc_lane.min.y - 8.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(d3_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(d3_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(d3_end));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(d3_end));
+        sim_time += 0.05;
+        assert_eq!(st.overlay_track_count(), 3);
+        assert!(ui_st.timeline_scroll_y <= TIMELINE_UPPER_RESERVED_AREA - 4.0 + 0.01);
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+
+        // Vertical scrollbar grab (`panel_rect.max.x - 4.0`) MUST NOT clear selection!
+        let vsb_pt = Pos2::new(panel_rect.max.x - 4.0, canvas.header_divider.min.y + 30.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(vsb_pt));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(vsb_pt));
+        sim_time += 0.05;
+        assert_eq!(
+            st.selected_timeline_clip_ids_effective(),
+            vec![c4, c5],
+            "clicking vertical scrollbar must keep clip selection"
+        );
+
+        // Scroll up to open upper headroom above Track 3, click empty canvas to deselect, then re-marquee Track 3!
+        ui_st.timeline_scroll_y = 0.0;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(origin_x + 12.0 * pps, canvas.header_divider.min.y + 12.0)));
+        sim_time += 0.05;
+        let stack3 = compute_timeline_track_stack(
+            panel_rect,
+            &canvas,
+            st.main_track.height_mode.clip_height_px(),
+            3,
+            0.0,
+            0.0,
+        );
+        let t3_mid_y = stack3.overlays.iter().find(|o| o.track_index == 3).unwrap().lane.center().y;
+        let m4_start = Pos2::new(origin_x + 13.5 * pps, canvas.header_divider.min.y + 10.0);
+        let m4_end = Pos2::new(origin_x + 20.5 * pps, t3_mid_y + 10.0);
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m4_start));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m4_end));
+        sim_time += 0.05;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m4_end));
+        assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
     }
 }
