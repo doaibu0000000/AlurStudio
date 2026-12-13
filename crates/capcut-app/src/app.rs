@@ -875,7 +875,8 @@ impl eframe::App for AlurStudioApp {
             }
         }
 
-        if !is_maximized {
+        let is_fullscreen = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if !is_maximized && !is_fullscreen && !self.editor_ui.player_fullscreen_active {
             handle_window_resize_edges(ui, outer_rect);
         }
     }
