@@ -6,7 +6,7 @@
 //! `Position X/Y`, `Rotate` + dial, and alignment buttons).
 
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorPalette, VideoBasicSubTab, VideoInspectorTab,
+    EditorLayoutMetrics, EditorPalette, MediaAssetKind, VideoBasicSubTab, VideoInspectorTab,
 };
 use timeline::EditorWorkspaceState;
 use eframe::egui::{
@@ -66,10 +66,20 @@ pub fn show_video_inspector_panel(
     );
 
     // --- Top Inspector Tabs ---
-    // CapCut 10.0 multi-clip selection (`frame_09..21`): hides `Animation` & `AI`, keeping
-    // `[Video, Audio, Speed, Adjust]`, and under `Video` keeps `[Basic, Retouch]`.
-    let multi_select = state.selected_timeline_clip_ids_effective().len() > 1;
-    let visible_tabs = visible_video_inspector_tabs(multi_select);
+    // CapCut 10.0 (`f_032` Video 6-tab vs `f_078`/`f_082`/`f_100` Photo 4-tab `[Video, Animation,
+    // Adjust, AI stylize]` hiding `Audio` & `Speed`; multi-clip selection hides `Animation` & `AI`).
+    let selected_ids = state.selected_timeline_clip_ids_effective();
+    let multi_select = selected_ids.len() > 1;
+    let is_photo = !selected_ids.is_empty()
+        && selected_ids.iter().all(|&cid| {
+            state
+                .timeline_clips
+                .iter()
+                .find(|c| c.id == cid)
+                .and_then(|c| state.effective_clip_kind(c))
+                == Some(MediaAssetKind::Photo)
+        });
+    let visible_tabs = visible_video_inspector_tabs_for_kind(multi_select, is_photo);
     if !visible_tabs.contains(&state.video_inspector_tab) {
         state.video_inspector_tab = VideoInspectorTab::Video;
     }
@@ -1089,19 +1099,37 @@ const VIDEO_BASIC_SECTIONS: [VideoBasicSectionSpec; 17] = [
     VideoBasicSectionSpec { label: "Canvas", default_checked: true, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ApplyToAll },
 ];
 
-/// CapCut 10.0 top Video Inspector tabs: single selection shows all 6 (`Video..AI`),
-/// whereas multi-clip selection hides `Animation` & `AI` (`[Video, Audio, Speed, Adjust]`).
-pub fn visible_video_inspector_tabs(multi_select: bool) -> &'static [VideoInspectorTab] {
-    if multi_select {
-        &[
+/// CapCut 10.0 top Video/Photo Inspector tabs:
+/// - Single Video (`f_032`): all 6 tabs (`Video | Audio | Speed | Animation | Adjust | AI stylize`)
+/// - Single Photo (`f_078`/`f_082`/`f_100`): 4 tabs (`Video | Animation | Adjust | AI stylize` — NO `Audio`/`Speed`)
+/// - Multi Video: 4 tabs (`Video | Audio | Speed | Adjust`)
+/// - Multi Photo: 2 tabs (`Video | Adjust`).
+pub fn visible_video_inspector_tabs_for_kind(
+    multi_select: bool,
+    is_photo: bool,
+) -> &'static [VideoInspectorTab] {
+    match (multi_select, is_photo) {
+        (false, false) => &VideoInspectorTab::ALL,
+        (false, true) => &[
+            VideoInspectorTab::Video,
+            VideoInspectorTab::Animation,
+            VideoInspectorTab::Adjust,
+            VideoInspectorTab::Ai,
+        ],
+        (true, false) => &[
             VideoInspectorTab::Video,
             VideoInspectorTab::Audio,
             VideoInspectorTab::Speed,
             VideoInspectorTab::Adjust,
-        ]
-    } else {
-        &VideoInspectorTab::ALL
+        ],
+        (true, true) => &[VideoInspectorTab::Video, VideoInspectorTab::Adjust],
     }
+}
+
+/// CapCut 10.0 top Video Inspector tabs (non-Photo convenience helper).
+#[cfg(test)]
+pub fn visible_video_inspector_tabs(multi_select: bool) -> &'static [VideoInspectorTab] {
+    visible_video_inspector_tabs_for_kind(multi_select, false)
 }
 
 /// CapCut 10.0 `Video` sub-tab bar: single selection shows `[Basic, Remove BG, Mask, Retouch]`,
@@ -1166,6 +1194,20 @@ mod tests {
                 VideoInspectorTab::Speed,
                 VideoInspectorTab::Adjust,
             ]
+        );
+        // Photo selection hides `Audio` & `Speed` (4 tabs: Video | Animation | Adjust | AI stylize).
+        assert_eq!(
+            super::visible_video_inspector_tabs_for_kind(false, true),
+            &[
+                VideoInspectorTab::Video,
+                VideoInspectorTab::Animation,
+                VideoInspectorTab::Adjust,
+                VideoInspectorTab::Ai,
+            ]
+        );
+        assert_eq!(
+            super::visible_video_inspector_tabs_for_kind(true, true),
+            &[VideoInspectorTab::Video, VideoInspectorTab::Adjust]
         );
         assert_eq!(visible_video_basic_sub_tabs(false).len(), 4);
         assert_eq!(

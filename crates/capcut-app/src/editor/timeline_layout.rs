@@ -225,6 +225,9 @@ pub(super) struct MainTrackLayout {
 /// - `bottomAdsorbRect` top apron above pinned Main Track: `8px` (`1px #000000` + `7px #2F2F2F`).
 pub(super) const TIMELINE_EMPTY_MAIN_CLIP_H: f32 = 48.0;
 pub(super) const TIMELINE_OVERLAY_CLIP_H: f32 = 50.0;
+/// CapCut 10.0 `VECConstKeys::kAudioTrackHeight` (`VECreator.dll` `0x1811dd430 = 50.0`):
+/// `50px` audio track lane = `48px` audio clip + `1px` top/bottom `kSegmentVerticalGap`.
+pub(super) const TIMELINE_AUDIO_CLIP_H: f32 = 48.0;
 pub(super) const TIMELINE_SEGMENT_V_GAP: f32 = 1.0;
 pub(super) const TIMELINE_TRACK_GAP: f32 = 2.0;
 pub(super) const TIMELINE_DRAG_GHOST_H: f32 = 50.0;
@@ -243,6 +246,18 @@ pub(super) struct OverlayTrackLayout {
     pub(super) header_icons: [Rect; 5],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct AudioTrackLayout {
+    pub(super) track_index: usize,
+    pub(super) slot: usize,
+    /// Full track lane (`50px` tall = `48px` clip + `1px` top/bottom `kSegmentVerticalGap`).
+    pub(super) lane: Rect,
+    pub(super) clip_min_y: f32,
+    pub(super) clip_h: f32,
+    /// `audio | lock | (unused hide slot) | mute | more (...)` `16×16` header icons (`24px` pitch).
+    pub(super) header_icons: [Rect; 5],
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct TimelineTrackStackLayout {
     /// Main video track (`track_index == 0`) lane (`clip_h + 2px`), `Cover`, and header icons.
@@ -251,6 +266,8 @@ pub(super) struct TimelineTrackStackLayout {
     pub(super) main_clip_h: f32,
     /// Overlay video tracks (`track_index = 1..=N`) ordered bottom-to-top above the main track.
     pub(super) overlays: Vec<OverlayTrackLayout>,
+    /// Dedicated Audio tracks (`track_index = AUDIO_TRACK_INDEX_BASE + slot`) ordered top-to-bottom below the main track.
+    pub(super) audio_tracks: Vec<AudioTrackLayout>,
     /// Maximum vertical scroll offset in logical px (`0.0` when all tracks fit without scrolling).
     pub(super) max_scroll_y: f32,
     /// Clamped vertical scroll offset actually applied to this layout.
@@ -267,6 +284,15 @@ impl TimelineTrackStackLayout {
     pub(super) fn clip_vertical_band(&self, track_index: usize) -> (f32, f32) {
         if track_index == 0 {
             (self.main_clip_min_y, self.main_clip_h)
+        } else if is_audio_track_index(track_index) {
+            if let Some(au) = self.audio_tracks.iter().find(|a| a.track_index == track_index) {
+                (au.clip_min_y, au.clip_h)
+            } else {
+                (
+                    self.main.lane.max.y + TIMELINE_TRACK_GAP + TIMELINE_SEGMENT_V_GAP,
+                    TIMELINE_AUDIO_CLIP_H,
+                )
+            }
         } else if let Some(ov) = self.overlays.iter().find(|o| o.track_index == track_index) {
             (ov.clip_min_y, ov.clip_h)
         } else {
@@ -276,13 +302,37 @@ impl TimelineTrackStackLayout {
 }
 
 /// Computes the vertical stack of the main video track (`track_index == 0`) plus any overlay video
-/// tracks (`track_index >= 1`), matching CapCut 10.0 `MainTimeLine.qml` (`bottomAdsorbRect` L1172-1193)
-/// and vertical scrolling.
+/// tracks (`track_index >= 1`), delegating to [`compute_timeline_track_stack_with_audio`] with `0` audio tracks.
+#[cfg(test)]
 pub(super) fn compute_timeline_track_stack(
     panel_rect: Rect,
     canvas: &TimelineCanvasLayout,
     main_clip_h: f32,
     overlay_count: usize,
+    scroll_x: f32,
+    scroll_y: f32,
+) -> TimelineTrackStackLayout {
+    compute_timeline_track_stack_with_audio(
+        panel_rect,
+        canvas,
+        main_clip_h,
+        overlay_count,
+        0,
+        scroll_x,
+        scroll_y,
+    )
+}
+
+/// Computes the vertical stack of the main video track (`track_index == 0`), overlay video tracks
+/// (`track_index = 1..=overlay_count`) above it, and dedicated Audio tracks (`AUDIO_TRACK_INDEX_BASE + slot`)
+/// below it, matching CapCut 10.0 `MainTimeLine.qml` (`bottomAdsorbRect` L1172-1193) and vertical scrolling.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_timeline_track_stack_with_audio(
+    panel_rect: Rect,
+    canvas: &TimelineCanvasLayout,
+    main_clip_h: f32,
+    overlay_count: usize,
+    audio_count: usize,
     scroll_x: f32,
     scroll_y: f32,
 ) -> TimelineTrackStackLayout {
@@ -297,36 +347,54 @@ pub(super) fn compute_timeline_track_stack(
 
     let overlay_lane_h = TIMELINE_OVERLAY_CLIP_H + TIMELINE_SEGMENT_V_GAP * 2.0; // 52px
     let overlay_stride = overlay_lane_h + TIMELINE_TRACK_GAP; // 54px
+    let audio_lane_h = TIMELINE_AUDIO_CLIP_H + TIMELINE_SEGMENT_V_GAP * 2.0; // 50px
+    let audio_stride = audio_lane_h + TIMELINE_TRACK_GAP; // 52px
+    let audio_total_h = (audio_count as f32) * audio_stride;
 
-    let (main_top, max_scroll_y, applied_scroll_y, bottom_adsorb_rect, overlay_clip_max_y) =
-        if overlay_count == 0 {
-            // Keep the Main Track top edge stably anchored (`vp_top + 64px`) across `Short` (24px),
-            // `Default` (76px), and `Tall` (113px) so toggling `Track height` expands/contracts
-            // downward from the same top Y without bouncing upward (only shifting if viewport is too short).
-            let offset = 64.0_f32.min((vp_h - main_lane_h - 4.0).max(6.0));
-            let top = (vp_top + offset).round();
-            (top, 0.0_f32, 0.0_f32, None, vp_bot)
+    let (
+        main_top,
+        audio_anchor_bot,
+        max_scroll_y,
+        applied_scroll_y,
+        bottom_adsorb_rect,
+        overlay_clip_max_y,
+    ) = if overlay_count == 0 {
+        // Keep the Main Track top edge stably anchored (`vp_top + 64px`) across `Short` (24px),
+        // `Default` (76px), and `Tall` (113px) so toggling `Track height` expands/contracts
+        // downward from the same top Y without bouncing upward (scrolling vertically only when
+        // multiple dedicated Audio tracks below Main Track overflow `vp_bot`).
+        let offset = 64.0_f32.min((vp_h - main_lane_h - 4.0).max(6.0));
+        let content_h = offset + main_lane_h + audio_total_h + if audio_count > 0 { 16.0 } else { 0.0 };
+        let max_sy = if audio_count > 0 {
+            (content_h - vp_h).max(0.0)
         } else {
-            let main_virtual_top =
-                TIMELINE_UPPER_RESERVED_AREA + (overlay_count as f32) * overlay_stride;
-            let content_h = main_virtual_top + main_lane_h + TIMELINE_LOWER_RESERVED_AREA;
-            let max_sy = (content_h - vp_h).max(0.0);
-            let sy = scroll_y.clamp(0.0, max_sy);
-            let natural_main_top = (vp_top + main_virtual_top - sy).round();
-            let natural_main_bot = natural_main_top + main_lane_h;
-            if natural_main_bot > vp_bot {
-                let pinned_top = (vp_bot - main_lane_h).round().max(vp_top);
-                let adsorb_top = (pinned_top - TIMELINE_BOTTOM_ADSORB_APRON).max(vp_top);
-                let adsorb_bot = (panel_rect.max.y - 2.0).max(vp_bot).round();
-                let adsorb_rect = Rect::from_min_max(
-                    Pos2::new(panel_rect.min.x, adsorb_top),
-                    Pos2::new(panel_rect.max.x - 6.0, adsorb_bot),
-                );
-                (pinned_top, max_sy, sy, Some(adsorb_rect), adsorb_top)
-            } else {
-                (natural_main_top, max_sy, sy, None, vp_bot)
-            }
+            0.0
         };
+        let sy = scroll_y.clamp(0.0, max_sy);
+        let top = (vp_top + offset - sy).round();
+        (top, top + main_lane_h, max_sy, sy, None, vp_bot)
+    } else {
+        let main_virtual_top =
+            TIMELINE_UPPER_RESERVED_AREA + (overlay_count as f32) * overlay_stride;
+        let lower_pad = TIMELINE_LOWER_RESERVED_AREA.max(audio_total_h + 16.0);
+        let content_h = main_virtual_top + main_lane_h + lower_pad;
+        let max_sy = (content_h - vp_h).max(0.0);
+        let sy = scroll_y.clamp(0.0, max_sy);
+        let natural_main_top = (vp_top + main_virtual_top - sy).round();
+        let natural_main_bot = natural_main_top + main_lane_h;
+        if natural_main_bot > vp_bot {
+            let pinned_top = (vp_bot - main_lane_h).round().max(vp_top);
+            let adsorb_top = (pinned_top - TIMELINE_BOTTOM_ADSORB_APRON).max(vp_top);
+            let adsorb_bot = (panel_rect.max.y - 2.0).max(vp_bot).round();
+            let adsorb_rect = Rect::from_min_max(
+                Pos2::new(panel_rect.min.x, adsorb_top),
+                Pos2::new(panel_rect.max.x - 6.0, adsorb_bot),
+            );
+            (pinned_top, natural_main_bot, max_sy, sy, Some(adsorb_rect), adsorb_top)
+        } else {
+            (natural_main_top, natural_main_bot, max_sy, sy, None, vp_bot)
+        }
+    };
 
     let main_lane = Rect::from_min_max(
         Pos2::new(panel_rect.min.x, main_top),
@@ -377,11 +445,37 @@ pub(super) fn compute_timeline_track_stack(
         });
     }
 
+    let mut audio_tracks = Vec::with_capacity(audio_count);
+    for slot in 0..audio_count {
+        let track_index = audio_track_index(slot);
+        let lane_top = (audio_anchor_bot + TIMELINE_TRACK_GAP + (slot as f32) * audio_stride).round();
+        let lane_bot = lane_top + audio_lane_h;
+        let lane = Rect::from_min_max(
+            Pos2::new(panel_rect.min.x, lane_top),
+            Pos2::new(panel_rect.max.x, lane_bot),
+        );
+        let au_cy = lane.center().y.round();
+        let mut au_icons = [Rect::NOTHING; 5];
+        for (i, r) in au_icons.iter_mut().enumerate() {
+            let cx = panel_rect.min.x + 15.0 + 24.0 * (i as f32);
+            *r = Rect::from_center_size(Pos2::new(cx, au_cy), Vec2::splat(16.0));
+        }
+        audio_tracks.push(AudioTrackLayout {
+            track_index,
+            slot,
+            lane,
+            clip_min_y: lane_top + TIMELINE_SEGMENT_V_GAP,
+            clip_h: TIMELINE_AUDIO_CLIP_H,
+            header_icons: au_icons,
+        });
+    }
+
     TimelineTrackStackLayout {
         main,
         main_clip_min_y: main_top + TIMELINE_SEGMENT_V_GAP,
         main_clip_h: clip_h,
         overlays,
+        audio_tracks,
         max_scroll_y,
         scroll_y: applied_scroll_y,
         bottom_adsorb_rect,
@@ -391,7 +485,7 @@ pub(super) fn compute_timeline_track_stack(
 
 /// CapCut drag-over resolution matching `MainTimeLineHighlightTipsSegment.qml` (gray bordered
 /// placeholder on an existing track) vs `MainTimeLineHighlightTipsTrack.qml` (`1.5px` horizontal
-/// cyan line inserting a new overlay video track above/between existing tracks).
+/// cyan line inserting a new overlay video track above or dedicated audio track below Main Track).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum TimelineDragTarget {
     ExistingTrack {
@@ -406,6 +500,12 @@ pub(super) enum TimelineDragTarget {
         insert_line_y: f32,
         snap_line_x: Option<f32>,
     },
+    InsertAudioTrack {
+        insert_track_index: usize,
+        start_secs: f64,
+        insert_line_y: f32,
+        snap_line_x: Option<f32>,
+    },
 }
 
 impl TimelineDragTarget {
@@ -413,7 +513,8 @@ impl TimelineDragTarget {
     pub(super) fn start_secs(self) -> f64 {
         match self {
             Self::ExistingTrack { start_secs, .. }
-            | Self::InsertOverlayTrack { start_secs, .. } => start_secs,
+            | Self::InsertOverlayTrack { start_secs, .. }
+            | Self::InsertAudioTrack { start_secs, .. } => start_secs,
         }
     }
 
@@ -421,7 +522,8 @@ impl TimelineDragTarget {
     pub(super) fn snap_line_x(self) -> Option<f32> {
         match self {
             Self::ExistingTrack { snap_line_x, .. }
-            | Self::InsertOverlayTrack { snap_line_x, .. } => snap_line_x,
+            | Self::InsertOverlayTrack { snap_line_x, .. }
+            | Self::InsertAudioTrack { snap_line_x, .. } => snap_line_x,
         }
     }
 }
@@ -596,6 +698,7 @@ pub(super) fn snap_group_drag_delta_secs(
 /// Resolves whether a dragged media clip targets the main track (full-height bordered gray
 /// placeholder), an existing non-overlapping overlay track, or inserts a new overlay track above
 /// (horizontal `1.5px` cyan insertion line matching `MainTimeLineHighlightTipsTrack.qml`).
+#[cfg(test)]
 pub(super) fn compute_timeline_drag_target(
     pointer: Pos2,
     origin_x: f32,
@@ -604,7 +707,109 @@ pub(super) fn compute_timeline_drag_target(
     stack: &TimelineTrackStackLayout,
     state: &EditorWorkspaceState,
 ) -> TimelineDragTarget {
+    compute_timeline_drag_target_for_kind(
+        pointer,
+        origin_x,
+        px_per_sec,
+        clip_dur_secs,
+        stack,
+        state,
+        false,
+    )
+}
+
+/// Kind-aware CapCut 10.0 media drag-over target resolution:
+/// - `is_audio == true`: Audio assets NEVER target Main Track (`0`) or Overlay Video Tracks (`1..`);
+///   on an empty Timeline they show `1.5px #004D52` `InsertAudioTrack` directly BELOW Main Track
+///   at `00:00` (`f_122`, `f_195`), and on populated Timelines target existing unlocked non-overlapping
+///   Audio tracks below Main Track or insert a new Audio track below/between them.
+/// - `is_audio == false`: Video/Photo assets target Main Track (`0`) or Overlay Video Tracks above.
+pub(super) fn compute_timeline_drag_target_for_kind(
+    pointer: Pos2,
+    origin_x: f32,
+    px_per_sec: f32,
+    clip_dur_secs: f64,
+    stack: &TimelineTrackStackLayout,
+    state: &EditorWorkspaceState,
+    is_audio: bool,
+) -> TimelineDragTarget {
     let w = ((clip_dur_secs as f32) * px_per_sec).round().max(8.0);
+    if is_audio {
+        if state.timeline_clips.is_empty() {
+            return TimelineDragTarget::InsertAudioTrack {
+                insert_track_index: audio_track_index(0),
+                start_secs: 0.0,
+                insert_line_y: (stack.main.lane.max.y + TIMELINE_TRACK_GAP).round(),
+                snap_line_x: None,
+            };
+        }
+        let (snapped_start, snap_line_x) =
+            snap_drag_start_secs(pointer.x, origin_x, px_per_sec, clip_dur_secs, None, state);
+        if stack.audio_tracks.is_empty() || pointer.y < stack.audio_tracks[0].lane.min.y {
+            return TimelineDragTarget::InsertAudioTrack {
+                insert_track_index: audio_track_index(0),
+                start_secs: snapped_start,
+                insert_line_y: (stack.main.lane.max.y + TIMELINE_TRACK_GAP).round(),
+                snap_line_x,
+            };
+        }
+        for au in &stack.audio_tracks {
+            if pointer.y >= au.lane.min.y && pointer.y <= au.lane.max.y {
+                let edge_zone = (au.lane.height() / 6.0).clamp(4.0, 8.0);
+                if pointer.y < au.lane.min.y + edge_zone {
+                    return TimelineDragTarget::InsertAudioTrack {
+                        insert_track_index: au.track_index,
+                        start_secs: snapped_start,
+                        insert_line_y: (au.lane.min.y - 1.0).round(),
+                        snap_line_x,
+                    };
+                }
+                if pointer.y > au.lane.max.y - edge_zone {
+                    return TimelineDragTarget::InsertAudioTrack {
+                        insert_track_index: audio_track_index(au.slot + 1),
+                        start_secs: snapped_start,
+                        insert_line_y: (au.lane.max.y + 1.0).round(),
+                        snap_line_x,
+                    };
+                }
+                if !state.is_track_locked(au.track_index)
+                    && !state.has_overlap_on_track(au.track_index, snapped_start, clip_dur_secs, None)
+                {
+                    let sx = (origin_x + (snapped_start as f32) * px_per_sec).round();
+                    return TimelineDragTarget::ExistingTrack {
+                        track_index: au.track_index,
+                        start_secs: snapped_start,
+                        placeholder_rect: Rect::from_min_size(
+                            Pos2::new(sx, au.clip_min_y),
+                            Vec2::new(w, au.clip_h),
+                        ),
+                        snap_line_x,
+                    };
+                }
+                return TimelineDragTarget::InsertAudioTrack {
+                    insert_track_index: audio_track_index(au.slot + 1),
+                    start_secs: snapped_start,
+                    insert_line_y: (au.lane.max.y + 1.0).round(),
+                    snap_line_x,
+                };
+            }
+        }
+        if let Some(last_above) = stack.audio_tracks.iter().rev().find(|a| pointer.y > a.lane.max.y) {
+            return TimelineDragTarget::InsertAudioTrack {
+                insert_track_index: audio_track_index(last_above.slot + 1),
+                start_secs: snapped_start,
+                insert_line_y: (last_above.lane.max.y + 1.0).round(),
+                snap_line_x,
+            };
+        }
+        return TimelineDragTarget::InsertAudioTrack {
+            insert_track_index: audio_track_index(0),
+            start_secs: snapped_start,
+            insert_line_y: (stack.main.lane.max.y + TIMELINE_TRACK_GAP).round(),
+            snap_line_x,
+        };
+    }
+
     if state.timeline_clips.is_empty() {
         return TimelineDragTarget::ExistingTrack {
             track_index: 0,
@@ -817,6 +1022,132 @@ pub(super) fn compute_clip_group_drag_target_and_float(
     let probe_y = pointer.y;
 
     let same_source_track = movable.iter().all(|c| c.track_index == anchor_track);
+
+    // Dedicated Audio track clips stay strictly inside the Audio track domain below Main Track!
+    if is_audio_track_index(anchor_track) {
+        let anchor_slot = audio_track_slot(anchor_track).unwrap_or(0);
+        let group_fits_on_audio = |target_audio_track: usize| -> bool {
+            let target_slot = audio_track_slot(target_audio_track).unwrap_or(0);
+            let slot_delta = target_slot as isize - anchor_slot as isize;
+            for c in &movable {
+                if !is_audio_track_index(c.track_index) {
+                    continue;
+                }
+                let dst = if same_source_track {
+                    target_audio_track
+                } else {
+                    let c_slot = audio_track_slot(c.track_index).unwrap_or(0);
+                    audio_track_index((c_slot as isize + slot_delta).max(0) as usize)
+                };
+                if state.is_track_locked(dst) {
+                    return false;
+                }
+                let s = (c.start_secs + commit_delta_secs).max(0.0);
+                if state.has_overlap_on_track_excluding(dst, s, c.duration_secs(), &effective_ids) {
+                    return false;
+                }
+            }
+            true
+        };
+        if stack.audio_tracks.is_empty() || probe_y < stack.audio_tracks[0].lane.min.y {
+            return (
+                float_rect,
+                float_dx_px,
+                float_dy_px,
+                commit_delta_secs,
+                TimelineDragTarget::InsertAudioTrack {
+                    insert_track_index: audio_track_index(0),
+                    start_secs: snapped_anchor_start,
+                    insert_line_y: (stack.main.lane.max.y + TIMELINE_TRACK_GAP).round(),
+                    snap_line_x,
+                },
+            );
+        }
+        for au in &stack.audio_tracks {
+            if probe_y >= au.lane.min.y && probe_y <= au.lane.max.y {
+                let edge_zone = (au.lane.height() / 6.0).clamp(3.0, 6.0);
+                if probe_y < au.lane.min.y + edge_zone {
+                    return (
+                        float_rect,
+                        float_dx_px,
+                        float_dy_px,
+                        commit_delta_secs,
+                        TimelineDragTarget::InsertAudioTrack {
+                            insert_track_index: au.track_index,
+                            start_secs: snapped_anchor_start,
+                            insert_line_y: (au.lane.min.y - 1.0).round(),
+                            snap_line_x,
+                        },
+                    );
+                }
+                if probe_y > au.lane.max.y - edge_zone {
+                    return (
+                        float_rect,
+                        float_dx_px,
+                        float_dy_px,
+                        commit_delta_secs,
+                        TimelineDragTarget::InsertAudioTrack {
+                            insert_track_index: audio_track_index(au.slot + 1),
+                            start_secs: snapped_anchor_start,
+                            insert_line_y: (au.lane.max.y + 1.0).round(),
+                            snap_line_x,
+                        },
+                    );
+                }
+                if group_fits_on_audio(au.track_index) {
+                    let sx = (origin_x + (snapped_anchor_start as f32) * pps).round();
+                    return (
+                        float_rect,
+                        float_dx_px,
+                        float_dy_px,
+                        commit_delta_secs,
+                        TimelineDragTarget::ExistingTrack {
+                            track_index: au.track_index,
+                            start_secs: snapped_anchor_start,
+                            placeholder_rect: Rect::from_min_size(
+                                Pos2::new(sx, au.clip_min_y),
+                                Vec2::new(clip_w, au.clip_h),
+                            ),
+                            snap_line_x,
+                        },
+                    );
+                }
+                return (
+                    float_rect,
+                    float_dx_px,
+                    float_dy_px,
+                    commit_delta_secs,
+                    TimelineDragTarget::InsertAudioTrack {
+                        insert_track_index: audio_track_index(au.slot + 1),
+                        start_secs: snapped_anchor_start,
+                        insert_line_y: (au.lane.max.y + 1.0).round(),
+                        snap_line_x,
+                    },
+                );
+            }
+        }
+        let last_slot = stack
+            .audio_tracks
+            .iter()
+            .rev()
+            .find(|a| probe_y > a.lane.max.y)
+            .map_or((0, stack.main.lane.max.y + TIMELINE_TRACK_GAP), |a| {
+                (a.slot + 1, a.lane.max.y + 1.0)
+            });
+        return (
+            float_rect,
+            float_dx_px,
+            float_dy_px,
+            commit_delta_secs,
+            TimelineDragTarget::InsertAudioTrack {
+                insert_track_index: audio_track_index(last_slot.0),
+                start_secs: snapped_anchor_start,
+                insert_line_y: last_slot.1.round(),
+                snap_line_x,
+            },
+        );
+    }
+
     let mut other_main_clips: Vec<&TimelineClip> = state
         .timeline_clips
         .iter()
@@ -2009,14 +2340,29 @@ pub(super) fn handle_track_header_toggle(
     }
 }
 
-/// Exact CapCut 9.9 `MainTimeLineSegmentVideo.qml` L3014-3023 & L3104-3107 fade-in/fade-out
-/// anchor vertical center (`anchors.bottom: innerContentItem.bottom; anchors.bottomMargin: 12;
-/// height: 8` -> center at `clip_rect.max.y - 16.0` across `Default` & `Tall`, `30%`/`60%`/`100%`).
+/// Exact CapCut 10.0 fade-in / fade-out anchor vertical center:
+/// - Video clips (`MainTimeLineSegmentVideo.qml` L3014-3023 `bottomMargin: 12; height: 8`):
+///   `clip_rect.max.y - 16.0` across `Default` & `Tall`, `30%`/`60%`/`100%`.
+/// - Audio clips (`MainTimeLineSegmentAudio.qml` L958 `bottomMargin: soundContent.height - captionItem.height - height - 1`):
+///   `clip_rect.min.y + AUDIO_CLIP_HEAD_H (16) + 5 = clip_rect.min.y + 21.0`.
+#[must_use]
+pub(super) fn compute_fade_anchor_y_for_clip(clip_rect: Rect, is_audio_only: bool) -> f32 {
+    if is_audio_only {
+        (clip_rect.min.y + AUDIO_CLIP_HEAD_H + 5.0)
+            .min(clip_rect.max.y - 5.0)
+            .round()
+    } else {
+        (clip_rect.max.y - 16.0)
+            .clamp(clip_rect.min.y + TIMELINE_CLIP_HEAD_H + 4.0, clip_rect.max.y - 6.0)
+            .round()
+    }
+}
+
+/// Video-clip convenience wrapper around [`compute_fade_anchor_y_for_clip`].
+#[cfg(test)]
 #[must_use]
 pub(super) fn compute_fade_anchor_y(clip_rect: Rect) -> f32 {
-    (clip_rect.max.y - 16.0)
-        .clamp(clip_rect.min.y + TIMELINE_CLIP_HEAD_H + 4.0, clip_rect.max.y - 6.0)
-        .round()
+    compute_fade_anchor_y_for_clip(clip_rect, false)
 }
 
 /// Exact CapCut 9.9 `SegmentKeyFrameAudioLine::volumeToYPosition` (`VECreator.dll` `0x182a0b460`):
@@ -2060,11 +2406,15 @@ pub(super) fn format_volume_db_tip(volume_db: f32) -> String {
     }
 }
 
-/// Exact CapCut 9.9 `SoundWaveRenderer` colors (`VECreator.dll` + pixel-sampled live CapCut):
-/// background `#004D52`, normal bar teal `#00777E`, peak warning amber-orange `#F08A34`, and
-/// over-limit clipping red `#EA3223`.
+/// Exact CapCut 10.0 `SoundWaveRenderer` & `FusionUI.dll` (`LVColor`) colors:
+/// - Video track waveform strip background `#004D52`, normal bar teal `#00777E`,
+/// - Dedicated Audio track (`Track_Steel` `#0E3058`, `Track_SteelV` `#0E81B3`, filename pill `#224266`),
+/// - Peak warning amber-orange `#F08A34`, and over-limit clipping red `#EA3223`.
 pub(super) const WAVE_STRIP_BG: Color32 = Color32::from_rgb(0x00, 0x4D, 0x52);
 pub(super) const WAVE_BAR_TEAL: Color32 = Color32::from_rgb(0x00, 0x77, 0x7E);
+pub(super) const WAVE_STRIP_AUDIO_BG: Color32 = Color32::from_rgb(0x0E, 0x30, 0x58);
+pub(super) const WAVE_BAR_AUDIO_BLUE: Color32 = Color32::from_rgb(0x0E, 0x81, 0xB3);
+pub(super) const AUDIO_CLIP_PILL_BG: Color32 = Color32::from_rgb(0x22, 0x42, 0x66);
 pub(super) const WAVE_BAR_WARN_ORANGE: Color32 = Color32::from_rgb(0xF0, 0x8A, 0x34);
 pub(super) const WAVE_BAR_CLIP_RED: Color32 = Color32::from_rgb(0xEA, 0x32, 0x23);
 
@@ -2122,6 +2472,7 @@ pub(super) fn push_crisp_quad(mesh: &mut egui::Mesh, rect: Rect, color: Color32)
 }
 
 pub(super) const TIMELINE_CLIP_HEAD_H: f32 = 18.0; // `MainTimeLineSegmentVideo.qml` L2831-2833 (`topMargin: 2 + height: 16`), aligning thumbnail top with `Cover`.
+pub(super) const AUDIO_CLIP_HEAD_H: f32 = 16.0; // `MainTimeLineSegmentAudio.qml` L958 (`captionItem.height: 16`, fade anchor at `clip_top + 21`).
 
 /// Computes the strict clip rectangle for a timeline clip's `18px` caption band
 /// (`MainTimeLineSegmentVideo.qml` L1366 `videoContent { clip: true; anchors.fill: parent }`),

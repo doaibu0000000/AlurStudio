@@ -5,10 +5,11 @@
 //! scrollable `Audio > Voice changer` layout (`Apply to all`, search box, category pills,
 //! sticky `★ | All` bar, `Favorites` empty state, and 4-column `All` voice filter grid).
 
-use capcut_core::editor::EditorPalette;
+use capcut_core::editor::{AudioInspectorTab, EditorLayoutMetrics, EditorPalette};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2,
 };
+use timeline::EditorWorkspaceState;
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -450,7 +451,152 @@ const SPEECH_TO_SONG_CARDS: [VoiceFilterSpec; 6] = [
     VoiceFilterSpec { label: "Folk", pro: false, download: false },
 ];
 
-/// Renders CapCut 9.9 `Audio` inspector body inside `body_rect`.
+/// Renders CapCut 10.0's standalone Audio Clip Inspector (`DraftInspectorAudio.qml`:
+/// 3 top-level header tabs `Basic | Voice changer | Speed`, matching `f_126`, `f_130`, `f_202`),
+/// shown automatically in Panel 2 whenever a Timeline Audio clip is selected.
+#[allow(clippy::too_many_arguments)]
+pub fn show_audio_inspector_panel(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    state: &mut EditorWorkspaceState,
+    scroll_y: &mut f32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let header_h = EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let r = EditorLayoutMetrics::PANEL_RADIUS;
+    let header_bg = rgb(EditorPalette::PANEL_HEADER_BG);
+    let panel_bg = rgb(EditorPalette::PANEL_BG);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+    let header_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_h));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(rect.min.x, (rect.min.y + header_h).min(rect.max.y)),
+        rect.max,
+    );
+
+    // Panel shell (`#252527` header + `#242426` body, rounded 8px corners).
+    ui.painter().rect_filled(
+        header_rect,
+        CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
+        header_bg,
+    );
+    ui.painter().rect_filled(
+        body_rect,
+        CornerRadius { nw: 0, ne: 0, sw: r, se: r },
+        panel_bg,
+    );
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new(rect.min.x, (rect.min.y + header_h - 1.0).round()),
+            Vec2::new(rect.width(), 1.0),
+        ),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x1C, 0x1C, 0x1E),
+    );
+
+    // 3 Top-level tabs: `Basic | Voice changer | Speed` (`DraftInspectorAudio.qml`).
+    let tab_cy = header_rect.center().y.round();
+    let tab_gap = 22.0;
+    let mut tx = header_rect.min.x + 12.0;
+    for tab in AudioInspectorTab::ALL {
+        let active = state.audio_inspector_tab == tab;
+        let label = tab.label();
+        let tw = cleartype_text.measure_width(
+            ui,
+            label,
+            12.0,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            header_bg,
+        );
+        let trect = Rect::from_min_size(
+            Pos2::new((tx - 4.0).round(), header_rect.min.y + 4.0),
+            Vec2::new((tw + 8.0).round(), header_rect.height() - 8.0),
+        );
+        let hit = trect.intersect(header_rect);
+        let resp = if hit.is_positive() {
+            ui.interact(
+                hit,
+                egui::Id::NULL.with(("ed_ainsp_top_tab", tab as u8)),
+                Sense::click(),
+            )
+        } else {
+            ui.interact(
+                Rect::NOTHING,
+                egui::Id::NULL.with(("ed_ainsp_top_tab", tab as u8)),
+                Sense::hover(),
+            )
+        };
+        let fg = if active {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            rgb(EditorPalette::TEXT_PRIMARY)
+        };
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tx.round(), tab_cy),
+            label,
+            12.0,
+            if active { CtWeight::SemiBold } else { CtWeight::Regular },
+            fg,
+            header_bg,
+        );
+        if resp.clicked() {
+            state.audio_inspector_tab = tab;
+        }
+        tx += tw + tab_gap;
+    }
+
+    match state.audio_inspector_tab {
+        AudioInspectorTab::Basic => {
+            let scroll_rect = Rect::from_min_max(
+                Pos2::new(body_rect.min.x, body_rect.min.y),
+                Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(body_rect.min.y)),
+            );
+            let clip_vol = state.selected_timeline_clip_mut().map(|c| &mut c.volume_db);
+            render_audio_basic_scroll_body(
+                ui,
+                scroll_rect,
+                scroll_y,
+                clip_vol,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+            );
+        }
+        AudioInspectorTab::VoiceChanger => {
+            let scroll_rect = Rect::from_min_max(
+                Pos2::new(body_rect.min.x, body_rect.min.y),
+                Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(body_rect.min.y)),
+            );
+            render_voice_changer_sub_tab(
+                ui,
+                scroll_rect,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+            );
+        }
+        AudioInspectorTab::Speed => {
+            crate::inspector_speed::render_speed_inspector_tab(
+                ui,
+                body_rect,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+            );
+        }
+    }
+}
+
+/// Renders CapCut 9.9 `Audio` inspector body inside `body_rect` (nested under Video -> Audio tab).
 #[allow(clippy::too_many_arguments)]
 pub fn render_audio_inspector_tab(
     ui: &mut egui::Ui,
@@ -530,13 +676,36 @@ pub fn render_audio_inspector_tab(
         return;
     }
 
+    render_audio_basic_scroll_body(
+        ui,
+        scroll_rect,
+        scroll_y,
+        clip_volume_db,
+        panel_bg,
+        editor_icons,
+        cleartype_text,
+        uv,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_audio_basic_scroll_body(
+    ui: &mut egui::Ui,
+    scroll_rect: Rect,
+    scroll_y: &mut f32,
+    clip_volume_db: Option<&mut f32>,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+) {
     // --- `Audio > Basic` scrollable content ---
     let basic_chk_id = egui::Id::NULL.with("ed_audio_basic_chk");
     let basic_exp_id = egui::Id::NULL.with("ed_audio_basic_exp");
     let mut basic_on = ui.ctx().data(|d| d.get_temp::<bool>(basic_chk_id)).unwrap_or(true);
     let mut basic_exp = ui.ctx().data(|d| d.get_temp::<bool>(basic_exp_id)).unwrap_or(true);
 
-    let total_h = 12.0 + if basic_exp { 166.0 } else { 36.0 } + 62.0 + (AUDIO_SECTIONS.len() as f32) * 46.0 + 12.0;
+    let total_h = 12.0 + if basic_exp { 166.0 } else { 36.0 } + 76.0 + (AUDIO_SECTIONS.len() as f32) * 46.0 + 12.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -638,16 +807,32 @@ pub fn render_audio_inspector_tab(
             uv,
             Color32::WHITE,
         );
+        let norm_desc = "Normalize the loudness of the selected clip or clips to a target level.";
+        let desc_fg = Color32::from_rgb(0x80, 0x80, 0x86);
+        let (dl1, dl2) = wrap_two_lines(ui, cleartype_text, norm_desc, 10.5, content_w, panel_bg);
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(left_x, (n_cy + 20.0).round()),
-            "Normalize the loudness of the selected clip or clips to a target level.",
+            &dl1,
             10.5,
             CtWeight::Regular,
-            Color32::from_rgb(0x80, 0x80, 0x86),
+            desc_fg,
             panel_bg,
         );
-        y += 50.0;
+        if let Some(second) = dl2 {
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, (n_cy + 34.0).round()),
+                &second,
+                10.5,
+                CtWeight::Regular,
+                desc_fg,
+                panel_bg,
+            );
+            y += 64.0;
+        } else {
+            y += 50.0;
+        }
 
         // 3. 5 collapsible rows below `Normalize loudness`.
         for (idx, sec) in AUDIO_SECTIONS.iter().enumerate() {

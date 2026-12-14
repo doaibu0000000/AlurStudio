@@ -437,6 +437,7 @@ pub(super) fn poll_media_context_async(
                     ui_state.show_toast("No additional scene cuts detected in this clip", now);
                     continue;
                 }
+                let was_empty = state.timeline_clips.is_empty();
                 let saved_hms = media_import::local_time_hms();
                 let mut placed = 0_usize;
                 for win in bounds.windows(2) {
@@ -448,6 +449,11 @@ pub(super) fn poll_media_context_async(
                     {
                         placed += 1;
                     }
+                }
+                if was_empty && placed > 0 {
+                    let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                    state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                    ui_state.timeline_scroll_x = 0.0;
                 }
                 ui_state.reset_player_cache();
                 ui_state.ensure_asset_scrub_cache(&asset, ui.ctx().clone());
@@ -1023,6 +1029,9 @@ pub(super) fn show_media_context_menu(
                         media_import::local_time_hms(),
                     );
                     if !added.is_empty() {
+                        let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                        state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                        ui_state.timeline_scroll_x = 0.0;
                         ui_state.reset_player_cache();
                     }
                 }

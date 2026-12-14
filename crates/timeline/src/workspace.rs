@@ -1,11 +1,15 @@
 use capcut_core::editor::{
-    normalize_media_path_key, EditorLayoutMode, ImportedMediaAsset, MediaAssetKind, MediaMainTab,
-    MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab, TextTreeChild,
-    TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
+    normalize_media_path_key, AudioInspectorTab, EditorLayoutMode, ImportedMediaAsset,
+    MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails,
+    ProjectInspectorTab, TextTreeChild, TextTreeGroup, TextTreeSelection, VideoBasicSubTab,
+    VideoInspectorTab,
 };
 
 use crate::clip::TimelineClip;
-use crate::track::{MainTrackHeaderState, OverlayTrackHeaderState, TimelineToolState};
+use crate::track::{
+    audio_track_index, audio_track_slot, is_overlay_track_index, AudioTrackHeaderState,
+    MainTrackHeaderState, OverlayTrackHeaderState, TimelineToolState,
+};
 
 /// Complete domain state for an active Editor session.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,8 +37,11 @@ pub struct EditorWorkspaceState {
     pub main_track: MainTrackHeaderState,
     /// Header toggle states for overlay video tracks (`index 0` = `track_index 1`, stacked upward).
     pub overlay_tracks: Vec<OverlayTrackHeaderState>,
+    /// Header toggle states for dedicated Audio tracks (`index 0` = `AUDIO_TRACK_INDEX_BASE`, stacked downward below Main Track).
+    pub audio_tracks: Vec<AudioTrackHeaderState>,
     pub video_inspector_tab: VideoInspectorTab,
     pub video_sub_tab: VideoBasicSubTab,
+    pub audio_inspector_tab: AudioInspectorTab,
     pub project_inspector_tab: ProjectInspectorTab,
     pub global_edits: [bool; 6],
     pub transform_expanded: bool,
@@ -83,8 +90,10 @@ impl EditorWorkspaceState {
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
             overlay_tracks: Vec::new(),
+            audio_tracks: Vec::new(),
             video_inspector_tab: VideoInspectorTab::Video,
             video_sub_tab: VideoBasicSubTab::Basic,
+            audio_inspector_tab: AudioInspectorTab::Basic,
             project_inspector_tab: ProjectInspectorTab::Project,
             global_edits: [false; 6],
             transform_expanded: true,
@@ -548,13 +557,21 @@ impl EditorWorkspaceState {
             {
                 self.selected_timeline_clip_id = self.selected_timeline_clip_ids.first().copied();
             }
-            let max_track = self
+            let max_ov = self
                 .timeline_clips
                 .iter()
+                .filter(|c| is_overlay_track_index(c.track_index))
                 .map(|c| c.track_index)
                 .max()
                 .unwrap_or(0);
-            self.overlay_tracks.truncate(max_track);
+            self.overlay_tracks.truncate(max_ov);
+            let max_audio = self
+                .timeline_clips
+                .iter()
+                .filter_map(|c| audio_track_slot(c.track_index).map(|s| s + 1))
+                .max()
+                .unwrap_or(0);
+            self.audio_tracks.truncate(max_audio);
             if self.timeline_clips.is_empty() {
                 self.timeline_playhead_secs = 0.0;
                 self.is_playing = false;
@@ -604,13 +621,15 @@ impl EditorWorkspaceState {
         self.timeline_redo_stack.clear();
         self.timeline_clips.clear();
         self.overlay_tracks.clear();
+        self.audio_tracks.clear();
         self.selected_timeline_clip_id = None;
         self.selected_timeline_clip_ids.clear();
         self.timeline_playhead_secs = 0.0;
         self.clear_media_selection();
         self.is_playing = false;
 
-        let mut cursor = 0.0_f64;
+        let mut visual_cursor = 0.0_f64;
+        let mut audio_cursor = 0.0_f64;
         let mut added = 0_usize;
         for id in valid {
             let Some(asset) = self.media_by_id(id).cloned() else {
@@ -626,11 +645,23 @@ impl EditorWorkspaceState {
             let trim_out = (out_r * dur).max(trim_in + 0.1);
             let clip_id = self.next_timeline_clip_id;
             self.next_timeline_clip_id += 1;
+            let (track_index, start_secs) = if asset.kind == MediaAssetKind::Audio {
+                let s = audio_cursor;
+                audio_cursor += (trim_out - trim_in).max(0.1);
+                if self.audio_tracks.is_empty() {
+                    self.audio_tracks.push(AudioTrackHeaderState::default());
+                }
+                (audio_track_index(0), s)
+            } else {
+                let s = visual_cursor;
+                visual_cursor += (trim_out - trim_in).max(0.1);
+                (0, s)
+            };
             self.timeline_clips.push(TimelineClip {
                 id: clip_id,
                 media_id: id,
-                track_index: 0,
-                start_secs: cursor,
+                track_index,
+                start_secs,
                 trim_in_secs: trim_in,
                 trim_out_secs: trim_out,
                 transform: capcut_core::editor::VideoTransform::default(),
@@ -639,7 +670,6 @@ impl EditorWorkspaceState {
                 disabled: false,
                 quick_tools: crate::clip::ClipQuickTools::default(),
             });
-            cursor += (trim_out - trim_in).max(0.1);
             added += 1;
         }
         if let Some(first_id) = self.timeline_clips.first().map(|c| c.id) {
@@ -666,11 +696,12 @@ impl EditorWorkspaceState {
         self.clear_media_selection();
         self.is_playing = false;
 
-        let base_track = if self.timeline_clips.is_empty() {
+        let base_track = if !self.timeline_clips.iter().any(|c| !crate::track::is_audio_track_index(c.track_index)) {
             0
         } else {
             self.timeline_clips
                 .iter()
+                .filter(|c| !crate::track::is_audio_track_index(c.track_index))
                 .map(|c| c.track_index)
                 .max()
                 .unwrap_or(0)
@@ -702,6 +733,7 @@ impl EditorWorkspaceState {
         let max_track = self
             .timeline_clips
             .iter()
+            .filter(|c| is_overlay_track_index(c.track_index))
             .map(|c| c.track_index)
             .max()
             .unwrap_or(0);
