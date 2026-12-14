@@ -344,6 +344,9 @@ pub(super) fn resolve_media_card_interaction(
 ) -> Option<MediaCardClickOutcome> {
     if !was_selected {
         if clicked {
+            if pointer_pos.is_some_and(|p| !thumb_rect.contains(p)) {
+                return None;
+            }
             if is_photo {
                 return Some(MediaCardClickOutcome::SelectAndAutoPlay {
                     target_secs: 0.0,
@@ -485,8 +488,85 @@ pub(super) const MEDIA_GRID_TOP_MARGIN: f32 = 8.0;
 pub(super) const MEDIA_SCROLLBAR_WIDTH: f32 = 6.0;
 pub(super) const MEDIA_SCROLLBAR_RIGHT_MARGIN: f32 = 2.0;
 pub(super) const MEDIA_SCROLLBAR_MIN_THUMB_H: f32 = 25.0;
-/// CapCut `MediaInfoView.qml:820-824` truncated filename tooltip max line width (`frame_015.png`).
-pub(super) const MEDIA_FILENAME_TOOLTIP_MAX_TEXT_W: f32 = 280.0;
+/// Exact CapCut `FusionUI.dll` `LVToolTip.qml:253` hover delay (`interval: needDelayShow ? 500 : 0`).
+pub(super) const MEDIA_LV_TOOLTIP_DELAY_SECS: f64 = 0.50;
+/// Exact CapCut `FusionUI.dll` `LVToolTipWindow.qml:8-14` visual tokens:
+/// `maximunWindowWidth: 300`, `horizontalPadding: 4`, `verticalPadding: 2`, `backgroundRadius: 4`,
+/// `Fill_Background_Level1` `#141414` (solid fill, no stroke), `Text_Secondary` `#C5C5C5`,
+/// `LVFont.ButtonRegular11` (`11px` Regular).
+pub(super) const MEDIA_FILENAME_TOOLTIP_MAX_WINDOW_W: f32 = 300.0;
+pub(super) const MEDIA_FILENAME_TOOLTIP_MAX_TEXT_W: f32 = 288.0;
+pub(super) const MEDIA_LV_TOOLTIP_BG: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+pub(super) const MEDIA_LV_TOOLTIP_FG: Color32 = Color32::from_rgb(0xC5, 0xC5, 0xC5);
+
+/// Advances CapCut `FusionUI.dll` `LVToolTip.qml:251-355` delayed-show state machine (`500ms`
+/// delay, `needFollowMouse: false`):
+/// - While waiting (`elapsed < 0.50s`), updates `anchor_pos` to the latest pointer position
+///   without resetting the timer (`tryShowTips` L285) and returns `Err(Some(remaining_secs))`.
+/// - Once `elapsed >= 0.50s`, flips `shown = true` and **freezes** `anchor_pos` (subsequent mouse
+///   movement inside the same target does not chase the cursor) returning `Ok(frozen_anchor)`.
+/// - On pointer exit, target switch, click, drag, scroll, or popup (`dismiss`), clears immediately.
+pub(super) fn update_media_delayed_tooltip(
+    state: &mut Option<MediaDelayedTooltipState>,
+    hovered: Option<(MediaDelayedTooltipKind, Pos2)>,
+    now: f64,
+    dismiss: bool,
+) -> Result<Pos2, Option<f64>> {
+    if dismiss {
+        *state = None;
+        return Err(None);
+    }
+    let Some((kind, pointer_pos)) = hovered else {
+        *state = None;
+        return Err(None);
+    };
+    match state {
+        Some(st) if st.kind == kind => {
+            if st.shown {
+                return Ok(st.anchor_pos);
+            }
+            st.anchor_pos = pointer_pos;
+            let elapsed = (now - st.entered_at).max(0.0);
+            if elapsed >= MEDIA_LV_TOOLTIP_DELAY_SECS {
+                st.shown = true;
+                Ok(st.anchor_pos)
+            } else {
+                Err(Some((MEDIA_LV_TOOLTIP_DELAY_SECS - elapsed).max(0.01)))
+            }
+        }
+        _ => {
+            *state = Some(MediaDelayedTooltipState {
+                kind,
+                entered_at: now,
+                anchor_pos: pointer_pos,
+                shown: false,
+            });
+            Err(Some(MEDIA_LV_TOOLTIP_DELAY_SECS))
+        }
+    }
+}
+
+/// Exact CapCut `FusionUI.dll` `LVToolTipWindow.qml:36-57` `getWindowPosition`:
+/// horizontally centered on `control_point.x` (clamped `10px` inside `bounds`),
+/// placed `20px` below `control_point.y` (flipping to `control_point.y - height - 10`
+/// if it would overflow the bottom `10px` margin).
+#[must_use]
+pub(super) fn compute_lv_tooltip_window_rect(
+    control_point: Pos2,
+    size: Vec2,
+    bounds: Rect,
+) -> Rect {
+    let mut x = (control_point.x - size.x * 0.5).max(bounds.min.x + 10.0);
+    if x + size.x + 10.0 > bounds.max.x {
+        x = (bounds.max.x - size.x - 10.0).max(bounds.min.x + 10.0);
+    }
+    let mut y = control_point.y + 20.0;
+    if y + size.y + 10.0 > bounds.max.y {
+        y = control_point.y - size.y - 10.0;
+    }
+    y = y.max(bounds.min.y + 10.0);
+    Rect::from_min_size(Pos2::new(x.round(), y.round()), size)
+}
 
 /// Computes CapCut's vertical scrollbar `(visual_thumb_rect, hit_track_rect)` inside `grid_rect`.
 #[must_use]
@@ -2202,6 +2282,7 @@ pub(super) fn show_media_panel(
             Vec2::new((all_w + 6.0).round(), MEDIA_BREADCRUMB_HEIGHT),
         );
         let all_hover_bg = Color32::from_rgb(0x36, 0x36, 0x36); // `LVColor.White0A` over `#262626`
+        let mut breadcrumb_item_rects: Vec<Rect> = vec![all_rect];
         if active_folder_name.is_some() {
             let all_resp = ui.interact(
                 all_rect,
@@ -2293,6 +2374,7 @@ pub(super) fn show_media_panel(
                     Pos2::new(chip_x, all_y - 8.0),
                     Vec2::new(cw.round(), 16.0),
                 );
+                breadcrumb_item_rects.push(crect);
                 let cresp = ui.interact(
                     crect,
                     egui::Id::NULL.with(("ed_media_folder_chip", fid)),
@@ -2553,8 +2635,10 @@ pub(super) fn show_media_panel(
             .collect();
 
         if let Some((logical_box, additive, base_selection)) = marquee_selection_params {
+            // CapCut `VECollectionView` + `MediaInfoView.qml:59`: item delegate bounds match
+            // `thumb_rect` (`46px` List / `80px` Grid); `titleItem` sits outside `VEDataItem`.
             let pairs: Vec<(u64, Rect)> =
-                card_entries.iter().map(|&(id, _, cr)| (id, cr)).collect();
+                card_entries.iter().map(|&(id, tr, _)| (id, tr)).collect();
             let next_sel =
                 compute_media_marquee_selected_ids(logical_box, &pairs, additive, &base_selection);
             let was_previewing = state.selected_media_id.is_some();
@@ -2574,8 +2658,8 @@ pub(super) fn show_media_panel(
         let mut media_shift_range: Option<u64> = None;
         let mut media_context_open: Option<(u64, Pos2)> = None;
         let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
-        let mut add_btn_tooltip: Option<Pos2> = None;
-        let mut filename_tooltip: Option<(Pos2, String)> = None;
+        let mut add_btn_tooltip: Option<(u64, Pos2)> = None;
+        let mut filename_tooltip: Option<(u64, Pos2, String)> = None;
         let mut add_btn_add: Option<(u64, f32, f32)> = None;
         let mut drag_candidate: Option<MediaDragCandidate> = None;
         let mut hovered_media_preview: Option<(u64, f64)> = None;
@@ -2618,12 +2702,16 @@ pub(super) fn show_media_panel(
                 let (_, thumb_rect, card_rect) = card_entries[v_idx];
                 let cx = thumb_rect.min.x;
                 let is_selected = state.is_media_selected(asset.id);
-                // Only extend horizontal hit keep-zone for trim handles when the card is selected;
-                // unselected cards leave the full left/right gutter free for starting marquee drag (`frame_001.png`).
+                // CapCut `MediaInfoView.qml:59, 634-644` + `ResourceInfoView.qml:17-20`:
+                // `ResourceInfoView` (`VEDataItem`) height is strictly `thumb_rect` (`46px` List / `80px` Grid);
+                // `titleItem` (filename row below thumbnail) sits outside `parent.bottom` with `mouse.accepted = false`.
+                // Clicking on the filename row or in the gap above/below `thumb_rect` falls through to
+                // `VECollectionView` (`onClicked -> updateSelectedItem`) and immediately deselects + stops playback.
+                // Only extend horizontal hit keep-zone by `±5px` for outside trim handles when selected.
                 let keep_rect = if is_selected {
-                    card_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect)
+                    thumb_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect)
                 } else {
-                    card_rect.intersect(grid_rect)
+                    thumb_rect.intersect(grid_rect)
                 };
                 if card_hit_pos.is_some_and(|p| keep_rect.contains(p)) {
                     hit_any_media_card = true;
@@ -2645,10 +2733,10 @@ pub(super) fn show_media_panel(
                 );
 
                 // Priority interactive rough-cut trim handles (`ResourceInfoView.qml` L126-484).
-                // Register the base card interaction FIRST (bottom hit layer) so outside trim
+                // Register the base thumbnail interaction FIRST (bottom hit layer) so outside trim
                 // handles and the hover `+` (`Add to track`) circle button registered above it
                 // always win hover, tooltip, and click priority (`ResourceInfoView.qml`).
-                let hit_rect = card_rect.intersect(grid_rect);
+                let hit_rect = thumb_rect.intersect(grid_rect);
                 let resp = ui.interact(
                     hit_rect,
                     egui::Id::NULL.with(("ed_media_item", asset.id)),
@@ -2768,8 +2856,10 @@ pub(super) fn show_media_panel(
                             if !press_frame || press_origin_pos.is_some_and(|p| add_hit.contains(p)) {
                                 hit_any_media_card = true;
                             }
-                            add_btn_tooltip =
-                                Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.max.y + 4.0));
+                            let tip_pt = ui
+                                .input(|i| i.pointer.hover_pos())
+                                .unwrap_or_else(|| add_btn_rect.center());
+                            add_btn_tooltip = Some((asset.id, tip_pt));
                         }
                         if add_resp.clicked() {
                             add_btn_clicked = true;
@@ -2792,6 +2882,16 @@ pub(super) fn show_media_panel(
                         });
                     }
                 }
+                // Guard against egui's default `interact_radius` (`5px` outer hit slop) firing phantom
+                // `resp.clicked()` / `resp.secondary_clicked()` on mouse release when clicking `1..5px`
+                // above or below `thumb_rect` (which would otherwise re-select a card right after
+                // mouse-down deselected it). Matches CapCut `VEDataItem` exact pixel bounds.
+                let click_in_thumb = resp
+                    .interact_pointer_pos()
+                    .or(press_origin_pos)
+                    .is_some_and(|p| hit_rect.contains(p));
+                let drag_started_in_thumb = ui_state.media_marquee.is_none()
+                    && press_origin_pos.is_none_or(|p| hit_rect.contains(p));
                 if !handle_active
                     && !add_btn_hovered
                     && !add_btn_clicked
@@ -2799,16 +2899,16 @@ pub(super) fn show_media_panel(
                     && !marquee_active
                     && !ui_state.media_click_over_popup
                 {
-                    if resp.secondary_clicked() {
+                    if resp.secondary_clicked() && click_in_thumb {
                         hit_any_media_card = true;
                         let anchor = resp
                             .interact_pointer_pos()
                             .unwrap_or_else(|| thumb_rect.center());
                         media_context_open = Some((asset.id, anchor));
-                    } else if resp.clicked() && ctrl_mod {
+                    } else if resp.clicked() && click_in_thumb && ctrl_mod {
                         hit_any_media_card = true;
                         media_ctrl_toggle = Some(asset.id);
-                    } else if resp.clicked() && shift_mod && state.has_media_selection() {
+                    } else if resp.clicked() && click_in_thumb && shift_mod && state.has_media_selection() {
                         hit_any_media_card = true;
                         media_shift_range = Some(asset.id);
                     } else if let Some(outcome) = resolve_media_card_interaction(
@@ -2821,9 +2921,9 @@ pub(super) fn show_media_panel(
                         out_ratio,
                         thumb_rect,
                         resp.interact_pointer_pos(),
-                        resp.clicked(),
-                        resp.dragged(),
-                        resp.drag_stopped(),
+                        resp.clicked() && click_in_thumb,
+                        resp.dragged() && drag_started_in_thumb,
+                        resp.drag_stopped() && drag_started_in_thumb,
                     ) {
                         hit_any_media_card = true;
                         media_action = Some((asset.id, outcome));
@@ -3185,13 +3285,13 @@ pub(super) fn show_media_panel(
                     && !ui_state.media_click_over_popup
                 {
                     let title_hit = Rect::from_min_max(
-                        Pos2::new(thumb_rect.min.x, thumb_rect.max.y),
-                        Pos2::new(thumb_rect.max.x, card_rect.max.y),
+                        Pos2::new(thumb_rect.min.x + 4.0, thumb_rect.max.y + 3.0),
+                        Pos2::new(thumb_rect.max.x - 4.0, card_rect.max.y),
                     )
                     .intersect(grid_rect);
                     if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
                         if title_hit.is_positive() && title_hit.contains(hp) {
-                            filename_tooltip = Some((hp, asset.file_name.clone()));
+                            filename_tooltip = Some((asset.id, hp, asset.file_name.clone()));
                         }
                     }
                 }
@@ -3323,98 +3423,128 @@ pub(super) fn show_media_panel(
                     cleartype_text.paint_center_w(ui, tr.center(), &tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg);
                 });
         }
-        if let Some(tip_anchor) = add_btn_tooltip {
-            let tip_text = "Add to track";
-            let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
-            let tip_w =
-                cleartype_text.measure_width(ui, tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg)
-                    + 12.0;
-            let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), tip_anchor.y.round());
-            egui::Area::new(egui::Id::NULL.with("ed_media_add_btn_tip"))
-                .order(egui::Order::Tooltip)
-                .fixed_pos(tip_pos)
-                .interactable(false)
-                .show(ui.ctx(), |ui| {
-                    let (tr, _) = ui.allocate_exact_size(Vec2::new(tip_w, 20.0), Sense::hover());
-                    ui.painter().rect(
-                        tr,
-                        CornerRadius::same(4),
-                        tip_bg,
-                        Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
-                        StrokeKind::Inside,
-                    );
-                    cleartype_text.paint_center_w(
-                        ui,
-                        tr.center(),
-                        tip_text,
-                        10.0,
-                        CtWeight::Regular,
-                        Color32::WHITE,
-                        tip_bg,
-                    );
-                });
-        }
-        if let Some((cursor_pos, full_name)) = filename_tooltip {
-            if rough_cut_tooltip.is_none() && add_btn_tooltip.is_none() {
-                // CapCut `MediaInfoView.qml:820-824` `LVToolTip` (`frame_015.png`):
-                // `#131313` fill, `1px #2F2F2F` stroke, `r=4`, wrapped full filename below cursor.
-                let tip_bg = Color32::from_rgb(0x13, 0x13, 0x13);
-                let tip_fg = Color32::from_rgb(0xE0, 0xE0, 0xE0);
-                let font_px = 10.5_f32;
-                let line_h = 14.0_f32;
-                let (lines, text_w) = wrap_filename_tooltip_lines(
-                    ui,
-                    cleartype_text,
-                    &full_name,
-                    font_px,
-                    MEDIA_FILENAME_TOOLTIP_MAX_TEXT_W,
-                    tip_fg,
-                    tip_bg,
-                );
-                let tip_w = (text_w + 14.0).round();
-                let tip_h = ((lines.len().max(1) as f32) * line_h + 8.0).round();
+        // CapCut `FusionUI.dll` `LVToolTip.qml:251-355` + `LVToolTipWindow.qml` (`500ms` delay,
+        // `needFollowMouse: false`, `#141414` solid fill `r=4`, `#C5C5C5` `11px` Regular, centered
+        // horizontally on frozen trigger pointer, `20px` below cursor) for both `"Add to track"`
+        // (`ResourceInfoView.qml:529`) and truncated card filenames (`MediaInfoView.qml:820-824`).
+        let hovered_lv_tip: Option<(MediaDelayedTooltipKind, Pos2)> = if let Some((id, pt)) =
+            add_btn_tooltip
+        {
+            Some((MediaDelayedTooltipKind::AddToTrack(id), pt))
+        } else if let Some((id, pt, _)) = &filename_tooltip {
+            Some((MediaDelayedTooltipKind::Filename(*id), *pt))
+        } else {
+            None
+        };
+        let dismiss_lv_tip = rough_cut_tooltip.is_some()
+            || press_frame
+            || dragging_media
+            || marquee_active
+            || scrollbar_interacting
+            || grid_scrolled_this_frame
+            || ui_state.media_click_over_popup;
+        match update_media_delayed_tooltip(
+            &mut ui_state.media_lv_tooltip,
+            hovered_lv_tip,
+            now_time,
+            dismiss_lv_tip,
+        ) {
+            Ok(anchor_pos) => {
                 let win = ui.ctx().content_rect();
-                let tip_x = (cursor_pos.x - 16.0)
-                    .clamp(win.min.x + 4.0, (win.max.x - tip_w - 4.0).max(win.min.x + 4.0))
-                    .round();
-                let tip_y = if cursor_pos.y + 18.0 + tip_h <= win.max.y - 4.0 {
-                    (cursor_pos.y + 18.0).round()
-                } else {
-                    (cursor_pos.y - tip_h - 6.0).max(win.min.y + 4.0).round()
-                };
-                let tip_rect =
-                    Rect::from_min_size(Pos2::new(tip_x, tip_y), Vec2::new(tip_w, tip_h));
-                let tip_layer = egui::LayerId::new(
-                    egui::Order::Tooltip,
-                    egui::Id::NULL.with("ed_media_filename_tip"),
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new().layer_id(tip_layer).max_rect(tip_rect),
-                    |ui| {
-                        ui.set_clip_rect(tip_rect);
-                        ui.painter().rect(
-                            tip_rect,
-                            CornerRadius::same(4),
-                            tip_bg,
-                            Stroke::new(1.0, Color32::from_rgb(0x2F, 0x2F, 0x2F)),
-                            StrokeKind::Inside,
-                        );
-                        for (i, line) in lines.iter().enumerate() {
-                            let ly =
-                                (tip_rect.min.y + 4.0 + (i as f32 + 0.5) * line_h).round();
-                            cleartype_text.paint_left_center_w(
+                if add_btn_tooltip.is_some() {
+                    let tip_text = "Add to track";
+                    let font_px = 11.0_f32;
+                    let text_w = cleartype_text.measure_width(
+                        ui,
+                        tip_text,
+                        font_px,
+                        CtWeight::Regular,
+                        MEDIA_LV_TOOLTIP_FG,
+                        MEDIA_LV_TOOLTIP_BG,
+                    );
+                    let tip_size = Vec2::new((text_w + 10.0).ceil().round(), 18.0);
+                    let tip_rect = compute_lv_tooltip_window_rect(anchor_pos, tip_size, win);
+                    let tip_layer = egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::NULL.with("ed_media_add_btn_tip"),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new().layer_id(tip_layer).max_rect(tip_rect),
+                        |ui| {
+                            ui.set_clip_rect(tip_rect);
+                            ui.painter().rect_filled(
+                                tip_rect,
+                                CornerRadius::same(4),
+                                MEDIA_LV_TOOLTIP_BG,
+                            );
+                            cleartype_text.paint_center_w(
                                 ui,
-                                Pos2::new((tip_rect.min.x + 7.0).round(), ly),
-                                line,
+                                tip_rect.center(),
+                                tip_text,
                                 font_px,
                                 CtWeight::Regular,
-                                tip_fg,
-                                tip_bg,
+                                MEDIA_LV_TOOLTIP_FG,
+                                MEDIA_LV_TOOLTIP_BG,
                             );
-                        }
-                    },
-                );
+                        },
+                    );
+                } else if let Some((_, _, full_name)) = filename_tooltip {
+                    let font_px = 11.0_f32;
+                    let line_h = 13.0_f32;
+                    let (lines, text_w) = wrap_filename_tooltip_lines(
+                        ui,
+                        cleartype_text,
+                        &full_name,
+                        font_px,
+                        MEDIA_FILENAME_TOOLTIP_MAX_TEXT_W,
+                        MEDIA_LV_TOOLTIP_FG,
+                        MEDIA_LV_TOOLTIP_BG,
+                    );
+                    let tip_w = (text_w + 12.0)
+                        .min(MEDIA_FILENAME_TOOLTIP_MAX_WINDOW_W)
+                        .ceil()
+                        .round();
+                    let tip_h = ((lines.len().max(1) as f32) * line_h + 4.0).round();
+                    let tip_rect = compute_lv_tooltip_window_rect(
+                        anchor_pos,
+                        Vec2::new(tip_w, tip_h),
+                        win,
+                    );
+                    let tip_layer = egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::NULL.with("ed_media_filename_tip"),
+                    );
+                    ui.scope_builder(
+                        egui::UiBuilder::new().layer_id(tip_layer).max_rect(tip_rect),
+                        |ui| {
+                            ui.set_clip_rect(tip_rect);
+                            ui.painter().rect_filled(
+                                tip_rect,
+                                CornerRadius::same(4),
+                                MEDIA_LV_TOOLTIP_BG,
+                            );
+                            for (i, line) in lines.iter().enumerate() {
+                                let ly =
+                                    (tip_rect.min.y + 2.0 + (i as f32 + 0.5) * line_h).round();
+                                cleartype_text.paint_left_center_w(
+                                    ui,
+                                    Pos2::new((tip_rect.min.x + 6.0).round(), ly),
+                                    line,
+                                    font_px,
+                                    CtWeight::Regular,
+                                    MEDIA_LV_TOOLTIP_FG,
+                                    MEDIA_LV_TOOLTIP_BG,
+                                );
+                            }
+                        },
+                    );
+                }
             }
+            Err(Some(remaining)) => {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+            }
+            Err(None) => {}
         }
         if let Some((ctx_id, anchor_pos)) = media_context_open {
             open_media_context_menu(state, ui_state, ctx_id, anchor_pos);
@@ -3691,7 +3821,7 @@ pub(super) fn show_media_panel(
                         grid_rect,
                     );
                     let pairs: Vec<(u64, Rect)> =
-                        card_entries.iter().map(|&(id, _, cr)| (id, cr)).collect();
+                        card_entries.iter().map(|&(id, tr, _)| (id, tr)).collect();
                     let next_sel = compute_media_marquee_selected_ids(
                         logical_box,
                         &pairs,
@@ -3716,17 +3846,26 @@ pub(super) fn show_media_panel(
                     base_selection,
                 });
             }
+            let breadcrumb_blank_strip = Rect::from_min_max(
+                Pos2::new(content_rect.min.x, (top_y + btn_h + 4.0).min(grid_rect.min.y)),
+                Pos2::new(content_rect.max.x, grid_rect.min.y),
+            );
+            let clicked_breadcrumb_blank = prim_pressed
+                && breadcrumb_blank_strip.is_positive()
+                && breadcrumb_blank_strip.contains(pos)
+                && !breadcrumb_item_rects.iter().any(|r| r.contains(pos));
             if !ctrl_mod
-                && classify_media_deselect_click(
-                    pos,
-                    prim_pressed,
-                    sec_pressed,
-                    grid_rect,
-                    toolbar_blank_gap,
-                    Rect::NOTHING,
-                    hit_any_media_card,
-                    false,
-                )
+                && (clicked_breadcrumb_blank
+                    || classify_media_deselect_click(
+                        pos,
+                        prim_pressed,
+                        sec_pressed,
+                        grid_rect,
+                        toolbar_blank_gap,
+                        Rect::NOTHING,
+                        hit_any_media_card,
+                        false,
+                    ))
             {
                 ui_state.media_click_deselect_requested = true;
             }

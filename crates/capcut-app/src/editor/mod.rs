@@ -575,6 +575,9 @@ pub struct EditorUiState {
     /// a paused card immediately after `Space` pause or click (`rec_1797244791` `c_018 -> c_021`,
     /// while yellow `previewLine` is still suppressed) still triggers `endPreviewOnGoing()`.
     pub media_thumb_was_hovered: bool,
+    /// CapCut 10.0 `LVToolTip` (`FusionUI.dll` `LVToolTip.qml:251-355`: `500ms` delay,
+    /// `needFollowMouse: false`) timer state for Media bin truncated filenames & `+` button.
+    pub media_lv_tooltip: Option<MediaDelayedTooltipState>,
     /// Last activity timestamp (`ui.input().time`) for CapCut `VECollectionView` `ScrollBar.vertical` auto-fade.
     pub media_grid_last_scroll_at: f64,
     /// Active drag grab offset inside the Media panel vertical scrollbar thumb.
@@ -739,6 +742,25 @@ struct MediaMarqueeState {
     active: bool,
     additive: bool,
     base_selection: Vec<u64>,
+}
+
+/// Target identity for CapCut 10.0 `LVToolTip` (`FusionUI.dll` `LVToolTip.qml:251-355`:
+/// `delayShowTimer.interval = 500ms`, `needFollowMouse: false`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaDelayedTooltipKind {
+    /// Truncated Media card filename below thumbnail (`MediaInfoView.qml:820-824`).
+    Filename(u64),
+    /// Hover `18×18` cyan `+` `"Add to track"` button (`ResourceInfoView.qml:521-534`).
+    AddToTrack(u64),
+}
+
+/// Persistent hover-delay state for CapCut `LVToolTip` in the Media panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MediaDelayedTooltipState {
+    pub kind: MediaDelayedTooltipKind,
+    pub entered_at: f64,
+    pub anchor_pos: Pos2,
+    pub shown: bool,
 }
 
 /// Active CapCut `MainTimeLine.qml` L604-768 marquee box multi-selection (`selectedBox`, `4px` move
@@ -1477,6 +1499,9 @@ pub fn show_editor_workspace(
     let media_grid_visible = state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
         && !state.imported_media.is_empty();
+    if !media_grid_visible {
+        ui_state.media_lv_tooltip = None;
+    }
     let media_marquee_active = ui_state.media_marquee.as_ref().is_some_and(|m| m.active);
     if state.has_media_selection()
         && !media_marquee_active
@@ -1490,6 +1515,7 @@ pub fn show_editor_workspace(
             state.preview_time_secs = 0.0;
             ui_state.reset_player_cache();
         }
+        ui.ctx().request_repaint();
     }
 
     // 6. Subtle non-blocking status toast (auto-fades after 2.4s).

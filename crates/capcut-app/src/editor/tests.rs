@@ -4970,8 +4970,12 @@ fn media_hover_preview_audio_cover_filename_tooltip_and_scrollbar_match_capcut_r
     assert!(ui_st.media_preview_axis_hover.is_some());
 
     // Move cursor off thumbnail onto truncated filename row below `r2`.
+    // CapCut `FusionUI.dll` `LVToolTip.qml:253`: `500ms` delay (`interval: 500`, `needFollowMouse: false`)
+    // — must NOT appear immediately on frame 0 (`0ms`), then MUST appear after `>= 500ms` with
+    // `LVToolTipWindow.qml` solid `#141414` fill (`r=4`, no stroke).
     let fname_hover_pos = Pos2::new(r2.min.x + 40.0, r2.max.y + 9.0);
-    let tip_shapes = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(fname_hover_pos)]);
+    let immediate_shapes =
+        step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(fname_hover_pos)]);
     assert_eq!(st.selected_media_id, Some(v_id), "Selected card must remain selected on hover exit");
     assert!(
         ui_st.media_preview_ended_by_hover,
@@ -4981,17 +4985,32 @@ fn media_hover_preview_audio_cover_filename_tooltip_and_scrollbar_match_capcut_r
         resolve_active_media_preview(&st, &ui_st).is_none(),
         "Player must immediately return to Player-Timeline 01 when cursor leaves paused selected card"
     );
-    let has_filename_tooltip = tip_shapes.iter().any(|cs| {
-        matches!(
-            &cs.shape,
-            egui::Shape::Rect(rs)
-                if rs.fill == Color32::from_rgb(0x13, 0x13, 0x13)
-                    && rs.stroke.color == Color32::from_rgb(0x2F, 0x2F, 0x2F)
-        )
-    });
+    let has_lv_filename_tooltip = |shapes: &[egui::epaint::ClippedShape]| -> bool {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Rect(rs)
+                    if rs.fill == MEDIA_LV_TOOLTIP_BG
+                        && rs.stroke.width == 0.0
+                        && rs.rect.width() <= MEDIA_FILENAME_TOOLTIP_MAX_WINDOW_W
+                        && rs.rect.height() >= 18.0
+                        && rs.rect.height() <= 46.0
+                        && rs.rect.min.y >= fname_hover_pos.y + 16.0
+            )
+        })
+    };
     assert!(
-        has_filename_tooltip,
-        "Hovering truncated Media card filename must display CapCut #131313/#2F2F2F tooltip"
+        !has_lv_filename_tooltip(&immediate_shapes),
+        "Truncated filename LVToolTip must NOT appear immediately at 0ms (`LVToolTip.qml:253` 500ms delay)"
+    );
+    let mut delayed_shapes = Vec::new();
+    for _ in 0..11 {
+        delayed_shapes =
+            step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(fname_hover_pos)]);
+    }
+    assert!(
+        has_lv_filename_tooltip(&delayed_shapes),
+        "Hovering truncated Media card filename for >= 500ms must display CapCut #141414 LVToolTipWindow"
     );
 
     // Re-entering selected card immediately resumes `"Previewing — video"` (`frame_018.png`).
@@ -5259,6 +5278,330 @@ fn media_preview_axis_click_seek_pause_and_space_exit_e2e_rea() {
         resolve_active_media_preview(&st, &ui_st).is_none(),
         "Player must immediately return to Player-Timeline 01 on c_018 -> c_021 exit"
     );
+
+    ui_st.stop_playback();
+}
+
+#[test]
+fn media_click_outside_thumb_while_playing_deselects_and_lvtooltip_500ms_delay_e2e_rea() {
+    // 1. Unit tests for CapCut `FusionUI.dll` `LVToolTip.qml:251-355` (`500ms` delay, `needFollowMouse: false`)
+    //    and `LVToolTipWindow.qml:36-57` (`getWindowPosition`).
+    assert_eq!(MEDIA_LV_TOOLTIP_DELAY_SECS, 0.50);
+    assert_eq!(MEDIA_FILENAME_TOOLTIP_MAX_WINDOW_W, 300.0);
+    assert_eq!(MEDIA_LV_TOOLTIP_BG, Color32::from_rgb(0x14, 0x14, 0x14));
+    assert_eq!(MEDIA_LV_TOOLTIP_FG, Color32::from_rgb(0xC5, 0xC5, 0xC5));
+
+    let mut tip_state: Option<MediaDelayedTooltipState> = None;
+    let p0 = Pos2::new(150.0, 200.0);
+    let p1 = Pos2::new(165.0, 202.0);
+    let p2 = Pos2::new(178.0, 203.0);
+    let p3 = Pos2::new(210.0, 204.0);
+    // Enter at t=1.0 -> waits 500ms (never realtime/0ms).
+    assert_eq!(
+        update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(1), p0)), 1.0, false),
+        Err(Some(0.50))
+    );
+    // Move slightly inside same filename at t=1.25 -> timer continues (does NOT reset), anchor tracks cursor.
+    let rem = update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(1), p1)), 1.25, false)
+        .unwrap_err()
+        .expect("must still wait at 250ms");
+    assert!((rem - 0.25).abs() < 1e-6);
+    assert_eq!(tip_state.unwrap().anchor_pos, p1);
+    // Still hidden at 490ms.
+    assert!(
+        update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(1), p2)), 1.49, false).is_err()
+    );
+    // Exactly at 500ms -> shown and anchor freezes at p2 (`needFollowMouse: false`).
+    assert_eq!(
+        update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(1), p2)), 1.50, false),
+        Ok(p2)
+    );
+    // Moving mouse inside same filename after shown MUST keep frozen anchor p2!
+    assert_eq!(
+        update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(1), p3)), 1.80, false),
+        Ok(p2)
+    );
+    // Switching to another card resets to a fresh 500ms delay.
+    assert_eq!(
+        update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(2), p3)), 1.85, false),
+        Err(Some(0.50))
+    );
+    // Dismiss (click/drag/scroll) or pointer exit clears immediately.
+    assert_eq!(
+        update_media_delayed_tooltip(&mut tip_state, Some((MediaDelayedTooltipKind::Filename(2), p3)), 2.50, true),
+        Err(None)
+    );
+    assert!(tip_state.is_none());
+
+    // `LVToolTipWindow.qml:36-57` `getWindowPosition`: centered on X (10px margin), 20px below Y, flips above near bottom.
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1214.0, 650.0));
+    let r_mid = compute_lv_tooltip_window_rect(Pos2::new(300.0, 120.0), Vec2::new(292.0, 30.0), bounds);
+    assert_eq!(r_mid.min, Pos2::new(154.0, 140.0));
+    let r_left = compute_lv_tooltip_window_rect(Pos2::new(80.0, 120.0), Vec2::new(292.0, 30.0), bounds);
+    assert_eq!(r_left.min, Pos2::new(10.0, 140.0));
+    let r_bottom = compute_lv_tooltip_window_rect(Pos2::new(300.0, 625.0), Vec2::new(292.0, 30.0), bounds);
+    assert_eq!(r_bottom.min, Pos2::new(154.0, 585.0));
+
+    // 2. Full Headless Workspace E2E (`show_editor_workspace` deselect + `show_media_panel` + `LVToolTip`):
+    //    Clicking outside `thumb_rect` (filename below cyan border, gap above cyan border, or blank
+    //    breadcrumb strip right of `"All"`) while Video or Audio is PLAYING immediately deselects,
+    //    stops playback (`is_playing = false`), and returns Player to `"Player-Timeline 01"`.
+    let ctx = egui::Context::default();
+    let sidebar_icons = SidebarIconTextures::load(&ctx);
+    let mut icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("ThumbOnlyDeselect", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_list_mode = true;
+    ui_st.media_sort_latest_first = false;
+    st.timeline.preview_axis = true;
+
+    let long_vid_name = "ClipDown.App_CA48C252F9E6E622BD38F09C8C848BAF_video_dashinit.mp4".to_owned();
+    let (v_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\clip.mp4".into(),
+        long_vid_name,
+        MediaAssetKind::Video,
+        54.0,
+        1920,
+        1080,
+        30.0,
+        "17:58:00".into(),
+    );
+    let (a_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\1214.mp3".into(),
+        "1214.MP3".into(),
+        MediaAssetKind::Audio,
+        54.0,
+        0,
+        0,
+        30.0,
+        "17:58:01".into(),
+    );
+    st.clear_media_selection();
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1214.0, 650.0));
+    let m = EditorLayoutMetrics::OUTER_MARGIN;
+    let workspace_grid = Rect::from_min_max(
+        Pos2::new(full.min.x + m, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+        Pos2::new(full.max.x - m, full.max.y - m),
+    );
+    let rects = compute_panel_rects(workspace_grid, &st);
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((rects.media.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            rects.media.min.x + tree_w,
+            rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        rects.media.max,
+    );
+    let clipper_min_y = content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT;
+    let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_min_y);
+    let list_thumb_w = ((grid_rect.width() - 24.0).max(120.0)).floor();
+    let list_card_h = MEDIA_LIST_CARD_H + 18.0;
+    let row_thumb = |row: usize| -> Rect {
+        let cx = (content_rect.min.x + 12.0).round();
+        let cy = (grid_rect.min.y + MEDIA_GRID_TOP_MARGIN
+            + (row as f32) * (list_card_h + MEDIA_LIST_ROW_GAP))
+            .round();
+        Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(list_thumb_w, MEDIA_LIST_CARD_H))
+    };
+    let r_vid = row_thumb(0);
+    let r_aud = row_thumb(1);
+
+    let mut frame_t = 5.0_f64;
+    let mut step_at = |st: &mut EditorWorkspaceState,
+                       ui_st: &mut EditorUiState,
+                       dt: f64,
+                       events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        frame_t += dt;
+        let raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let _ = show_editor_workspace(
+                        ui,
+                        st,
+                        ui_st,
+                        None,
+                        &sidebar_icons,
+                        &mut icons,
+                        &mut ct,
+                        false,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    step_fn: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, f64, Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape>,
+                    pos: Pos2| {
+        let _ = step_fn(st, ui_st, 0.02, vec![egui::Event::PointerMoved(pos)]);
+        let _ = step_fn(
+            st,
+            ui_st,
+            0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = step_fn(
+            st,
+            ui_st,
+            0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // A. Playing Video card (`ClipDown...mp4`): click on its filename row below cyan border ->
+    //    MUST deselect, stop playback (`is_playing = false`), reset `preview_time_secs = 0`, and return to Timeline!
+    st.select_single_media(v_id);
+    st.is_playing = true;
+    st.preview_time_secs = 14.5;
+    let vid_fname_pt = Pos2::new(r_vid.center().x, r_vid.max.y + 9.0);
+    click_at(&mut st, &mut ui_st, &mut step_at, vid_fname_pt);
+    assert_eq!(st.selected_media_id, None, "Clicking filename below playing Video card must deselect");
+    assert!(!st.is_playing, "Clicking filename below playing Video card must stop playback");
+    assert_eq!(st.preview_time_secs, 0.0);
+    assert!(resolve_active_media_preview(&st, &ui_st).is_none());
+
+    // Clicking filename row of an UNSELECTED card must NOT select it (`MediaInfoView.qml:634`).
+    click_at(&mut st, &mut ui_st, &mut step_at, vid_fname_pt);
+    assert_eq!(st.selected_media_id, None, "Clicking unselected filename must not select card");
+
+    // B. Playing Audio card (`1214.MP3`, Row 1): click gap immediately ABOVE cyan border (`2px` and `6px`,
+    //    including inside egui's `5px` `interact_radius` slop!) -> deselects & stops!
+    for &aud_above_pt in &[
+        Pos2::new(r_aud.center().x, r_aud.min.y - 2.0),
+        Pos2::new(r_aud.center().x, r_aud.min.y - 6.0),
+    ] {
+        st.select_single_media(a_id);
+        st.is_playing = true;
+        st.preview_time_secs = 22.0;
+        click_at(&mut st, &mut ui_st, &mut step_at, aud_above_pt);
+        assert_eq!(st.selected_media_id, None, "Clicking above playing Audio cyan border at {aud_above_pt:?} must deselect");
+        assert!(!st.is_playing, "Clicking above playing Audio cyan border must stop playback");
+        assert!(resolve_active_media_preview(&st, &ui_st).is_none());
+    }
+
+    // C. Playing Audio card (`1214.MP3`): click `2px` below cyan border AND on `1214.MP3` filename -> deselects & stops!
+    for &aud_below_pt in &[
+        Pos2::new(r_aud.center().x, r_aud.max.y + 2.0),
+        Pos2::new(r_aud.min.x + 28.0, r_aud.max.y + 9.0),
+    ] {
+        st.select_single_media(a_id);
+        st.is_playing = true;
+        st.preview_time_secs = 19.0;
+        click_at(&mut st, &mut ui_st, &mut step_at, aud_below_pt);
+        assert_eq!(st.selected_media_id, None, "Clicking below playing Audio cyan border at {aud_below_pt:?} must deselect");
+        assert!(!st.is_playing);
+        assert!(resolve_active_media_preview(&st, &ui_st).is_none());
+    }
+
+    // D. Playing Row 0 Video card: click empty dark space ABOVE Row 0 (`2px` & `4px` inside `grid_rect`
+    //    8px top gap AND blank breadcrumb strip to the right of `"All"`) -> ALL deselect & stop playback!
+    for &above_pt in &[
+        Pos2::new(r_vid.center().x, r_vid.min.y - 2.0),
+        Pos2::new(r_vid.center().x, r_vid.min.y - 4.0),
+        Pos2::new(r_vid.center().x, grid_rect.min.y - 8.0),
+    ] {
+        st.select_single_media(v_id);
+        st.is_playing = true;
+        st.preview_time_secs = 8.0;
+        click_at(&mut st, &mut ui_st, &mut step_at, above_pt);
+        assert_eq!(st.selected_media_id, None, "Clicking above Row 0 at {above_pt:?} must deselect");
+        assert!(!st.is_playing, "Clicking above Row 0 at {above_pt:?} must stop playback");
+    }
+
+    // E. Sanity: clicking INSIDE `thumb_rect` of a playing card still seeks & keeps playing!
+    st.select_single_media(v_id);
+    st.is_playing = true;
+    st.preview_time_secs = 5.0;
+    let inside_pt = Pos2::new(r_vid.min.x + r_vid.width() * 0.5, r_vid.center().y);
+    click_at(&mut st, &mut ui_st, &mut step_at, inside_pt);
+    assert_eq!(st.selected_media_id, Some(v_id));
+    assert!(st.is_playing, "Clicking inside playing thumbnail must keep playing & seek");
+    assert!((st.preview_time_secs - 27.0).abs() < 0.5);
+
+    // F. E2E 500ms `LVToolTip` delay + frozen position (`needFollowMouse: false`) on truncated filename:
+    st.clear_media_selection();
+    st.is_playing = false;
+    let hover_pt_1 = Pos2::new(r_vid.center().x, r_vid.max.y + 9.0);
+    let hover_pt_2 = Pos2::new(r_vid.center().x + 28.0, r_vid.max.y + 9.0);
+    let find_tip_rect = |shapes: &[egui::epaint::ClippedShape]| -> Option<Rect> {
+        shapes.iter().find_map(|cs| match &cs.shape {
+            egui::Shape::Rect(rs)
+                if rs.fill == MEDIA_LV_TOOLTIP_BG
+                    && rs.stroke.width == 0.0
+                    && rs.rect.min.x < content_rect.max.x
+                    && rs.rect.width() >= 180.0
+                    && rs.rect.width() <= MEDIA_FILENAME_TOOLTIP_MAX_WINDOW_W
+                    && rs.rect.height() >= 18.0
+                    && rs.rect.height() <= 46.0
+                    && (rs.rect.min.y - (hover_pt_1.y + 20.0).round()).abs() <= 1.0 =>
+            {
+                Some(rs.rect)
+            }
+            _ => None,
+        })
+    };
+    // 0ms -> hidden (`shown == false`).
+    let s0 = step_at(&mut st, &mut ui_st, 0.02, vec![egui::Event::PointerMoved(hover_pt_1)]);
+    assert!(ui_st.media_lv_tooltip.is_some_and(|s| !s.shown), "LVToolTip timer armed but not shown at 0ms");
+    assert!(find_tip_rect(&s0).is_none(), "Filename tooltip must not show at 0ms");
+    // 350ms -> still hidden.
+    let s350 = step_at(&mut st, &mut ui_st, 0.35, vec![egui::Event::PointerMoved(hover_pt_1)]);
+    assert!(ui_st.media_lv_tooltip.is_some_and(|s| !s.shown), "LVToolTip must remain hidden at 350ms");
+    assert!(find_tip_rect(&s350).is_none(), "Filename tooltip must not show at 350ms (< 500ms)");
+    // 520ms -> shown, positioned 20px below `hover_pt_1`!
+    let s520 = step_at(&mut st, &mut ui_st, 0.17, vec![egui::Event::PointerMoved(hover_pt_1)]);
+    assert!(ui_st.media_lv_tooltip.is_some_and(|s| s.shown), "LVToolTip must be shown at >= 500ms");
+    let shown_rect = find_tip_rect(&s520).expect("Filename tooltip MUST appear at >= 500ms");
+    assert_eq!(shown_rect.min.y, (hover_pt_1.y + 20.0).round());
+    // Moving mouse 28px right inside same filename while shown -> stays frozen (`needFollowMouse: false`)!
+    let s620 = step_at(&mut st, &mut ui_st, 0.10, vec![egui::Event::PointerMoved(hover_pt_2)]);
+    let frozen_rect = find_tip_rect(&s620).expect("Filename tooltip stays visible on internal hover move");
+    assert_eq!(frozen_rect, shown_rect, "Shown LVToolTip must stay frozen (`needFollowMouse: false`)");
+    // Clicking dismisses tooltip immediately.
+    let s_click = step_at(
+        &mut st,
+        &mut ui_st,
+        0.02,
+        vec![
+            egui::Event::PointerMoved(hover_pt_2),
+            egui::Event::PointerButton {
+                pos: hover_pt_2,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(find_tip_rect(&s_click).is_none(), "Clicking must dismiss filename LVToolTip");
 
     ui_st.stop_playback();
 }
