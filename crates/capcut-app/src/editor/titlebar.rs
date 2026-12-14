@@ -42,23 +42,14 @@ pub(crate) fn scan_timeline_pro_features(state: &EditorWorkspaceState) -> Vec<Ti
     out
 }
 
-/// Opens the CapCut 10.0 `Export` modal (or shows CapCut's exact empty-timeline toast
-/// `pc_Can't_export_timeline_is_empty` when the Timeline has no clips).
+/// Opens the CapCut 10.0 `Export` modal, or opens CapCut's exact centered `280×220`
+/// `LVModalDialog` warning alert (`pc_Can't_export_timeline_is_empty` / `NativePopupViewModel`)
+/// when the Timeline has no clips (even if media files have already been imported to the Media bin).
 pub(super) fn trigger_open_export_dialog(
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
-    now: f64,
+    _now: f64,
 ) {
-    if state.timeline_clips.is_empty() {
-        ui_state.show_toast("Couldn't export. Timeline is empty.", now);
-        return;
-    }
-    if state.is_playing {
-        state.is_playing = false;
-        ui_state.timeline_follow_suppressed = false;
-        ui_state.stop_playback();
-        ui_state.scrub_cache.set_playback_active(false);
-    }
     ui_state.menu_open = false;
     ui_state.layout_menu_open = false;
     ui_state.credits_popup_open = false;
@@ -66,17 +57,8 @@ pub(super) fn trigger_open_export_dialog(
     ui_state.pro_popup_open = false;
     ui_state.share_dialog_open = false;
     ui_state.credits_usage_dialog_open = false;
-    ui_state.export_dialog.open_for_project(state);
-}
-
-/// Opens the CapCut 10.0 `Share for review` modal (`CCReviewPreExport` / `CCReviewShare`).
-pub(super) fn trigger_open_share_dialog(
-    state: &mut EditorWorkspaceState,
-    ui_state: &mut EditorUiState,
-    now: f64,
-) {
     if state.timeline_clips.is_empty() {
-        ui_state.show_toast("Couldn't export. Timeline is empty.", now);
+        ui_state.empty_export_alert_open = true;
         return;
     }
     if state.is_playing {
@@ -85,12 +67,34 @@ pub(super) fn trigger_open_share_dialog(
         ui_state.stop_playback();
         ui_state.scrub_cache.set_playback_active(false);
     }
+    ui_state.empty_export_alert_open = false;
+    ui_state.export_dialog.open_for_project(state);
+}
+
+/// Opens the CapCut 10.0 `Share for review` modal (`CCReviewPreExport` / `CCReviewShare`),
+/// or CapCut's centered `LVModalDialog` empty-timeline warning alert when no clips are on the Timeline.
+pub(super) fn trigger_open_share_dialog(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    _now: f64,
+) {
     ui_state.menu_open = false;
     ui_state.layout_menu_open = false;
     ui_state.credits_popup_open = false;
     ui_state.credits_popup_close_at = None;
     ui_state.pro_popup_open = false;
     ui_state.credits_usage_dialog_open = false;
+    if state.timeline_clips.is_empty() {
+        ui_state.empty_export_alert_open = true;
+        return;
+    }
+    if state.is_playing {
+        state.is_playing = false;
+        ui_state.timeline_follow_suppressed = false;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
+    }
+    ui_state.empty_export_alert_open = false;
 
     ui_state.share_name_draft = state.details.name.clone();
     if ui_state.share_spaces.is_empty() {
@@ -117,6 +121,168 @@ pub(super) fn trigger_open_share_dialog(
     ui_state.share_new_space_draft.clear();
     ui_state.share_open_combo = None;
     ui_state.share_dialog_open = true;
+}
+
+/// CapCut 10.0 `LVModalDialog` / `NativePopupViewModel` (`qml_8752eb3.qml`, `280×220`)
+/// shown when clicking `Export` (or `Share`) while the Timeline has zero clips:
+/// - `titleIcon` (`64×64`, `qrc:/GeneralBiz/customise_popup/resource/warning_icon.png`)
+/// - `titleText` (`pc_Can't_export_timeline_is_empty`: `"Couldn't export. Timeline is empty."`)
+/// - `subTitleText` (`pc_you_will_not_be_able_to_export`: `"Couldn't export, as there are no clips on the timeline. Add some clips and try again."`)
+/// - Full-width primary cyan `OK` button (`248×24`, `r=4`, idle `#00C1CD`, hover `#19CED9`, pressed `#004B51`).
+pub(super) fn show_empty_export_alert_dialog(
+    ui: &mut egui::Ui,
+    parent_rect: Rect,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !ui_state.empty_export_alert_open {
+        return;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
+        ui_state.empty_export_alert_open = false;
+        return;
+    }
+
+    // Dimmed modal backdrop (`Order::Middle`) blocking interaction with the workspace beneath.
+    egui::Area::new(egui::Id::NULL.with("ed_empty_export_alert_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(parent_rect.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (brect, _) = ui.allocate_exact_size(parent_rect.size(), Sense::click());
+            ui.painter().rect_filled(
+                brect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+            );
+        });
+
+    const MODAL_W: f32 = 280.0;
+    const MODAL_H: f32 = 220.0;
+    let modal_pos = Pos2::new(
+        (parent_rect.center().x - MODAL_W * 0.5).round(),
+        (parent_rect.center().y - MODAL_H * 0.5).round(),
+    );
+    let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
+    let modal_border = Color32::from_rgb(0x35, 0x35, 0x35);
+    let sub_color = Color32::from_rgb(0x8E, 0x8E, 0x93);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut dismiss = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_empty_export_alert_dialog"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(modal_pos)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(MODAL_W, MODAL_H), Sense::hover());
+            let shadow = egui::Shadow {
+                offset: [0, 10],
+                blur: 28,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 175),
+            };
+            ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
+            ui.painter().rect_filled(rect, CornerRadius::same(8), modal_bg);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, modal_border),
+                StrokeKind::Inside,
+            );
+
+            let cx = rect.center().x.round();
+
+            // `titleIcon`: `64×64` centered at `anchors.margins: 16`.
+            let icon_rect = Rect::from_min_size(
+                Pos2::new((cx - 32.0).round(), (rect.min.y + 16.0).round()),
+                Vec2::splat(64.0),
+            );
+            ui.painter().image(
+                editor_icons.export_warning_badge.id(),
+                icon_rect,
+                uv,
+                Color32::WHITE,
+            );
+
+            // `titleText`: `LVFont.H5Headline16` (`White0`), 2 centered lines.
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 24.0).round()),
+                "Couldn't export. Timeline is",
+                15.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                modal_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 43.0).round()),
+                "empty.",
+                15.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                modal_bg,
+            );
+
+            // `subTitleText`: `LVFont.SubtitleRegular12` (`Text_Tertiary`), 2 centered lines.
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 66.0).round()),
+                "Couldn't export, as there are no clips on the",
+                11.0,
+                CtWeight::Regular,
+                sub_color,
+                modal_bg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, (icon_rect.max.y + 80.0).round()),
+                "timeline. Add some clips and try again.",
+                11.0,
+                CtWeight::Regular,
+                sub_color,
+                modal_bg,
+            );
+
+            // Full-width bottom primary `OK` button (`248×24`, `margins: 16`, `r=4`).
+            let btn_rect = Rect::from_min_size(
+                Pos2::new((rect.min.x + 16.0).round(), (rect.max.y - 16.0 - 24.0).round()),
+                Vec2::new(MODAL_W - 32.0, 24.0),
+            );
+            let btn_resp = ui.interact(
+                btn_rect,
+                egui::Id::NULL.with("ed_empty_export_alert_ok"),
+                Sense::click(),
+            );
+            let btn_bg = if btn_resp.is_pointer_button_down_on() {
+                // Exact CapCut 10.0 pressed primary button fill (`#004B51`).
+                Color32::from_rgb(0x00, 0x4B, 0x51)
+            } else if btn_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().rect_filled(btn_rect, CornerRadius::same(4), btn_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(btn_rect.center().x.round(), (btn_rect.center().y - 0.5).round()),
+                "OK",
+                11.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                btn_bg,
+            );
+            if btn_resp.clicked() {
+                dismiss = true;
+            }
+        });
+
+    if dismiss {
+        ui_state.empty_export_alert_open = false;
+    }
 }
 
 /// Estimates Share review file size in bytes from Share modal settings (`480p`/`720p`/`1080p`, `24..60fps`).
@@ -902,6 +1068,7 @@ pub(super) fn show_pro_benefits_popup(
 
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape))
         || ui_state.export_dialog.open
+        || ui_state.empty_export_alert_open
         || ui_state.share_dialog_open
         || ui_state.shortcuts_dialog_open;
     let mut jump_to_clip: Option<(u64, f64, bool)> = None;

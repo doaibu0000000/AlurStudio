@@ -61,6 +61,7 @@ pub struct EditorIconTextures {
     pub export_info_bang: TextureHandle,
     pub export_edit_path: TextureHandle,
     pub export_cover_pencil: TextureHandle,
+    pub export_warning_badge: TextureHandle,
     pub tab_media: TextureHandle,
     pub tab_media_sel: TextureHandle,
     pub tab_audio: TextureHandle,
@@ -332,6 +333,11 @@ impl EditorIconTextures {
             export_info_bang: upload("ed_export_info_bang", 12.0, 12.0, 12, 12, OPS_EXPORT_INFO_BANG),
             export_edit_path: upload("ed_export_edit_path", 16.0, 16.0, 16, 16, OPS_EXPORT_EDIT_PATH),
             export_cover_pencil: upload("ed_export_cover_pencil", 14.0, 14.0, 14, 14, OPS_EXPORT_COVER_PENCIL),
+            export_warning_badge: ctx.load_texture(
+                "ed_export_warning_badge",
+                build_warning_popup_icon_image(),
+                TextureOptions::LINEAR,
+            ),
             tab_media: upload("ed_tab_media", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA),
             tab_media_sel: upload("ed_tab_media_sel", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA_SEL),
             tab_audio: upload("ed_tab_audio", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO),
@@ -571,6 +577,189 @@ pub fn build_track_lock_stripes_image() -> ColorImage {
         }
     }
     ColorImage::new([PERIOD, PERIOD], pixels)
+}
+
+/// Builds CapCut 10.0's `qrc:/GeneralBiz/customise_popup/resource/warning_icon.png` (`128×128` 2x
+/// for `64×64` `LVModalDialog` `titleIcon`): white-rimmed golden-yellow warning triangle with
+/// crisp white `!` and overlapping bottom-right white rounded-square AlurStudio app badge.
+pub fn build_warning_popup_icon_image() -> ColorImage {
+    const N: usize = 128;
+
+    fn dist_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+        let vx = bx - ax;
+        let vy = by - ay;
+        let wx = px - ax;
+        let wy = py - ay;
+        let len2 = (vx * vx + vy * vy).max(1e-6);
+        let t = ((wx * vx + wy * vy) / len2).clamp(0.0, 1.0);
+        let dx = px - (ax + t * vx);
+        let dy = py - (ay + t * vy);
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    fn sd_triangle(px: f32, py: f32, v0: (f32, f32), v1: (f32, f32), v2: (f32, f32)) -> f32 {
+        let d0 = dist_seg(px, py, v0.0, v0.1, v1.0, v1.1);
+        let d1 = dist_seg(px, py, v1.0, v1.1, v2.0, v2.1);
+        let d2 = dist_seg(px, py, v2.0, v2.1, v0.0, v0.1);
+        let d = d0.min(d1).min(d2);
+        let cross = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (py - a.1) - (b.1 - a.1) * (px - a.0);
+        let c0 = cross(v0, v1);
+        let c1 = cross(v1, v2);
+        let c2 = cross(v2, v0);
+        let inside = (c0 >= 0.0 && c1 >= 0.0 && c2 >= 0.0) || (c0 <= 0.0 && c1 <= 0.0 && c2 <= 0.0);
+        if inside { -d } else { d }
+    }
+
+    fn sd_round_rect(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+        let qx = (px - cx).abs() - (hx - r);
+        let qy = (py - cy).abs() - (hy - r);
+        let out = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+        let ins = qx.max(qy).min(0.0);
+        out + ins - r
+    }
+
+    fn sd_tapered_capsule(px: f32, py: f32, cx: f32, y0: f32, y1: f32, r0: f32, r1: f32) -> f32 {
+        let t = ((py - y0) / (y1 - y0)).clamp(0.0, 1.0);
+        let r = r0 + (r1 - r0) * t;
+        let cy = y0 + (y1 - y0) * t;
+        ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r
+    }
+
+    fn blend_over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
+        let sa = src[3].clamp(0.0, 1.0);
+        if sa <= 1e-5 {
+            return dst;
+        }
+        let da = dst[3];
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 1e-5 {
+            return [0.0; 4];
+        }
+        [
+            (src[0] * sa + dst[0] * da * (1.0 - sa)) / out_a,
+            (src[1] * sa + dst[1] * da * (1.0 - sa)) / out_a,
+            (src[2] * sa + dst[2] * da * (1.0 - sa)) / out_a,
+            out_a,
+        ]
+    }
+
+    fn smooth_cov(sd: f32) -> f32 {
+        (0.5 - sd / 1.4).clamp(0.0, 1.0)
+    }
+
+    // Decode embedded AlurStudio brand mark (white alpha silhouette) to stamp in pure black inside the badge.
+    let brand_icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/brand-mark.png")).ok();
+    let sample_brand_alpha = |u: f32, v: f32| -> f32 {
+        let Some(ref b) = brand_icon else {
+            return 0.0;
+        };
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return 0.0;
+        }
+        let bw = b.width as usize;
+        let bh = b.height as usize;
+        if bw == 0 || bh == 0 {
+            return 0.0;
+        }
+        let fx = u * (bw - 1) as f32;
+        let fy = v * (bh - 1) as f32;
+        let x0 = (fx.floor() as usize).min(bw - 1);
+        let y0 = (fy.floor() as usize).min(bh - 1);
+        let x1 = (x0 + 1).min(bw - 1);
+        let y1 = (y0 + 1).min(bh - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let at = |x: usize, y: usize| b.rgba[(y * bw + x) * 4 + 3] as f32 / 255.0;
+        let a0 = at(x0, y0) * (1.0 - tx) + at(x1, y0) * tx;
+        let a1 = at(x0, y1) * (1.0 - tx) + at(x1, y1) * tx;
+        a0 * (1.0 - ty) + a1 * ty
+    };
+
+    // Inner core vertices of the warning triangle (expanded by corner rounding radius `13.5px`).
+    let v0 = (64.0_f32, 24.0_f32);
+    let v1 = (20.0_f32, 99.5_f32);
+    let v2 = (108.0_f32, 99.5_f32);
+
+    let mut pixels = Vec::with_capacity(N * N);
+    for yi in 0..N {
+        let py = yi as f32 + 0.5;
+        for xi in 0..N {
+            let px = xi as f32 + 0.5;
+            let mut acc = [0.0_f32; 4];
+
+            // 1. Soft drop shadow beneath outer white triangle rim.
+            let sd_tri_sh = sd_triangle(px, py - 2.6, v0, v1, v2) - 14.5;
+            if sd_tri_sh < 5.0 {
+                let sh = ((5.0 - sd_tri_sh) / 7.5).clamp(0.0, 1.0).powi(2) * 0.28;
+                acc = blend_over(acc, [0.0, 0.0, 0.0, sh]);
+            }
+
+            // 2. White rounded outer rim (`#F2F2F2`, `r=14.0`).
+            let sd_outer = sd_triangle(px, py, v0, v1, v2) - 14.0;
+            let cov_outer = smooth_cov(sd_outer);
+            if cov_outer > 0.0 {
+                let rim_t = ((py - 10.0) / 106.0).clamp(0.0, 1.0);
+                let rim_v = 0.98 - rim_t * 0.06;
+                acc = blend_over(acc, [rim_v, rim_v, rim_v, cov_outer]);
+            }
+
+            // 3. Golden-yellow glossy triangle interior (`#FBE13C` -> `#EEB20E`, `4.2px` inset).
+            let sd_inner = sd_triangle(px, py, v0, v1, v2) - 9.8;
+            let cov_inner = smooth_cov(sd_inner);
+            if cov_inner > 0.0 {
+                let gt = ((py - 14.0) / 96.0).clamp(0.0, 1.0);
+                let r = (251.0 + (238.0 - 251.0) * gt) / 255.0;
+                let g = (225.0 + (178.0 - 225.0) * gt) / 255.0;
+                let b = (60.0 + (14.0 - 60.0) * gt) / 255.0;
+                acc = blend_over(acc, [r, g, b, cov_inner]);
+            }
+
+            // 4. White exclamation mark (`!` stem + dot) with soft recessed drop shadow.
+            let sd_stem_sh = sd_tapered_capsule(px, py - 1.8, 64.0, 42.0, 77.5, 6.2, 3.3);
+            let sd_dot_sh = ((px - 64.0).powi(2) + (py - 96.8).powi(2)).sqrt() - 6.3;
+            let sd_bang_sh = sd_stem_sh.min(sd_dot_sh);
+            if sd_bang_sh < 3.5 {
+                let sh = ((3.5 - sd_bang_sh) / 5.0).clamp(0.0, 1.0).powi(2) * 0.24;
+                acc = blend_over(acc, [0.45, 0.30, 0.0, sh]);
+            }
+            let sd_stem = sd_tapered_capsule(px, py, 64.0, 42.0, 77.5, 6.2, 3.3);
+            let sd_dot = ((px - 64.0).powi(2) + (py - 95.0).powi(2)).sqrt() - 6.3;
+            let cov_bang = smooth_cov(sd_stem.min(sd_dot));
+            if cov_bang > 0.0 {
+                acc = blend_over(acc, [0.97, 0.97, 0.98, cov_bang]);
+            }
+
+            // 5. Overlapping bottom-right white rounded-square app icon badge (`61×61`, `r=15`).
+            let badge_cx = 95.0_f32;
+            let badge_cy = 95.0_f32;
+            let sd_badge_sh = sd_round_rect(px, py - 1.8, badge_cx, badge_cy, 30.5, 30.5, 15.0);
+            if sd_badge_sh < 4.5 {
+                let sh = ((4.5 - sd_badge_sh) / 6.5).clamp(0.0, 1.0).powi(2) * 0.24;
+                acc = blend_over(acc, [0.0, 0.0, 0.0, sh]);
+            }
+            let sd_badge = sd_round_rect(px, py, badge_cx, badge_cy, 30.5, 30.5, 15.0);
+            let cov_badge = smooth_cov(sd_badge);
+            if cov_badge > 0.0 {
+                acc = blend_over(acc, [1.0, 1.0, 1.0, cov_badge]);
+                // Stamp AlurStudio mark in crisp pure black centered inside the badge (`38×38`).
+                let mark_half = 19.0_f32;
+                let u = (px - (badge_cx - mark_half)) / (mark_half * 2.0);
+                let v = (py - (badge_cy - mark_half)) / (mark_half * 2.0);
+                let ba = sample_brand_alpha(u, v) * cov_badge;
+                if ba > 0.01 {
+                    acc = blend_over(acc, [0.03, 0.03, 0.04, ba]);
+                }
+            }
+
+            pixels.push(rgba(
+                (acc[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (acc[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (acc[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (acc[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+            ));
+        }
+    }
+    ColorImage::new([N, N], pixels)
 }
 
 /// Rasterizes a vector cursor SVG into a straight-RGBA OS `CustomCursorImage`,
@@ -2848,5 +3037,25 @@ mod tests {
         assert!(bang.pixels()[4 * 12 + 6].a() < 120); // `!` stem cutout
         assert!(bang.pixels()[8 * 12 + 6].a() < 120); // `!` dot cutout
         assert!(bang.pixels()[9 * 12 + 6].a() > 240); // solid white below `!` dot
+
+        // CapCut 10.0 `LVModalDialog` warning badge (`warning_icon.png` `128×128`):
+        let warn = build_warning_popup_icon_image();
+        assert_eq!(warn.resolution(), [128, 128]);
+        // Yellow triangle interior left of `!`:
+        let tri_px = warn.pixels()[70 * 128 + 46];
+        assert!(tri_px.r() > 220 && tri_px.g() > 170 && tri_px.b() < 90 && tri_px.a() > 240);
+        // White `!` stem center:
+        let stem_px = warn.pixels()[58 * 128 + 64];
+        assert!(stem_px.r() > 235 && stem_px.g() > 235 && stem_px.b() > 235);
+        // White bottom-right corner badge background:
+        let badge_bg = warn.pixels()[72 * 128 + 114];
+        assert!(badge_bg.r() > 245 && badge_bg.g() > 245 && badge_bg.b() > 245);
+        // Black AlurStudio emblem pixels present inside badge:
+        let warn_px = warn.pixels();
+        let dark_badge_px = (76..114)
+            .flat_map(|y| (76..114).map(move |x| warn_px[y * 128 + x]))
+            .filter(|c| c.r() < 40 && c.g() < 40 && c.b() < 40 && c.a() > 200)
+            .count();
+        assert!(dark_badge_px > 120);
     }
 }
