@@ -22,6 +22,7 @@ mod shortcuts_dialog;
 mod svg_icons;
 mod video_inspector;
 mod video_retouch;
+mod video_transform_ui;
 mod voiceover_dialog;
 
 use capcut_core::theme::LayoutMetrics;

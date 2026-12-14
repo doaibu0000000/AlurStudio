@@ -5,6 +5,7 @@ pub mod edit_ops;
 pub mod evaluator;
 pub mod linkage;
 pub mod track;
+pub mod transform_ops;
 pub mod workspace;
 #[cfg(test)]
 mod tests;
@@ -14,4 +15,5 @@ pub use edit_ops::EditCommand;
 pub use evaluator::TimelineEvaluator;
 pub use linkage::*;
 pub use track::*;
+pub use transform_ops::*;
 pub use workspace::*;

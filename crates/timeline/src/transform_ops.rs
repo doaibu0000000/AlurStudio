@@ -1,0 +1,601 @@
+//! CapCut 10.0 `SegmentTransformViewModel` (`VECreator.dll`) & `0x1835ddd30` alignment engine:
+//! multi-clip aggregation, mixed-value detection, auto-keyframing, individual & full resets,
+//! and exact single/multi-clip alignment & distribution math.
+
+use capcut_core::editor::{
+    SegmentAlignment, TransformChannel, TransformKeyframeGroup, VideoTransform,
+    TRANSFORM_POS_MAX, TRANSFORM_POS_MIN, TRANSFORM_ROTATE_MAX, TRANSFORM_ROTATE_MIN,
+    TRANSFORM_SCALE_EDIT_MAX, TRANSFORM_SCALE_EDIT_MIN,
+};
+
+use crate::clip::TimelineClip;
+use crate::workspace::EditorWorkspaceState;
+
+/// CapCut 10.0 `SegmentTransformViewModel::uniformZoomState` (`Qt::CheckState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UniformScaleCheckState {
+    Unchecked,
+    PartiallyChecked,
+    Checked,
+}
+
+/// Aggregated numeric field across one or more selected clips (`is_mix = true` displays `"-"`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MixedScalar {
+    pub value: f32,
+    pub is_mix: bool,
+}
+
+/// Interactive state of one `< ◇ >` (`VEKeyFrame`) cluster at the current playhead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyframeNavState {
+    pub enabled: bool,
+    pub at_keyframe: bool,
+    pub has_prev: bool,
+    pub has_next: bool,
+}
+
+/// Snapshot of CapCut 10.0 `SegmentTransformViewModel` state for rendering `Video > Basic > Transform`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransformInspectorSummary {
+    pub selected_count: usize,
+    pub uniform_state: UniformScaleCheckState,
+    pub scale_x: MixedScalar,
+    pub scale_y: MixedScalar,
+    pub pos_x: MixedScalar,
+    pub pos_y: MixedScalar,
+    pub rotate_deg: MixedScalar,
+    pub multi_select: bool,
+    pub can_distribute: bool,
+    pub kf_all: KeyframeNavState,
+    pub kf_scale_x: KeyframeNavState,
+    pub kf_scale_y: KeyframeNavState,
+    pub kf_position: KeyframeNavState,
+    pub kf_rotate: KeyframeNavState,
+}
+
+/// Which scale control was edited in `SegmentTransformView.qml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformScaleAxis {
+    /// First slider (`Scale` when uniform is Checked, `Scale width` when Unchecked/PartiallyChecked).
+    ScaleOrWidth,
+    /// Second slider (`Scale height`, visible whenever `uniform_state != Checked`).
+    Height,
+}
+
+/// Sets a single Transform channel on `clip`, automatically upserting a keyframe at `timeline_secs`
+/// whenever that channel already has keyframes (matching CapCut's auto-keyframing rule).
+pub fn write_clip_transform_channel(
+    clip: &mut TimelineClip,
+    channel: TransformChannel,
+    value: f32,
+    timeline_secs: f64,
+) {
+    let local_t = clip.local_offset_secs(timeline_secs);
+    if !clip.transform_keyframes.channel(channel).is_empty() {
+        clip.transform_keyframes.upsert(channel, local_t, value);
+    } else {
+        match channel {
+            TransformChannel::ScaleX => clip.transform.scale_x = value,
+            TransformChannel::ScaleY => clip.transform.scale_y = value,
+            TransformChannel::PosX => clip.transform.pos_x = value,
+            TransformChannel::PosY => clip.transform.pos_y = value,
+            TransformChannel::RotateDeg => clip.transform.rotate_deg = value,
+        }
+    }
+}
+
+/// Computes a clip's axis-aligned bounding box width & height in canvas pixels after applying
+/// fitted aspect ratio, `(scale_x, scale_y)`, and `rotate_deg`.
+#[must_use]
+pub fn clip_canvas_aabb(
+    canvas_w: f32,
+    canvas_h: f32,
+    src_w: f32,
+    src_h: f32,
+    tf: &VideoTransform,
+) -> (f32, f32, f32) {
+    let cw = canvas_w.max(1.0);
+    let ch = canvas_h.max(1.0);
+    let sw = src_w.max(1.0);
+    let sh = src_h.max(1.0);
+    let fit_scale = (cw / sw).min(ch / sh);
+    let fit_w = sw * fit_scale;
+    let fit_h = sh * fit_scale;
+    let (sx_pct, sy_pct) = tf.effective_scales();
+    let bw = fit_w * (sx_pct / 100.0).max(0.0);
+    let bh = fit_h * (sy_pct / 100.0).max(0.0);
+    let rad = tf.rotate_deg.to_radians();
+    let c = rad.cos().abs();
+    let s = rad.sin().abs();
+    let aabb_w = bw * c + bh * s;
+    let aabb_h = bw * s + bh * c;
+    (aabb_w, aabb_h, fit_scale)
+}
+
+impl EditorWorkspaceState {
+    /// Returns all currently selected Timeline clip IDs on unlocked tracks.
+    #[must_use]
+    pub fn selected_unlocked_clip_ids(&self) -> Vec<u64> {
+        self.selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|c| !self.is_track_locked(c.track_index))
+            })
+            .collect()
+    }
+
+    fn keyframe_nav_for_clip(&self, clip: &TimelineClip, group: TransformKeyframeGroup) -> KeyframeNavState {
+        let t = self.timeline_playhead_secs;
+        let inside = t >= clip.start_secs - 1e-4 && t <= clip.end_secs() + 1e-4;
+        let local_t = clip.local_offset_secs(t);
+        KeyframeNavState {
+            enabled: inside,
+            at_keyframe: inside && clip.transform_keyframes.has_keyframe_at(group, local_t),
+            has_prev: clip.transform_keyframes.prev_keyframe_before(group, local_t).is_some(),
+            has_next: clip.transform_keyframes.next_keyframe_after(group, local_t).is_some(),
+        }
+    }
+
+    /// Computes the live CapCut 10.0 `SegmentTransformViewModel` state at `timeline_playhead_secs`
+    /// across all currently selected clips (supporting single-select, multi-select mixed states,
+    /// and keyframe navigation).
+    #[must_use]
+    pub fn transform_inspector_summary(&self) -> Option<TransformInspectorSummary> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let t = self.timeline_playhead_secs;
+
+        let mut any_uniform_true = false;
+        let mut any_uniform_false = false;
+        let eval_first = first.effective_transform_at(t);
+        let (first_sx, first_sy) = eval_first.effective_scales();
+        let mut sx_mix = false;
+        let mut sy_mix = false;
+        let mut px_mix = false;
+        let mut py_mix = false;
+        let mut rot_mix = false;
+
+        for clip in &clips {
+            if clip.transform.uniform_scale {
+                any_uniform_true = true;
+            } else {
+                any_uniform_false = true;
+            }
+            let ev = clip.effective_transform_at(t);
+            let (sx, sy) = ev.effective_scales();
+            if (sx - first_sx).abs() > 1e-2 {
+                sx_mix = true;
+            }
+            if (sy - first_sy).abs() > 1e-2 {
+                sy_mix = true;
+            }
+            if (ev.pos_x - eval_first.pos_x).abs() > 0.5 {
+                px_mix = true;
+            }
+            if (ev.pos_y - eval_first.pos_y).abs() > 0.5 {
+                py_mix = true;
+            }
+            if (ev.rotate_deg - eval_first.rotate_deg).abs() > 1e-2 {
+                rot_mix = true;
+            }
+        }
+
+        let uniform_state = match (any_uniform_true, any_uniform_false) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+
+        let multi_select = clips.len() > 1;
+        let primary = self.selected_timeline_clip().unwrap_or(first);
+        let unlocked = !self.is_track_locked(primary.track_index);
+        let kf_scale_x_group = if uniform_state == UniformScaleCheckState::Checked {
+            TransformKeyframeGroup::ScaleUniform
+        } else {
+            TransformKeyframeGroup::ScaleX
+        };
+        let mut kf_all = self.keyframe_nav_for_clip(primary, TransformKeyframeGroup::All);
+        let mut kf_scale_x = self.keyframe_nav_for_clip(primary, kf_scale_x_group);
+        let mut kf_scale_y = self.keyframe_nav_for_clip(primary, TransformKeyframeGroup::ScaleY);
+        let mut kf_position = self.keyframe_nav_for_clip(primary, TransformKeyframeGroup::Position);
+        let mut kf_rotate = self.keyframe_nav_for_clip(primary, TransformKeyframeGroup::Rotate);
+        if !unlocked || multi_select {
+            // In CapCut 10.0 (`SegmentTransformView.qml`), single-clip keyframe widgets disable when
+            // locked or multi-selected (`keyFrameEnabled: !isMultiSelect`).
+            for kf in [&mut kf_all, &mut kf_scale_x, &mut kf_scale_y, &mut kf_position, &mut kf_rotate] {
+                kf.enabled = false;
+            }
+        }
+
+        Some(TransformInspectorSummary {
+            selected_count: clips.len(),
+            uniform_state,
+            scale_x: MixedScalar {
+                value: first_sx,
+                is_mix: sx_mix,
+            },
+            scale_y: MixedScalar {
+                value: first_sy,
+                is_mix: sy_mix,
+            },
+            pos_x: MixedScalar {
+                value: eval_first.pos_x,
+                is_mix: px_mix,
+            },
+            pos_y: MixedScalar {
+                value: eval_first.pos_y,
+                is_mix: py_mix,
+            },
+            rotate_deg: MixedScalar {
+                value: eval_first.rotate_deg,
+                is_mix: rot_mix,
+            },
+            multi_select,
+            can_distribute: clips.len() >= 3,
+            kf_all,
+            kf_scale_x,
+            kf_scale_y,
+            kf_position,
+            kf_rotate,
+        })
+    }
+
+    /// Pushes an Undo snapshot if `record_undo` is true.
+    pub fn record_timeline_undo_snapshot(&mut self, snapshot: Vec<TimelineClip>) {
+        if self.timeline_clips != snapshot {
+            self.timeline_undo_stack.push(snapshot);
+            self.timeline_redo_stack.clear();
+        }
+    }
+
+    /// Updates `Scale` / `Scale width` / `Scale height` across all selected unlocked clips
+    /// (with auto-keyframing when keyframes exist on that channel).
+    pub fn apply_transform_scale(
+        &mut self,
+        axis: TransformScaleAxis,
+        value: f32,
+        record_undo: bool,
+    ) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        let clamped = value.clamp(TRANSFORM_SCALE_EDIT_MIN, TRANSFORM_SCALE_EDIT_MAX);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let t = self.timeline_playhead_secs;
+
+        for c in &mut self.timeline_clips {
+            if !targets.contains(&c.id) {
+                continue;
+            }
+            match axis {
+                TransformScaleAxis::ScaleOrWidth => {
+                    write_clip_transform_channel(c, TransformChannel::ScaleX, clamped, t);
+                    if c.transform.uniform_scale {
+                        write_clip_transform_channel(c, TransformChannel::ScaleY, clamped, t);
+                    }
+                }
+                TransformScaleAxis::Height => {
+                    write_clip_transform_channel(c, TransformChannel::ScaleY, clamped, t);
+                }
+            }
+        }
+        if let Some(snap) = prev {
+            self.record_timeline_undo_snapshot(snap);
+        }
+        true
+    }
+
+    /// Toggles `Uniform scale` (`SegmentTransformViewModel::clickUniformZoomState` `0x1839ee010`)
+    /// across all selected unlocked clips, recording an Undo snapshot.
+    pub fn set_transform_uniform_scale(&mut self, enabled: bool) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        let prev = self.timeline_clips.clone();
+        let t = self.timeline_playhead_secs;
+        for c in &mut self.timeline_clips {
+            if !targets.contains(&c.id) {
+                continue;
+            }
+            c.transform.uniform_scale = enabled;
+            if enabled {
+                let sx = c.effective_transform_at(t).scale_x;
+                write_clip_transform_channel(c, TransformChannel::ScaleY, sx, t);
+                c.transform.scale_y = c.transform.scale_x;
+            }
+        }
+        self.record_timeline_undo_snapshot(prev);
+        true
+    }
+
+    /// Updates Position X (`is_x == true`) or Position Y (`is_x == false`) across all selected unlocked clips.
+    pub fn apply_transform_position(&mut self, is_x: bool, value: f32, record_undo: bool) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        let clamped = value.clamp(TRANSFORM_POS_MIN, TRANSFORM_POS_MAX);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let t = self.timeline_playhead_secs;
+        let ch = if is_x {
+            TransformChannel::PosX
+        } else {
+            TransformChannel::PosY
+        };
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                write_clip_transform_channel(c, ch, clamped, t);
+            }
+        }
+        if let Some(snap) = prev {
+            self.record_timeline_undo_snapshot(snap);
+        }
+        true
+    }
+
+    /// Updates `Rotate` (`setRotateValue` `0x1839f1aa0`) across all selected unlocked clips.
+    pub fn apply_transform_rotate(&mut self, degrees: f32, record_undo: bool) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        let clamped = degrees.clamp(TRANSFORM_ROTATE_MIN, TRANSFORM_ROTATE_MAX);
+        let prev = record_undo.then(|| self.timeline_clips.clone());
+        let t = self.timeline_playhead_secs;
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                write_clip_transform_channel(c, TransformChannel::RotateDeg, clamped, t);
+            }
+        }
+        if let Some(snap) = prev {
+            self.record_timeline_undo_snapshot(snap);
+        }
+        true
+    }
+
+    /// CapCut `SegmentTransformViewModel::clickReset` (`0x1839edfa0`): resets all Transform fields
+    /// to default identity (`100%`, uniform ON, `0`, `0`, `0.00°`) and clears Transform keyframes.
+    pub fn reset_transform_all(&mut self) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        let prev = self.timeline_clips.clone();
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                c.transform.reset();
+                c.transform_keyframes.clear_all();
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Double-click `"Scale"` / `"Scale width"` / `"Scale height"` label (`resetCommonSliderInfo`).
+    pub fn reset_transform_scale(&mut self, axis: TransformScaleAxis) -> bool {
+        self.apply_transform_scale(axis, 100.0, true)
+    }
+
+    /// Double-click `"Position"` label (`SegmentTransformViewModel::resetPosition` `0x1839f0c80`).
+    pub fn reset_transform_position(&mut self) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        let prev = self.timeline_clips.clone();
+        let t = self.timeline_playhead_secs;
+        for c in &mut self.timeline_clips {
+            if targets.contains(&c.id) {
+                write_clip_transform_channel(c, TransformChannel::PosX, 0.0, t);
+                write_clip_transform_channel(c, TransformChannel::PosY, 0.0, t);
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Double-click `"Rotate"` label (`SegmentTransformViewModel::resetRotate` `0x1839f0cd0`).
+    pub fn reset_transform_rotate(&mut self) -> bool {
+        self.apply_transform_rotate(0.0, true)
+    }
+
+    /// Exact CapCut 10.0 `SegmentTransformViewModel::acceptSegmentAlignment` (`VECreator.dll`
+    /// `0x1839edb80` -> `0x1835ddd30`):
+    /// - Single clip (`count == 1`): aligns scaled+rotated clip bounding box flush to composition canvas
+    ///   edges (`[-canvas_w/2, +canvas_w/2] x [-canvas_h/2, +canvas_h/2]`, Y-up!).
+    /// - Multi-clip (`count >= 2`): aligns selected unlocked clips to their group bounding box.
+    /// - Distribute H/V (`count >= 3`): sorts clips along the axis and equalizes edge-to-edge gaps.
+    pub fn apply_segment_alignment(&mut self, align: SegmentAlignment) -> bool {
+        let targets = self.selected_unlocked_clip_ids();
+        if targets.is_empty() {
+            return false;
+        }
+        if align.is_distribution() && targets.len() < 3 {
+            return false;
+        }
+        let (canvas_w, canvas_h) = self
+            .timeline_canvas_dimensions()
+            .map_or((1920.0_f32, 1080.0_f32), |(w, h)| (w as f32, h as f32));
+        let t = self.timeline_playhead_secs;
+
+        struct ClipGeom {
+            id: u64,
+            cx: f64,
+            cy: f64,
+            aabb_w: f64,
+            aabb_h: f64,
+            fit_scale: f64,
+        }
+
+        let mut geoms: Vec<ClipGeom> = Vec::with_capacity(targets.len());
+        let mut min_left = f64::MAX;
+        let mut max_right = f64::MIN;
+        let mut min_bottom = f64::MAX;
+        let mut max_top = f64::MIN;
+        let mut sum_w = 0.0_f64;
+        let mut sum_h = 0.0_f64;
+
+        for &cid in &targets {
+            let Some(clip) = self.timeline_clips.iter().find(|c| c.id == cid) else {
+                continue;
+            };
+            let (src_w, src_h) = self
+                .media_by_id(clip.media_id)
+                .filter(|a| a.width > 0 && a.height > 0)
+                .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
+            let tf = clip.effective_transform_at(t);
+            let (aabb_w_f, aabb_h_f, fit_scale_f) =
+                clip_canvas_aabb(canvas_w, canvas_h, src_w, src_h, &tf);
+            let fit_scale = f64::from(fit_scale_f).max(1e-6);
+            let cx = f64::from(tf.pos_x) * fit_scale;
+            let cy = f64::from(tf.pos_y) * fit_scale;
+            let aabb_w = f64::from(aabb_w_f);
+            let aabb_h = f64::from(aabb_h_f);
+            sum_w += aabb_w;
+            sum_h += aabb_h;
+            min_left = min_left.min(cx - 0.5 * aabb_w);
+            max_right = max_right.max(cx + 0.5 * aabb_w);
+            min_bottom = min_bottom.min(cy - 0.5 * aabb_h);
+            max_top = max_top.max(cy + 0.5 * aabb_h);
+            geoms.push(ClipGeom {
+                id: cid,
+                cx,
+                cy,
+                aabb_w,
+                aabb_h,
+                fit_scale,
+            });
+        }
+        if geoms.is_empty() {
+            return false;
+        }
+        // Single-clip alignment uses exact composition canvas bounds (`0x1835de75a`: [-1.0, +1.0]).
+        if geoms.len() == 1 {
+            min_left = -0.5 * f64::from(canvas_w);
+            max_right = 0.5 * f64::from(canvas_w);
+            min_bottom = -0.5 * f64::from(canvas_h);
+            max_top = 0.5 * f64::from(canvas_h);
+        }
+
+        let gap_x = if geoms.len() >= 3 {
+            ((max_right - min_left) - sum_w) / ((geoms.len() - 1) as f64)
+        } else {
+            0.0
+        };
+        let gap_y = if geoms.len() >= 3 {
+            ((max_top - min_bottom) - sum_h) / ((geoms.len() - 1) as f64)
+        } else {
+            0.0
+        };
+
+        match align {
+            SegmentAlignment::DistributeHorizontally => {
+                geoms.sort_by(|a, b| a.cx.total_cmp(&b.cx).then(a.id.cmp(&b.id)));
+            }
+            SegmentAlignment::DistributeVertically => {
+                geoms.sort_by(|a, b| a.cy.total_cmp(&b.cy).then(a.id.cmp(&b.id)));
+            }
+            _ => {}
+        }
+
+        let prev = self.timeline_clips.clone();
+        let mut cursor_x = min_left;
+        let mut cursor_y = min_bottom;
+
+        for g in &geoms {
+            let (new_cx, new_cy) = match align {
+                SegmentAlignment::Left => (Some(min_left + 0.5 * g.aabb_w), None),
+                SegmentAlignment::HorizontalCenter => (Some(0.5 * (min_left + max_right)), None),
+                SegmentAlignment::Right => (Some(max_right - 0.5 * g.aabb_w), None),
+                SegmentAlignment::Top => (None, Some(max_top - 0.5 * g.aabb_h)),
+                SegmentAlignment::VerticalCenter => (None, Some(0.5 * (min_bottom + max_top))),
+                SegmentAlignment::Bottom => (None, Some(min_bottom + 0.5 * g.aabb_h)),
+                SegmentAlignment::DistributeHorizontally => {
+                    let target = cursor_x + 0.5 * g.aabb_w;
+                    cursor_x += g.aabb_w + gap_x;
+                    (Some(target), None)
+                }
+                SegmentAlignment::DistributeVertically => {
+                    let target = cursor_y + 0.5 * g.aabb_h;
+                    cursor_y += g.aabb_h + gap_y;
+                    (None, Some(target))
+                }
+            };
+            if let Some(clip) = self.timeline_clips.iter_mut().find(|c| c.id == g.id) {
+                if let Some(cx) = new_cx {
+                    let pos_x = ((cx / g.fit_scale) as f32).clamp(TRANSFORM_POS_MIN, TRANSFORM_POS_MAX);
+                    write_clip_transform_channel(clip, TransformChannel::PosX, pos_x, t);
+                }
+                if let Some(cy) = new_cy {
+                    let pos_y = ((cy / g.fit_scale) as f32).clamp(TRANSFORM_POS_MIN, TRANSFORM_POS_MAX);
+                    write_clip_transform_channel(clip, TransformChannel::PosY, pos_y, t);
+                }
+            }
+        }
+
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Toggles keyframe(s) for `group` on the selected unlocked primary clip at `timeline_playhead_secs`.
+    /// Returns `Some(true)` if added, `Some(false)` if deleted, or `None` if unavailable/out-of-range.
+    pub fn toggle_transform_keyframe(&mut self, group: TransformKeyframeGroup) -> Option<bool> {
+        let sel_id = self.selected_timeline_clip_id?;
+        let idx = self.timeline_clips.iter().position(|c| c.id == sel_id)?;
+        let clip = &self.timeline_clips[idx];
+        if self.is_track_locked(clip.track_index) {
+            return None;
+        }
+        let t = self.timeline_playhead_secs;
+        if t < clip.start_secs - 1e-4 || t > clip.end_secs() + 1e-4 {
+            return None;
+        }
+        let prev = self.timeline_clips.clone();
+        let local_t = clip.local_offset_secs(t);
+        let base = clip.transform;
+        let added = self.timeline_clips[idx]
+            .transform_keyframes
+            .toggle_group(group, base, local_t);
+        self.record_timeline_undo_snapshot(prev);
+        Some(added)
+    }
+
+    /// Moves `timeline_playhead_secs` to the previous (`next == false`) or next (`next == true`)
+    /// keyframe for `group` on the primary selected clip.
+    pub fn jump_to_transform_keyframe(
+        &mut self,
+        group: TransformKeyframeGroup,
+        next: bool,
+    ) -> Option<f64> {
+        let clip = self.selected_timeline_clip()?;
+        let local_t = clip.local_offset_secs(self.timeline_playhead_secs);
+        let target_offset = if next {
+            clip.transform_keyframes.next_keyframe_after(group, local_t)?
+        } else {
+            clip.transform_keyframes.prev_keyframe_before(group, local_t)?
+        };
+        let target_timeline = (clip.start_secs + target_offset).max(0.0);
+        self.timeline_playhead_secs = target_timeline;
+        self.is_playing = false;
+        Some(target_timeline)
+    }
+}

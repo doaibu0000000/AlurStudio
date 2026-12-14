@@ -621,11 +621,12 @@ pub(super) fn show_player_panel(
                     .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
                     .or_else(|| ui_state.media_textures.get(&asset.id));
                 let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-                let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
+                let eff_tf = clip.effective_transform_at(display_timeline_secs);
+                let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
                 if let Some(tex) = preview_tex {
                     if visible_canvas_clip.is_positive() {
                         let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
-                        if clip.transform.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
+                        if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
                             clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
                         } else {
                             paint_rotated_image_mirrored(
@@ -633,7 +634,7 @@ pub(super) fn show_player_panel(
                                 tex.id(),
                                 draw_rect.center(),
                                 draw_rect.size(),
-                                clip.transform.rotate_deg.to_radians(),
+                                eff_tf.rotate_deg.to_radians(),
                                 clip.quick_tools.mirror_h,
                                 Color32::WHITE,
                             );
@@ -2268,7 +2269,8 @@ pub(super) fn active_visible_clips_at_playhead(state: &EditorWorkspaceState) -> 
     clips.into_iter().map(|(_, id)| id).collect()
 }
 
-/// Resolves a clip's `(src_w, src_h, media_fit, draw_rect, geometry)` on the Player canvas.
+/// Resolves a clip's `(src_w, media_fit, draw_rect, geometry)` on the Player canvas at the
+/// current playhead time (evaluating any active Transform keyframes).
 pub(super) fn resolve_clip_edit_layout(
     state: &EditorWorkspaceState,
     clip: &TimelineClip,
@@ -2281,8 +2283,9 @@ pub(super) fn resolve_clip_edit_layout(
         .filter(|a| a.width > 0 && a.height > 0)
         .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
     let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-    let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
-    let geom = compute_player_edit_geometry(draw_rect, clip.transform.rotate_deg);
+    let eff_tf = clip.effective_transform_at(state.timeline_playhead_secs);
+    let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
+    let geom = compute_player_edit_geometry(draw_rect, eff_tf.rotate_deg);
     (src_w, media_fit, draw_rect, geom)
 }
 
@@ -2342,11 +2345,13 @@ pub(super) fn update_player_edit_control_interaction(
                 .find(|c| c.id == drag.clip_id)
                 .cloned();
             if let Some(clip_snap) = clip_snapshot {
+                let playhead_t = state.timeline_playhead_secs;
+                let eff_tf = clip_snap.effective_transform_at(playhead_t);
                 let (src_w, media_fit, draw_rect, _) =
                     resolve_clip_edit_layout(state, &clip_snap, base_rect, canvas_w, canvas_h);
                 let unit = (media_fit.width() / src_w.max(1.0)).max(1e-5);
-                let uniform_scale = clip_snap.transform.uniform_scale;
-                let cur_rot = clip_snap.transform.rotate_deg;
+                let uniform_scale = eff_tf.uniform_scale;
+                let cur_rot = eff_tf.rotate_deg;
 
                 match &mut drag.mode {
                     PlayerEditDragMode::Move {
@@ -2369,10 +2374,22 @@ pub(super) fn update_player_edit_control_interaction(
                             if let Some(c) =
                                 state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
                             {
-                                c.transform.pos_x = ((snapped_center.x - media_fit.center().x) / unit)
+                                let nx = ((snapped_center.x - media_fit.center().x) / unit)
                                     .clamp(-9999.0, 9999.0);
-                                c.transform.pos_y = (-(snapped_center.y - media_fit.center().y) / unit)
+                                let ny = (-(snapped_center.y - media_fit.center().y) / unit)
                                     .clamp(-9999.0, 9999.0);
+                                ::timeline::write_clip_transform_channel(
+                                    c,
+                                    capcut_core::editor::TransformChannel::PosX,
+                                    nx,
+                                    playhead_t,
+                                );
+                                ::timeline::write_clip_transform_channel(
+                                    c,
+                                    capcut_core::editor::TransformChannel::PosY,
+                                    ny,
+                                    playhead_t,
+                                );
                             }
                             ui.ctx().request_repaint();
                         }
@@ -2415,8 +2432,19 @@ pub(super) fn update_player_edit_control_interaction(
                             if let Some(c) =
                                 state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
                             {
-                                c.transform.scale_x = sx;
-                                c.transform.scale_y = if uniform_scale { sx } else { sy };
+                                let sy_eff = if uniform_scale { sx } else { sy };
+                                ::timeline::write_clip_transform_channel(
+                                    c,
+                                    capcut_core::editor::TransformChannel::ScaleX,
+                                    sx,
+                                    playhead_t,
+                                );
+                                ::timeline::write_clip_transform_channel(
+                                    c,
+                                    capcut_core::editor::TransformChannel::ScaleY,
+                                    sy_eff,
+                                    playhead_t,
+                                );
                             }
                             ui.ctx().request_repaint();
                         }
@@ -2442,7 +2470,12 @@ pub(super) fn update_player_edit_control_interaction(
                                 if let Some(c) =
                                     state.timeline_clips.iter_mut().find(|c| c.id == drag.clip_id)
                                 {
-                                    c.transform.rotate_deg = snapped_deg;
+                                    ::timeline::write_clip_transform_channel(
+                                        c,
+                                        capcut_core::editor::TransformChannel::RotateDeg,
+                                        snapped_deg,
+                                        playhead_t,
+                                    );
                                 }
                                 ui.ctx().request_repaint();
                             }
@@ -2457,7 +2490,13 @@ pub(super) fn update_player_edit_control_interaction(
                 .timeline_clips
                 .iter()
                 .find(|c| c.id == drag.clip_id)
-                .map(|c| (corner, c.transform.rotate_deg)),
+                .map(|c| {
+                    (
+                        corner,
+                        c.effective_transform_at(state.timeline_playhead_secs)
+                            .rotate_deg,
+                    )
+                }),
             _ => None,
         };
         ui_state.player_edit_drag = Some(drag);
@@ -2568,6 +2607,8 @@ pub(super) fn update_player_edit_control_interaction(
                 }
                 offset.x = offset.x.max(1.0);
                 offset.y = offset.y.max(1.0);
+                let sel_eff = sel.effective_transform_at(state.timeline_playhead_secs);
+                let (eff_sx, eff_sy) = sel_eff.effective_scales();
                 ui_state.player_edit_drag = Some(PlayerEditDragState {
                     clip_id: sel.id,
                     undo_snapshot: state.timeline_clips.clone(),
@@ -2577,12 +2618,8 @@ pub(super) fn update_player_edit_control_interaction(
                         center_pos: geom.center,
                         offset_pos: offset,
                         overturn,
-                        start_scale_x: sel.transform.scale_x,
-                        start_scale_y: if sel.transform.uniform_scale {
-                            sel.transform.scale_x
-                        } else {
-                            sel.transform.scale_y
-                        },
+                        start_scale_x: eff_sx,
+                        start_scale_y: eff_sy,
                         moved: false,
                     },
                     guides: PlayerEditSnapGuides::default(),
@@ -2598,13 +2635,14 @@ pub(super) fn update_player_edit_control_interaction(
             if init_vec.length_sq() < 4.0 {
                 init_vec = Vec2::new(0.0, 24.0);
             }
+            let sel_eff = sel.effective_transform_at(state.timeline_playhead_secs);
             ui_state.player_edit_drag = Some(PlayerEditDragState {
                 clip_id: sel.id,
                 undo_snapshot: state.timeline_clips.clone(),
                 mode: PlayerEditDragMode::Rotate {
                     center_pos: geom.center,
                     last_vec: init_vec,
-                    base_deg: sel.transform.rotate_deg,
+                    base_deg: sel_eff.rotate_deg,
                     unwrapped_delta_deg: 0.0,
                     moved: false,
                 },
@@ -3695,11 +3733,12 @@ pub(super) fn show_player_fullscreen_overlay(
                     .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
                     .or_else(|| ui_state.media_textures.get(&asset.id));
                 let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-                let draw_rect = apply_video_transform_rect(media_fit, src_w, &clip.transform);
+                let eff_tf = clip.effective_transform_at(state.timeline_playhead_secs);
+                let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
                 if let Some(tex) = preview_tex {
                     if visible_clip.is_positive() {
                         let clip_painter = ui.painter().with_clip_rect(visible_clip);
-                        if clip.transform.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
+                        if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
                             clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
                         } else {
                             paint_rotated_image_mirrored(
@@ -3707,7 +3746,7 @@ pub(super) fn show_player_fullscreen_overlay(
                                 tex.id(),
                                 draw_rect.center(),
                                 draw_rect.size(),
-                                clip.transform.rotate_deg.to_radians(),
+                                eff_tf.rotate_deg.to_radians(),
                                 clip.quick_tools.mirror_h,
                                 Color32::WHITE,
                             );

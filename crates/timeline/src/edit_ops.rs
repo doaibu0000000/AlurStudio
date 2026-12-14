@@ -1,4 +1,6 @@
-use capcut_core::editor::{MediaAssetKind, VideoBasicSubTab, VideoInspectorTab, VideoTransform};
+use capcut_core::editor::{
+    MediaAssetKind, TransformKeyframes, VideoBasicSubTab, VideoInspectorTab, VideoTransform,
+};
 
 use crate::clip::{ClipQuickTools, TimelineClip, VOLUME_DB_MAX, VOLUME_DB_MIN};
 use crate::track::{OverlayTrackHeaderState, TimelineToolState};
@@ -216,6 +218,7 @@ impl EditorWorkspaceState {
                 trim_in_secs,
                 trim_out_secs,
                 transform: VideoTransform::default(),
+                transform_keyframes: TransformKeyframes::default(),
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: ClipQuickTools::default(),
@@ -239,6 +242,7 @@ impl EditorWorkspaceState {
                 trim_in_secs,
                 trim_out_secs,
                 transform: VideoTransform::default(),
+                transform_keyframes: TransformKeyframes::default(),
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: ClipQuickTools::default(),
@@ -398,6 +402,7 @@ impl EditorWorkspaceState {
                 trim_in_secs,
                 trim_out_secs,
                 transform: VideoTransform::default(),
+                transform_keyframes: TransformKeyframes::default(),
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: ClipQuickTools::default(),
@@ -561,7 +566,9 @@ impl EditorWorkspaceState {
         let right_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
 
+        let (left_kf, right_kf) = clip.transform_keyframes.slice_for_split(split_offset);
         self.timeline_clips[idx].trim_out_secs = split_src;
+        self.timeline_clips[idx].transform_keyframes = left_kf;
         let mut right_tools = clip.quick_tools;
         right_tools.extracted_audio_clip_id = None;
         let right = TimelineClip {
@@ -572,6 +579,7 @@ impl EditorWorkspaceState {
             trim_in_secs: split_src,
             trim_out_secs: clip.trim_out_secs,
             transform: clip.transform,
+            transform_keyframes: right_kf,
             volume_db: clip.volume_db,
             disabled: clip.disabled,
             quick_tools: right_tools,
@@ -647,10 +655,13 @@ impl EditorWorkspaceState {
             if target_ids.contains(&cid) {
                 let clip = self.timeline_clips[i].clone();
                 if t > clip.start_secs + 0.08 && t < clip.end_secs() - 0.08 {
-                    let split_src = clip.trim_in_secs + (t - clip.start_secs);
+                    let split_offset = t - clip.start_secs;
+                    let split_src = clip.trim_in_secs + split_offset;
                     let right_id = self.next_timeline_clip_id;
                     self.next_timeline_clip_id += 1;
+                    let (left_kf, right_kf) = clip.transform_keyframes.slice_for_split(split_offset);
                     self.timeline_clips[i].trim_out_secs = split_src;
+                    self.timeline_clips[i].transform_keyframes = left_kf;
                     let mut right_tools = clip.quick_tools;
                     right_tools.extracted_audio_clip_id = None;
                     let right = TimelineClip {
@@ -661,6 +672,7 @@ impl EditorWorkspaceState {
                         trim_in_secs: split_src,
                         trim_out_secs: clip.trim_out_secs,
                         transform: clip.transform,
+                        transform_keyframes: right_kf,
                         volume_db: clip.volume_db,
                         disabled: clip.disabled,
                         quick_tools: right_tools,
@@ -695,7 +707,8 @@ impl EditorWorkspaceState {
         if split_time_secs <= clip.start_secs + 0.08 || split_time_secs >= clip.end_secs() - 0.08 {
             return false;
         }
-        let split_src = clip.trim_in_secs + (split_time_secs - clip.start_secs);
+        let split_offset = split_time_secs - clip.start_secs;
+        let split_src = clip.trim_in_secs + split_offset;
         let was_selected = self.is_timeline_clip_selected(clip_id);
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
@@ -703,7 +716,9 @@ impl EditorWorkspaceState {
         let right_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
 
+        let (left_kf, right_kf) = clip.transform_keyframes.slice_for_split(split_offset);
         self.timeline_clips[idx].trim_out_secs = split_src;
+        self.timeline_clips[idx].transform_keyframes = left_kf;
         let mut right_tools = clip.quick_tools;
         right_tools.extracted_audio_clip_id = None;
         let right = TimelineClip {
@@ -714,6 +729,7 @@ impl EditorWorkspaceState {
             trim_in_secs: split_src,
             trim_out_secs: clip.trim_out_secs,
             transform: clip.transform,
+            transform_keyframes: right_kf,
             volume_db: clip.volume_db,
             disabled: clip.disabled,
             quick_tools: right_tools,
@@ -1468,6 +1484,7 @@ impl EditorWorkspaceState {
 
         let strictly_inside = t > clip.start_secs + 0.08 && t < clip.end_secs() - 0.08;
         let freeze_start = if strictly_inside { t } else { clip.end_secs() };
+        let frozen_tf = clip.effective_transform_at(t);
         let freeze_clip = TimelineClip {
             id: freeze_id,
             media_id: clip.media_id,
@@ -1475,7 +1492,8 @@ impl EditorWorkspaceState {
             start_secs: freeze_start,
             trim_in_secs: 0.0,
             trim_out_secs: FREEZE_DUR,
-            transform: clip.transform,
+            transform: frozen_tf,
+            transform_keyframes: TransformKeyframes::default(),
             volume_db: VOLUME_DB_MIN,
             disabled: clip.disabled,
             quick_tools: freeze_tools,
@@ -1484,7 +1502,11 @@ impl EditorWorkspaceState {
         if strictly_inside {
             let right_id = self.next_timeline_clip_id;
             self.next_timeline_clip_id += 1;
+            let (left_kf, right_kf) = clip
+                .transform_keyframes
+                .slice_for_split((t - clip.start_secs).max(0.0));
             self.timeline_clips[idx].trim_out_secs = src_t;
+            self.timeline_clips[idx].transform_keyframes = left_kf;
             let mut right_tools = clip.quick_tools;
             right_tools.extracted_audio_clip_id = None;
             let right_clip = TimelineClip {
@@ -1495,6 +1517,7 @@ impl EditorWorkspaceState {
                 trim_in_secs: src_t,
                 trim_out_secs: clip.trim_out_secs,
                 transform: clip.transform,
+                transform_keyframes: right_kf,
                 volume_db: clip.volume_db,
                 disabled: clip.disabled,
                 quick_tools: right_tools,
@@ -1560,6 +1583,7 @@ impl EditorWorkspaceState {
                 trim_in_secs: clip.trim_in_secs,
                 trim_out_secs: clip.trim_out_secs,
                 transform: VideoTransform::default(),
+                transform_keyframes: TransformKeyframes::default(),
                 volume_db: clip.volume_db,
                 disabled: clip.disabled,
                 quick_tools: audio_tools,
@@ -1628,6 +1652,7 @@ impl EditorWorkspaceState {
                     trim_in_secs: seg_in,
                     trim_out_secs: seg_out,
                     transform: clip.transform,
+                    transform_keyframes: TransformKeyframes::default(),
                     volume_db: clip.volume_db,
                     disabled: clip.disabled,
                     quick_tools: seg_tools,

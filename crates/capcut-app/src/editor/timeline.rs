@@ -2060,6 +2060,40 @@ pub(super) fn show_timeline_clips_pass(
                         .circle_filled(center, 2.0, Color32::from_rgb(0x14, 0x14, 0x14));
                 }
             }
+            // CapCut 10.0 Transform keyframe diamond markers (`MainTimeLineSegmentVideo.qml`):
+            // solid `#00C1CD` cyan when playhead sits on the keyframe, crisp white diamond otherwise.
+            if !live_clip.transform_keyframes.is_empty() {
+                let kf_y = (clip_rect.min.y + TIMELINE_CLIP_HEAD_H + 8.0)
+                    .min(clip_rect.max.y - 7.0)
+                    .round();
+                let local_playhead = live_clip.local_offset_secs(state.timeline_playhead_secs);
+                let playhead_in_clip = state.timeline_playhead_secs >= live_clip.start_secs - 1e-4
+                    && state.timeline_playhead_secs <= live_clip.end_secs() + 1e-4;
+                for offset in live_clip.transform_keyframes.all_unique_offsets() {
+                    let kx = (clip_rect.min.x + (offset as f32) * px_per_sec)
+                        .clamp(clip_rect.min.x + 4.0, clip_rect.max.x - 4.0)
+                        .round();
+                    let active = playhead_in_clip
+                        && (offset - local_playhead).abs() <= capcut_core::editor::KEYFRAME_TIME_EPS_SECS;
+                    let d = 4.2_f32;
+                    let pts = vec![
+                        Pos2::new(kx, kf_y - d),
+                        Pos2::new(kx + d, kf_y),
+                        Pos2::new(kx, kf_y + d),
+                        Pos2::new(kx - d, kf_y),
+                    ];
+                    let fill = if active {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::WHITE
+                    };
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        pts,
+                        fill,
+                        Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x18)),
+                    ));
+                }
+            }
         });
         if selected {
             out.selected_borders.push((clip_rect, clip_bounds));
