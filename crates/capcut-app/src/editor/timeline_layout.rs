@@ -301,6 +301,26 @@ impl TimelineTrackStackLayout {
     }
 }
 
+/// Computes CapCut 10.0 `MainTimeLineTrackBase.qml` (`x: viewModel.x` = `00:00` / `origin_x`)
+/// visible track lane rectangle inside `clip_bounds`, keeping the `50px` left gutter
+/// (`header_divider.max.x .. origin_x`, beneath `Cover`) clean `#262626` when unscrolled.
+#[inline]
+pub(super) fn compute_track_lane_canvas_rect(
+    origin_x: f32,
+    lane: Rect,
+    clip_bounds: Rect,
+) -> Rect {
+    let left = origin_x.round().max(clip_bounds.min.x);
+    if left >= clip_bounds.max.x {
+        return Rect::NOTHING;
+    }
+    Rect::from_min_max(
+        Pos2::new(left, lane.min.y),
+        Pos2::new(clip_bounds.max.x, lane.max.y),
+    )
+    .intersect(clip_bounds)
+}
+
 /// Computes the vertical stack of the main video track (`track_index == 0`) plus any overlay video
 /// tracks (`track_index >= 1`), delegating to [`compute_timeline_track_stack_with_audio`] with `0` audio tracks.
 #[cfg(test)]
