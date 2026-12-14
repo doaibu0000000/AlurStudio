@@ -1541,3 +1541,68 @@ fn track_height_and_audio_waveform_size_match_capcut_rea() {
     assert_eq!(AudioWaveformSize::Pct60.waveform_height_for_track_px(50.0, head, false), 20.0);
     assert_eq!(AudioWaveformSize::Pct100.waveform_height_for_track_px(50.0, head, false), 32.0);
 }
+
+#[test]
+fn media_filter_switch_prunes_selection_matching_capcut_rea() {
+    let mut st = EditorWorkspaceState::new_project("filter_prune_rea", "C:/Drafts");
+    let a_id = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        54.0,
+        0,
+        0,
+        30.0,
+        "16:28:10".to_owned(),
+    );
+    let p_id = st.add_imported_media(
+        "C:/Media/274813927_n.webp.jpg".to_owned(),
+        "274813927_n.webp.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "16:28:10".to_owned(),
+    );
+    let v_id = st.add_imported_media(
+        "C:/Media/ClipDown_video.mp4".to_owned(),
+        "ClipDown_video.mp4".to_owned(),
+        MediaAssetKind::Video,
+        54.0,
+        1080,
+        1920,
+        30.0,
+        "16:28:10".to_owned(),
+    );
+
+    // 1. Batch import selects all 3 (`"3 items selected"`, `selected_media_id == None`).
+    st.select_imported_media_batch(vec![a_id, p_id, v_id], "16:28:10".to_owned());
+    assert_eq!(st.selected_media_count(), 3);
+    assert_eq!(st.selected_media_id, None);
+
+    // 2. Switch Filter `All -> Video`: retains only `v_id` (`"1 items selected"`), Player stays on Timeline.
+    assert!(!st.prune_media_selection_by_kind(Some(MediaAssetKind::Video)));
+    assert_eq!(st.selected_media_ids_effective(), vec![v_id]);
+    assert_eq!(st.selected_media_count(), 1);
+    assert_eq!(st.selected_media_id, None);
+
+    // 3. Switch Filter `Video -> Audio`: prunes `v_id`, leaving 0 selected (`"Select media to get started"`).
+    assert!(!st.prune_media_selection_by_kind(Some(MediaAssetKind::Audio)));
+    assert_eq!(st.selected_media_count(), 0);
+
+    // 4. Switching `Audio -> Image -> All` keeps 0 selected.
+    assert!(!st.prune_media_selection_by_kind(Some(MediaAssetKind::Photo)));
+    assert!(!st.prune_media_selection_by_kind(None));
+    assert_eq!(st.selected_media_count(), 0);
+
+    // 5. Single previewing Audio switched to `Video` clears preview playback & returns `true`.
+    st.select_single_media(a_id);
+    st.is_playing = true;
+    st.preview_time_secs = 12.5;
+    assert!(st.prune_media_selection_by_kind(Some(MediaAssetKind::Video)));
+    assert_eq!(st.selected_media_id, None);
+    assert_eq!(st.selected_media_count(), 0);
+    assert!(!st.is_playing);
+    assert_eq!(st.preview_time_secs, 0.0);
+}

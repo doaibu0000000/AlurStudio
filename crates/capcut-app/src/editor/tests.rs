@@ -4513,3 +4513,220 @@ fn media_list_filmstrip_view_tiles_geometry_and_e2e_match_capcut_rea() {
     assert!(st.is_media_selected(v_id));
     ui_st.stop_playback();
 }
+
+#[test]
+fn media_audio_waveform_grid_list_and_filter_popup_match_capcut_rea() {
+    // 1. Exact CapCut `AudioInfoView.qml` + `FusionUI.dll` LVColor literals & Filter popup geometry.
+    assert_eq!(MEDIA_AUDIO_WAVE_BG, Color32::from_rgb(0x0E, 0x30, 0x58)); // `Track_Steel`
+    assert_eq!(MEDIA_AUDIO_WAVE_BAR, Color32::from_rgb(0x0E, 0x81, 0xB3)); // `Track_SteelV`
+    assert_eq!(MEDIA_POPUP_HOVER_BG, Color32::from_rgb(0x40, 0x40, 0x40)); // `White0A` over `#303030`
+    assert_eq!(MEDIA_POPUP_PRESS_BG, Color32::from_rgb(0x1B, 0x1B, 0x1C)); // `Black1`
+
+    // Window-max peak folding preserves narrow transient spikes (never missed by single-point sampling).
+    let mut peaks = vec![0.25_f32; 600];
+    peaks[305] = 0.99; // +0 dBFS transient inside the middle 2px bar window
+    let mid_peak = compute_media_audio_waveform_bar_peak(&peaks, 60.0, 120.0);
+    assert!((mid_peak - 0.99).abs() < 1e-4);
+    let (grid_base, grid_orange, grid_red) = compute_waveform_bar_zones(mid_peak, 80.0);
+    assert!(grid_base > 60.0 && grid_orange >= 4.0 && grid_red >= 2.0);
+    let (list_base, list_orange, list_red) = compute_waveform_bar_zones(mid_peak, 46.0);
+    assert!(list_base > 35.0 && list_orange >= 2.0 && list_red >= 1.0);
+
+    // Filter popup geometry (`104×136`) & CapCut `LocalMediaImport2.qml:1761-1772` empty labels.
+    let flt_btn = Rect::from_min_size(Pos2::new(426.0, 60.0), Vec2::new(32.0, 24.0));
+    let flt_pop = compute_media_filter_popup_rect(flt_btn);
+    assert_eq!(flt_pop.width(), 104.0);
+    assert_eq!(flt_pop.height(), 136.0);
+    assert_eq!(media_empty_filter_label(1, false), "No videos found");
+    assert_eq!(media_empty_filter_label(2, false), "No audio found");
+    assert_eq!(media_empty_filter_label(3, false), "No photos found");
+    assert_eq!(media_empty_filter_label(1, true), "No results");
+
+    // 2. Headless E2E matching `rec_1797240518`: batch import Audio + Photo + Video, verify Grid
+    //    Audio waveform mesh, toggle Grid -> List, open Filter popup, cycle Video -> Audio -> Image -> All,
+    //    verifying zero click-through onto Row 1 underneath and exact selection pruning (`3 -> 1 -> 0 -> 0 -> 0`).
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("media_audio_filter_e2e", "C:/Drafts");
+    let a_id = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        54.0,
+        0,
+        0,
+        30.0,
+        "16:28:10".to_owned(),
+    );
+    let p_id = st.add_imported_media(
+        "C:/Media/274813927_n.webp.jpg".to_owned(),
+        "274813927_n.webp.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "16:28:10".to_owned(),
+    );
+    let v_id = st.add_imported_media(
+        "C:/Media/ClipDown_video.mp4".to_owned(),
+        "ClipDown_video.mp4".to_owned(),
+        MediaAssetKind::Video,
+        54.0,
+        1080,
+        1920,
+        30.0,
+        "16:28:10".to_owned(),
+    );
+    st.select_imported_media_batch(vec![a_id, p_id, v_id], "16:28:10".to_owned());
+
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_waveforms.insert(a_id, peaks);
+    let photo_tex = ctx.load_texture(
+        "test_photo_grid_list",
+        egui::ColorImage::new([100, 100], vec![Color32::from_rgb(0xE0, 0xE0, 0xE0); 100 * 100]),
+        egui::TextureOptions::LINEAR,
+    );
+    let strip_tex = ctx.load_texture(
+        "test_video_strip_12",
+        egui::ColorImage::new([1200, 92], vec![Color32::from_rgb(0x30, 0x50, 0x70); 1200 * 92]),
+        egui::TextureOptions::LINEAR,
+    );
+    ui_st.media_textures.insert(p_id, photo_tex);
+    ui_st.media_filmstrips.insert(v_id, strip_tex);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 48.0), Vec2::new(470.0, 314.0));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x, panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT),
+        panel_rect.max,
+    );
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((body_rect.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x + tree_w, body_rect.min.y),
+        body_rect.max,
+    );
+    let tb = compute_media_toolbar_layout(content_rect);
+    let view_btn_c = tb.view_btn.expect("view toggle button").center();
+    let flt_btn_c = tb.filter_btn.center();
+    let pop_rect = compute_media_filter_popup_rect(tb.filter_btn);
+    let flt_row_center = |idx: usize| {
+        Pos2::new(
+            pop_rect.center().x,
+            pop_rect.min.y + 6.0 + (idx as f32) * (MEDIA_FILTER_POPUP_ROW_H + MEDIA_FILTER_POPUP_ROW_GAP) + MEDIA_FILTER_POPUP_ROW_H * 0.5,
+        )
+    };
+
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        frame_t += 0.05;
+        ui_st.media_click_over_popup = false;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    let click_at = |step_fn: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape>,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    pos: Pos2| {
+        step_fn(st, ui_st, vec![egui::Event::PointerMoved(pos)]);
+        step_fn(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step_fn(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // Frame 1 (Grid View): verify Audio waveform renders steel-blue + orange + red quads in Grid mode!
+    let grid_shapes = step(&mut st, &mut ui_st, vec![]);
+    let mut has_steel_bar = false;
+    let mut has_warn_orange = false;
+    let mut has_clip_red = false;
+    for cs in &grid_shapes {
+        if let egui::Shape::Mesh(m) = &cs.shape {
+            for v in &m.vertices {
+                if v.color == MEDIA_AUDIO_WAVE_BAR {
+                    has_steel_bar = true;
+                } else if v.color == WAVE_BAR_WARN_ORANGE {
+                    has_warn_orange = true;
+                } else if v.color == WAVE_BAR_CLIP_RED {
+                    has_clip_red = true;
+                }
+            }
+        }
+    }
+    assert!(has_steel_bar, "Grid Audio card must render Track_SteelV (#0E81B3) waveform bars");
+    assert!(has_warn_orange, "Grid Audio card must render amber-orange (-6..-2 dBFS) peak tips");
+    assert!(has_clip_red, "Grid Audio card must render red (-2..+2 dBFS) clip caps");
+
+    // Toggle Grid -> List view (`3 items selected` preserved).
+    click_at(&mut step, &mut st, &mut ui_st, view_btn_c);
+    assert!(ui_st.media_list_mode);
+    assert_eq!(st.selected_media_count(), 3);
+
+    // Open Filter popup & click `"Video"` (overlaps Row 1 Audio card -> zero click-through!).
+    click_at(&mut step, &mut st, &mut ui_st, flt_btn_c);
+    assert!(ui_st.media_filter_menu_open);
+    click_at(&mut step, &mut st, &mut ui_st, flt_row_center(1));
+    assert!(!ui_st.media_filter_menu_open);
+    assert_eq!(ui_st.media_filter_kind, 1);
+    assert_eq!(st.selected_media_count(), 1);
+    assert!(st.is_media_selected(v_id));
+    assert_eq!(st.selected_media_id, None, "Player stays on Timeline 01 when narrowing batch selection");
+
+    // Open Filter popup & click `"Audio"` -> selection pruned to 0.
+    click_at(&mut step, &mut st, &mut ui_st, flt_btn_c);
+    assert!(ui_st.media_filter_menu_open);
+    click_at(&mut step, &mut st, &mut ui_st, flt_row_center(2));
+    assert_eq!(ui_st.media_filter_kind, 2);
+    assert_eq!(st.selected_media_count(), 0);
+
+    // Open Filter popup & click `"Image"` -> 0 selected, then `"All"` -> 0 selected.
+    click_at(&mut step, &mut st, &mut ui_st, flt_btn_c);
+    click_at(&mut step, &mut st, &mut ui_st, flt_row_center(3));
+    assert_eq!(ui_st.media_filter_kind, 3);
+    assert_eq!(st.selected_media_count(), 0);
+
+    click_at(&mut step, &mut st, &mut ui_st, flt_btn_c);
+    click_at(&mut step, &mut st, &mut ui_st, flt_row_center(0));
+    assert_eq!(ui_st.media_filter_kind, 0);
+    assert_eq!(st.selected_media_count(), 0);
+
+    ui_st.stop_playback();
+}
