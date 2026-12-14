@@ -22,8 +22,8 @@ mod tests;
 
 pub use cache::{ScrubCacheManager, ScrubCachePlan, compute_scrub_cache_plan};
 pub use decode::{
-    FfmpegVideoDecoder, decode_video_filmstrip, decode_video_frame_at, decode_video_frame_fast,
-    extract_shell_thumbnail,
+    FfmpegVideoDecoder, VIDEO_FILMSTRIP_TILE_COUNT, decode_video_filmstrip, decode_video_frame_at,
+    decode_video_frame_fast, extract_shell_thumbnail,
 };
 pub use probe::{
     DefaultMediaProbe, compute_playback_dimensions, compute_viewport_playback_dimensions,
