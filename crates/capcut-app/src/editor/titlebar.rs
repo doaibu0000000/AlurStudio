@@ -106,8 +106,10 @@ pub(super) fn trigger_open_share_dialog(
     ui_state.share_fps_idx = match crate::export_dialog::ExportFrameRate::from_project_label(&state.details.frame_rate) {
         crate::export_dialog::ExportFrameRate::Fps24 => 0,
         crate::export_dialog::ExportFrameRate::Fps25 => 1,
-        crate::export_dialog::ExportFrameRate::Fps30 => 2,
-        crate::export_dialog::ExportFrameRate::Fps50 | crate::export_dialog::ExportFrameRate::Fps60 => 3,
+        crate::export_dialog::ExportFrameRate::Fps2997 | crate::export_dialog::ExportFrameRate::Fps30 => 2,
+        crate::export_dialog::ExportFrameRate::Fps50
+        | crate::export_dialog::ExportFrameRate::Fps5994
+        | crate::export_dialog::ExportFrameRate::Fps60 => 3,
     };
     ui_state.share_stage = ShareDialogStage::Prepare;
     ui_state.share_space_menu_open = false;

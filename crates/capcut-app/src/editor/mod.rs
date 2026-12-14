@@ -1316,6 +1316,7 @@ pub fn show_editor_workspace(
             &mut ui_state.export_dialog,
             &ui_state.media_textures,
             ui_state.player_live_texture.as_ref(),
+            editor_icons,
             cleartype_text,
         ) {
             ui_state.show_toast(msg, ui.input(|i| i.time));
