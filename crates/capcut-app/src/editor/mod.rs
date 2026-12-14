@@ -1158,8 +1158,11 @@ pub fn show_editor_workspace(
     );
     let rects = compute_panel_rects(grid, state);
 
-    // Interactive resize splitters in the 6px dark gaps.
-    handle_panel_splitters(ui, grid, &rects, state);
+    // Interactive resize splitters in the 6px dark gaps (suppressed while marquee-dragging Media
+    // cards across the bottom divider so auto-scroll glides smoothly without splitter interference).
+    if !ui_state.media_marquee.as_ref().is_some_and(|m| m.active) {
+        handle_panel_splitters(ui, grid, &rects, state);
+    }
 
     // CapCut `VEDataItem.qml` drag-out: promote a pending Media card press into a single or
     // multi-item drag once the pointer moves `>= 6px` (preserving multi-selection when dragging a selected card).

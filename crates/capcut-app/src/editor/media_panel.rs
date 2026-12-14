@@ -152,6 +152,53 @@ pub(super) const MEDIA_MARQUEE_THRESHOLD_PX: f32 = 4.0;
 pub(super) const MEDIA_MARQUEE_FILL: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 pub(super) const MEDIA_MARQUEE_BORDER: Color32 = Color32::from_rgba_premultiplied(32, 32, 32, 32);
 
+/// Computes per-frame vertical auto-scroll delta (px) while dragging a Media bin marquee box
+/// past the top or bottom edge of `grid_rect` (`VECollectionView.qml:228-236` +
+/// `qml_96c61a2.qml:297-319`: velocity scales smoothly with edge overshoot and stops at bounds).
+#[must_use]
+pub(super) fn compute_media_marquee_auto_scroll_delta(
+    pointer_y: f32,
+    grid_rect: Rect,
+    scroll_y: f32,
+    max_scroll_y: f32,
+    dt_secs: f32,
+) -> f32 {
+    if max_scroll_y <= 0.0 || !dt_secs.is_finite() || dt_secs <= 0.0 {
+        return 0.0;
+    }
+    if pointer_y > grid_rect.max.y && scroll_y < max_scroll_y {
+        let overshoot = (pointer_y - grid_rect.max.y).max(1.0);
+        let speed = (180.0 + overshoot * 14.0).clamp(180.0, 1400.0);
+        (speed * dt_secs).min(max_scroll_y - scroll_y)
+    } else if pointer_y < grid_rect.min.y && scroll_y > 0.0 {
+        let overshoot = (grid_rect.min.y - pointer_y).max(1.0);
+        let speed = (180.0 + overshoot * 14.0).clamp(180.0, 1400.0);
+        -((speed * dt_secs).min(scroll_y))
+    } else {
+        0.0
+    }
+}
+
+/// Computes the content-space Media marquee rectangle in current viewport coordinates
+/// (`VECollectionView.qml:238-245`):
+/// - The start anchor translates with scroll UNCLIPPED so cards that scrolled off the opposite
+///   edge stay selected (`"6 items selected"` even after Row 1 or Row 3 scrolls out of view).
+/// - The moving cursor endpoint clamps to `grid_rect` so hidden rows beyond the edge only enter
+///   selection as auto-scroll reveals them (`hi_011.png` `4 items` -> `hi_012.png` `6 items`).
+#[must_use]
+pub(super) fn compute_media_marquee_box_rect(
+    start_pos: Pos2,
+    start_scroll_y: f32,
+    current_pos: Pos2,
+    current_scroll_y: f32,
+    grid_rect: Rect,
+) -> Rect {
+    let anchor_y = start_pos.y + (start_scroll_y - current_scroll_y);
+    let cur_x = current_pos.x.clamp(grid_rect.min.x, grid_rect.max.x);
+    let cur_y = current_pos.y.clamp(grid_rect.min.y, grid_rect.max.y);
+    Rect::from_two_pos(Pos2::new(start_pos.x, anchor_y), Pos2::new(cur_x, cur_y))
+}
+
 /// Computes visible-order selected media IDs intersected by `box_rect` (or additive `Ctrl` union).
 pub(super) fn compute_media_marquee_selected_ids(
     box_rect: Rect,
@@ -1853,21 +1900,79 @@ pub(super) fn show_media_panel(
         };
         let card_h = thumb_h + 18.0;
         let rows = visible_indices.len().div_ceil(cols);
-        let total_grid_h = 4.0 + (rows as f32) * (card_h + row_gap);
+        let total_grid_h = if rows == 0 {
+            0.0
+        } else {
+            4.0 + (rows as f32) * card_h + ((rows - 1) as f32) * row_gap + 16.0
+        };
         let max_grid_scroll = (total_grid_h - grid_rect.height()).max(0.0);
+        let mut grid_scrolled_this_frame = false;
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| grid_rect.contains(p))) {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
             if dy.abs() > 0.1 {
+                let prev = ui_state.media_grid_scroll_y;
                 ui_state.media_grid_scroll_y =
                     (ui_state.media_grid_scroll_y - dy).clamp(0.0, max_grid_scroll);
+                grid_scrolled_this_frame = (ui_state.media_grid_scroll_y - prev).abs() > 0.01;
             }
         } else {
             ui_state.media_grid_scroll_y = ui_state.media_grid_scroll_y.clamp(0.0, max_grid_scroll);
         }
 
-        // Precompute visible card layout rects so CapCut 10.0 `VECollectionView` marquee box-selection
-        // updates `state.selected_media_ids` on the exact same frame BEFORE cards render (zero-lag
-        // cyan borders + `"N items selected"` footer), then overlays the translucent `selectedBox` on top.
+        // Advance active Media marquee drag & edge auto-scroll FIRST (`VECollectionView.qml:228-246`)
+        // so `card_entries`, selection highlights, `"N items selected"` footer, and painted cards all
+        // reflect the updated `media_grid_scroll_y` on the exact same frame (zero 1-frame lag).
+        let mut marquee_logical_box: Option<Rect> = None;
+        let mut marquee_selection_params: Option<(Rect, bool, Vec<u64>)> = None;
+        if ui_state.dragging_media_id.is_some() || ui_state.media_click_over_popup {
+            ui_state.media_marquee = None;
+        } else if let Some(ref mut m) = ui_state.media_marquee {
+            let (down, latest_pos, escape, dt) = ui.input(|i| {
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.latest_pos(),
+                    i.key_pressed(egui::Key::Escape),
+                    i.stable_dt.clamp(0.001, 0.05),
+                )
+            });
+            if escape || !down {
+                ui_state.media_marquee = None;
+            } else {
+                if let Some(p) = latest_pos {
+                    m.current_pos = p;
+                }
+                if !m.active && m.current_pos.distance(m.start_pos) >= MEDIA_MARQUEE_THRESHOLD_PX {
+                    m.active = true;
+                }
+                if m.active {
+                    let auto_dy = compute_media_marquee_auto_scroll_delta(
+                        m.current_pos.y,
+                        grid_rect,
+                        ui_state.media_grid_scroll_y,
+                        max_grid_scroll,
+                        dt,
+                    );
+                    if auto_dy.abs() > 0.0 {
+                        ui_state.media_grid_scroll_y =
+                            (ui_state.media_grid_scroll_y + auto_dy).clamp(0.0, max_grid_scroll);
+                        grid_scrolled_this_frame = true;
+                    }
+                    let logical_box = compute_media_marquee_box_rect(
+                        m.start_pos,
+                        m.start_scroll_y,
+                        m.current_pos,
+                        ui_state.media_grid_scroll_y,
+                        grid_rect,
+                    );
+                    marquee_logical_box = Some(logical_box);
+                    marquee_selection_params =
+                        Some((logical_box, m.additive, m.base_selection.clone()));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
+        // Precompute card layout rects at the post-auto-scroll `media_grid_scroll_y`.
         let card_entries: Vec<(u64, Rect, Rect)> = visible_indices
             .iter()
             .enumerate()
@@ -1884,54 +1989,20 @@ pub(super) fn show_media_panel(
             })
             .collect();
 
-        // Advance active Media marquee box-selection (`VECollectionView` `selectedBox`).
-        let mut media_marquee_box: Option<Rect> = None;
-        if ui_state.dragging_media_id.is_some() || ui_state.media_click_over_popup {
-            ui_state.media_marquee = None;
-        } else if let Some(ref mut m) = ui_state.media_marquee {
-            let (down, latest_pos, escape) = ui.input(|i| {
-                (
-                    i.pointer.primary_down(),
-                    i.pointer.latest_pos(),
-                    i.key_pressed(egui::Key::Escape),
-                )
-            });
-            if escape || !down {
-                ui_state.media_marquee = None;
-            } else {
-                if let Some(p) = latest_pos {
-                    m.current_pos = p;
-                }
-                if !m.active && m.current_pos.distance(m.start_pos) >= MEDIA_MARQUEE_THRESHOLD_PX {
-                    m.active = true;
-                }
-                if m.active {
-                    let anchor_y = m.start_pos.y + (m.start_scroll_y - ui_state.media_grid_scroll_y);
-                    let box_rect = Rect::from_two_pos(
-                        Pos2::new(m.start_pos.x, anchor_y),
-                        m.current_pos,
-                    )
-                    .intersect(grid_rect);
-                    let pairs: Vec<(u64, Rect)> =
-                        card_entries.iter().map(|&(id, _, cr)| (id, cr)).collect();
-                    let next_sel = compute_media_marquee_selected_ids(
-                        box_rect,
-                        &pairs,
-                        m.additive,
-                        &m.base_selection,
-                    );
-                    let was_previewing = state.selected_media_id.is_some();
-                    state.set_media_box_selection(next_sel);
-                    if was_previewing {
-                        state.is_playing = false;
-                        state.preview_time_secs = 0.0;
-                        ui_state.reset_player_cache();
-                    }
-                    media_marquee_box = Some(box_rect);
-                    ui.ctx().request_repaint();
-                }
+        if let Some((logical_box, additive, base_selection)) = marquee_selection_params {
+            let pairs: Vec<(u64, Rect)> =
+                card_entries.iter().map(|&(id, _, cr)| (id, cr)).collect();
+            let next_sel =
+                compute_media_marquee_selected_ids(logical_box, &pairs, additive, &base_selection);
+            let was_previewing = state.selected_media_id.is_some();
+            state.set_media_box_selection(next_sel);
+            if was_previewing {
+                state.is_playing = false;
+                state.preview_time_secs = 0.0;
+                ui_state.reset_player_cache();
             }
         }
+        let media_marquee_box = marquee_logical_box;
         let marquee_active = media_marquee_box.is_some();
 
         // Deferred Media card selection/seek/autoplay event + right-click context menu + hover tooltips.
@@ -1963,12 +2034,17 @@ pub(super) fn show_media_panel(
                 let asset = &state.imported_media[asset_idx];
                 let (_, thumb_rect, card_rect) = card_entries[v_idx];
                 let cx = thumb_rect.min.x;
-                let keep_rect = card_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect);
+                let is_selected = state.is_media_selected(asset.id);
+                // Only extend horizontal hit keep-zone for trim handles when the card is selected;
+                // unselected cards leave the full left/right gutter free for starting marquee drag (`frame_001.png`).
+                let keep_rect = if is_selected {
+                    card_rect.expand2(Vec2::new(5.0, 0.0)).intersect(grid_rect)
+                } else {
+                    card_rect.intersect(grid_rect)
+                };
                 if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| keep_rect.contains(p))) {
                     hit_any_media_card = true;
                 }
-
-                let is_selected = state.is_media_selected(asset.id);
                 let is_preview_selected = state.selected_media_id == Some(asset.id);
                 let is_dragging_this = ui_state.dragging_media_id == Some(asset.id)
                     || ui_state.dragging_media_ids.contains(&asset.id);
@@ -2434,6 +2510,7 @@ pub(super) fn show_media_panel(
 
             // CapCut 10.0 `VECollectionView` translucent marquee rubber-band rectangle (`selectedBox`,
             // `r=2`, `LVColor.White0A` fill `#363636` / `LVColor.White1A` border `#3E3E3E`).
+            // Painted unclipped inside `grid_rect`'s clip rect so scrolled-off anchor edges clip cleanly.
             if let Some(box_rect) = media_marquee_box {
                 if box_rect.width() >= 1.0 && box_rect.height() >= 1.0 {
                     ui.painter().rect(
@@ -2444,6 +2521,24 @@ pub(super) fn show_media_panel(
                         StrokeKind::Inside,
                     );
                 }
+            }
+
+            // Subtle CapCut `ScrollBar.vertical` thumb while scrolling or marquee auto-scrolling.
+            if max_grid_scroll > 0.0 && (grid_scrolled_this_frame || marquee_active) {
+                let track_h = (grid_rect.height() - 8.0).max(16.0);
+                let thumb_h = ((grid_rect.height() / total_grid_h.max(1.0)) * track_h)
+                    .clamp(24.0, track_h);
+                let scroll_t = (ui_state.media_grid_scroll_y / max_grid_scroll).clamp(0.0, 1.0);
+                let thumb_y = (grid_rect.min.y + 4.0 + scroll_t * (track_h - thumb_h)).round();
+                let sb_rect = Rect::from_min_size(
+                    Pos2::new((grid_rect.max.x - 6.0).round(), thumb_y),
+                    Vec2::new(4.0, thumb_h.round()),
+                );
+                ui.painter().rect_filled(
+                    sb_rect,
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 64),
+                );
             }
         });
         if let Some((tip_anchor, tip_text)) = rough_cut_tooltip {
