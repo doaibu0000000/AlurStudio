@@ -35,6 +35,7 @@ use crate::svg_icons::SidebarIconTextures;
 use crate::video_inspector;
 
 
+mod media_context_menu;
 mod media_panel;
 mod playback;
 mod player;
@@ -45,6 +46,7 @@ mod titlebar;
 #[cfg(test)]
 mod tests;
 
+use media_context_menu::*;
 use media_panel::*;
 use playback::*;
 use player::*;
@@ -453,6 +455,23 @@ pub struct EditorUiState {
     pub media_search_open: bool,
     pub media_search_focus_req: bool,
     pub media_search_query: String,
+    /// CapCut 10.0 `MediaInfoView.qml` right-click context menu (`222×288`) & `Restore LUT` submenu.
+    pub media_ctx_menu: MediaContextMenuState,
+    /// CapCut 10.0 `NameDialogViewModel` (`212×148`) Media card Rename modal.
+    pub media_rename_dialog: MediaRenameDialogState,
+    /// CapCut 10.0 `LVModalDialog` confirmation when deleting media currently in use on the Timeline.
+    pub media_delete_confirm: MediaDeleteConfirmState,
+    /// Active `Restore LUT` name bound per Media bin asset ID (`None` = unapplied).
+    pub media_restore_luts: HashMap<u64, String>,
+    /// Imported LUT history `(display_name, file_path)` shown under `Restore LUT` submenu.
+    pub restore_lut_history: Vec<(String, String)>,
+    /// Logical folders created via `"New folder with selected item"` inside the Media bin.
+    pub media_folders: Vec<MediaFolder>,
+    /// Currently open Media bin folder ID (`None` = top-level `"All"` view).
+    pub active_media_folder_id: Option<u64>,
+    pub next_media_folder_id: u64,
+    pub media_ctx_async_tx: Option<mpsc::Sender<MediaContextAsyncResult>>,
+    pub media_ctx_async_rx: Option<mpsc::Receiver<MediaContextAsyncResult>>,
     pub media_click_deselect_requested: bool,
     pub media_click_over_popup: bool,
     pub media_textures: HashMap<u64, egui::TextureHandle>,
@@ -1085,6 +1104,7 @@ pub fn show_editor_workspace(
     editor_icons.ensure_scale(ui.ctx());
     ui.ctx().set_cursor_image(None);
     poll_media_imports_and_playback(ui, state, ui_state);
+    poll_media_context_async(ui, state, ui_state);
     let full = ui.max_rect();
     if ui_state.player_fullscreen_active {
         show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
@@ -1105,6 +1125,9 @@ pub fn show_editor_workspace(
         || ui_state.share_dialog_open
         || ui_state.pro_popup_open
         || ui_state.credits_usage_dialog_open
+        || ui_state.media_ctx_menu.open
+        || ui_state.media_rename_dialog.open
+        || ui_state.media_delete_confirm.open
         || pointer_over_voiceover;
 
     let mut command: Option<EditorCommand> = None;
@@ -1328,6 +1351,9 @@ pub fn show_editor_workspace(
     }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
+    show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
+    show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
+    show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
