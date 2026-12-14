@@ -571,6 +571,10 @@ pub struct EditorUiState {
     /// leaves a paused Media card after hover-previewing with `Preview axis (S)` ON, Player returns
     /// immediately to `"Player-Timeline 01"` while keeping the card selected (`"1 items selected"`).
     pub media_preview_ended_by_hover: bool,
+    /// Tracks whether the pointer hovered any Media card thumbnail on the previous frame so exiting
+    /// a paused card immediately after `Space` pause or click (`rec_1797244791` `c_018 -> c_021`,
+    /// while yellow `previewLine` is still suppressed) still triggers `endPreviewOnGoing()`.
+    pub media_thumb_was_hovered: bool,
     /// Last activity timestamp (`ui.input().time`) for CapCut `VECollectionView` `ScrollBar.vertical` auto-fade.
     pub media_grid_last_scroll_at: f64,
     /// Active drag grab offset inside the Media panel vertical scrollbar thumb.
@@ -867,6 +871,7 @@ impl EditorUiState {
         self.player_still_req_key = None;
         self.media_preview_axis_hover = None;
         self.media_preview_ended_by_hover = false;
+        self.media_thumb_was_hovered = false;
         self.media_preview_still_key = None;
         self.timeline_still_key = None;
         self.last_scrub_frame_key = None;

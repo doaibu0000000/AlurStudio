@@ -308,47 +308,53 @@ fn media_card_click_autoplay_and_seek_match_capcut_rea() {
     let thumb = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(120.0, 80.0));
     let click_mid = Some(Pos2::new(160.0, 140.0)); // 50% across thumbnail
 
-    // 1. Clicking an UNSELECTED video card anywhere (even at 50% X) MUST start from 0.0 and auto-play
-    //    (`MediaInfoViewModel::checkPreviewClicked` early-returns when !isSelected; `clicked` -> `vtable[0x288]`).
+    // 1a. Preview axis OFF: clicking an UNSELECTED video card starts from `in_ratio` (`0.0`) and auto-plays
+    //     (`MediaInfoViewModel::clicked` `0x18204140e -> 0x18203d5c0`).
     assert_eq!(
-        resolve_media_card_interaction(false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        resolve_media_card_interaction(false, false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
         Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 0.0, auto_play: true })
     );
-    // With rough-cut trim [0.25, 0.75], clicking unselected starts from in_secs (3.5s) and auto-plays.
+    // With rough-cut trim [0.25, 0.75], clicking unselected (Preview axis OFF) starts from in_secs (3.5s) and auto-plays.
     assert_eq!(
-        resolve_media_card_interaction(false, false, false, 14.0, 0.25, 0.75, thumb, click_mid, true, false, false),
+        resolve_media_card_interaction(false, false, false, false, 14.0, 0.25, 0.75, thumb, click_mid, true, false, false),
         Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 3.5, auto_play: true })
     );
-    // Clicking an unselected photo selects at 0.0 without auto-play.
+    // 1b. Preview axis ON (`VECreator.dll` `0x182041403..0x182041455`, `rec_1797244791` `a_04..08`, `v1_04..10`, `f_051`):
+    //     clicking an UNSELECTED video/audio card at 50% X copies clicked X into white `playLine` (7.0s) and stays PAUSED!
     assert_eq!(
-        resolve_media_card_interaction(false, false, true, 0.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        resolve_media_card_interaction(false, false, false, true, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 7.0, auto_play: false })
+    );
+    // Clicking an unselected photo selects at 0.0 without auto-play (regardless of Preview axis).
+    assert_eq!(
+        resolve_media_card_interaction(false, false, true, true, 5.0, 0.0, 1.0, thumb, click_mid, true, false, false),
         Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 0.0, auto_play: false })
     );
     // Dragging an unselected card does NOT trigger seek-scrub.
     assert_eq!(
-        resolve_media_card_interaction(false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, false, true, false),
+        resolve_media_card_interaction(false, false, false, true, 14.0, 0.0, 1.0, thumb, click_mid, false, true, false),
         None
     );
 
     // 2. Clicking an ALREADY-SELECTED video card inside thumbnail seeks to clicked X and preserves playing state.
     assert_eq!(
-        resolve_media_card_interaction(true, true, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        resolve_media_card_interaction(true, true, false, true, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
         Some(MediaCardClickOutcome::SeekSelected { target_secs: 7.0, reset_trim: false, keep_playing: true })
     );
     assert_eq!(
-        resolve_media_card_interaction(true, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        resolve_media_card_interaction(true, false, false, true, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
         Some(MediaCardClickOutcome::SeekSelected { target_secs: 7.0, reset_trim: false, keep_playing: false })
     );
     // Clicking outside rough-cut range on an already-selected card resets trim (`checkInRoughCut` `0x182040cb0`).
     let click_outside_trim = Some(Pos2::new(115.0, 140.0)); // 12.5% < 25% in_ratio -> exact 1.75s
     assert_eq!(
-        resolve_media_card_interaction(true, true, false, 14.0, 0.25, 0.75, thumb, click_outside_trim, true, false, false),
+        resolve_media_card_interaction(true, true, false, true, 14.0, 0.25, 0.75, thumb, click_outside_trim, true, false, false),
         Some(MediaCardClickOutcome::SeekSelected { target_secs: 1.75, reset_trim: true, keep_playing: true })
     );
     // Clicking filename below thumbnail on already-selected card does not jump playhead.
     let click_label = Some(Pos2::new(140.0, 190.0));
     assert_eq!(
-        resolve_media_card_interaction(true, true, false, 14.0, 0.0, 1.0, thumb, click_label, true, false, false),
+        resolve_media_card_interaction(true, true, false, true, 14.0, 0.0, 1.0, thumb, click_label, true, false, false),
         None
     );
 
@@ -5044,6 +5050,214 @@ fn media_hover_preview_audio_cover_filename_tooltip_and_scrollbar_match_capcut_r
         st.selected_media_id,
         Some(v_id),
         "Dragging Media vertical scrollbar must not deselect Media cards"
+    );
+
+    ui_st.stop_playback();
+}
+
+#[test]
+fn media_preview_axis_click_seek_pause_and_space_exit_e2e_rea() {
+    // Full headless E2E mirroring `rec_1797244791` (`VECreator.dll` `0x182041403..0x182041455` +
+    // `0x181ee9d90..0x182011200`):
+    // 1. Clicking unselected Audio at 24% X (`a_04..08`) selects it, sets white `playLine` to 24%
+    //    (NOT 0.0!), and stays PAUSED (`▶`) until `Space` starts playback (`a_09`).
+    // 2. Moving cursor off card while PLAYING keeps playback running (`f_007`, `f_025`, `f_055..058`).
+    // 3. Pressing `Space` to PAUSE while cursor is inside the thumbnail (`c_018`) and then moving
+    //    cursor directly off the thumbnail without triggering yellow line first (`c_021`) STILL
+    //    fires `endPreviewOnGoing()` -> Player returns to `"Player-Timeline 01"`, card stays selected!
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1214", "C:/Projects");
+    st.timeline.preview_axis = true;
+    let mut ui_st = EditorUiState {
+        media_list_mode: true,
+        ..EditorUiState::default()
+    };
+
+    let (a_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\1214.MP3".into(),
+        "1214.MP3".into(),
+        MediaAssetKind::Audio,
+        53.57,
+        0,
+        0,
+        30.0,
+        "17:35:38".into(),
+    );
+    let (v_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\clip.mp4".into(),
+        "ClipDown.App_video.mp4".into(),
+        MediaAssetKind::Video,
+        53.53,
+        1080,
+        1920,
+        30.0,
+        "17:35:38".into(),
+    );
+    st.clear_media_selection();
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(0.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            full.max,
+        ),
+        &st,
+    );
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            rects.media.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        rects.media.max,
+    );
+    let clipper_min_y = content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT;
+    let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_min_y);
+    let list_thumb_w = ((grid_rect.width() - 24.0).max(120.0)).floor();
+    let list_card_h = MEDIA_LIST_CARD_H + 18.0;
+    let row_thumb = |row: usize| -> Rect {
+        let cx = (grid_rect.min.x + 12.0).round();
+        let cy = (grid_rect.min.y + MEDIA_GRID_TOP_MARGIN
+            + (row as f32) * (list_card_h + MEDIA_LIST_ROW_GAP))
+            .round();
+        Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(list_thumb_w, MEDIA_LIST_CARD_H))
+    };
+
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>| {
+        frame_t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            poll_media_imports_and_playback(ui, st, ui_st);
+            show_media_panel(ui, rects.media, st, ui_st, &icons, &mut ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+    let space_ev = || egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    // 1. Hover unselected Audio at 24% X (`f_001`) -> single-click (`a_04`):
+    //    selects Audio at ~12.86s and STAYS PAUSED (`▶`)!
+    let r0 = row_thumb(0);
+    let a_pt = Pos2::new(r0.min.x + r0.width() * 0.24, r0.center().y);
+    step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(a_pt)]);
+    assert_eq!(ui_st.media_preview_axis_hover.map(|(id, _)| id), Some(a_id));
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(a_pt),
+            egui::Event::PointerButton {
+                pos: a_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(a_pt),
+            egui::Event::PointerButton {
+                pos: a_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(st.selected_media_id, Some(a_id));
+    assert!(!st.is_playing, "Clicking unselected Audio with Preview axis ON must stay paused (a_04..08)");
+    assert!(
+        (st.preview_time_secs - 53.57 * 0.24).abs() < 0.3,
+        "White playLine must land at clicked X (~12.86s), got {}",
+        st.preview_time_secs
+    );
+    assert_eq!(resolve_active_media_preview(&st, &ui_st).map(|(a, _, _)| a.id), Some(a_id));
+
+    // 2. Press Space (`a_09`) -> starts playing; moving cursor off thumbnail while playing keeps playing (`f_007`, `f_025`).
+    step(&mut st, &mut ui_st, vec![space_ev()]);
+    assert!(st.is_playing);
+    let below_r0 = Pos2::new(r0.min.x + 40.0, r0.max.y + 10.0);
+    step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(below_r0)]);
+    assert!(st.is_playing, "Moving cursor off Audio thumbnail while playing must keep playing");
+    assert!(!ui_st.media_preview_ended_by_hover);
+    assert_eq!(resolve_active_media_preview(&st, &ui_st).map(|(a, _, _)| a.id), Some(a_id));
+
+    // 3. Click unselected Video at 33% X (`v1_04`) -> selected at ~17.66s, PAUSED (`▶`), then Space play (`v1_11`).
+    st.is_playing = false;
+    ui_st.stop_playback();
+    st.clear_media_selection();
+    let r1 = row_thumb(1);
+    let v_pt = Pos2::new(r1.min.x + r1.width() * 0.33, r1.center().y);
+    step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(v_pt)]);
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(v_pt),
+            egui::Event::PointerButton {
+                pos: v_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(v_pt),
+            egui::Event::PointerButton {
+                pos: v_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(st.selected_media_id, Some(v_id));
+    assert!(!st.is_playing, "Clicking unselected Video with Preview axis ON must stay paused (v1_04..10)");
+    assert!((st.preview_time_secs - 53.53 * 0.33).abs() < 0.3);
+
+    // Start playing with Space (`v1_11`), then pause with Space while cursor is STILL inside thumbnail (`c_018`)!
+    step(&mut st, &mut ui_st, vec![space_ev()]);
+    assert!(st.is_playing);
+    step(&mut st, &mut ui_st, vec![space_ev()]);
+    assert!(!st.is_playing);
+    assert!(ui_st.media_preview_axis_hover.is_none(), "Yellow axis stays suppressed after Space pause (c_018)");
+    assert!(ui_st.media_thumb_was_hovered, "Cursor is still hovering thumbnail at Space pause");
+    assert_eq!(resolve_active_media_preview(&st, &ui_st).map(|(a, _, _)| a.id), Some(v_id));
+
+    // Move cursor directly DOWN off thumbnail onto filename WITHOUT moving inside thumbnail first (`c_018 -> c_021`):
+    // `endPreviewOnGoing()` MUST still fire -> Player immediately returns to `"Player-Timeline 01"`, card stays selected!
+    let v_fname = Pos2::new(v_pt.x, r1.max.y + 8.0);
+    step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(v_fname)]);
+    assert_eq!(st.selected_media_id, Some(v_id), "Card must stay selected after paused hover exit (c_021)");
+    assert!(
+        ui_st.media_preview_ended_by_hover,
+        "Exiting thumbnail right after Space pause (while yellow axis suppressed) must trigger endPreviewOnGoing"
+    );
+    assert!(
+        resolve_active_media_preview(&st, &ui_st).is_none(),
+        "Player must immediately return to Player-Timeline 01 on c_018 -> c_021 exit"
     );
 
     ui_st.stop_playback();

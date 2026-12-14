@@ -308,9 +308,12 @@ pub(super) fn classify_media_deselect_click(
 /// `0x1820407a0` + `MediaInfoViewModel::clicked` `0x1820413e0` -> `vtable[0x288]` `0x18203d5c0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum MediaCardClickOutcome {
-    /// Unselected card clicked: `checkPreviewClicked` early-returns (`!isSelected()`), then
-    /// `clicked` selects the clip, seeks to `in_secs` (`0.0` if untrimmed), and starts auto-play
-    /// (`feature_gray_config.enable_auto_play_for_preview == true`, `lambda_body_182039bc0`).
+    /// Unselected card clicked (`MediaInfoViewModel::clicked` `0x1820413e0`):
+    /// - When `Preview axis (S)` is ON (`0x182041403..0x182041455`): copies the hovered/clicked X
+    ///   ratio into `progressData` (white `playLine`), selects the card, and stays **paused** (`auto_play: false`)
+    ///   so the user can scrub or press `Space` from that exact timestamp (`rec_1797244791`).
+    /// - When `Preview axis (S)` is OFF (`0x18204140e -> 0x18203d5c0`): selects the card, seeks to
+    ///   `in_ratio` (`0.0` if untrimmed), and auto-plays (`auto_play: !is_photo`).
     SelectAndAutoPlay { target_secs: f64, auto_play: bool },
     /// Already-selected card clicked inside thumbnail: `checkPreviewClicked` seeks to clicked `x`,
     /// resets rough-cut range to `(0.0, 1.0)` if clicked outside `[in_ratio, out_ratio]`
@@ -329,6 +332,7 @@ pub(super) fn resolve_media_card_interaction(
     was_selected: bool,
     was_playing: bool,
     is_photo: bool,
+    preview_axis_enabled: bool,
     duration_secs: f64,
     in_ratio: f32,
     out_ratio: f32,
@@ -340,14 +344,27 @@ pub(super) fn resolve_media_card_interaction(
 ) -> Option<MediaCardClickOutcome> {
     if !was_selected {
         if clicked {
-            let target_secs = if is_photo {
-                0.0
-            } else {
-                (in_ratio.clamp(0.0, 1.0) as f64) * duration_secs.max(0.0)
-            };
+            if is_photo {
+                return Some(MediaCardClickOutcome::SelectAndAutoPlay {
+                    target_secs: 0.0,
+                    auto_play: false,
+                });
+            }
+            if preview_axis_enabled {
+                let raw_ratio = pointer_pos
+                    .filter(|p| thumb_rect.contains(*p))
+                    .map_or(in_ratio.clamp(0.0, 1.0), |p| {
+                        ((p.x - thumb_rect.min.x) / thumb_rect.width().max(1.0)).clamp(0.0, 1.0)
+                    });
+                return Some(MediaCardClickOutcome::SelectAndAutoPlay {
+                    target_secs: f64::from(raw_ratio) * duration_secs.max(0.0),
+                    auto_play: false,
+                });
+            }
+            let target_secs = f64::from(in_ratio.clamp(0.0, 1.0)) * duration_secs.max(0.0);
             return Some(MediaCardClickOutcome::SelectAndAutoPlay {
                 target_secs,
-                auto_play: !is_photo,
+                auto_play: true,
             });
         }
         return None;
@@ -1691,6 +1708,7 @@ pub(super) fn show_media_panel(
         ui_state.media_preview_axis_suppressed = false;
         ui_state.media_preview_axis_last_pos = None;
         ui_state.media_preview_ended_by_hover = false;
+        ui_state.media_thumb_was_hovered = false;
     }
 
     if state.active_media_tab == MediaMainTab::Media
@@ -2797,6 +2815,7 @@ pub(super) fn show_media_panel(
                         is_preview_selected,
                         state.is_playing,
                         asset.kind == MediaAssetKind::Photo,
+                        state.timeline.preview_axis,
                         asset.duration_secs,
                         in_ratio,
                         out_ratio,
@@ -2960,7 +2979,7 @@ pub(super) fn show_media_panel(
                 // (`0x1820187f0`): yellow `#F2C921` preview axis tracks cursor X across ANY hovered
                 // Media card (`Video`, `Photo`, or `Audio`; selected OR unselected; Grid OR List)
                 // when `Preview axis (S)` is ON and paused (`z: 0`, beneath cyan selection border & `+`).
-                if pointer_over_thumb || add_btn_hovered {
+                if pointer_over_thumb || add_btn_hovered || handle_active || handle_dragging {
                     pointer_in_any_media_thumb = true;
                 }
                 let can_preview_axis = state.timeline.preview_axis
@@ -3246,6 +3265,8 @@ pub(super) fn show_media_panel(
                 }
             }
         });
+        let exited_thumb = ui_state.media_thumb_was_hovered && !pointer_in_any_media_thumb;
+        ui_state.media_thumb_was_hovered = pointer_in_any_media_thumb;
         if !pointer_in_any_media_thumb {
             ui_state.media_preview_axis_suppressed = false;
             ui_state.media_preview_axis_last_pos = None;
@@ -3259,8 +3280,8 @@ pub(super) fn show_media_panel(
             if changed {
                 ui.ctx().request_repaint();
             }
-        } else if ui_state.media_preview_axis_hover.is_some() {
-            ui_state.media_preview_axis_hover = None;
+        } else if ui_state.media_preview_axis_hover.is_some() || exited_thumb {
+            let had_hover = ui_state.media_preview_axis_hover.take().is_some();
             if !state.is_playing
                 && state.timeline.preview_axis
                 && !pointer_in_any_media_thumb
@@ -3269,11 +3290,13 @@ pub(super) fn show_media_panel(
                 && !dragging_media
             {
                 // CapCut `VECreator.dll` `0x181ee9f5b -> 0x182011200` (`endPreviewOnGoing`):
-                // exiting a hovered card while paused returns Player to `"Player-Timeline 01"`
-                // while keeping any selected card highlighted (`frame_015.png`, `frame_019.png`).
+                // exiting any hovered card thumbnail while paused with `Preview axis (S)` ON
+                // (even immediately after `Space` pause or click while yellow `previewLine` is
+                // suppressed — `rec_1797244791` `c_018 -> c_021`, `frame_015`, `frame_019`)
+                // returns Player to `"Player-Timeline 01"` while keeping the card selected.
                 ui_state.media_preview_ended_by_hover = true;
             }
-            if !state.is_playing {
+            if !state.is_playing && (had_hover || exited_thumb) {
                 ui_state.media_preview_still_key = None;
                 ui_state.player_still_req_key = None;
                 ui_state.last_scrub_frame_key = None;
@@ -3471,6 +3494,20 @@ pub(super) fn show_media_panel(
                     target_secs,
                     auto_play,
                 } => {
+                    let keep_live_frame = !auto_play
+                        && ui_state
+                            .player_live_texture
+                            .as_ref()
+                            .is_some_and(|(lid, _)| *lid == id);
+                    if let Some(&(in_r, out_r)) = ui_state.media_trim_ranges.get(&id) {
+                        if let Some(asset) = state.media_by_id(id) {
+                            let dur = asset.duration_secs.max(0.001);
+                            let ratio = (target_secs / dur) as f32;
+                            if (in_r > 0.0 || out_r < 1.0) && (ratio < in_r || ratio > out_r) {
+                                ui_state.media_trim_ranges.insert(id, (0.0, 1.0));
+                            }
+                        }
+                    }
                     state.select_single_media(id);
                     state.clear_timeline_selection();
                     state.preview_time_secs = target_secs;
@@ -3478,7 +3515,9 @@ pub(super) fn show_media_panel(
                     ui_state.stop_playback();
                     ui_state.seek_worker.flush_and_cancel();
                     ui_state.scrub_cache.set_playback_active(state.is_playing);
-                    ui_state.player_live_texture = None;
+                    if !keep_live_frame {
+                        ui_state.player_live_texture = None;
+                    }
                     ui_state.player_still_req_key = None;
                     ui_state.last_scrub_frame_key = None;
                     ui_state.audio_levels = [0.0, 0.0];
