@@ -6606,3 +6606,249 @@ fn audio_track_settings_menu_and_per_track_short_default_tall_heights_e2e_rea() 
         "Tall Audio clip (72px) must render taller waveform bars across its 56px waveform strip (tall={tall_wave_h}, default={default_wave_h})"
     );
 }
+
+#[test]
+fn photo_clip_50px_cover_tiles_and_all_height_waveform_presets_e2e_rea() {
+    // 1. Unit verification of CapCut 10.0 `VECreator.dll` `0x18283494a` (`TIMELINE_FRAME_TILE_W = 50.0`)
+    //    + `VEFramePaintedItem` (`0x186e13b26..0x186e13b48`, `Qt::KeepAspectRatioByExpanding`) cover UVs.
+    assert_eq!(TIMELINE_FRAME_TILE_W, 50.0);
+    let uv_def30 = compute_timeline_tile_cover_uv(0.95, 50.0, 40.0, 0, 1);
+    assert!((uv_def30.min.x - 0.0).abs() < 1e-4 && (uv_def30.max.x - 1.0).abs() < 1e-4);
+    assert!(uv_def30.min.y > 0.10 && uv_def30.max.y < 0.90, "Default 30% 50×40 must vertically center-crop 0.95 portrait");
+
+    let uv_tall30 = compute_timeline_tile_cover_uv(0.95, 50.0, 66.0, 0, 1);
+    assert!((uv_tall30.min.y - 0.0).abs() < 1e-4 && (uv_tall30.max.y - 1.0).abs() < 1e-4);
+    assert!(uv_tall30.min.x > 0.08 && uv_tall30.max.x < 0.92, "Tall 30% 50×66 must keep full height & crop sides");
+
+    let uv_tall60 = compute_timeline_tile_cover_uv(0.95, 50.0, 31.0, 0, 1);
+    assert!((uv_tall60.min.x - 0.0).abs() < 1e-4 && (uv_tall60.max.x - 1.0).abs() < 1e-4);
+    assert!(uv_tall60.min.y > uv_def30.min.y + 0.05, "Tall 60% 50×31 crops more vertically than Default 30%");
+
+    let uv_sheet = compute_timeline_tile_cover_uv(100.0 / 92.0, 50.0, 40.0, 3, 12);
+    assert!(uv_sheet.min.x >= 3.0 / 12.0 - 1e-4 && uv_sheet.max.x <= 4.0 / 12.0 + 1e-4);
+    assert!(uv_sheet.min.y > 0.05 && uv_sheet.max.y < 0.95);
+
+    // 2. Headless E2E across ALL 5 CapCut 10.0 Main Track Photo states:
+    //    Default 30% (40/16) -> Short 30% (22px minimalMode) -> Tall 30% (66/27) -> Tall 60% (31/62) -> Tall 100% (0/93).
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("PhotoHeightWaveE2E", "19:59:00");
+    let (p_id, _) = st.upsert_imported_media(
+        "C:\\media\\274813927_368095331552604_412504591759.jpg".to_owned(),
+        "274813927_368095331552604_412504591759.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        950,
+        1000,
+        30.0,
+        "19:59:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline(p_id, 0.0, 1.0, "19:59:01".to_owned()).unwrap();
+    let mut ui_st = EditorUiState::default();
+    let photo_tex = ctx.load_texture(
+        "test_photo_950x1000",
+        egui::ColorImage::filled([95, 100], Color32::from_rgb(0xEE, 0xEE, 0xEE)),
+        egui::TextureOptions::LINEAR,
+    );
+    let photo_tex_id = photo_tex.id();
+    ui_st.media_textures.insert(p_id, photo_tex);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+    let tb_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), 32.0));
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+    let run_tl = |st: &mut EditorWorkspaceState,
+                  ui_st: &mut EditorUiState,
+                  ct: &mut ClearTypeTextCache,
+                  t: f64,
+                  events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(bounds),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    // Inspect painted photo tile quads (`texture_id == photo_tex_id`) in a frame.
+    let inspect_photo_tiles = |shapes: &[egui::epaint::ClippedShape]| -> Vec<(f32, f32, Rect)> {
+        let mut tiles = Vec::new();
+        for cs in shapes {
+            if let egui::Shape::Mesh(m) = &cs.shape {
+                if m.texture_id == photo_tex_id && m.vertices.len() >= 4 {
+                    for chunk in m.vertices.chunks_exact(4) {
+                        let min_x = chunk.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+                        let max_x = chunk.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+                        let min_y = chunk.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+                        let max_y = chunk.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
+                        let u0 = chunk.iter().map(|v| v.uv.x).fold(f32::INFINITY, f32::min);
+                        let u1 = chunk.iter().map(|v| v.uv.x).fold(f32::NEG_INFINITY, f32::max);
+                        let v0 = chunk.iter().map(|v| v.uv.y).fold(f32::INFINITY, f32::min);
+                        let v1 = chunk.iter().map(|v| v.uv.y).fold(f32::NEG_INFINITY, f32::max);
+                        tiles.push((max_x - min_x, max_y - min_y, Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1))));
+                    }
+                }
+            }
+        }
+        tiles
+    };
+
+    let current_stack = |st: &EditorWorkspaceState| {
+        let canvas = compute_timeline_canvas_layout_ex(panel_rect, tb_rect, 0.0, false, true);
+        let ov_h = st.overlay_track_heights();
+        let au_h = st.audio_track_heights();
+        compute_timeline_track_stack_with_heights(
+            panel_rect,
+            &canvas,
+            st.main_track.height_mode.clip_height_px(),
+            &ov_h,
+            &au_h,
+            0.0,
+            0.0,
+        )
+    };
+
+    let pick_main_menu = |st: &mut EditorWorkspaceState,
+                          ui_st: &mut EditorUiState,
+                          ct: &mut ClearTypeTextCache,
+                          base_t: f64,
+                          row_idx: usize,
+                          opt_idx: usize| {
+        let stack = current_stack(st);
+        let more_pt = stack.main.header_icons[4].center();
+        let _ = run_tl(
+            st,
+            ui_st,
+            ct,
+            base_t,
+            vec![
+                egui::Event::PointerMoved(more_pt),
+                egui::Event::PointerButton {
+                    pos: more_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_tl(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.04,
+            vec![egui::Event::PointerButton {
+                pos: more_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(ui_st.track_more_menu_open);
+        assert_eq!(ui_st.track_more_target_track, 0);
+        let popup_pos = Pos2::new(
+            ui_st.track_more_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - 148.0 - 4.0).max(4.0)).round(),
+            ui_st.track_more_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - 62.0 - 4.0).max(4.0)).round(),
+        );
+        let row_pt = Pos2::new(popup_pos.x + 60.0, popup_pos.y + 4.0 + (row_idx as f32) * 27.0 + 13.0);
+        let _ = run_tl(st, ui_st, ct, base_t + 0.08, vec![egui::Event::PointerMoved(row_pt)]);
+        assert_eq!(ui_st.track_more_submenu, Some(row_idx));
+        let sub_pos = Pos2::new(
+            (popup_pos.x + 148.0 + 2.0).min(bounds.max.x - 102.0 - 4.0).round(),
+            (popup_pos.y + (row_idx as f32) * 27.0)
+                .clamp(bounds.min.y + 4.0, (bounds.max.y - 89.0 - 4.0).max(4.0))
+                .round(),
+        );
+        let opt_pt = Pos2::new(sub_pos.x + 50.0, sub_pos.y + 4.0 + (opt_idx as f32) * 27.0 + 13.0);
+        let _ = run_tl(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.12,
+            vec![
+                egui::Event::PointerMoved(opt_pt),
+                egui::Event::PointerButton {
+                    pos: opt_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_tl(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.16,
+            vec![egui::Event::PointerButton {
+                pos: opt_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!ui_st.track_more_menu_open);
+    };
+
+    // State 1 (`01_default_30`): Default 30% -> 50×40 center-cropped vertical-crop tiles.
+    let s_def30 = run_tl(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let t_def30 = inspect_photo_tiles(&s_def30);
+    assert!(!t_def30.is_empty());
+    assert!((t_def30[0].0 - 50.0).abs() < 0.5 && (t_def30[0].1 - 40.0).abs() < 0.5);
+    assert!(t_def30[0].2.min.y > 0.10 && t_def30[0].2.max.y < 0.90);
+
+    // State 2 (`04_short_30`): Short -> 22px clip, 0 photo tiles, Cover stays 38×38 centered on 24px lane.
+    pick_main_menu(&mut st, &mut ui_st, &mut ct, 1.3, 0, 0);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Short);
+    let s_short = run_tl(&mut st, &mut ui_st, &mut ct, 1.6, vec![]);
+    assert!(inspect_photo_tiles(&s_short).is_empty(), "Short minimalMode must hide Photo filmstrip");
+    let stack_short = current_stack(&st);
+    assert_eq!(stack_short.main.lane.height(), 24.0);
+    assert_eq!(stack_short.main.cover.size(), Vec2::splat(38.0));
+
+    // State 3 (`07_tall_30`): Tall 30% -> 50×66 cover tiles (full vertical height [0..1], cropped sides).
+    pick_main_menu(&mut st, &mut ui_st, &mut ct, 1.9, 0, 2);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Tall);
+    let s_tall30 = run_tl(&mut st, &mut ui_st, &mut ct, 2.2, vec![]);
+    let t_tall30 = inspect_photo_tiles(&s_tall30);
+    assert!(!t_tall30.is_empty());
+    assert!((t_tall30[0].0 - 50.0).abs() < 0.5 && (t_tall30[0].1 - 66.0).abs() < 0.5);
+    assert!((t_tall30[0].2.min.y - 0.0).abs() < 1e-3 && (t_tall30[0].2.max.y - 1.0).abs() < 1e-3);
+    assert!(t_tall30[0].2.min.x > 0.08 && t_tall30[0].2.max.x < 0.92);
+
+    // State 4 (`10_tall_60`): Tall 60% -> 50×31 cover tiles + 62px solid teal bottom band!
+    pick_main_menu(&mut st, &mut ui_st, &mut ct, 2.5, 1, 1);
+    assert_eq!(st.main_track.waveform_size, AudioWaveformSize::Pct60);
+    let s_tall60 = run_tl(&mut st, &mut ui_st, &mut ct, 2.8, vec![]);
+    let t_tall60 = inspect_photo_tiles(&s_tall60);
+    assert!(!t_tall60.is_empty());
+    assert!((t_tall60[0].0 - 50.0).abs() < 0.5 && (t_tall60[0].1 - 31.0).abs() < 0.5);
+    assert!(t_tall60[0].2.min.y > t_def30[0].2.min.y + 0.05);
+
+    // State 5 (`12_tall_100`): Tall 100% -> 0px filmstrip (zero photo tiles!), 93px solid #004D52 teal body!
+    pick_main_menu(&mut st, &mut ui_st, &mut ct, 3.1, 1, 2);
+    assert_eq!(st.main_track.waveform_size, AudioWaveformSize::Pct100);
+    let s_tall100 = run_tl(&mut st, &mut ui_st, &mut ct, 3.4, vec![]);
+    assert!(
+        inspect_photo_tiles(&s_tall100).is_empty(),
+        "Tall 100% must hide Photo filmstrip completely and fill body with solid #004D52 teal"
+    );
+    let has_93px_teal_body = s_tall100.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == WAVE_STRIP_BG && (rs.rect.height() - 93.0).abs() < 1.0
+        )
+    });
+    assert!(
+        has_93px_teal_body,
+        "Tall 100% Photo clip must render full 93px solid #004D52 teal body below 18px header"
+    );
+}

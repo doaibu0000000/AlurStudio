@@ -2536,6 +2536,55 @@ pub(super) fn push_crisp_quad(mesh: &mut egui::Mesh, rect: Rect, color: Color32)
 pub(super) const TIMELINE_CLIP_HEAD_H: f32 = 18.0; // `MainTimeLineSegmentVideo.qml` L2831-2833 (`topMargin: 2 + height: 16`), aligning thumbnail top with `Cover`.
 pub(super) const AUDIO_CLIP_HEAD_H: f32 = 16.0; // `MainTimeLineSegmentAudio.qml` L958 (`captionItem.height: 16`, fade anchor at `clip_top + 21`).
 
+/// CapCut 10.0 `MainTimeLineSegmentVideoViewModel::updateHeightLayout` (`VECreator.dll`
+/// `0x18283494a` `0x18b006458 = 50.0` Main Track & `0x1828349c4` `0x18b006468 = 50.0` Overlay):
+/// every video & photo timeline filmstrip tile has a fixed `50.0px` logical width regardless of
+/// `Track height` (`Default`/`Tall`) or `Audio waveform size` (`30%`/`60%`), filled with a
+/// center-cropped (`Qt::KeepAspectRatioByExpanding`) cover image.
+pub(super) const TIMELINE_FRAME_TILE_W: f32 = 50.0;
+
+/// Computes CapCut 10.0 `VEFramePaintedItem` / `VEFrameQSGItem` (`VECreator.dll`
+/// `0x186e13b26..0x186e13b48`, `Qt::KeepAspectRatioByExpanding`) center-cropped UV coordinates
+/// for tile `tile_idx` inside a horizontal `tile_count`-tile sheet (`tile_count = 1` for photos
+/// or single-frame video textures) painted into a `tile_w × tile_h` (`50 × strip_h`) slot.
+#[inline]
+pub(super) fn compute_timeline_tile_cover_uv(
+    src_aspect: f32,
+    tile_w: f32,
+    tile_h: f32,
+    tile_idx: usize,
+    tile_count: usize,
+) -> Rect {
+    let count = tile_count.max(1);
+    let idx = tile_idx.min(count - 1) as f32;
+    let inv_n = 1.0 / (count as f32);
+    let base_u0 = idx * inv_n;
+
+    let src_a = if src_aspect.is_finite() && src_aspect > 1e-4 {
+        src_aspect
+    } else {
+        1.0
+    };
+    let dst_a = (tile_w.max(1.0)) / (tile_h.max(1.0));
+    let (local_u0, local_u1, v0, v1) = if src_a > dst_a {
+        // Source is wider than tile (e.g., 0.95 portrait photo in Tall 30% 50×66, or 16:9 video):
+        // keep full vertical height `[0..1]` and center-crop left/right horizontally.
+        let u_span = (dst_a / src_a).clamp(0.01, 1.0);
+        let pad = 0.5 * (1.0 - u_span);
+        (pad, 1.0 - pad, 0.0, 1.0)
+    } else {
+        // Source is taller than tile (e.g., 0.95 portrait photo in Default 30% 50×40 or Tall 60% 50×31):
+        // keep full horizontal width `[0..1]` and center-crop top/bottom vertically.
+        let v_span = (src_a / dst_a).clamp(0.01, 1.0);
+        let pad = 0.5 * (1.0 - v_span);
+        (0.0, 1.0, pad, 1.0 - pad)
+    };
+    Rect::from_min_max(
+        Pos2::new(base_u0 + local_u0 * inv_n, v0),
+        Pos2::new(base_u0 + local_u1 * inv_n, v1),
+    )
+}
+
 /// Computes the strict clip rectangle for a timeline clip's `18px` caption band
 /// (`MainTimeLineSegmentVideo.qml` L1366 `videoContent { clip: true; anchors.fill: parent }`),
 /// ensuring filename and duration pills never overflow narrow or dragged clips.
