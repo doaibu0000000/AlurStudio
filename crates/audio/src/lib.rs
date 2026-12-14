@@ -9,8 +9,8 @@ pub mod waveform;
 mod tests;
 
 pub use dsp::{
-    AudioMasterLimiter, capcut_db_to_meter_ratio, pcm16_stereo_levels, shape_audio_scrub_grain,
-    stereo_f32_peak_levels,
+    AudioMasterLimiter, capcut_db_to_meter_ratio, capcut_meter_ratio_to_db, pcm16_stereo_levels,
+    shape_audio_scrub_grain, stereo_f32_peak_levels,
 };
 pub use mixer::{TimelineAudioClipSpec, compute_chunk_overlap, mix_stereo_frames_into_bus};
 pub use playback::{

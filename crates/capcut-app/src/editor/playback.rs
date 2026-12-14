@@ -1,5 +1,63 @@
 use super::*;
 
+/// Advances CapCut 10.0 `AudioIndicatorIcon` (`500ms` linear decline = `2.0/s`),
+/// `AudioIndicatorPanel` (`200ms` linear decline = `5.0/s`), and `AudioPeakLine`
+/// (`VECreator.dll` `0x1824650f4`: `4.0s` peak hold + `400ms` linear decline = `2.5/s`).
+/// Returns `true` if any meter bar or peak line is still decaying and needs another repaint.
+pub(super) fn update_audio_indicator_meters(
+    ui_state: &mut EditorUiState,
+    raw_levels: [f32; 2],
+    dt: f64,
+    now: f64,
+    playing: bool,
+) -> bool {
+    const ICON_DECLINE_PER_SEC: f32 = 2.0; // `AudioIndicatorIcon.qml:43`: `duration: 500` ms
+    const PANEL_DECLINE_PER_SEC: f32 = 5.0; // `AudioIndicatorPanel.qml:60,97`: `duration: 200` ms
+    const PEAK_DECLINE_PER_SEC: f32 = 2.5; // `AudioIndicatorPanel.qml:103`: `duration * 2 = 400` ms
+    const PEAK_HOLD_SECS: f64 = 4.0; // `VECreator.dll` `0x1824650f4`: `0x3d0900` us = 4.0 s
+
+    let dt_f = dt.clamp(0.0, 0.25) as f32;
+    let mut animating = false;
+    for ch in 0..2 {
+        let target = if playing {
+            raw_levels[ch].clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if target >= ui_state.audio_levels[ch] {
+            ui_state.audio_levels[ch] = target;
+        } else {
+            ui_state.audio_levels[ch] =
+                (ui_state.audio_levels[ch] - dt_f * ICON_DECLINE_PER_SEC).max(target);
+            if ui_state.audio_levels[ch] > target + 0.0005 {
+                animating = true;
+            }
+        }
+        if target >= ui_state.audio_panel_levels[ch] {
+            ui_state.audio_panel_levels[ch] = target;
+        } else {
+            ui_state.audio_panel_levels[ch] =
+                (ui_state.audio_panel_levels[ch] - dt_f * PANEL_DECLINE_PER_SEC).max(target);
+            if ui_state.audio_panel_levels[ch] > target + 0.0005 {
+                animating = true;
+            }
+        }
+        if playing && target >= ui_state.audio_peak_hold_ratios[ch] && target > 0.001 {
+            ui_state.audio_peak_hold_ratios[ch] = target;
+            ui_state.audio_peak_hold_times[ch] = now;
+        } else if !playing || (now - ui_state.audio_peak_hold_times[ch]) >= PEAK_HOLD_SECS {
+            if ui_state.audio_peak_hold_ratios[ch] > target + 0.0005 {
+                ui_state.audio_peak_hold_ratios[ch] =
+                    (ui_state.audio_peak_hold_ratios[ch] - dt_f * PEAK_DECLINE_PER_SEC).max(target);
+                animating = true;
+            } else {
+                ui_state.audio_peak_hold_ratios[ch] = target;
+            }
+        }
+    }
+    animating
+}
+
 /// Polls background media imports (from `GetOpenFileNameW` or OS drag-and-drop), uploads decoded
 /// preview frames as GPU textures, and advances the preview playhead when playing.
 /// Applies CapCut 10.0 post-import selection (`VECreator.dll` `0x182d890db`): single-file import
@@ -273,16 +331,7 @@ pub(super) fn poll_media_imports_and_playback(
                 if let Some(upd) = ui_state.playback.as_ref().map(VideoPlaybackEngine::poll) {
                     state.preview_time_secs =
                         upd.current_time_secs.clamp(0.0, asset.duration_secs);
-                    // CapCut `AudioIndicatorIcon.qml`: instant attack, smooth 500ms linear decline.
-                    for ch in 0..2 {
-                        let target = upd.audio_levels[ch];
-                        if target >= ui_state.audio_levels[ch] {
-                            ui_state.audio_levels[ch] = target;
-                        } else {
-                            ui_state.audio_levels[ch] =
-                                (ui_state.audio_levels[ch] - (dt as f32) * 2.0).max(target);
-                        }
-                    }
+                    update_audio_indicator_meters(ui_state, upd.audio_levels, dt, now, true);
                     if let Some(frame_img) = upd.frame {
                         ui_state.upload_player_frame(ui.ctx(), asset.id, frame_img);
                         ui_state.last_scrub_frame_key = None;
@@ -307,6 +356,8 @@ pub(super) fn poll_media_imports_and_playback(
                         ui_state.media_preview_axis_last_pos = ptr;
                         ui_state.last_scrub_frame_key = None;
                         ui_state.audio_levels = [0.0, 0.0];
+                        ui_state.audio_panel_levels = [0.0, 0.0];
+                        ui_state.audio_peak_hold_ratios = [0.0, 0.0];
                     } else {
                         ui.ctx().request_repaint();
                     }
@@ -348,18 +399,8 @@ pub(super) fn poll_media_imports_and_playback(
         if ui_state.playback.is_some() || ui_state.timeline_playback.is_some() {
             ui_state.stop_playback();
         }
-        // Smoothly decay stereo meter bars to zero when paused.
-        let mut decaying = false;
-        for ch in 0..2 {
-            if ui_state.audio_levels[ch] > 0.001 {
-                ui_state.audio_levels[ch] =
-                    (ui_state.audio_levels[ch] - (dt as f32) * 2.5).max(0.0);
-                decaying = true;
-            } else {
-                ui_state.audio_levels[ch] = 0.0;
-            }
-        }
-        if decaying {
+        // Smoothly decay stereo meter bars & peak lines to zero when paused (`500ms` / `200ms` / `400ms`).
+        if update_audio_indicator_meters(ui_state, [0.0, 0.0], dt, now, false) {
             ui.ctx().request_repaint();
         }
     }
@@ -630,16 +671,8 @@ pub(super) fn drive_timeline_playback(
         state.timeline_playhead_secs = upd.current_time_secs.clamp(0.0, total);
         ui_state.playback_clip_id = active_vis.as_ref().map(|(c, _)| c.id);
 
-        // CapCut `AudioIndicatorIcon.qml`: instant attack, smooth 500ms linear decline.
-        for ch in 0..2 {
-            let target = upd.audio_levels[ch];
-            if target >= ui_state.audio_levels[ch] {
-                ui_state.audio_levels[ch] = target;
-            } else {
-                ui_state.audio_levels[ch] =
-                    (ui_state.audio_levels[ch] - (dt as f32) * 2.0).max(target);
-            }
-        }
+        let now = ui.input(|i| i.time);
+        update_audio_indicator_meters(ui_state, upd.audio_levels, dt, now, true);
 
         if let (Some(asset_id), Some(frame_img)) = (upd.active_asset_id, upd.frame) {
             ui_state.upload_player_frame(ui.ctx(), asset_id, frame_img);

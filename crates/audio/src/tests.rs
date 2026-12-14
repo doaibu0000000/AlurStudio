@@ -134,6 +134,13 @@ fn capcut_db_to_ratio_and_multitrack_audio_mixing_match_rea() {
     assert!((capcut_db_to_meter_ratio(0.0) - 0.85).abs() < 1e-4);
     assert!((capcut_db_to_meter_ratio(6.0) - 1.0).abs() < 1e-4);
     assert!((capcut_db_to_meter_ratio(12.0) - 1.0).abs() < 1e-4);
+    // Exact inverse round-trip for `AudioIndicatorPanel.qml` scale ticks (`6, 0, -6, -12, -20, -30, -50, -∞`).
+    assert!(capcut_meter_ratio_to_db(0.0) < -100.0);
+    for db in [6.0_f64, 3.0, 0.0, -6.0, -12.0, -20.0, -30.0, -50.0] {
+        let ratio = capcut_db_to_meter_ratio(db);
+        let back = capcut_meter_ratio_to_db(ratio);
+        assert!((back - db).abs() < 0.05, "roundtrip failed for {db} dB -> {ratio} -> {back}");
+    }
 
     // Sample-exact overlap computation across a 1024-frame mixer chunk.
     assert_eq!(compute_chunk_overlap(0, 1024, 2000, 5000), None);

@@ -7291,3 +7291,236 @@ fn capcut_10_media_sort_menu_dynamic_labels_and_comparator_e2e_rea() {
     let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.6, outside_pt);
     assert!(!ui_st.media_sort_menu_open);
 }
+
+#[test]
+fn capcut_10_player_audio_indicator_icon_panel_and_play_button_e2e_rea() {
+    // 1. Exact CapCut 10.0 `ControlItem.qml:167-179, 619-654` & `AudioIndicatorIcon.qml:15-121`
+    //    geometry, thresholds `[0.90, 0.70, 0.50, 0.30, 0.10]`, and colors.
+    assert_eq!(PLAYER_AUDIO_METER_W, 22.0);
+    assert_eq!(PLAYER_AUDIO_METER_H, 16.0);
+    assert!((PLAYER_AUDIO_METER_COL_W - 9.9).abs() < 1e-4);
+    assert!((PLAYER_AUDIO_METER_BLOCK_H - 2.4).abs() < 1e-4);
+    assert_eq!(PLAYER_AUDIO_METER_THRESHOLDS, [0.90, 0.70, 0.50, 0.30, 0.10]);
+    assert_eq!(PLAYER_PLAY_BTN_SIZE, 28.0);
+
+    // At 0.62 ratio (~-6.5 dBFS normal playback): bottom 3 blocks green (`#1C6F1C`), top 2 unlit (`#373636`).
+    assert_eq!(resolve_player_audio_meter_block_color(0, 0.62, true), PLAYER_AUDIO_METER_UNLIT);
+    assert_eq!(resolve_player_audio_meter_block_color(1, 0.62, true), PLAYER_AUDIO_METER_UNLIT);
+    assert_eq!(resolve_player_audio_meter_block_color(2, 0.62, true), PLAYER_AUDIO_METER_GREEN);
+    assert_eq!(resolve_player_audio_meter_block_color(3, 0.62, true), PLAYER_AUDIO_METER_GREEN);
+    assert_eq!(resolve_player_audio_meter_block_color(4, 0.62, true), PLAYER_AUDIO_METER_GREEN);
+    // At 0.85 (0.0 dBFS): orange lit (`>= 0.70`), red still unlit (`< 0.90`, exact `AudioIndicatorIcon.qml:72`)!
+    assert_eq!(resolve_player_audio_meter_block_color(0, 0.85, true), PLAYER_AUDIO_METER_UNLIT);
+    assert_eq!(resolve_player_audio_meter_block_color(1, 0.85, true), PLAYER_AUDIO_METER_ORANGE);
+    // Overload (`>= 0.90`): top bar turns red (`#BE0301`).
+    assert_eq!(resolve_player_audio_meter_block_color(0, 0.92, true), PLAYER_AUDIO_METER_RED);
+    // Disabled (`ControlItem.qml:175` `opacity: 0.2`): all blocks `#292929`.
+    assert_eq!(resolve_player_audio_meter_block_color(4, 0.95, false), PLAYER_AUDIO_METER_DISABLED);
+
+    // 2. Exact `AudioIndicatorIcon` (`22×16`) + `playEntity` (`28×28`, centered) layout.
+    let ctrl_rect = Rect::from_min_size(Pos2::new(860.0, 614.0), Vec2::new(408.0, 36.0));
+    let (meter_rect, play_rect) =
+        compute_player_center_transport_layout(ctrl_rect, 860.0 + 162.0, 860.0 + 250.0);
+    assert_eq!(meter_rect.size(), Vec2::new(22.0, 16.0));
+    assert_eq!(play_rect.size(), Vec2::new(28.0, 28.0));
+    assert_eq!(play_rect.center().x, ctrl_rect.center().x.round());
+    assert_eq!(meter_rect.center().y, play_rect.center().y);
+    assert!(play_rect.min.x >= meter_rect.max.x);
+
+    // 3. `AudioIndicatorPanel` split (`MainMultiTimelineLayout.qml:13, 84-86, 165-176`) & peak readout.
+    let tl_full = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+    let (tl_l, handle, ind_r) =
+        compute_timeline_audio_indicator_split(tl_full, AUDIO_INDICATOR_PANEL_DEFAULT_W);
+    assert_eq!(ind_r.width(), 122.0);
+    assert_eq!(handle.width(), 5.0);
+    assert_eq!(tl_l.width(), 854.0 - 122.0 - 5.0);
+    let (_, _, ind_min) = compute_timeline_audio_indicator_split(tl_full, 20.0);
+    assert_eq!(ind_min.width(), 90.0);
+    let (_, _, ind_max) = compute_timeline_audio_indicator_split(tl_full, 600.0);
+    assert_eq!(ind_max.width(), 280.0);
+    assert_eq!(format_audio_indicator_peak_db(-99_999.0), "-∞");
+    assert_eq!(format_audio_indicator_peak_db(-0.2), "0");
+    assert_eq!(format_audio_indicator_peak_db(-6.1), "-6");
+
+    // 4. Exact `AudioIndicatorViewModel` attack/decay & `4.0s` peak-hold (`VECreator.dll` `0x1824650f4`).
+    let mut ui_st = EditorUiState::default();
+    let _ = update_audio_indicator_meters(&mut ui_st, [0.64, 0.58], 0.016, 1.0, true);
+    assert!((ui_st.audio_levels[0] - 0.64).abs() < 1e-4);
+    assert!((ui_st.audio_panel_levels[0] - 0.64).abs() < 1e-4);
+    assert!((ui_st.audio_peak_hold_ratios[0] - 0.64).abs() < 1e-4);
+    // 100ms silent frame while playing: icon drops by 0.20 (500ms rate), panel by 0.50 (200ms rate),
+    // peak stays held at 0.64 (within 4.0s hold window).
+    let _ = update_audio_indicator_meters(&mut ui_st, [0.0, 0.0], 0.10, 1.10, true);
+    assert!((ui_st.audio_levels[0] - 0.44).abs() < 1e-3);
+    assert!((ui_st.audio_panel_levels[0] - 0.14).abs() < 1e-3);
+    assert!((ui_st.audio_peak_hold_ratios[0] - 0.64).abs() < 1e-4);
+    // After 4.0s hold expires: peak line decays at 2.5/s (400ms linear fall).
+    let _ = update_audio_indicator_meters(&mut ui_st, [0.0, 0.0], 0.10, 5.10, true);
+    assert!((ui_st.audio_peak_hold_ratios[0] - 0.39).abs() < 1e-3);
+
+    // 5. Headless E2E: render Player panel with an audio asset, verify green 3-bar painting,
+    //    clicking `AudioIndicatorIcon` toggles `audio_indicator_panel_open` + renders `AudioIndicatorPanel`,
+    //    and clicking `playEntity` toggles `is_playing`.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("VU Test", "C:\\mock\\projects");
+    let (audio_id, _) = st.upsert_imported_media(
+        "C:\\mock\\1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        54.0,
+        0,
+        0,
+        30.0,
+        "22:00:00".to_owned(),
+    );
+    st.select_imported_media_batch(vec![audio_id], "22:00:00".to_owned());
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let player_rect = Rect::from_min_size(Pos2::new(860.0, 40.0), Vec2::new(408.0, 610.0));
+    let mut ui_st = EditorUiState::default();
+    ui_st.audio_levels = [0.62, 0.62];
+    ui_st.audio_panel_levels = [0.62, 0.62];
+    ui_st.audio_peak_hold_ratios = [0.62, 0.62];
+    ui_st.player_bar_popup = Some(PlayerBarPopup::ZoomSlider);
+
+    let run_player = |st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      ct: &mut ClearTypeTextCache,
+                      t: f64,
+                      events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut meter_r = Rect::NOTHING;
+        let mut play_r = Rect::NOTHING;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let panel_bg = rgb(EditorPalette::PANEL_BG);
+            let slot_w = ct.measure_width_tabular(
+                ui,
+                "00:00:00:00",
+                PLAYER_TIMECODE_FONT_PX,
+                CtWeight::Regular,
+                PLAYER_TIMECODE_TOTAL_FG,
+                panel_bg,
+            );
+            let sep_w = ct.measure_width(
+                ui,
+                "/",
+                PLAYER_TIMECODE_SEP_FONT_PX,
+                CtWeight::Regular,
+                PLAYER_TIMECODE_SEP_FG,
+                panel_bg,
+            );
+            let body_rect = Rect::from_min_max(
+                Pos2::new(
+                    player_rect.min.x,
+                    player_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+                ),
+                player_rect.max,
+            );
+            let ctrl_r = Rect::from_min_max(
+                Pos2::new(
+                    body_rect.min.x,
+                    body_rect.max.y - EditorLayoutMetrics::PLAYER_CONTROL_HEIGHT,
+                ),
+                body_rect.max,
+            );
+            let tc = compute_player_timecode_layout(ctrl_r, slot_w, sep_w);
+            let q_w = ct.measure_width(ui, "Full", PLAYER_BADGE_FONT_PX, CtWeight::Regular, PLAYER_TIMECODE_TOTAL_FG, panel_bg);
+            let r_w = ct.measure_width(ui, "Ratio", PLAYER_BADGE_FONT_PX, CtWeight::Regular, PLAYER_TIMECODE_TOTAL_FG, panel_bg);
+            let rl = compute_player_right_controls_layout(ctrl_r, false, q_w, r_w);
+            let (mr, pr) = compute_player_center_transport_layout(ctrl_r, tc.meter_x, rl.leftmost_x());
+            meter_r = mr;
+            play_r = pr;
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+            if ui_st.audio_indicator_panel_open {
+                let (_, _, ind_r) = compute_timeline_audio_indicator_split(tl_full, AUDIO_INDICATOR_PANEL_DEFAULT_W);
+                show_audio_indicator_panel(ui, ind_r, ui_st, ct);
+            }
+        });
+        out.textures_delta.clear();
+        (out.shapes, meter_r, play_r)
+    };
+
+    let (shapes_lit, meter_r, play_r) = run_player(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    // Count exact `#1C6F1C` green bars (3 per channel = 6) and `#373636` unlit bars (2 per channel = 4).
+    let mut green_bars = 0usize;
+    let mut unlit_bars = 0usize;
+    for cs in &shapes_lit {
+        if let egui::Shape::Rect(rs) = &cs.shape {
+            if (rs.rect.width() - PLAYER_AUDIO_METER_COL_W).abs() < 0.2
+                && (rs.rect.height() - PLAYER_AUDIO_METER_BLOCK_H).abs() < 0.2
+            {
+                if rs.fill == PLAYER_AUDIO_METER_GREEN {
+                    green_bars += 1;
+                } else if rs.fill == PLAYER_AUDIO_METER_UNLIT {
+                    unlit_bars += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(green_bars, 6, "Expected 3 green bars per L/R channel at level 0.62");
+    assert_eq!(unlit_bars, 4, "Expected 2 unlit top bars per L/R channel at level 0.62");
+
+    // Click `AudioIndicatorIcon` -> opens docked `AudioIndicatorPanel` and dismisses `ZoomSlider`.
+    let click_player = |st: &mut EditorWorkspaceState,
+                        ui_st: &mut EditorUiState,
+                        ct: &mut ClearTypeTextCache,
+                        base_t: f64,
+                        pt: Pos2| {
+        let _ = run_player(st, ui_st, ct, base_t, vec![egui::Event::PointerMoved(pt)]);
+        let _ = run_player(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_player(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.04,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_player(st, ui_st, ct, base_t + 0.06, vec![egui::Event::PointerMoved(pt)])
+    };
+
+    assert!(!ui_st.audio_indicator_panel_open);
+    let _ = click_player(&mut st, &mut ui_st, &mut ct, 1.1, meter_r.center());
+    assert!(ui_st.audio_indicator_panel_open);
+    assert_eq!(ui_st.player_bar_popup, None);
+    // Second click closes `AudioIndicatorPanel`.
+    let _ = click_player(&mut st, &mut ui_st, &mut ct, 1.3, meter_r.center());
+    assert!(!ui_st.audio_indicator_panel_open);
+
+    // Click `playEntity` (`28×28`) -> toggles `is_playing` (`false -> true -> false`).
+    assert!(!st.is_playing);
+    let _ = click_player(&mut st, &mut ui_st, &mut ct, 1.5, play_r.center());
+    assert!(st.is_playing);
+    let _ = click_player(&mut st, &mut ui_st, &mut ct, 1.7, play_r.center());
+    assert!(!st.is_playing);
+    ui_st.stop_playback();
+}

@@ -280,6 +280,134 @@ pub(super) fn resolve_player_timecode_colors(enabled: bool) -> (Color32, Color32
     }
 }
 
+/// CapCut 10.0 `ControlItem.qml:167-179` + `AudioIndicatorIcon.qml:15-121` + `playEntity` (`L619-654`)
+/// exact REA metrics, thresholds, and colors for the stereo 2×5 audio level meter & Play/Pause button.
+pub(super) const PLAYER_AUDIO_METER_W: f32 = 22.0;
+pub(super) const PLAYER_AUDIO_METER_H: f32 = 16.0;
+/// `AudioIndicatorIcon.qml:94-108`: each channel spans half width minus `width * 0.05` (`11 - 1.1 = 9.9px`).
+pub(super) const PLAYER_AUDIO_METER_COL_W: f32 = 9.9;
+pub(super) const PLAYER_AUDIO_METER_RIGHT_COL_OFFSET: f32 = 12.1;
+/// `AudioIndicatorIcon.qml:55-56`: `spacing: 1`, `blockHeight: (16 - 4 * 1) / 5 = 2.4`.
+pub(super) const PLAYER_AUDIO_METER_BLOCK_H: f32 = 2.4;
+pub(super) const PLAYER_AUDIO_METER_BLOCK_SPACING: f32 = 1.0;
+pub(super) const PLAYER_AUDIO_METER_BLOCK_RADIUS: u8 = 1;
+/// `AudioIndicatorIcon.qml:70-74`: `piece = 1 / 5`, `value = (5 - index - 1) * 0.2 + 0.1`.
+pub(super) const PLAYER_AUDIO_METER_THRESHOLDS: [f32; 5] = [0.90, 0.70, 0.50, 0.30, 0.10];
+/// `AudioIndicatorIcon.qml:78-84`: unlit `#373636`, red `#BE0301`, orange `#AC5702`, green `#1C6F1C`.
+pub(super) const PLAYER_AUDIO_METER_UNLIT: Color32 = Color32::from_rgb(0x37, 0x36, 0x36);
+/// `ControlItem.qml:175`: `opacity: 0.2` of `#373636` composited over `#262626` -> `#292929`.
+pub(super) const PLAYER_AUDIO_METER_DISABLED: Color32 = Color32::from_rgb(0x29, 0x29, 0x29);
+pub(super) const PLAYER_AUDIO_METER_RED: Color32 = Color32::from_rgb(0xBE, 0x03, 0x01);
+pub(super) const PLAYER_AUDIO_METER_ORANGE: Color32 = Color32::from_rgb(0xAC, 0x57, 0x02);
+pub(super) const PLAYER_AUDIO_METER_GREEN: Color32 = Color32::from_rgb(0x1C, 0x6F, 0x1C);
+/// `ControlItem.qml:636-637`: `playEntity` `width: 28, height: 28` matching `play.svg` / `pause.svg` 1:1.
+pub(super) const PLAYER_PLAY_BTN_SIZE: f32 = 28.0;
+
+/// CapCut 10.0 `MainMultiTimelineLayout.qml:13, 84-86, 165-176` `AudioIndicatorPanel` docked split metrics.
+pub(super) const AUDIO_INDICATOR_PANEL_DEFAULT_W: f32 = 122.0;
+pub(super) const AUDIO_INDICATOR_PANEL_MIN_W: f32 = 90.0;
+pub(super) const AUDIO_INDICATOR_PANEL_MAX_W: f32 = 280.0;
+pub(super) const AUDIO_INDICATOR_PANEL_HANDLE_W: f32 = 5.0;
+/// `AudioIndicatorPanel.qml:277`: scale tick labels in dB (`-9999` renders as `"-∞"`).
+pub(super) const AUDIO_INDICATOR_PANEL_SCALE_DBS: [f64; 8] =
+    [6.0, 0.0, -6.0, -12.0, -20.0, -30.0, -50.0, -9999.0];
+
+/// Computes exact `(meter_rect, play_rect)` for CapCut 10.0 `ControlItem.qml:167-179, 619-654`:
+/// - `meter_rect`: `22×16` vertically centered on `cy` at `meter_x`.
+/// - `play_rect`: integer-aligned `28×28` horizontally centered in `ctrl_rect` (`anchors.horizontalCenter`),
+///   clamped safely inside `[meter_rect.max.x, right_leftmost_x]` only if the panel is resized ultra-narrow.
+#[must_use]
+pub(super) fn compute_player_center_transport_layout(
+    ctrl_rect: Rect,
+    meter_x: f32,
+    right_leftmost_x: f32,
+) -> (Rect, Rect) {
+    let cy = ctrl_rect.center().y.round();
+    let meter_rect = Rect::from_min_size(
+        Pos2::new(meter_x.round(), (cy - PLAYER_AUDIO_METER_H * 0.5).round()),
+        Vec2::new(PLAYER_AUDIO_METER_W, PLAYER_AUDIO_METER_H),
+    );
+    let half_play = PLAYER_PLAY_BTN_SIZE * 0.5;
+    let play_min_cx = meter_rect.max.x + half_play;
+    let play_max_cx = (right_leftmost_x - half_play).max(play_min_cx);
+    let play_cx = ctrl_rect.center().x.clamp(play_min_cx, play_max_cx).round();
+    let play_rect = Rect::from_min_size(
+        Pos2::new((play_cx - half_play).round(), (cy - half_play).round()),
+        Vec2::splat(PLAYER_PLAY_BTN_SIZE),
+    );
+    (meter_rect, play_rect)
+}
+
+/// Resolves the exact CapCut 10.0 `AudioIndicatorIcon.qml:70-84` color for block `row_idx` (`0 = top`..`4 = bottom`).
+#[must_use]
+pub(super) fn resolve_player_audio_meter_block_color(
+    row_idx: usize,
+    level: f32,
+    enabled: bool,
+) -> Color32 {
+    if !enabled {
+        return PLAYER_AUDIO_METER_DISABLED;
+    }
+    let threshold = PLAYER_AUDIO_METER_THRESHOLDS[row_idx.min(4)];
+    if level < threshold {
+        PLAYER_AUDIO_METER_UNLIT
+    } else if row_idx == 0 {
+        PLAYER_AUDIO_METER_RED
+    } else if row_idx == 1 {
+        PLAYER_AUDIO_METER_ORANGE
+    } else {
+        PLAYER_AUDIO_METER_GREEN
+    }
+}
+
+/// Splits the bottom Timeline region horizontally into `(timeline_rect, split_handle_rect, panel_rect)`
+/// matching CapCut 10.0 `MainMultiTimelineLayout.qml:78-180` (`timeLineAreaSplitView`, `5px` handle,
+/// `90..=280px` resizable `AudioIndicatorPanel`, default `122px`).
+#[must_use]
+pub(super) fn compute_timeline_audio_indicator_split(
+    full_timeline_rect: Rect,
+    desired_panel_w: f32,
+) -> (Rect, Rect, Rect) {
+    let max_allowed = (full_timeline_rect.width() * 0.45)
+        .min(AUDIO_INDICATOR_PANEL_MAX_W)
+        .max(AUDIO_INDICATOR_PANEL_MIN_W);
+    let panel_w = desired_panel_w
+        .clamp(AUDIO_INDICATOR_PANEL_MIN_W, max_allowed)
+        .min((full_timeline_rect.width() - 120.0).max(AUDIO_INDICATOR_PANEL_MIN_W))
+        .round();
+    let handle_w = AUDIO_INDICATOR_PANEL_HANDLE_W;
+    let panel_min_x = (full_timeline_rect.max.x - panel_w).round();
+    let handle_min_x = (panel_min_x - handle_w).round();
+    let tl_rect = Rect::from_min_max(
+        full_timeline_rect.min,
+        Pos2::new(handle_min_x.max(full_timeline_rect.min.x), full_timeline_rect.max.y),
+    );
+    let handle_rect = Rect::from_min_max(
+        Pos2::new(handle_min_x, full_timeline_rect.min.y),
+        Pos2::new(panel_min_x, full_timeline_rect.max.y),
+    );
+    let panel_rect = Rect::from_min_max(
+        Pos2::new(panel_min_x, full_timeline_rect.min.y),
+        full_timeline_rect.max,
+    );
+    (tl_rect, handle_rect, panel_rect)
+}
+
+/// Formats CapCut `AudioIndicatorPanel.qml:74, 118` top peak dB readout (`-∞` when `< -100`,
+/// integer `toFixed(0)` with `"-0"` normalized to `"0"`).
+#[must_use]
+pub(super) fn format_audio_indicator_peak_db(db: f64) -> String {
+    if !db.is_finite() || db < -100.0 {
+        return "-∞".to_owned();
+    }
+    let rounded = db.round() as i32;
+    if rounded == 0 {
+        "0".to_owned()
+    } else {
+        rounded.to_string()
+    }
+}
+
 /// Exact CapCut 10.0 `Player.qml:986-1113` Audio preview cover constants (`#000000` stage +
 /// centered `170×170` `#1E1E1E` rounded square `r=16` + centered `26×31` `#CECECE` music note `♪`).
 pub(super) const PLAYER_AUDIO_COVER_SIZE: f32 = 170.0;
@@ -819,7 +947,6 @@ pub(super) fn show_player_panel(
         }
     }
 
-    let cy = ctrl_rect.center().y.round();
     let timecode_spec: Option<(f64, f64, f32)> = if let Some(ref asset) = selected_asset {
         Some((display_media_secs, asset.duration_secs, asset.fps))
     } else if has_timeline {
@@ -893,39 +1020,8 @@ pub(super) fn show_player_panel(
         panel_bg,
     );
 
-    // Stereo L/R 5-block audio level meter (`AudioIndicatorIcon.qml` / `VECreator.dll` `0x9449701`
-    // `dBToRatio(db)`: 2 columns × 5 blocks; unlit `#373636`, green `#1C6F1C`, orange `#AC5702`,
-    // red `#BE0301`; single clip lights 3 green bars, overlapping mixed tracks push into orange/red).
-    const METER_THRESHOLDS: [f32; 5] = [0.85, 0.70, 0.44, 0.28, 0.10];
-    let meter_x = tc_layout.meter_x;
-    let meter_top = (cy - 7.0).round();
     let active_transport = selected_asset.is_some() || has_timeline;
-    let active_meter = active_transport;
-    for col_idx in 0..2 {
-        let bx = meter_x + (col_idx as f32) * 7.0;
-        let level = ui_state.audio_levels[col_idx];
-        for row_idx in 0..5 {
-            let by = meter_top + (row_idx as f32) * 3.0;
-            let threshold = METER_THRESHOLDS[row_idx];
-            let lit = active_meter && level >= threshold;
-            let col = if !active_meter {
-                Color32::from_rgb(0x33, 0x33, 0x36)
-            } else if !lit {
-                Color32::from_rgb(0x37, 0x36, 0x36)
-            } else if row_idx == 0 {
-                Color32::from_rgb(0xBE, 0x03, 0x01)
-            } else if row_idx == 1 {
-                Color32::from_rgb(0xAC, 0x57, 0x02)
-            } else {
-                Color32::from_rgb(0x1C, 0x6F, 0x1C)
-            };
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(bx, by), Vec2::new(5.0, 2.0)),
-                CornerRadius::same(1),
-                col,
-            );
-        }
-    }
+    let disabled_icon_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 51); // `opacity: 0.2`
 
     // Right-side CapCut 10.0 Player controls (`ControlItem.qml:199-617`):
     // `[Social Safe Area (portrait)]` `[Full]` `[🔍]` `[Ratio]` `|` `[⛶]`
@@ -956,13 +1052,58 @@ pub(super) fn show_player_panel(
         ratio_text_w,
     );
 
-    // Centered Play/Pause button (`ControlItem.qml:619-654`: `28×28`, centered between left meter & right strip).
-    let play_min_x = meter_x + 28.0;
-    let play_max_x = (right_layout.leftmost_x() - 18.0).max(play_min_x);
-    let play_cx = ctrl_rect.center().x.clamp(play_min_x, play_max_x).round();
-    let play_rect = Rect::from_center_size(Pos2::new(play_cx, cy), Vec2::splat(26.0));
+    // Exact CapCut 10.0 `AudioIndicatorIcon` (`22×16`) + `playEntity` (`28×28`, centered).
+    let (meter_rect, play_rect) = compute_player_center_transport_layout(
+        ctrl_rect,
+        tc_layout.meter_x,
+        right_layout.leftmost_x(),
+    );
+
+    // Stereo L/R 5-block audio level meter (`ControlItem.qml:167-179` + `AudioIndicatorIcon.qml:1-121`):
+    // `22×16`, 2 columns (`9.9px` wide, `2.2px` gap) × 5 rounded `2.4px` blocks (`1px` spacing, `r=1`),
+    // thresholds `[0.90, 0.70, 0.50, 0.30, 0.10]`, unlit `#373636` (disabled `#292929`), green `#1C6F1C`,
+    // orange `#AC5702`, red `#BE0301`; clicking toggles the docked `AudioIndicatorPanel` (`Player.qml:945`).
+    let meter_resp = ui.interact(
+        meter_rect,
+        egui::Id::NULL.with("ed_player_audio_indicator"),
+        Sense::click(),
+    );
+    if meter_resp.hovered() && active_transport {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let meter_col_xs = [
+        meter_rect.min.x,
+        meter_rect.min.x + PLAYER_AUDIO_METER_RIGHT_COL_OFFSET,
+    ];
+    let block_stride = PLAYER_AUDIO_METER_BLOCK_H + PLAYER_AUDIO_METER_BLOCK_SPACING;
+    for col_idx in 0..2 {
+        let bx = meter_col_xs[col_idx];
+        let level = ui_state.audio_levels[col_idx];
+        for row_idx in 0..5 {
+            let by = meter_rect.min.y + (row_idx as f32) * block_stride;
+            let col = resolve_player_audio_meter_block_color(row_idx, level, active_transport);
+            ui.painter().rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(bx, by),
+                    Vec2::new(PLAYER_AUDIO_METER_COL_W, PLAYER_AUDIO_METER_BLOCK_H),
+                ),
+                CornerRadius::same(PLAYER_AUDIO_METER_BLOCK_RADIUS),
+                col,
+            );
+        }
+    }
+    if meter_resp.clicked() && active_transport {
+        ui_state.audio_indicator_panel_open = !ui_state.audio_indicator_panel_open;
+        if ui_state.player_bar_popup == Some(PlayerBarPopup::ZoomSlider) {
+            ui_state.player_bar_popup = None;
+        }
+        ui.ctx().request_repaint();
+    }
+
+    // Centered Play/Pause button (`ControlItem.qml:619-654`: `28×28`, 1:1 `play.svg` `#CECECE` /
+    // `pause.svg` `#D4D4D4`, `opacity: enabled ? 1.0 : 0.2`, `PointingHandCursor`).
     let play_resp = ui.interact(play_rect, egui::Id::NULL.with("ed_player_play"), Sense::click());
-    if play_resp.hovered() {
+    if play_resp.hovered() && active_transport {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let play_tex = if state.is_playing {
@@ -971,15 +1112,9 @@ pub(super) fn show_player_panel(
         &editor_icons.player_play
     };
     let play_tint = if active_transport {
-        if play_resp.hovered() {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xE0, 0xE0, 0xE6)
-        }
-    } else if play_resp.hovered() {
-        Color32::from_rgb(0xB0, 0xB0, 0xB8)
+        Color32::WHITE
     } else {
-        Color32::from_rgb(0x64, 0x64, 0x6A)
+        disabled_icon_tint
     };
     ui.painter().image(play_tex.id(), play_rect, uv, play_tint);
     if play_resp.clicked() && active_transport {
@@ -989,7 +1124,6 @@ pub(super) fn show_player_panel(
 
     let window_rect = ui.ctx().content_rect();
     let mut hover_tip: Option<(Pos2, &'static str)> = None;
-    let disabled_icon_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 51); // `opacity: 0.2`
 
     // 1. Social media safe-area preview (`ControlItem.qml:199-253`: `24×24`, `off_tiktok` / `on_*`).
     if let Some(safe_rect) = right_layout.safe_area_rect {
@@ -3992,11 +4126,7 @@ pub(super) fn show_player_fullscreen_overlay(
             play_tex.id(),
             layout.play_rect,
             uv,
-            if play_resp.hovered() {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(0xE0, 0xE0, 0xE6)
-            },
+            Color32::WHITE,
         );
         if play_resp.clicked() {
             if selected_asset.is_some() {
@@ -4362,5 +4492,202 @@ pub(super) fn show_editpilot_pill(
         } else {
             ui_state.show_toast("EditPilot assistant ready", now);
         }
+    }
+}
+
+/// Paints a horizontal dashed `[2, 2]` CapCut `AudioIndicatorPanel.qml` `ShapePath` line.
+fn paint_dashed_hline_2x2(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
+    let mut x = x0.round();
+    let end = x1.round();
+    let yy = y.round();
+    while x < end {
+        let seg_end = (x + 2.0).min(end);
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(x, yy), Pos2::new(seg_end, yy + 1.0)),
+            CornerRadius::ZERO,
+            color,
+        );
+        x += 4.0;
+    }
+}
+
+/// Docked CapCut 10.0 stereo dB meter panel (`MainMultiTimelineLayout.qml:164-180` +
+/// `AudioIndicatorPanel.qml:15-324`), toggled by clicking the `22×16` `AudioIndicatorIcon`
+/// beside the Player timecode (`122px` default width, resizable `90..=280px`).
+pub(super) fn show_audio_indicator_panel(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    ui_state: &EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let panel_bg = rgb(EditorPalette::PANEL_BG); // `MainMultiTimelineLayout.qml:172` `Fill_Background_Level3`
+    let font_fg = Color32::from_rgb(0x6C, 0x6C, 0x6C); // `AudioIndicatorPanel.qml:25` / `LVColor.Grey1`
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(EditorLayoutMetrics::PANEL_RADIUS),
+        panel_bg,
+    );
+
+    // Geometry (`AudioIndicatorPanel.qml:107-295`):
+    // - `coordinateNumbers`: `width: 25` on the left
+    // - `audioIndicatorItem`: `leftMargin: 6` (x + 31), `rightMargin: 10` (max.x - 10)
+    // - Top number (`topMargin: 8`, `height: 14`), `barChart` (`topMargin: 4`), bottom `"L"/"R"` (`height: 30`)
+    let coord_right_x = (rect.min.x + 25.0).round();
+    let area_min_x = (coord_right_x + 6.0).round();
+    let area_max_x = (rect.max.x - 10.0).round().max(area_min_x + 16.0);
+    let area_mid_x = ((area_min_x + area_max_x) * 0.5).round();
+
+    let top_num_min_y = (rect.min.y + 8.0).round();
+    let top_num_h = 14.0;
+    let bar_top = (top_num_min_y + top_num_h + 4.0).round();
+    let bottom_label_h = 30.0;
+    let bar_bottom = (rect.max.y - bottom_label_h).round().max(bar_top + 16.0);
+    let bar_h = (bar_bottom - bar_top).max(1.0);
+    let peak_level_h = (bar_h * 0.15).round(); // `peakLevelRatio: 0.15` (0..+6 dB red overload band)
+    let below_top = bar_top + peak_level_h;
+    let below_h = (bar_bottom - below_top).max(1.0);
+
+    let channel_specs: [(f32, f32, &str, usize); 2] = [
+        (area_min_x, (area_mid_x - 1.0).max(area_min_x + 4.0), "L", 0),
+        ((area_mid_x + 1.0).min(area_max_x - 4.0), area_max_x, "R", 1),
+    ];
+
+    let mut first_bar_min_x = area_min_x;
+    let mut last_bar_max_x = area_max_x;
+
+    // Gradient stops (`AudioIndicatorPanel.qml:189-193`): `#BE8515` @ 0.0 -> `#20751F` @ 0.1927 -> `#075210` @ 1.0.
+    const GRAD_STOPS: [(f32, [u8; 3]); 3] = [
+        (0.0, [0xBE, 0x85, 0x15]),
+        (0.1927, [0x20, 0x75, 0x1F]),
+        (1.0, [0x07, 0x52, 0x10]),
+    ];
+    let sample_grad = |t: f32| -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let (t0, c0, t1, c1) = if t <= GRAD_STOPS[1].0 {
+            (GRAD_STOPS[0].0, GRAD_STOPS[0].1, GRAD_STOPS[1].0, GRAD_STOPS[1].1)
+        } else {
+            (GRAD_STOPS[1].0, GRAD_STOPS[1].1, GRAD_STOPS[2].0, GRAD_STOPS[2].1)
+        };
+        let u = ((t - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
+        let lerp = |a: u8, b: u8| -> u8 { (f32::from(a) + (f32::from(b) - f32::from(a)) * u).round() as u8 };
+        Color32::from_rgb(lerp(c0[0], c1[0]), lerp(c0[1], c1[1]), lerp(c0[2], c1[2]))
+    };
+
+    for (col_min_x, col_max_x, ch_label, ch_idx) in channel_specs {
+        let col_w = (col_max_x - col_min_x).max(4.0);
+        let inner_w = (col_w * 0.92).round().max(4.0);
+        let bar_min_x = (col_min_x + (col_w - inner_w) * 0.5).round();
+        let bar_max_x = bar_min_x + inner_w;
+        if ch_idx == 0 {
+            first_bar_min_x = bar_min_x;
+        } else {
+            last_bar_max_x = bar_max_x;
+        }
+
+        let bar_ratio = ui_state.audio_panel_levels[ch_idx].clamp(0.0, 1.0);
+        let peak_ratio = ui_state.audio_peak_hold_ratios[ch_idx].clamp(0.0, 1.0);
+        let peak_db = audio::capcut_meter_ratio_to_db(peak_ratio);
+        let peak_text = format_audio_indicator_peak_db(peak_db);
+
+        // Top numeric peak readout (`AudioIndicatorPanel.qml:116-132`).
+        let col_cx = ((bar_min_x + bar_max_x) * 0.5).round();
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(col_cx, (top_num_min_y + top_num_h * 0.5).round()),
+            &peak_text,
+            9.0,
+            CtWeight::Regular,
+            font_fg,
+            panel_bg,
+        );
+
+        // Above-peak red overload band (`#AE1C1C`, top 15%).
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(bar_min_x, bar_top), Pos2::new(bar_max_x, below_top)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0xAE, 0x1C, 0x1C),
+        );
+
+        // Below-peak yellow-green gradient band (bottom 85%).
+        let mut mesh = egui::Mesh::default();
+        let split_y = below_top + below_h * GRAD_STOPS[1].0;
+        let top_col = sample_grad(0.0);
+        let mid_col = sample_grad(GRAD_STOPS[1].0);
+        let bot_col = sample_grad(1.0);
+        let v0 = mesh.vertices.len() as u32;
+        mesh.colored_vertex(Pos2::new(bar_min_x, below_top), top_col);
+        mesh.colored_vertex(Pos2::new(bar_max_x, below_top), top_col);
+        mesh.colored_vertex(Pos2::new(bar_min_x, split_y), mid_col);
+        mesh.colored_vertex(Pos2::new(bar_max_x, split_y), mid_col);
+        mesh.colored_vertex(Pos2::new(bar_min_x, bar_bottom), bot_col);
+        mesh.colored_vertex(Pos2::new(bar_max_x, bar_bottom), bot_col);
+        mesh.add_triangle(v0, v0 + 1, v0 + 2);
+        mesh.add_triangle(v0 + 1, v0 + 3, v0 + 2);
+        mesh.add_triangle(v0 + 2, v0 + 3, v0 + 4);
+        mesh.add_triangle(v0 + 3, v0 + 5, v0 + 4);
+        painter.add(Shape::mesh(mesh));
+
+        // Top black mask covering the unlit upper portion (`AudioIndicatorPanel.qml:196-207`).
+        let lit_top = (bar_bottom - bar_h * bar_ratio).clamp(bar_top, bar_bottom);
+        if lit_top > bar_top {
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(bar_min_x, bar_top), Pos2::new(bar_max_x, lit_top)),
+                CornerRadius::ZERO,
+                Color32::BLACK,
+            );
+        }
+
+        // Dashed `[2, 2]` peak-hold line (`AudioIndicatorPanel.qml:210-219`, `#AE1C1C` if > 0 dB else `#FFFFFF`).
+        if peak_ratio > 0.001 {
+            let peak_y = (bar_top + bar_h * (1.0 - peak_ratio)).clamp(bar_top, bar_bottom - 1.0);
+            let peak_col = if peak_ratio > audio::capcut_db_to_meter_ratio(0.0) {
+                Color32::from_rgb(0xAE, 0x1C, 0x1C)
+            } else {
+                Color32::WHITE
+            };
+            paint_dashed_hline_2x2(&painter, bar_min_x, bar_max_x, peak_y, peak_col);
+        }
+
+        // Bottom `"L"` / `"R"` channel label (`AudioIndicatorPanel.qml:135-153`).
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(col_cx, (bar_bottom + bottom_label_h * 0.5).round()),
+            ch_label,
+            9.0,
+            CtWeight::Regular,
+            font_fg,
+            panel_bg,
+        );
+    }
+
+    // Left dB axis labels + `[2, 2]` dashed horizontal grid ticks (`AudioIndicatorPanel.qml:265-323`).
+    let tick_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 43); // `rgba(255,255,255,0.17)`
+    for &db in &AUDIO_INDICATOR_PANEL_SCALE_DBS {
+        let ratio = if db < -100.0 {
+            0.0
+        } else {
+            audio::capcut_db_to_meter_ratio(db)
+        };
+        let tick_y = (bar_top + (1.0 - ratio) * bar_h).clamp(bar_top, bar_bottom - 1.0);
+        let label = if db < -100.0 {
+            "-∞".to_owned()
+        } else {
+            format!("{}", db as i32)
+        };
+        let lw = cleartype_text.measure_width(ui, &label, 9.0, CtWeight::Regular, font_fg, panel_bg);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((coord_right_x - lw).max(rect.min.x + 2.0).round(), tick_y.round()),
+            &label,
+            9.0,
+            CtWeight::Regular,
+            font_fg,
+            panel_bg,
+        );
+        paint_dashed_hline_2x2(&painter, first_bar_min_x, last_bar_max_x, tick_y, tick_col);
     }
 }
