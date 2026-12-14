@@ -5,6 +5,7 @@ mod cleartype_text;
 mod cloud_space;
 mod editor;
 mod editor_icons;
+mod export_dialog;
 mod header;
 mod home;
 mod icons;

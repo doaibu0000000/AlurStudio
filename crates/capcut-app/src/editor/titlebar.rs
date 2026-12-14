@@ -1,6 +1,146 @@
 use super::*;
 
-/// CapCut 10.0 `Share project` modal dialog opened from the Editor titlebar `Share` button.
+/// Scans active Timeline clips for CapCut Pro features (`CCProRightListView` in `VECreator.dll`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TimelineProFeatureUsage {
+    pub clip_id: u64,
+    pub feature_name: &'static str,
+    pub start_secs: f64,
+    pub is_audio: bool,
+}
+
+#[must_use]
+pub(crate) fn scan_timeline_pro_features(state: &EditorWorkspaceState) -> Vec<TimelineProFeatureUsage> {
+    let mut out = Vec::new();
+    for clip in &state.timeline_clips {
+        if clip.disabled {
+            continue;
+        }
+        let qt = &clip.quick_tools;
+        let checks: [(&'static str, bool, bool); 8] = [
+            ("Auto removal", qt.auto_removal, false),
+            ("Enhance quality", qt.enhance_quality, false),
+            ("Stabilize", qt.stabilize, false),
+            ("Auto adjust", qt.auto_adjust, false),
+            ("Vocal isolation", qt.vocal_isolation, true),
+            ("Enhance voice", qt.enhance_voice, true),
+            ("Reduce noise", qt.reduce_noise, true),
+            ("Normalize loudness", qt.normalize_loudness, true),
+        ];
+        for (name, active, is_audio) in checks {
+            if active {
+                out.push(TimelineProFeatureUsage {
+                    clip_id: clip.id,
+                    feature_name: name,
+                    start_secs: clip.start_secs,
+                    is_audio,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+    out
+}
+
+/// Opens the CapCut 10.0 `Export` modal (or shows CapCut's exact empty-timeline toast
+/// `pc_Can't_export_timeline_is_empty` when the Timeline has no clips).
+pub(super) fn trigger_open_export_dialog(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) {
+    if state.timeline_clips.is_empty() {
+        ui_state.show_toast("Couldn't export. Timeline is empty.", now);
+        return;
+    }
+    if state.is_playing {
+        state.is_playing = false;
+        ui_state.timeline_follow_suppressed = false;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
+    }
+    ui_state.menu_open = false;
+    ui_state.layout_menu_open = false;
+    ui_state.credits_popup_open = false;
+    ui_state.credits_popup_close_at = None;
+    ui_state.pro_popup_open = false;
+    ui_state.share_dialog_open = false;
+    ui_state.credits_usage_dialog_open = false;
+    ui_state.export_dialog.open_for_project(state);
+}
+
+/// Opens the CapCut 10.0 `Share for review` modal (`CCReviewPreExport` / `CCReviewShare`).
+pub(super) fn trigger_open_share_dialog(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) {
+    if state.timeline_clips.is_empty() {
+        ui_state.show_toast("Couldn't export. Timeline is empty.", now);
+        return;
+    }
+    if state.is_playing {
+        state.is_playing = false;
+        ui_state.timeline_follow_suppressed = false;
+        ui_state.stop_playback();
+        ui_state.scrub_cache.set_playback_active(false);
+    }
+    ui_state.menu_open = false;
+    ui_state.layout_menu_open = false;
+    ui_state.credits_popup_open = false;
+    ui_state.credits_popup_close_at = None;
+    ui_state.pro_popup_open = false;
+    ui_state.credits_usage_dialog_open = false;
+
+    ui_state.share_name_draft = state.details.name.clone();
+    if ui_state.share_spaces.is_empty() {
+        ui_state.share_spaces = vec!["My space".to_owned()];
+        ui_state.share_selected_space_idx = 0;
+    }
+    ui_state.share_resolution_idx = match crate::export_dialog::ExportResolution::from_project_label(&state.details.resolution) {
+        crate::export_dialog::ExportResolution::P480 => 0,
+        crate::export_dialog::ExportResolution::P720 => 1,
+        _ => 2,
+    };
+    ui_state.share_format_idx = 0;
+    ui_state.share_fps_idx = match crate::export_dialog::ExportFrameRate::from_project_label(&state.details.frame_rate) {
+        crate::export_dialog::ExportFrameRate::Fps24 => 0,
+        crate::export_dialog::ExportFrameRate::Fps25 => 1,
+        crate::export_dialog::ExportFrameRate::Fps30 => 2,
+        crate::export_dialog::ExportFrameRate::Fps50 | crate::export_dialog::ExportFrameRate::Fps60 => 3,
+    };
+    ui_state.share_stage = ShareDialogStage::Prepare;
+    ui_state.share_space_menu_open = false;
+    ui_state.share_creating_space = false;
+    ui_state.share_new_space_draft.clear();
+    ui_state.share_open_combo = None;
+    ui_state.share_dialog_open = true;
+}
+
+/// Estimates Share review file size in bytes from Share modal settings (`480p`/`720p`/`1080p`, `24..60fps`).
+#[must_use]
+pub(crate) fn estimate_share_size_bytes(res_idx: usize, fps_idx: usize, duration_secs: f64) -> u64 {
+    let base_kbps: f64 = match res_idx {
+        0 => 2_500.0,
+        1 => 5_500.0,
+        _ => 10_000.0,
+    };
+    let fps_mul = if fps_idx >= 3 { 1.3 } else { 1.0 };
+    ((base_kbps * fps_mul + 160.0) * 1000.0 / 8.0 * duration_secs.max(0.5))
+        .max(65_536.0)
+        .round() as u64
+}
+
+fn fit_preview_aspect(bounds: Rect, aspect: f32) -> Rect {
+    let ar = if aspect.is_finite() && aspect > 0.05 { aspect } else { 16.0 / 9.0 };
+    let bw = bounds.width().max(1.0);
+    let bh = bounds.height().max(1.0);
+    let (w, h) = if bw / bh > ar { (bh * ar, bh) } else { (bw, bw / ar) };
+    Rect::from_center_size(bounds.center(), Vec2::new(w, h))
+}
+
+/// CapCut 10.0 `WebReviewExport` modal (`CCReviewPreExport`, `CCReviewSharing`, `CCReviewShare`,
+/// `640px` wide) opened from the Editor titlebar `Share` button.
 pub(super) fn show_share_project_dialog(
     ui: &mut egui::Ui,
     parent_rect: Rect,
@@ -12,11 +152,51 @@ pub(super) fn show_share_project_dialog(
         return;
     }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        ui_state.share_dialog_open = false;
-        return;
+        if ui_state.share_open_combo.is_some() {
+            ui_state.share_open_combo = None;
+        } else if ui_state.share_space_menu_open {
+            ui_state.share_space_menu_open = false;
+        } else {
+            ui_state.share_dialog_open = false;
+            return;
+        }
     }
 
+    if ui_state.share_spaces.is_empty() {
+        ui_state.share_spaces.push("My space".to_owned());
+        ui_state.share_selected_space_idx = 0;
+    }
+    if ui_state.share_selected_space_idx >= ui_state.share_spaces.len() {
+        ui_state.share_selected_space_idx = 0;
+    }
+
+    const RES_LABELS: [&str; 3] = ["480p", "720p", "1080p"];
+    const FMT_LABELS: [&str; 2] = ["MP4", "MOV"];
+    const FPS_LABELS: [&str; 4] = ["24fps", "25fps", "30fps", "60fps"];
+
     let now = ui.input(|i| i.time);
+    let mut advance_to_ready = false;
+    if let ShareDialogStage::Sharing { started_at } = ui_state.share_stage {
+        if (now - started_at) >= 0.85 {
+            advance_to_ready = true;
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    if advance_to_ready {
+        let slug: String = ui_state
+            .share_name_draft
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(24)
+            .collect();
+        let slug = if slug.is_empty() { "project".to_owned() } else { slug.to_ascii_lowercase() };
+        ui_state.share_stage = ShareDialogStage::Ready {
+            share_link: format!("https://alurstudio.app/review/{slug}"),
+            access_public: true,
+        };
+    }
+
     egui::Area::new(egui::Id::NULL.with("ed_share_backdrop"))
         .order(egui::Order::Middle)
         .fixed_pos(parent_rect.min)
@@ -26,18 +206,23 @@ pub(super) fn show_share_project_dialog(
             ui.painter().rect_filled(
                 brect,
                 CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(0, 0, 0, 120),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 140),
             );
         });
 
-    let modal_w = 520.0;
-    let modal_h = 376.0;
+    let modal_w = 640.0_f32.min((parent_rect.width() - 32.0).max(480.0));
+    let modal_h = 412.0_f32.min((parent_rect.height() - 36.0).max(340.0));
     let modal_pos = Pos2::new(
         (parent_rect.center().x - modal_w * 0.5).round(),
         (parent_rect.center().y - modal_h * 0.5).round(),
     );
     let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
-    let divider_c = Color32::from_rgb(0x1C, 0x1C, 0x1E);
+    let divider_c = Color32::from_rgba_unmultiplied(255, 255, 255, 22);
+    let label_c = Color32::from_rgb(0xB8, 0xB8, 0xBE);
+    let field_bg = Color32::from_rgb(0x33, 0x33, 0x36);
+
+    let mut combo_anchor: Option<(u8, Rect)> = None;
+    let mut close_dialog = false;
 
     egui::Area::new(egui::Id::NULL.with("ed_share_project_dialog"))
         .order(egui::Order::Foreground)
@@ -47,17 +232,17 @@ pub(super) fn show_share_project_dialog(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
             let shadow = egui::Shadow {
-                offset: [0, 8],
-                blur: 24,
+                offset: [0, 10],
+                blur: 28,
                 spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 175),
             };
             ui.painter().add(shadow.as_shape(rect, CornerRadius::same(8)));
             ui.painter().rect_filled(rect, CornerRadius::same(8), modal_bg);
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(8),
-                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3D)),
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E)),
                 StrokeKind::Inside,
             );
 
@@ -67,296 +252,840 @@ pub(super) fn show_share_project_dialog(
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(rect.min.x + 16.0, title_rect.center().y.round()),
-                "Share project",
+                "Share for review",
                 12.5,
                 CtWeight::SemiBold,
                 rgb(EditorPalette::TEXT_PRIMARY),
                 modal_bg,
             );
-            ui.painter().hline(
-                rect.min.x..=rect.max.x,
-                rect.min.y + title_h,
-                Stroke::new(1.0, divider_c),
+            let x_rect = Rect::from_center_size(
+                Pos2::new(rect.max.x - 18.0, title_rect.center().y.round()),
+                Vec2::splat(22.0),
             );
-
-            // Left portrait preview thumbnail
-            let thumb_rect = Rect::from_min_size(
-                Pos2::new(rect.min.x + 36.0, rect.min.y + title_h + 18.0),
-                Vec2::new(136.0, 244.0),
-            );
-            ui.painter().rect_filled(thumb_rect, CornerRadius::same(4), Color32::from_rgb(0x14, 0x14, 0x16));
-            if let Some(first_clip) = state.timeline_clips.first() {
-                if let Some(tex) = ui_state.media_textures.get(&first_clip.media_id) {
-                    ui.painter().image(
-                        tex.id(),
-                        thumb_rect,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-            }
-
-            // Right form fields (`Name`, `Space`)
-            let label_x = rect.min.x + 220.0;
-            let field_x = rect.min.x + 276.0;
-            let field_w = rect.max.x - 24.0 - field_x;
-            let row1_y = rect.min.y + title_h + 24.0;
-            let row2_y = row1_y + 42.0;
-
-            let label_c = Color32::from_rgb(0xB4, 0xB4, 0xB8);
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(label_x, row1_y + 14.0),
-                "Name",
-                11.5,
-                CtWeight::Regular,
-                label_c,
-                modal_bg,
-            );
-            let name_rect = Rect::from_min_size(Pos2::new(field_x, row1_y), Vec2::new(field_w, 28.0));
-            let field_bg = Color32::from_rgb(0x33, 0x33, 0x36);
-            ui.painter().rect_filled(name_rect, CornerRadius::same(6), field_bg);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(name_rect.shrink2(Vec2::new(8.0, 4.0))), |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut ui_state.share_name_draft)
-                        .frame(egui::Frame::NONE)
-                        .text_color(Color32::WHITE)
-                        .font(FontId::new(11.5, FontFamily::Proportional)),
-                );
-            });
-
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(label_x, row2_y + 14.0),
-                "Space",
-                11.5,
-                CtWeight::Regular,
-                label_c,
-                modal_bg,
-            );
-            let space_rect = Rect::from_min_size(Pos2::new(field_x, row2_y), Vec2::new(field_w, 28.0));
-            let space_resp = ui.interact(space_rect, egui::Id::NULL.with("ed_share_space_btn"), Sense::click());
-            let space_bg = if space_resp.hovered() {
+            let x_resp = ui.interact(x_rect, egui::Id::NULL.with("ed_share_close_x"), Sense::click());
+            if x_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x3D, 0x3D, 0x41)
-            } else {
-                field_bg
-            };
-            ui.painter().rect_filled(space_rect, CornerRadius::same(6), space_bg);
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(space_rect.min.x + 10.0, space_rect.center().y.round()),
-                "doa ibu778 ruang",
-                11.5,
-                CtWeight::Regular,
-                Color32::WHITE,
-                space_bg,
+                ui.painter().rect_filled(x_rect, CornerRadius::same(4), Color32::from_rgb(0x3B, 0x3B, 0x3F));
+            }
+            let xc = x_rect.center();
+            let xcol = if x_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xA6, 0xA6, 0xAC) };
+            ui.painter().line_segment([Pos2::new(xc.x - 4.0, xc.y - 4.0), Pos2::new(xc.x + 4.0, xc.y + 4.0)], Stroke::new(1.3, xcol));
+            ui.painter().line_segment([Pos2::new(xc.x + 4.0, xc.y - 4.0), Pos2::new(xc.x - 4.0, xc.y + 4.0)], Stroke::new(1.3, xcol));
+            if x_resp.clicked() {
+                close_dialog = true;
+            }
+            ui.painter().hline(rect.min.x..=rect.max.x, title_rect.max.y, Stroke::new(1.0, divider_c));
+
+            // Left aspect-fit cover preview (`WebReviewCom.PreviewImage`)
+            let footer_h = 52.0;
+            let footer_top = rect.max.y - footer_h;
+            let thumb_rect = Rect::from_min_size(
+                Pos2::new(rect.min.x + 16.0, title_rect.max.y + 16.0),
+                Vec2::new(224.0, (footer_top - title_rect.max.y - 32.0).max(160.0)),
             );
-            paint_small_chevron(
-                ui.painter(),
-                Pos2::new(space_rect.max.x - 12.0, space_rect.center().y.round()),
-                ui_state.share_space_menu_open,
-                if ui_state.share_space_menu_open {
-                    Color32::WHITE
-                } else {
-                    Color32::from_rgb(0x9E, 0x9E, 0x9E)
-                },
-            );
-            if space_resp.clicked() {
-                ui_state.share_space_menu_open = !ui_state.share_space_menu_open;
+            ui.painter().rect_filled(thumb_rect, CornerRadius::same(8), Color32::from_rgb(0x14, 0x14, 0x16));
+            let cover_tex = ui_state
+                .player_live_texture
+                .as_ref()
+                .map(|(_, t)| t)
+                .or_else(|| {
+                    state
+                        .timeline_clips
+                        .iter()
+                        .find_map(|c| ui_state.media_textures.get(&c.media_id))
+                });
+            if let Some(tex) = cover_tex {
+                let sz = tex.resolution_vec2();
+                let ar = if sz.y > 0.0 { sz.x / sz.y } else { 16.0 / 9.0 };
+                let fit = fit_preview_aspect(thumb_rect.shrink(4.0), ar);
+                ui.painter().image(
+                    tex.id(),
+                    fit,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
 
-            if ui_state.share_space_menu_open {
-                let menu_w = 196.0;
-                let menu_h = 92.0;
-                let menu_rect = Rect::from_min_size(
-                    Pos2::new(label_x, space_rect.max.y + 8.0),
-                    Vec2::new(menu_w, menu_h),
-                );
-                let close_on_outside = ui.input(|i| {
-                    i.key_pressed(egui::Key::Escape)
-                        || (i.pointer.primary_clicked()
-                            && i.pointer
-                                .interact_pos()
-                                .is_some_and(|p| !menu_rect.contains(p) && !space_rect.contains(p)))
-                });
-                egui::Area::new(egui::Id::NULL.with("ed_share_space_popup"))
-                    .order(egui::Order::Debug)
-                    .fixed_pos(menu_rect.min)
-                    .constrain(false)
-                    .interactable(true)
-                    .show(ui.ctx(), |ui| {
-                        let (mrect, _) = ui.allocate_exact_size(menu_rect.size(), Sense::hover());
-                        let mbg = Color32::from_rgb(0x28, 0x28, 0x2A);
-                        let shadow = egui::Shadow {
-                            offset: [0, 8],
-                            blur: 20,
-                            spread: 0,
-                            color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-                        };
-                        ui.painter().add(shadow.as_shape(mrect, CornerRadius::same(8)));
-                        ui.painter().rect_filled(mrect, CornerRadius::same(8), mbg);
-                        ui.painter().rect_stroke(
-                            mrect,
-                            CornerRadius::same(8),
-                            Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E)),
-                            StrokeKind::Inside,
-                        );
+            let right_l = thumb_rect.max.x + 24.0;
+            let right_r = rect.max.x - 16.0;
+            let right_w = (right_r - right_l).max(180.0);
+            let label_w = 84.0;
+            let field_x = right_l + label_w;
+            let field_w = (right_r - field_x).max(100.0);
+            let dur_secs = state.timeline_duration_secs();
+            let est_bytes = estimate_share_size_bytes(ui_state.share_resolution_idx, ui_state.share_fps_idx, dur_secs);
 
-                        let row1 = Rect::from_min_size(
-                            Pos2::new(mrect.min.x + 6.0, mrect.min.y + 10.0),
-                            Vec2::new(menu_w - 12.0, 34.0),
-                        );
-                        let row2 = Rect::from_min_size(
-                            Pos2::new(mrect.min.x + 6.0, mrect.min.y + 48.0),
-                            Vec2::new(menu_w - 12.0, 34.0),
-                        );
+            match ui_state.share_stage.clone() {
+                ShareDialogStage::Prepare => {
+                    let mut y = title_rect.max.y + 18.0;
 
-                        let r1_resp = ui.interact(row1, egui::Id::NULL.with("ed_share_sp_1"), Sense::click());
-                        let r1_bg = if r1_resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            Color32::from_rgb(0x36, 0x36, 0x39)
-                        } else {
-                            mbg
-                        };
-                        if r1_resp.hovered() {
-                            ui.painter().rect_filled(row1, CornerRadius::same(6), r1_bg);
-                        }
-                        // Cyan checkmark
-                        let ck_c = Pos2::new(row1.min.x + 18.0, row1.center().y.round());
-                        ui.painter().line_segment(
-                            [Pos2::new(ck_c.x - 4.0, ck_c.y), Pos2::new(ck_c.x - 1.0, ck_c.y + 3.0)],
-                            Stroke::new(1.7, rgb(EditorPalette::BRAND_CYAN)),
+                    // 1. Name
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 12.0), "Name", 11.5, CtWeight::Regular, label_c, modal_bg);
+                    let name_rect = Rect::from_min_size(Pos2::new(field_x, y), Vec2::new(field_w, 24.0));
+                    ui.painter().rect_filled(name_rect, CornerRadius::same(4), field_bg);
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(name_rect.shrink2(Vec2::new(8.0, 3.0))), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut ui_state.share_name_draft)
+                                .id(egui::Id::NULL.with("ed_share_name_input"))
+                                .frame(egui::Frame::NONE)
+                                .text_color(Color32::WHITE)
+                                .font(FontId::new(11.5, FontFamily::Proportional)),
                         );
-                        ui.painter().line_segment(
-                            [Pos2::new(ck_c.x - 1.0, ck_c.y + 3.0), Pos2::new(ck_c.x + 4.5, ck_c.y - 3.5)],
-                            Stroke::new(1.7, rgb(EditorPalette::BRAND_CYAN)),
-                        );
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(row1.min.x + 36.0, row1.center().y.round()),
-                            "doa ibu778 ruang",
-                            11.5,
-                            CtWeight::Regular,
-                            Color32::WHITE,
-                            r1_bg,
-                        );
-                        if r1_resp.clicked() {
-                            ui_state.share_space_menu_open = false;
-                        }
-
-                        let r2_resp = ui.interact(row2, egui::Id::NULL.with("ed_share_sp_2"), Sense::click());
-                        let r2_bg = if r2_resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            Color32::from_rgb(0x36, 0x36, 0x39)
-                        } else {
-                            mbg
-                        };
-                        if r2_resp.hovered() {
-                            ui.painter().rect_filled(row2, CornerRadius::same(6), r2_bg);
-                        }
-                        let plus_c = Pos2::new(row2.min.x + 18.0, row2.center().y.round());
-                        ui.painter().circle_filled(plus_c, 7.5, Color32::from_rgb(0x4A, 0x4A, 0x4E));
-                        ui.painter().line_segment(
-                            [Pos2::new(plus_c.x - 3.5, plus_c.y), Pos2::new(plus_c.x + 3.5, plus_c.y)],
-                            Stroke::new(1.4, Color32::WHITE),
-                        );
-                        ui.painter().line_segment(
-                            [Pos2::new(plus_c.x, plus_c.y - 3.5), Pos2::new(plus_c.x, plus_c.y + 3.5)],
-                            Stroke::new(1.4, Color32::WHITE),
-                        );
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(row2.min.x + 36.0, row2.center().y.round()),
-                            "Create space",
-                            11.5,
-                            CtWeight::Regular,
-                            Color32::WHITE,
-                            r2_bg,
-                        );
-                        if r2_resp.clicked() {
-                            ui_state.share_space_menu_open = false;
-                            ui_state.show_toast("Create space ready", now);
-                        }
                     });
-                if close_on_outside {
-                    ui_state.share_space_menu_open = false;
+                    y += 38.0;
+
+                    // 2. Space selector (`pc_shareview_location`)
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 12.0), "Space", 11.5, CtWeight::Regular, label_c, modal_bg);
+                    let space_rect = Rect::from_min_size(Pos2::new(field_x, y), Vec2::new(field_w, 24.0));
+                    let space_resp = ui.interact(space_rect, egui::Id::NULL.with("ed_share_space_btn"), Sense::click());
+                    let space_bg = if space_resp.hovered() || ui_state.share_space_menu_open {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::from_rgb(0x3D, 0x3D, 0x41)
+                    } else {
+                        field_bg
+                    };
+                    ui.painter().rect_filled(space_rect, CornerRadius::same(4), space_bg);
+                    let active_space = ui_state.share_spaces[ui_state.share_selected_space_idx].clone();
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(space_rect.min.x + 8.0, space_rect.center().y.round()),
+                        &active_space,
+                        11.5,
+                        CtWeight::Regular,
+                        Color32::WHITE,
+                        space_bg,
+                    );
+                    paint_small_chevron(
+                        ui.painter(),
+                        Pos2::new(space_rect.max.x - 10.0, space_rect.center().y.round()),
+                        ui_state.share_space_menu_open,
+                        Color32::from_rgb(0xA4, 0xA4, 0xAA),
+                    );
+                    if space_resp.clicked() {
+                        ui_state.share_space_menu_open = !ui_state.share_space_menu_open;
+                        ui_state.share_open_combo = None;
+                    }
+                    y += 38.0;
+
+                    if ui_state.share_space_menu_open {
+                        let rows_h = (ui_state.share_spaces.len() as f32) * 32.0 + 44.0 + if ui_state.share_creating_space { 34.0 } else { 0.0 };
+                        let menu_rect = Rect::from_min_size(Pos2::new(field_x, space_rect.max.y + 4.0), Vec2::new(field_w.max(204.0), rows_h));
+                        let close_outside = ui.input(|i| {
+                            i.pointer.primary_pressed()
+                                && i.pointer
+                                    .interact_pos()
+                                    .is_some_and(|p| !menu_rect.contains(p) && !space_rect.contains(p))
+                        });
+                        egui::Area::new(egui::Id::NULL.with("ed_share_space_popup"))
+                            .order(egui::Order::Debug)
+                            .fixed_pos(menu_rect.min)
+                            .constrain(true)
+                            .interactable(true)
+                            .show(ui.ctx(), |ui| {
+                                let (mrect, _) = ui.allocate_exact_size(menu_rect.size(), Sense::hover());
+                                let mbg = Color32::from_rgb(0x2D, 0x2D, 0x30);
+                                ui.painter().rect_filled(mrect, CornerRadius::same(8), mbg);
+                                ui.painter().rect_stroke(mrect, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgb(0x3F, 0x3F, 0x44)), StrokeKind::Inside);
+                                let mut my = mrect.min.y + 6.0;
+                                let spaces_len = ui_state.share_spaces.len();
+                                for idx in 0..spaces_len {
+                                    let sname = ui_state.share_spaces[idx].clone();
+                                    let r = Rect::from_min_size(Pos2::new(mrect.min.x + 6.0, my), Vec2::new(mrect.width() - 12.0, 30.0));
+                                    let resp = ui.interact(r, egui::Id::NULL.with(("ed_share_sp_item", idx)), Sense::click());
+                                    let rbg = if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        let h = Color32::from_rgb(0x3D, 0x3D, 0x41);
+                                        ui.painter().rect_filled(r, CornerRadius::same(5), h);
+                                        h
+                                    } else {
+                                        mbg
+                                    };
+                                    if idx == ui_state.share_selected_space_idx {
+                                        let ck = Pos2::new(r.min.x + 14.0, r.center().y.round());
+                                        ui.painter().line_segment([Pos2::new(ck.x - 3.5, ck.y), Pos2::new(ck.x - 1.0, ck.y + 2.5)], Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)));
+                                        ui.painter().line_segment([Pos2::new(ck.x - 1.0, ck.y + 2.5), Pos2::new(ck.x + 4.0, ck.y - 3.0)], Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)));
+                                    }
+                                    cleartype_text.paint_left_center_w(ui, Pos2::new(r.min.x + 30.0, r.center().y), &sname, 11.5, CtWeight::Regular, Color32::WHITE, rbg);
+                                    if resp.clicked() {
+                                        ui_state.share_selected_space_idx = idx;
+                                        ui_state.share_space_menu_open = false;
+                                        ui_state.share_creating_space = false;
+                                    }
+                                    my += 32.0;
+                                }
+                                let create_row = Rect::from_min_size(Pos2::new(mrect.min.x + 6.0, my + 2.0), Vec2::new(mrect.width() - 12.0, 30.0));
+                                let cresp = ui.interact(create_row, egui::Id::NULL.with("ed_share_sp_create"), Sense::click());
+                                let cbg = if cresp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    let h = Color32::from_rgb(0x3D, 0x3D, 0x41);
+                                    ui.painter().rect_filled(create_row, CornerRadius::same(5), h);
+                                    h
+                                } else {
+                                    mbg
+                                };
+                                let pc = Pos2::new(create_row.min.x + 14.0, create_row.center().y);
+                                ui.painter().circle_filled(pc, 7.0, Color32::from_rgb(0x4C, 0x4C, 0x52));
+                                ui.painter().line_segment([Pos2::new(pc.x - 3.2, pc.y), Pos2::new(pc.x + 3.2, pc.y)], Stroke::new(1.3, Color32::WHITE));
+                                ui.painter().line_segment([Pos2::new(pc.x, pc.y - 3.2), Pos2::new(pc.x, pc.y + 3.2)], Stroke::new(1.3, Color32::WHITE));
+                                cleartype_text.paint_left_center_w(ui, Pos2::new(create_row.min.x + 30.0, create_row.center().y), "Create space", 11.5, CtWeight::Regular, Color32::WHITE, cbg);
+                                if cresp.clicked() {
+                                    ui_state.share_creating_space = !ui_state.share_creating_space;
+                                }
+                                if ui_state.share_creating_space {
+                                    let inp_r = Rect::from_min_size(Pos2::new(mrect.min.x + 8.0, create_row.max.y + 4.0), Vec2::new(mrect.width() - 56.0, 24.0));
+                                    ui.painter().rect_filled(inp_r, CornerRadius::same(4), Color32::from_rgb(0x1E, 0x1E, 0x20));
+                                    ui.scope_builder(egui::UiBuilder::new().max_rect(inp_r.shrink2(Vec2::new(6.0, 2.0))), |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut ui_state.share_new_space_draft)
+                                                .hint_text("Space name")
+                                                .frame(egui::Frame::NONE)
+                                                .text_color(Color32::WHITE)
+                                                .font(FontId::new(11.0, FontFamily::Proportional)),
+                                        );
+                                    });
+                                    let add_r = Rect::from_min_size(Pos2::new(inp_r.max.x + 4.0, inp_r.min.y), Vec2::new(36.0, 24.0));
+                                    let aresp = ui.interact(add_r, egui::Id::NULL.with("ed_share_sp_add"), Sense::click());
+                                    let abg = if aresp.hovered() { rgb(EditorPalette::BRAND_CYAN_HOVER) } else { rgb(EditorPalette::BRAND_CYAN) };
+                                    ui.painter().rect_filled(add_r, CornerRadius::same(4), abg);
+                                    cleartype_text.paint_center_w(ui, add_r.center(), "Add", 10.5, CtWeight::SemiBold, Color32::WHITE, abg);
+                                    if aresp.clicked() {
+                                        let trimmed = ui_state.share_new_space_draft.trim().to_owned();
+                                        if !trimmed.is_empty() {
+                                            ui_state.share_spaces.push(trimmed);
+                                            ui_state.share_selected_space_idx = ui_state.share_spaces.len() - 1;
+                                            ui_state.share_new_space_draft.clear();
+                                            ui_state.share_creating_space = false;
+                                            ui_state.share_space_menu_open = false;
+                                        }
+                                    }
+                                }
+                            });
+                        if close_outside {
+                            ui_state.share_space_menu_open = false;
+                        }
+                    }
+
+                    // 3. Divider + Video information (`v2_root_a2375c0.qml:93-154`)
+                    ui.painter().hline(right_l..=right_r, y, Stroke::new(1.0, divider_c));
+                    y += 16.0;
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 6.0), "Video information", 11.5, CtWeight::SemiBold, Color32::WHITE, modal_bg);
+                    y += 24.0;
+
+                    let combos: [(u8, &str, &str, &str); 3] = [
+                        (0, "Resolution:", RES_LABELS[ui_state.share_resolution_idx.min(2)], "ed_share_res_cb"),
+                        (1, "Format:", FMT_LABELS[ui_state.share_format_idx.min(1)], "ed_share_fmt_cb"),
+                        (2, "Frame rate:", FPS_LABELS[ui_state.share_fps_idx.min(3)], "ed_share_fps_cb"),
+                    ];
+                    for (cid, lbl, val, seed) in combos {
+                        cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 11.0), lbl, 11.0, CtWeight::Regular, label_c, modal_bg);
+                        let cbox = Rect::from_min_size(Pos2::new(field_x, y), Vec2::new(field_w, 22.0));
+                        let cresp = ui.interact(cbox, egui::Id::NULL.with(seed), Sense::click());
+                        let is_open = ui_state.share_open_combo == Some(cid);
+                        let cbg = if cresp.hovered() || is_open {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            Color32::from_rgb(0x3D, 0x3D, 0x41)
+                        } else {
+                            field_bg
+                        };
+                        ui.painter().rect_filled(cbox, CornerRadius::same(4), cbg);
+                        cleartype_text.paint_left_center_w(ui, Pos2::new(cbox.min.x + 8.0, cbox.center().y), val, 11.0, CtWeight::SemiBold, Color32::WHITE, cbg);
+                        paint_small_chevron(ui.painter(), Pos2::new(cbox.max.x - 10.0, cbox.center().y), is_open, Color32::from_rgb(0xA4, 0xA4, 0xAA));
+                        if cresp.clicked() {
+                            ui_state.share_open_combo = if is_open { None } else { Some(cid) };
+                            ui_state.share_space_menu_open = false;
+                        }
+                        if ui_state.share_open_combo == Some(cid) {
+                            combo_anchor = Some((cid, cbox));
+                        }
+                        y += 34.0;
+                    }
+                }
+                ShareDialogStage::Sharing { started_at } => {
+                    let card = Rect::from_min_size(Pos2::new(right_l, title_rect.max.y + 16.0), Vec2::new(right_w, 240.0));
+                    let cbg = Color32::from_rgb(0x1E, 0x1E, 0x20);
+                    ui.painter().rect_filled(card, CornerRadius::same(8), cbg);
+                    let pct = (((now - started_at) / 0.85).clamp(0.0, 1.0) * 100.0).round();
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(card.min.x + 16.0, card.min.y + 22.0),
+                        &format!("Preparing share link... {pct:.0}%"),
+                        14.0,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        cbg,
+                    );
+                    let rows = [
+                        ("Video Name:", ui_state.share_name_draft.as_str()),
+                        ("Duration:", &crate::export_dialog::format_duration_short(dur_secs)),
+                        ("Size:", &crate::export_dialog::format_file_size(est_bytes)),
+                        ("Resolution:", RES_LABELS[ui_state.share_resolution_idx.min(2)]),
+                        ("Formats:", FMT_LABELS[ui_state.share_format_idx.min(1)]),
+                        ("Frame rate:", FPS_LABELS[ui_state.share_fps_idx.min(3)]),
+                    ];
+                    let mut ry = card.min.y + 54.0;
+                    for (k, v) in rows {
+                        cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 16.0, ry), k, 11.0, CtWeight::Regular, Color32::from_rgb(0x88, 0x88, 0x90), cbg);
+                        cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 110.0, ry), v, 11.0, CtWeight::Regular, Color32::from_rgb(0xDC, 0xDC, 0xE2), cbg);
+                        ry += 24.0;
+                    }
+                }
+                ShareDialogStage::Ready { share_link, access_public } => {
+                    let mut y = title_rect.max.y + 20.0;
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 8.0), "Share", 16.0, CtWeight::SemiBold, Color32::WHITE, modal_bg);
+                    y += 28.0;
+                    let perm_desc = if access_public {
+                        "Anyone with the link can view and comment on this review"
+                    } else {
+                        "Only members of the selected space can open this link"
+                    };
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 6.0), perm_desc, 10.5, CtWeight::Regular, Color32::from_rgb(0x98, 0x98, 0xA0), modal_bg);
+                    y += 28.0;
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(right_l, y + 8.0), "Share by link", 11.5, CtWeight::SemiBold, Color32::WHITE, modal_bg);
+                    y += 26.0;
+
+                    // Access dropdown (`root_a2387a3.qml:140-172`)
+                    let acc_rect = Rect::from_min_size(Pos2::new(right_l, y), Vec2::new(right_w, 24.0));
+                    let acc_resp = ui.interact(acc_rect, egui::Id::NULL.with("ed_share_access_cb"), Sense::click());
+                    let acc_open = ui_state.share_open_combo == Some(3);
+                    let acc_bg = if acc_resp.hovered() || acc_open {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::from_rgb(0x3D, 0x3D, 0x41)
+                    } else {
+                        field_bg
+                    };
+                    ui.painter().rect_filled(acc_rect, CornerRadius::same(4), acc_bg);
+                    let acc_text = if access_public {
+                        "Everyone: Anyone can open the link"
+                    } else {
+                        "Space: Only members of the space can open"
+                    };
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(acc_rect.min.x + 8.0, acc_rect.center().y), acc_text, 11.0, CtWeight::Regular, Color32::WHITE, acc_bg);
+                    paint_small_chevron(ui.painter(), Pos2::new(acc_rect.max.x - 10.0, acc_rect.center().y), acc_open, Color32::from_rgb(0xA4, 0xA4, 0xAA));
+                    if acc_resp.clicked() {
+                        ui_state.share_open_combo = if acc_open { None } else { Some(3) };
+                    }
+                    if ui_state.share_open_combo == Some(3) {
+                        combo_anchor = Some((3, acc_rect));
+                    }
+                    y += 34.0;
+
+                    // Link preview box
+                    let link_box = Rect::from_min_size(Pos2::new(right_l, y), Vec2::new(right_w, 26.0));
+                    ui.painter().rect_filled(link_box, CornerRadius::same(4), Color32::from_rgb(0x1E, 0x1E, 0x20));
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(link_box.min.x + 8.0, link_box.center().y), &share_link, 11.0, CtWeight::Regular, Color32::from_rgb(0x98, 0xE5, 0xEA), Color32::from_rgb(0x1E, 0x1E, 0x20));
+                    y += 34.0;
+
+                    // Copy link CTA (`root_a2387a3.qml:174-183`)
+                    let copy_rect = Rect::from_min_size(Pos2::new(right_l, y), Vec2::new(right_w, 28.0));
+                    let copy_resp = ui.interact(copy_rect, egui::Id::NULL.with("ed_share_copy_link"), Sense::click());
+                    let copy_bg = if copy_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().rect_filled(copy_rect, CornerRadius::same(4), copy_bg);
+                    cleartype_text.paint_center_w(ui, copy_rect.center(), "Copy link", 11.5, CtWeight::SemiBold, Color32::WHITE, copy_bg);
+                    if copy_resp.clicked() {
+                        ui.ctx().copy_text(share_link);
+                        ui_state.show_toast("Link copied", now);
+                    }
                 }
             }
 
-            // Footer (`44px`)
-            let footer_h = 44.0;
-            let footer_top = rect.max.y - footer_h;
-            ui.painter().hline(
-                rect.min.x..=rect.max.x,
-                footer_top,
-                Stroke::new(1.0, divider_c),
-            );
-            let dur_secs = state.timeline_duration_secs().round() as u64;
-            let est_mb = ((dur_secs as f64) * 0.85).max(1.0).round() as u64;
-            let meta_text = format!("Duration: {dur_secs}s | Size: about {est_mb} MB");
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(rect.min.x + 16.0, (footer_top + footer_h * 0.5).round()),
-                &meta_text,
-                11.0,
-                CtWeight::Regular,
-                Color32::from_rgb(0x9E, 0x9E, 0x9E),
-                modal_bg,
-            );
+            // Footer (`52px`)
+            ui.painter().hline(rect.min.x..=rect.max.x, footer_top, Stroke::new(1.0, divider_c));
+            let foot_cy = (footer_top + footer_h * 0.5).round();
 
-            let cancel_rect = Rect::from_min_size(
-                Pos2::new(rect.max.x - 16.0 - 68.0, (footer_top + 9.0).round()),
-                Vec2::new(68.0, 26.0),
-            );
-            let create_rect = Rect::from_min_size(
-                Pos2::new(cancel_rect.min.x - 8.0 - 78.0, (footer_top + 9.0).round()),
-                Vec2::new(78.0, 26.0),
-            );
+            match ui_state.share_stage {
+                ShareDialogStage::Prepare => {
+                    let meta_text = format!(
+                        "Duration: {}  |  Size: about {}",
+                        crate::export_dialog::format_duration_short(dur_secs),
+                        crate::export_dialog::format_file_size(est_bytes),
+                    );
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(rect.min.x + 16.0, foot_cy), &meta_text, 11.0, CtWeight::Regular, Color32::from_rgb(0x9E, 0x9E, 0xA4), modal_bg);
 
-            let create_resp = ui.interact(create_rect, egui::Id::NULL.with("ed_share_create"), Sense::click());
-            let create_bg = if create_resp.hovered() {
+                    let cancel_rect = Rect::from_min_size(Pos2::new(rect.max.x - 16.0 - 72.0, (foot_cy - 13.0).round()), Vec2::new(72.0, 26.0));
+                    let create_rect = Rect::from_min_size(Pos2::new(cancel_rect.min.x - 8.0 - 84.0, (foot_cy - 13.0).round()), Vec2::new(84.0, 26.0));
+
+                    let create_resp = ui.interact(create_rect, egui::Id::NULL.with("ed_share_create"), Sense::click());
+                    let create_bg = if create_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().rect_filled(create_rect, CornerRadius::same(4), create_bg);
+                    cleartype_text.paint_center_w(ui, create_rect.center(), "Create link", 11.5, CtWeight::SemiBold, Color32::WHITE, create_bg);
+                    if create_resp.clicked() {
+                        ui_state.share_open_combo = None;
+                        ui_state.share_space_menu_open = false;
+                        ui_state.share_stage = ShareDialogStage::Sharing { started_at: now };
+                    }
+
+                    let cancel_resp = ui.interact(cancel_rect, egui::Id::NULL.with("ed_share_cancel"), Sense::click());
+                    let cancel_bg = if cancel_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::from_rgb(0x5C, 0x5C, 0x60)
+                    } else {
+                        Color32::from_rgb(0x4F, 0x4F, 0x4F)
+                    };
+                    ui.painter().rect_filled(cancel_rect, CornerRadius::same(4), cancel_bg);
+                    cleartype_text.paint_center_w(ui, cancel_rect.center(), "Cancel", 11.5, CtWeight::SemiBold, Color32::WHITE, cancel_bg);
+                    if cancel_resp.clicked() {
+                        close_dialog = true;
+                    }
+                }
+                ShareDialogStage::Sharing { started_at } => {
+                    let frac = ((now - started_at) / 0.85).clamp(0.0, 1.0) as f32;
+                    let cancel_rect = Rect::from_min_size(Pos2::new(rect.max.x - 16.0 - 72.0, (foot_cy - 13.0).round()), Vec2::new(72.0, 26.0));
+                    let bar_l = rect.min.x + 16.0;
+                    let bar_w = (cancel_rect.min.x - 16.0 - bar_l).max(80.0);
+                    ui.painter().rect_filled(Rect::from_min_size(Pos2::new(bar_l, foot_cy - 1.5), Vec2::new(bar_w, 3.0)), CornerRadius::same(1), Color32::from_rgb(0x3A, 0x3A, 0x3E));
+                    ui.painter().rect_filled(Rect::from_min_size(Pos2::new(bar_l, foot_cy - 1.5), Vec2::new(bar_w * frac, 3.0)), CornerRadius::same(1), rgb(EditorPalette::BRAND_CYAN));
+
+                    let cancel_resp = ui.interact(cancel_rect, egui::Id::NULL.with("ed_share_cancel_run"), Sense::click());
+                    let cbg = if cancel_resp.hovered() { Color32::from_rgb(0x5C, 0x5C, 0x60) } else { Color32::from_rgb(0x4F, 0x4F, 0x4F) };
+                    ui.painter().rect_filled(cancel_rect, CornerRadius::same(4), cbg);
+                    cleartype_text.paint_center_w(ui, cancel_rect.center(), "Cancel", 11.5, CtWeight::SemiBold, Color32::WHITE, cbg);
+                    if cancel_resp.clicked() {
+                        ui_state.share_stage = ShareDialogStage::Prepare;
+                    }
+                }
+                ShareDialogStage::Ready { .. } => {
+                    let done_rect = Rect::from_min_size(Pos2::new(rect.max.x - 16.0 - 72.0, (foot_cy - 13.0).round()), Vec2::new(72.0, 26.0));
+                    let dresp = ui.interact(done_rect, egui::Id::NULL.with("ed_share_close_ready"), Sense::click());
+                    let dbg = if dresp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::from_rgb(0x5C, 0x5C, 0x60)
+                    } else {
+                        Color32::from_rgb(0x4F, 0x4F, 0x4F)
+                    };
+                    ui.painter().rect_filled(done_rect, CornerRadius::same(4), dbg);
+                    cleartype_text.paint_center_w(ui, done_rect.center(), "Cancel", 11.5, CtWeight::SemiBold, Color32::WHITE, dbg);
+                    if dresp.clicked() {
+                        close_dialog = true;
+                    }
+                }
+            }
+        });
+
+    if let Some((cid, anchor)) = combo_anchor {
+        let items: &[&str] = match cid {
+            0 => &RES_LABELS,
+            1 => &FMT_LABELS,
+            2 => &FPS_LABELS,
+            _ => &[
+                "Everyone: Anyone can open the link",
+                "Space: Only members of the space can open",
+            ],
+        };
+        let cur_idx = match cid {
+            0 => ui_state.share_resolution_idx,
+            1 => ui_state.share_format_idx,
+            2 => ui_state.share_fps_idx,
+            _ => match ui_state.share_stage {
+                ShareDialogStage::Ready { access_public, .. } => usize::from(!access_public),
+                _ => 0,
+            },
+        };
+        let menu_w = anchor.width().max(160.0);
+        let menu_h = (items.len() as f32) * 26.0 + 8.0;
+        let menu_pos = Pos2::new(anchor.min.x, anchor.max.y + 3.0);
+        let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(menu_w, menu_h));
+        let close_out = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !menu_rect.contains(p) && !anchor.contains(p))
+        });
+        let mut chosen = None;
+        egui::Area::new(egui::Id::NULL.with(("ed_share_cb_menu", cid)))
+            .order(egui::Order::Debug)
+            .fixed_pos(menu_pos)
+            .constrain(true)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (mrect, _) = ui.allocate_exact_size(menu_rect.size(), Sense::hover());
+                let mbg = Color32::from_rgb(0x30, 0x30, 0x33);
+                ui.painter().rect_filled(mrect, CornerRadius::same(6), mbg);
+                ui.painter().rect_stroke(mrect, CornerRadius::same(6), Stroke::new(0.8, Color32::from_rgb(0x45, 0x45, 0x4A)), StrokeKind::Inside);
+                let mut ry = mrect.min.y + 4.0;
+                for (i, &lbl) in items.iter().enumerate() {
+                    let r = Rect::from_min_size(Pos2::new(mrect.min.x + 4.0, ry), Vec2::new(menu_w - 8.0, 26.0));
+                    let resp = ui.interact(r, egui::Id::NULL.with(("ed_share_cb_opt", cid, i)), Sense::click());
+                    let rbg = if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        let h = Color32::from_rgb(0x44, 0x44, 0x48);
+                        ui.painter().rect_filled(r, CornerRadius::same(4), h);
+                        h
+                    } else {
+                        mbg
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(r.min.x + 10.0, r.center().y),
+                        lbl,
+                        11.0,
+                        if i == cur_idx { CtWeight::SemiBold } else { CtWeight::Regular },
+                        if i == cur_idx { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE },
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        chosen = Some(i);
+                    }
+                    ry += 26.0;
+                }
+            });
+        if let Some(idx) = chosen {
+            match cid {
+                0 => ui_state.share_resolution_idx = idx,
+                1 => ui_state.share_format_idx = idx,
+                2 => ui_state.share_fps_idx = idx,
+                _ => {
+                    if let ShareDialogStage::Ready { ref mut access_public, .. } = ui_state.share_stage {
+                        *access_public = idx == 0;
+                    }
+                }
+            }
+            ui_state.share_open_combo = None;
+        } else if close_out {
+            ui_state.share_open_combo = None;
+        }
+    }
+
+    if close_dialog {
+        ui_state.share_dialog_open = false;
+        ui_state.share_space_menu_open = false;
+        ui_state.share_open_combo = None;
+    }
+}
+
+/// CapCut 10.0 `Credits Usage Details` modal opened from the Credits popover's `"Usage details >"`
+/// row or by clicking the `[✦ 500]` pill.
+pub(super) fn show_credits_usage_dialog(
+    ui: &mut egui::Ui,
+    parent_rect: Rect,
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !ui_state.credits_usage_dialog_open {
+        return;
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ui_state.credits_usage_dialog_open = false;
+        return;
+    }
+
+    egui::Area::new(egui::Id::NULL.with("ed_credits_usage_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(parent_rect.min)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (brect, _) = ui.allocate_exact_size(parent_rect.size(), Sense::click());
+            ui.painter().rect_filled(brect, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
+        });
+
+    let modal_w = 420.0;
+    let modal_h = 304.0;
+    let modal_pos = Pos2::new(
+        (parent_rect.center().x - modal_w * 0.5).round(),
+        (parent_rect.center().y - modal_h * 0.5).round(),
+    );
+    let bg = Color32::from_rgb(0x26, 0x26, 0x26);
+    let divider_c = Color32::from_rgba_unmultiplied(255, 255, 255, 22);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut close = false;
+
+    egui::Area::new(egui::Id::NULL.with("ed_credits_usage_dialog"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(modal_pos)
+        .constrain(false)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+            ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E)), StrokeKind::Inside);
+
+            let title_r = Rect::from_min_size(rect.min, Vec2::new(modal_w, 38.0));
+            cleartype_text.paint_left_center_w(ui, Pos2::new(rect.min.x + 16.0, title_r.center().y), "Credits usage details", 13.0, CtWeight::SemiBold, Color32::WHITE, bg);
+            let xr = Rect::from_center_size(Pos2::new(rect.max.x - 18.0, title_r.center().y), Vec2::splat(22.0));
+            let xresp = ui.interact(xr, egui::Id::NULL.with("ed_cred_usage_x"), Sense::click());
+            if xresp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.painter().rect_filled(xr, CornerRadius::same(4), Color32::from_rgb(0x3B, 0x3B, 0x3F));
+            }
+            let xc = xr.center();
+            ui.painter().line_segment([Pos2::new(xc.x - 4.0, xc.y - 4.0), Pos2::new(xc.x + 4.0, xc.y + 4.0)], Stroke::new(1.3, Color32::from_rgb(0xB8, 0xB8, 0xBE)));
+            ui.painter().line_segment([Pos2::new(xc.x + 4.0, xc.y - 4.0), Pos2::new(xc.x - 4.0, xc.y + 4.0)], Stroke::new(1.3, Color32::from_rgb(0xB8, 0xB8, 0xBE)));
+            if xresp.clicked() {
+                close = true;
+            }
+            ui.painter().hline(rect.min.x..=rect.max.x, title_r.max.y, Stroke::new(1.0, divider_c));
+
+            let card = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, title_r.max.y + 14.0), Vec2::new(modal_w - 32.0, 68.0));
+            let cbg = Color32::from_rgb(0x1E, 0x1E, 0x20);
+            ui.painter().rect_filled(card, CornerRadius::same(8), cbg);
+            cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 14.0, card.min.y + 20.0), "Credits left", 11.0, CtWeight::Regular, Color32::from_rgb(0xA4, 0xA4, 0xAA), cbg);
+            ui.painter().image(editor_icons.credits_star.id(), Rect::from_min_size(Pos2::new(card.min.x + 14.0, card.min.y + 39.0), Vec2::splat(13.0)), uv, Color32::WHITE);
+            cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 32.0, card.min.y + 45.0), &state.credits_balance.to_string(), 22.0, CtWeight::SemiBold, Color32::WHITE, cbg);
+
+            let mut y = card.max.y + 16.0;
+            cleartype_text.paint_left_center_w(ui, Pos2::new(rect.min.x + 16.0, y), "Credits by source", 11.5, CtWeight::SemiBold, Color32::from_rgb(0x9A, 0x9A, 0xA2), bg);
+            y += 22.0;
+            for (k, v) in [
+                ("Subscription credits", state.credits_balance.to_string()),
+                ("Monthly allowance", "500 / month".to_owned()),
+                ("Used this billing cycle", "0".to_owned()),
+            ] {
+                cleartype_text.paint_left_center_w(ui, Pos2::new(rect.min.x + 16.0, y), k, 11.5, CtWeight::Regular, Color32::from_rgb(0xDC, 0xDC, 0xE2), bg);
+                let vw = cleartype_text.measure_width(ui, &v, 11.5, CtWeight::Medium, Color32::WHITE, bg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new((rect.max.x - 16.0 - vw).round(), y), &v, 11.5, CtWeight::Medium, Color32::WHITE, bg);
+                y += 24.0;
+            }
+
+            let foot_top = rect.max.y - 48.0;
+            ui.painter().hline(rect.min.x..=rect.max.x, foot_top, Stroke::new(1.0, divider_c));
+            let ok_r = Rect::from_min_size(Pos2::new(rect.max.x - 16.0 - 72.0, foot_top + 11.0), Vec2::new(72.0, 26.0));
+            let ok_resp = ui.interact(ok_r, egui::Id::NULL.with("ed_cred_usage_ok"), Sense::click());
+            let obg = if ok_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 rgb(EditorPalette::BRAND_CYAN_HOVER)
             } else {
                 rgb(EditorPalette::BRAND_CYAN)
             };
-            ui.painter().rect_filled(create_rect, CornerRadius::same(4), create_bg);
-            cleartype_text.paint_center_w(
-                ui,
-                create_rect.center().round(),
-                "Create link",
-                11.5,
-                CtWeight::SemiBold,
-                Color32::WHITE,
-                create_bg,
-            );
-            if create_resp.clicked() {
-                ui_state.share_dialog_open = false;
-                ui_state.show_toast("Share link created", now);
-            }
-
-            let cancel_resp = ui.interact(cancel_rect, egui::Id::NULL.with("ed_share_cancel"), Sense::click());
-            let cancel_bg = if cancel_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x5C, 0x5C, 0x60)
-            } else {
-                Color32::from_rgb(0x4F, 0x4F, 0x4F)
-            };
-            ui.painter().rect_filled(cancel_rect, CornerRadius::same(4), cancel_bg);
-            cleartype_text.paint_center_w(
-                ui,
-                cancel_rect.center().round(),
-                "Cancel",
-                11.5,
-                CtWeight::SemiBold,
-                Color32::WHITE,
-                cancel_bg,
-            );
-            if cancel_resp.clicked() {
-                ui_state.share_dialog_open = false;
+            ui.painter().rect_filled(ok_r, CornerRadius::same(4), obg);
+            cleartype_text.paint_center_w(ui, ok_r.center(), "OK", 11.5, CtWeight::SemiBold, Color32::WHITE, obg);
+            if ok_resp.clicked() {
+                close = true;
             }
         });
+
+    if close {
+        ui_state.credits_usage_dialog_open = false;
+    }
+}
+
+/// CapCut 10.0 `CCProRightListView` (`VECreator.dll` `0xae5a532`: `352px` wide, max `426px` tall,
+/// `#2F2F2F`, `r=8`) opened from the Editor titlebar `[💎 Pro]` pill or Credits `"Upgrade"`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_pro_benefits_popup(
+    ui: &egui::Ui,
+    titlebar_rect: Rect,
+    pro_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    const POPUP_W: f32 = 352.0;
+    const MAX_H: f32 = 426.0;
+    let usages = scan_timeline_pro_features(state);
+    let content_h = if usages.is_empty() {
+        264.0
+    } else {
+        (124.0 + (usages.len().min(6) as f32) * 44.0 + 48.0).min(MAX_H)
+    };
+    let popup_x = (pro_rect.max.x - POPUP_W)
+        .max(titlebar_rect.min.x + 8.0)
+        .round();
+    let popup_y = (pro_rect.max.y + 8.0).round();
+    let popup_pos = Pos2::new(popup_x, popup_y);
+    let bg = Color32::from_rgb(0x2F, 0x2F, 0x2F);
+    let divider_c = Color32::from_rgb(0x3B, 0x3B, 0x3F);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+
+    let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape))
+        || ui_state.export_dialog.open
+        || ui_state.share_dialog_open
+        || ui_state.shortcuts_dialog_open;
+    let mut jump_to_clip: Option<(u64, f64, bool)> = None;
+    let mut open_credits_details = false;
+
+    let area_resp = egui::Area::new(egui::Id::NULL.with("ed_pro_benefits_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_pos)
+        .constrain(true)
+        .interactable(true)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(POPUP_W, content_h), Sense::hover());
+            ui.painter().add(egui::Shape::rect_filled(
+                rect.translate(Vec2::new(0.0, 6.0)),
+                CornerRadius::same(8),
+                Color32::from_black_alpha(95),
+            ));
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(8),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+                StrokeKind::Inside,
+            );
+
+            let il = rect.min.x + 16.0;
+            let ir = rect.max.x - 16.0;
+            let mut y = rect.min.y + 16.0;
+
+            // Title (`benefits_of_cc_pro` -> `"Benefits of AlurStudio Pro"`)
+            cleartype_text.paint_left_center_w(ui, Pos2::new(il, y + 9.0), "Benefits of AlurStudio Pro", 15.0, CtWeight::SemiBold, Color32::WHITE, bg);
+            y += 26.0;
+
+            // Subtitle: Pro badge + active status (`extra_ae5a532.qml:84-119`)
+            ui.painter().image(
+                editor_icons.pro_diamond.id(),
+                Rect::from_min_size(Pos2::new(il, y + 1.0), Vec2::new(30.0, 12.0)),
+                uv,
+                Color32::WHITE,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(il + 36.0, y + 7.0),
+                "Pro active  •  All subscription features unlocked",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xA4, 0xA4, 0xAC),
+                bg,
+            );
+            y += 24.0;
+
+            if usages.is_empty() {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(il, y + 8.0),
+                    "Since you purchased Pro, you can enjoy all the",
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xB4, 0xB4, 0xBC),
+                    bg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(il, y + 23.0),
+                    "subscription features.",
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xB4, 0xB4, 0xBC),
+                    bg,
+                );
+                y += 40.0;
+
+                for perk in [
+                    "4K / 60fps Video Export & HEVC / AV1 Codecs",
+                    "Optical Flow Frame Interpolation",
+                    "AI Background Removal, Stabilize & Enhance",
+                    "Voice Isolation, Noise Reduction & Loudness",
+                ] {
+                    let row = Rect::from_min_size(Pos2::new(il, y), Vec2::new(ir - il, 26.0));
+                    let rbg = Color32::from_rgba_unmultiplied(255, 255, 255, 10);
+                    ui.painter().rect_filled(row, CornerRadius::same(4), rbg);
+                    let ck = Pos2::new(row.min.x + 12.0, row.center().y);
+                    ui.painter().line_segment([Pos2::new(ck.x - 3.5, ck.y), Pos2::new(ck.x - 1.0, ck.y + 2.5)], Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)));
+                    ui.painter().line_segment([Pos2::new(ck.x - 1.0, ck.y + 2.5), Pos2::new(ck.x + 4.0, ck.y - 3.0)], Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)));
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(row.min.x + 26.0, row.center().y), perk, 11.0, CtWeight::Regular, Color32::from_rgb(0xE2, 0xE2, 0xE6), Color32::from_rgb(0x36, 0x36, 0x38));
+                    y += 30.0;
+                }
+            } else {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(il, y + 8.0),
+                    &format!("Pro features ({})", usages.len()),
+                    12.0,
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xA4, 0xA4, 0xAC),
+                    bg,
+                );
+                y += 24.0;
+                for (idx, item) in usages.iter().take(6).enumerate() {
+                    let row = Rect::from_min_size(Pos2::new(il, y), Vec2::new(ir - il, 36.0));
+                    let resp = ui.interact(row, egui::Id::NULL.with(("ed_pro_feat_row", idx, item.clip_id)), Sense::click());
+                    let rbg = if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::from_rgb(0x40, 0x40, 0x44)
+                    } else {
+                        Color32::from_rgb(0x37, 0x37, 0x3A)
+                    };
+                    ui.painter().rect_filled(row, CornerRadius::same(4), rbg);
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(row.min.x + 12.0, row.center().y), item.feature_name, 11.0, CtWeight::SemiBold, Color32::WHITE, rbg);
+                    let tc = crate::export_dialog::format_hms(item.start_secs);
+                    cleartype_text.paint_left_center_w(ui, Pos2::new(row.max.x - 138.0, row.center().y), &tc, 11.0, CtWeight::Regular, Color32::from_rgb(0xA4, 0xA4, 0xAC), rbg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(row.max.x - 76.0, row.center().y),
+                        "Locate >",
+                        10.5,
+                        CtWeight::Medium,
+                        if resp.hovered() { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0xB8, 0xB8, 0xC0) },
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        jump_to_clip = Some((item.clip_id, item.start_secs, item.is_audio));
+                        close = true;
+                    }
+                    y += 42.0;
+                }
+            }
+
+            // Footer strip linking to Credits details
+            let foot_y = rect.max.y - 44.0;
+            ui.painter().hline(il..=ir, foot_y, Stroke::new(1.0, divider_c));
+            let cred_row = Rect::from_min_size(Pos2::new(rect.min.x, foot_y + 1.0), Vec2::new(POPUP_W, 43.0));
+            let cres = ui.interact(cred_row, egui::Id::NULL.with("ed_pro_credits_link"), Sense::click());
+            let cbg = if cres.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let h = Color32::from_rgb(0x3B, 0x3B, 0x3F);
+                ui.painter().rect_filled(cred_row, CornerRadius::same(8), h);
+                h
+            } else {
+                bg
+            };
+            ui.painter().image(editor_icons.credits_star.id(), Rect::from_center_size(Pos2::new(il + 6.0, cred_row.center().y), Vec2::splat(11.0)), uv, Color32::WHITE);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(il + 18.0, cred_row.center().y),
+                &format!("Credits balance: {}", state.credits_balance),
+                12.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE0, 0xE0, 0xE4),
+                cbg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(ir - 54.0, cred_row.center().y),
+                "Details >",
+                11.0,
+                CtWeight::Medium,
+                rgb(EditorPalette::BRAND_CYAN),
+                cbg,
+            );
+            if cres.clicked() {
+                open_credits_details = true;
+                close = true;
+            }
+        });
+
+    let popup_rect = area_resp.response.rect;
+    let clicked_outside = ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !popup_rect.contains(p) && !pro_rect.contains(p))
+    });
+    if let Some((clip_id, start_secs, is_audio)) = jump_to_clip {
+        state.clear_media_selection();
+        state.select_single_timeline_clip(clip_id);
+        state.timeline_playhead_secs = start_secs.clamp(0.0, state.timeline_duration_secs());
+        state.video_inspector_tab = if is_audio { VideoInspectorTab::Audio } else { VideoInspectorTab::Video };
+        ui_state.timeline_seek_dirty = true;
+    }
+    if open_credits_details {
+        ui_state.credits_usage_dialog_open = true;
+    }
+    if close || clicked_outside {
+        ui_state.pro_popup_open = false;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -665,8 +1394,17 @@ pub(super) fn show_title_bar(
         Color32::WHITE,
         export_bg,
     );
+    if export_resp.hovered() && !ui_state.export_dialog.open {
+        paint_instant_lv_tooltip(
+            ui,
+            Pos2::new(export_rect.center().x, export_rect.max.y),
+            ui.ctx().content_rect(),
+            "Export (Ctrl+E)",
+            cleartype_text,
+        );
+    }
     if export_resp.clicked() {
-        ui_state.show_toast("Export requires media on the timeline", now);
+        trigger_open_export_dialog(state, ui_state, now);
     }
 
     // 3. `Share` button (`CCReviewShareButton`: `62×22`, `radius: 4`, `Fill_Button_Level3` `#4F4F4F`, `20×20` icon).
@@ -702,10 +1440,17 @@ pub(super) fn show_title_bar(
         Color32::WHITE,
         share_bg,
     );
+    if share_resp.hovered() && !ui_state.share_dialog_open {
+        paint_instant_lv_tooltip(
+            ui,
+            Pos2::new(share_rect.center().x, share_rect.max.y),
+            ui.ctx().content_rect(),
+            "Share for review",
+            cleartype_text,
+        );
+    }
     if share_resp.clicked() {
-        ui_state.share_name_draft = state.details.name.clone();
-        ui_state.share_space_menu_open = false;
-        ui_state.share_dialog_open = true;
+        trigger_open_share_dialog(state, ui_state, now);
     }
 
     // 4. `+ 500` credits pill (`CreditsIconButton`: `49×22`, `radius: 6`, `Fill_Button_Level3` `#4F4F4F`).
@@ -754,18 +1499,22 @@ pub(super) fn show_title_bar(
     if credits_resp.clicked() {
         ui_state.credits_popup_open = false;
         ui_state.credits_popup_close_at = None;
-        ui_state.show_toast(format!("Remaining credits: {}", state.credits_balance), now);
+        ui_state.pro_popup_open = false;
+        ui_state.credits_usage_dialog_open = true;
     } else if credits_hovered
         && !ui_state.menu_open
         && !ui_state.layout_menu_open
+        && !ui_state.pro_popup_open
+        && !ui_state.export_dialog.open
         && !ui_state.share_dialog_open
         && !ui_state.shortcuts_dialog_open
+        && !ui_state.credits_usage_dialog_open
     {
         ui_state.credits_popup_open = true;
         ui_state.credits_popup_close_at = None;
     }
 
-    // 5. `Pro` subscribed pill (`MainTitleSubscribeView.qml` + `svip_text_subscribed_tag.svg`: `50×22`, `r=6`, `#4F4F4F`, `8 + 34 + 8`).
+    // 5. `Pro` subscribed pill (`MainTitleSubscribeView.qml` + `CCProRightListView`: `50×22`, `r=6`, `#4F4F4F`, `8 + 34 + 8`).
     let pro_w = 50.0;
     let pro_rect = Rect::from_min_size(
         Pos2::new(cursor_x - pro_w, (cy - 11.0).round()),
@@ -773,7 +1522,7 @@ pub(super) fn show_title_bar(
     );
     cursor_x = pro_rect.min.x - 8.0;
     let pro_resp = ui.interact(pro_rect, egui::Id::NULL.with("ed_pro_btn"), Sense::click());
-    let pro_bg = if pro_resp.hovered() {
+    let pro_bg = if pro_resp.hovered() || ui_state.pro_popup_open {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         rgb(EditorPalette::TITLEBAR_PILL_HOVER)
     } else {
@@ -789,6 +1538,13 @@ pub(super) fn show_title_bar(
         uv,
         Color32::WHITE,
     );
+    if pro_resp.clicked() {
+        ui_state.pro_popup_open = !ui_state.pro_popup_open;
+        ui_state.menu_open = false;
+        ui_state.layout_menu_open = false;
+        ui_state.credits_popup_open = false;
+        ui_state.credits_popup_close_at = None;
+    }
 
     // 6. Keyboard shortcuts icon (`ShortCutButton` in `MainWindowStyleTitleBar.qml` L2035: `btn_help.svg` `22×22` -> `18×14` visible).
     let sc_rect = Rect::from_min_size(
@@ -814,10 +1570,20 @@ pub(super) fn show_title_bar(
         uv,
         sc_tint,
     );
-    if sc_resp.hovered() {
-        sc_resp.clone().on_hover_text("Shortcuts");
+    if sc_resp.hovered() && !ui_state.shortcuts_dialog_open {
+        paint_instant_lv_tooltip(
+            ui,
+            Pos2::new(sc_rect.center().x, sc_rect.max.y),
+            ui.ctx().content_rect(),
+            "Shortcuts",
+            cleartype_text,
+        );
     }
     if sc_resp.clicked() {
+        ui_state.menu_open = false;
+        ui_state.layout_menu_open = false;
+        ui_state.pro_popup_open = false;
+        ui_state.credits_popup_open = false;
         ui_state.shortcuts_draft = None;
         ui_state.shortcuts_dialog_open = true;
     }
@@ -837,6 +1603,13 @@ pub(super) fn show_title_bar(
                 layout_rect,
                 CornerRadius::same(4),
                 Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            );
+            paint_instant_lv_tooltip(
+                ui,
+                Pos2::new(layout_rect.center().x, layout_rect.max.y),
+                ui.ctx().content_rect(),
+                "Layout",
+                cleartype_text,
             );
         }
     }
@@ -873,16 +1646,24 @@ pub(super) fn show_title_bar(
     if layout_resp.clicked() {
         ui_state.layout_menu_open = !ui_state.layout_menu_open;
         ui_state.menu_open = false;
+        ui_state.pro_popup_open = false;
+        ui_state.credits_popup_open = false;
     }
 
     // Popups anchored to titlebar buttons.
     if ui_state.menu_open {
         ui_state.credits_popup_open = false;
+        ui_state.pro_popup_open = false;
         show_main_menu_popup(ui, menu_rect, state, ui_state, editor_icons, cleartype_text, command);
     }
     if ui_state.layout_menu_open {
         ui_state.credits_popup_open = false;
+        ui_state.pro_popup_open = false;
         show_layout_menu_popup(ui, rect, layout_rect, state, ui_state, editor_icons, cleartype_text);
+    }
+    if ui_state.pro_popup_open {
+        ui_state.credits_popup_open = false;
+        show_pro_benefits_popup(ui, rect, pro_rect, state, ui_state, editor_icons, cleartype_text);
     }
     if ui_state.credits_popup_open {
         show_credits_popup(
@@ -934,8 +1715,11 @@ pub(super) fn show_credits_popup(
     let credits_str = state.credits_balance.to_string();
 
     let mut close_now = ui.input(|i| i.key_pressed(egui::Key::Escape))
+        || ui_state.export_dialog.open
         || ui_state.share_dialog_open
-        || ui_state.shortcuts_dialog_open;
+        || ui_state.shortcuts_dialog_open
+        || ui_state.pro_popup_open
+        || ui_state.credits_usage_dialog_open;
 
     let area_resp = egui::Area::new(egui::Id::NULL.with("ed_credits_popup"))
         .order(egui::Order::Foreground)
@@ -1021,7 +1805,7 @@ pub(super) fn show_credits_popup(
             );
             if upg_resp.clicked() {
                 close_now = true;
-                ui_state.show_toast("Upgrade Pro plan selected", now);
+                ui_state.pro_popup_open = true;
             }
 
             y += 32.0 + SPACING;
@@ -1115,7 +1899,7 @@ pub(super) fn show_credits_popup(
             );
             if usage_resp.clicked() {
                 close_now = true;
-                ui_state.show_toast("Credits usage details opened", now);
+                ui_state.credits_usage_dialog_open = true;
             }
         });
 
@@ -1415,14 +2199,18 @@ pub(super) fn show_main_menu_popup(
                             );
                         }
                         if sresp.clicked() && !s_has_sub {
+                            let menu_now = ui.input(|i| i.time);
                             match (sub_idx, s_label) {
                                 (0, "New project") => *command = Some(EditorCommand::NewProject),
+                                (0, "Export") => trigger_open_export_dialog(state, ui_state, menu_now),
                                 (2, "Default") => state.layout_mode = EditorLayoutMode::Default,
                                 (2, "Media") => state.layout_mode = EditorLayoutMode::Media,
                                 (2, "Generative") => state.layout_mode = EditorLayoutMode::Generative,
                                 (2, "Attributes") => state.layout_mode = EditorLayoutMode::Attributes,
-                                (2, "Vertical") | (2, "Reset current layout") => {
-                                    state.layout_mode = EditorLayoutMode::Vertical;
+                                (2, "Vertical") => state.layout_mode = EditorLayoutMode::Vertical,
+                                (2, "Reset current layout") => {
+                                    state.reset_current_layout();
+                                    ui_state.show_toast("Layout reset to default", menu_now);
                                 }
                                 (3, "Project settings") => ui_state.modify_dialog_open = true,
                                 (4, "Shortcuts") => {

@@ -3038,3 +3038,151 @@ fn capcut_10_credits_popup_hover_and_actions_match_qml_rea() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, vec![egui::Event::PointerMoved(Pos2::new(200.0, 200.0))]);
     assert!(!ui_st.credits_popup_open);
 }
+
+#[test]
+fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut st = EditorWorkspaceState::new_project("TitlebarRea", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tb_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 36.0));
+    let pro_rect = Rect::from_min_size(Pos2::new(960.0, 7.0), Vec2::new(50.0, 22.0));
+
+    // 1. Empty timeline blocks Export and Share with CapCut's exact `pc_Can't_export_timeline_is_empty` toast.
+    trigger_open_export_dialog(&mut st, &mut ui_st, 1.0);
+    assert!(!ui_st.export_dialog.open);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Couldn't export. Timeline is empty.")
+    );
+    ui_st.status_toast = None;
+    trigger_open_share_dialog(&mut st, &mut ui_st, 1.1);
+    assert!(!ui_st.share_dialog_open);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Couldn't export. Timeline is empty.")
+    );
+
+    // 2. Add a video clip with Pro features (`auto_removal` & `enhance_voice`).
+    let (mid, _) = st.upsert_imported_media(
+        "C:/Videos/sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let cid = st
+        .add_media_to_timeline(mid, 0.0, 1.0, "10:00:01".to_owned())
+        .expect("timeline clip");
+    if let Some(clip) = st.timeline_clips.iter_mut().find(|c| c.id == cid) {
+        clip.start_secs = 2.0;
+        clip.quick_tools.auto_removal = true;
+        clip.quick_tools.enhance_voice = true;
+    }
+
+    // 3. Pro popover scans active Pro features sorted by start time and renders cleanly.
+    let usages = scan_timeline_pro_features(&st);
+    assert_eq!(usages.len(), 2);
+    assert_eq!(usages[0].feature_name, "Auto removal");
+    assert_eq!(usages[1].feature_name, "Enhance voice");
+
+    ui_st.pro_popup_open = true;
+    let mut raw = egui::RawInput {
+        screen_rect: Some(win),
+        time: Some(2.0),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        show_pro_benefits_popup(ui, tb_rect, pro_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(ui_st.pro_popup_open);
+
+    // 4. Populated timeline opens Export dialog (pausing playback) and renders Home, Compiling, & Finished cleanly.
+    st.is_playing = true;
+    trigger_open_export_dialog(&mut st, &mut ui_st, 2.5);
+    assert!(ui_st.export_dialog.open);
+    assert!(!st.is_playing);
+    assert!(!ui_st.pro_popup_open);
+    assert_eq!(ui_st.export_dialog.settings.title, "TitlebarRea");
+
+    for stage in [
+        crate::export_dialog::ExportUiStage::Home,
+        crate::export_dialog::ExportUiStage::Compiling {
+            progress: 0.45,
+            elapsed_secs: 3.2,
+            stage_label: "Exporting video".to_owned(),
+        },
+        crate::export_dialog::ExportUiStage::Finished {
+            exported_paths: vec![std::path::PathBuf::from("C:/Videos/TitlebarRea.mp4")],
+            total_bytes: 12_500_000,
+            elapsed_secs: 6.4,
+            error: None,
+        },
+    ] {
+        ui_st.export_dialog.stage = stage;
+        raw.time = Some(3.0);
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            let _ = crate::export_dialog::show_export_dialog(
+                ui,
+                win,
+                &st,
+                &mut ui_st.export_dialog,
+                &ui_st.media_textures,
+                ui_st.player_live_texture.as_ref(),
+                &mut ct,
+            );
+        });
+        out.textures_delta.clear();
+    }
+    ui_st.export_dialog.cancel_and_close();
+    assert!(!ui_st.export_dialog.open);
+
+    // 5. Share dialog flows cleanly across Prepare -> Sharing -> Ready and estimates dynamic file sizes.
+    trigger_open_share_dialog(&mut st, &mut ui_st, 4.0);
+    assert!(ui_st.share_dialog_open);
+    assert_eq!(ui_st.share_stage, ShareDialogStage::Prepare);
+    assert!(estimate_share_size_bytes(2, 3, 10.0) > estimate_share_size_bytes(0, 2, 10.0));
+
+    for (t, stage) in [
+        (4.1, ShareDialogStage::Prepare),
+        (4.2, ShareDialogStage::Sharing { started_at: 4.0 }),
+        (5.0, ShareDialogStage::Sharing { started_at: 4.0 }),
+    ] {
+        ui_st.share_stage = stage;
+        raw.time = Some(t);
+        let mut out = ctx.run_ui(raw.clone(), |ui| {
+            show_share_project_dialog(ui, win, &mut st, &mut ui_st, &mut ct);
+        });
+        out.textures_delta.clear();
+    }
+    assert!(matches!(ui_st.share_stage, ShareDialogStage::Ready { .. }));
+
+    // 6. Credits Usage Details modal renders and closes cleanly on Escape.
+    ui_st.credits_usage_dialog_open = true;
+    raw.time = Some(5.2);
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        show_credits_usage_dialog(ui, win, &st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(ui_st.credits_usage_dialog_open);
+
+    raw.events = vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    raw.time = Some(5.3);
+    let mut out = ctx.run_ui(raw, |ui| {
+        show_credits_usage_dialog(ui, win, &st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(!ui_st.credits_usage_dialog_open);
+}
