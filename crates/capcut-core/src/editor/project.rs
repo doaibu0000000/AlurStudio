@@ -115,6 +115,9 @@ pub struct ImportedMediaAsset {
     pub width: u32,
     pub height: u32,
     pub fps: f32,
+    /// Source file OS creation timestamp (Unix ms, falling back to modified time or `0`)
+    /// matching CapCut 10.0 `Time created` (`pc_create_time`, `VECreator.dll` `0x18206f6b5`).
+    pub created_at_unix_ms: i64,
 }
 
 impl ImportedMediaAsset {

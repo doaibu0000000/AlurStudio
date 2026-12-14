@@ -7071,3 +7071,223 @@ fn timeline_vertical_layout_and_autohide_vscrollbar_match_capcut_10_rea() {
         "ScrollBar.vertical must auto-hide again after wheel scrolling stops"
     );
 }
+
+#[test]
+fn capcut_10_media_sort_menu_dynamic_labels_and_comparator_e2e_rea() {
+    // 1. Dynamic direction labels per sort field (`VECreator.dll` `0x1866d1ba0..0x1866d2200`).
+    assert_eq!(media_sort_direction_labels(0), ("Latest to earliest", "Earliest to latest"));
+    assert_eq!(media_sort_direction_labels(1), ("Latest to earliest", "Earliest to latest"));
+    assert_eq!(media_sort_direction_labels(2), ("A-Z", "Z-A"));
+    assert_eq!(
+        media_sort_direction_labels(3),
+        ("Sounds first, then videos", "Videos first, then sounds")
+    );
+    assert_eq!(
+        media_sort_direction_labels(4),
+        ("Shortest to longest", "Longest to shortest")
+    );
+
+    // 2. Natural numeric filename collation (`QCollator::setNumericMode(true)` at `0x18206f5f5`).
+    assert_eq!(natural_compare_media_names("clip2.mp4", "clip10.mp4"), std::cmp::Ordering::Less);
+    assert_eq!(
+        natural_compare_media_names("1214.MP3", "274813927.jpg"),
+        std::cmp::Ordering::Less
+    );
+    assert_eq!(
+        natural_compare_media_names("274813927.jpg", "ClipDown.mp4"),
+        std::cmp::Ordering::Less
+    );
+
+    // 3. Exact CapCut 10.0 comparator across all 5 fields (`0x18206f430`, `0x1820705f0`, `0x182076470`),
+    //    reproducing the exact 3 assets from the CapCut 10.0 reference screenshots:
+    //    - id=1: `1214.MP3` (Audio, 54.0s, created=2000)
+    //    - id=2: `ClipDown.mp4` (Video, 54.0s, created=3000)
+    //    - id=3: `274813927.webp.jpg` (Photo, 5.0s default -> 0us in Duration sort, created=1000)
+    let mut st = EditorWorkspaceState::new_project("media_sort_rea", "C:/Drafts");
+    let id_mp3 = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        54.0,
+        0,
+        0,
+        0.0,
+        "10:00:01".to_owned(),
+    );
+    let id_mp4 = st.add_imported_media(
+        "C:/Media/ClipDown.mp4".to_owned(),
+        "ClipDown.mp4".to_owned(),
+        MediaAssetKind::Video,
+        54.0,
+        1080,
+        1920,
+        30.0,
+        "10:00:02".to_owned(),
+    );
+    let id_jpg = st.add_imported_media(
+        "C:/Media/274813927.webp.jpg".to_owned(),
+        "274813927.webp.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        950,
+        1000,
+        30.0,
+        "10:00:03".to_owned(),
+    );
+    st.imported_media[0].created_at_unix_ms = 2_000;
+    st.imported_media[1].created_at_unix_ms = 3_000;
+    st.imported_media[2].created_at_unix_ms = 1_000;
+
+    let sorted_ids = |field: usize, top_order: bool| -> Vec<u64> {
+        let mut list = st.imported_media.clone();
+        list.sort_by(|a, b| compare_media_assets_capcut(a, b, field, top_order));
+        list.into_iter().map(|m| m.id).collect()
+    };
+
+    // Field 0 (`Time imported`): bottom=`Earliest to latest`, top=`Latest to earliest`.
+    assert_eq!(sorted_ids(0, false), vec![id_mp3, id_mp4, id_jpg]);
+    assert_eq!(sorted_ids(0, true), vec![id_jpg, id_mp4, id_mp3]);
+
+    // Field 1 (`Time created`): bottom=`Earliest to latest` (jpg=1000, mp3=2000, mp4=3000), top=`Latest to earliest`.
+    assert_eq!(sorted_ids(1, false), vec![id_jpg, id_mp3, id_mp4]);
+    assert_eq!(sorted_ids(1, true), vec![id_mp4, id_mp3, id_jpg]);
+
+    // Field 2 (`Name`): top=`A-Z`, bottom=`Z-A` (ClipDown > 274813927 > 1214).
+    assert_eq!(sorted_ids(2, true), vec![id_mp3, id_jpg, id_mp4]);
+    assert_eq!(sorted_ids(2, false), vec![id_mp4, id_jpg, id_mp3]);
+
+    // Field 3 (`Type`, `0x1820705f0`: Audio=1, Photo=2, Video=4):
+    // top=`Sounds first, then videos`, bottom=`Videos first, then sounds`.
+    assert_eq!(sorted_ids(3, true), vec![id_mp3, id_jpg, id_mp4]);
+    assert_eq!(sorted_ids(3, false), vec![id_mp4, id_jpg, id_mp3]);
+
+    // Field 4 (`Duration`, `0x182076470`: Photo=0us; equal 54s Video & Audio tie-break by `import_time` in same order!):
+    // bottom=`Longest to shortest` -> mp3(54s, id1), mp4(54s, id2), jpg(0us)!
+    assert_eq!(sorted_ids(4, false), vec![id_mp3, id_mp4, id_jpg]);
+    // top=`Shortest to longest` -> jpg(0us), mp4(54s, id2 newest), mp3(54s, id1)!
+    assert_eq!(sorted_ids(4, true), vec![id_jpg, id_mp4, id_mp3]);
+
+    // 4. Headless E2E SortMenu popup (`LocalMediaImport2.qml:1863-1892`: `208×242`, `closeWhenClicked: false`).
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    // Default CapCut 10.0 sort state: `Time imported` (0) + `Earliest to latest` (false).
+    assert_eq!(ui_st.media_sort_field, 0);
+    assert!(!ui_st.media_sort_latest_first);
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 40.0), Vec2::new(456.0, 340.0));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((body_rect.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x + tree_w, body_rect.min.y),
+        body_rect.max,
+    );
+    let tb = compute_media_toolbar_layout(content_rect);
+    let sort_btn_rect = tb.sort_btn.expect("Populated media toolbar must expose Sort button");
+    let pop_rect = compute_media_sort_popup_rect(sort_btn_rect, content_rect);
+    assert_eq!(pop_rect.width(), 204.0);
+    assert_eq!(pop_rect.height(), 242.0);
+
+    let run_media = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    base_t: f64,
+                    pt: Pos2| {
+        let _ = run_media(st, ui_st, ct, base_t, vec![egui::Event::PointerMoved(pt)]);
+        let _ = run_media(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_media(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.04,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_media(st, ui_st, ct, base_t + 0.06, vec![egui::Event::PointerMoved(pt)])
+    };
+
+    // Open SortMenu via toolbar Sort button.
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.0, sort_btn_rect.center());
+    assert!(ui_st.media_sort_menu_open);
+
+    // Click row 4 (`Duration`, y = +132..+170) inside popup: MUST update `media_sort_field = 4`
+    // AND KEEP POPUP OPEN (`closeWhenClicked: false`)!
+    let row_h = MEDIA_FILTER_POPUP_ROW_H;
+    let row_gap = MEDIA_FILTER_POPUP_ROW_GAP;
+    let dur_row_center = Pos2::new(
+        pop_rect.center().x,
+        pop_rect.min.y + 4.0 + 4.0 * (row_h + row_gap) + (row_h + 10.0) * 0.5,
+    );
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.2, dur_row_center);
+    assert_eq!(ui_st.media_sort_field, 4);
+    assert!(
+        ui_st.media_sort_menu_open,
+        "Clicking a SortMenu field must keep the popup open (LocalMediaImport2.qml:1889 closeWhenClicked: false)"
+    );
+
+    // Click top direction row (`Shortest to longest`, y = +174..+202): MUST flip `media_sort_latest_first = true` AND KEEP POPUP OPEN!
+    let dir0_center = Pos2::new(
+        pop_rect.center().x,
+        pop_rect.min.y + 4.0 + 5.0 * (row_h + row_gap) + 10.0 + row_h * 0.5,
+    );
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.4, dir0_center);
+    assert!(ui_st.media_sort_latest_first);
+    assert!(
+        ui_st.media_sort_menu_open,
+        "Clicking a SortMenu direction must keep the popup open (closeWhenClicked: false)"
+    );
+
+    // Click outside popup -> closes cleanly!
+    let outside_pt = Pos2::new(content_rect.min.x + 20.0, content_rect.min.y + 100.0);
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 1.6, outside_pt);
+    assert!(!ui_st.media_sort_menu_open);
+}

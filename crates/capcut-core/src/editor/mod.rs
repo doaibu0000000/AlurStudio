@@ -31,6 +31,7 @@ mod tests {
             width: 1920,
             height: 1080,
             fps: 30.0,
+            created_at_unix_ms: 0,
         };
         assert_eq!(a.format_card_duration(), "01:05");
         assert_eq!(ImportedMediaAsset::format_timecode(65.4, 30.0), "00:01:05:12");
