@@ -1,4 +1,5 @@
 use super::*;
+use capcut_core::editor::ProjectDetails;
 
 /// Scans active Timeline clips for CapCut Pro features (`CCProRightListView` in `VECreator.dll`).
 #[derive(Debug, Clone, PartialEq)]
@@ -2629,6 +2630,76 @@ pub(super) fn show_layout_menu_popup(
     }
 }
 
+/// Exact CapCut 10.0 `en.po` toast for `pc_values_need_to_be_multiples_of_two`
+/// (`ProjectConfigDialog.qml:40`, `ProjectAttrConfigSubView.qml:727`).
+pub(super) const CUSTOM_RATIO_EVEN_TOAST: &str =
+    "Value of length and width needs to be multiples of 2";
+
+/// Layout geometry for CapCut 10.0 `ProjectAttrConfigSubView.qml:509-687` (`customRatio` row:
+/// `width: 85` left box + centered `"x"` + `width: 85` right box, `height: 22`, `8px` below `Resolution`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ProjectSettingsCustomRowLayout {
+    pub(super) width_rect: Rect,
+    pub(super) x_center: Pos2,
+    pub(super) height_rect: Rect,
+}
+
+#[must_use]
+pub(super) fn compute_project_settings_custom_row_layout(
+    val_x: f32,
+    val_w: f32,
+    row_y: f32,
+) -> ProjectSettingsCustomRowLayout {
+    const BOX_W: f32 = 85.0; // `ProjectAttrConfigSubView.qml:526, 615` (`ratioWidth`/`ratioHeight`)
+    const BOX_H: f32 = 22.0; // `ProjectAttrConfigSubView.qml:512` (`customRatio.height: 22`)
+    let width_rect = Rect::from_min_size(Pos2::new(val_x, row_y), Vec2::new(BOX_W, BOX_H));
+    let height_rect = Rect::from_min_size(
+        Pos2::new((val_x + val_w - BOX_W).round(), row_y),
+        Vec2::new(BOX_W, BOX_H),
+    );
+    let x_center = Pos2::new((val_x + val_w * 0.5).round(), (row_y + BOX_H * 0.5).round());
+    ProjectSettingsCustomRowLayout {
+        width_rect,
+        x_center,
+        height_rect,
+    }
+}
+
+/// Filters live keystrokes in `ProjectAttrConfigSubView.qml:562-588, 650-676` (`IntValidator`
+/// `0..=10000`, clamping live values `> maxRatioValue()` (`4096`) to `"4096"`).
+pub(super) fn sanitize_custom_ratio_input_live(text: &mut String) {
+    text.retain(|c| c.is_ascii_digit());
+    if text.len() > 5 {
+        text.truncate(5);
+    }
+    if let Ok(n) = text.parse::<u32>() {
+        if n > ProjectDetails::CUSTOM_RATIO_MAX {
+            *text = ProjectDetails::CUSTOM_RATIO_MAX.to_string();
+        }
+    }
+}
+
+/// Exact CapCut 10.0 `ProjectAttrConfigSubView.qml:711-730` (`checkInput(strNum)`):
+/// clamps to `64..=4096` and rounds odd integers up to the next multiple of 2 (`n + 2 - (n % 2)`).
+/// Returns `(normalized_px, normalized_string, was_odd)`.
+#[must_use]
+pub(super) fn validate_custom_ratio_dimension(raw: &str) -> (u32, String, bool) {
+    let min_v = ProjectDetails::CUSTOM_RATIO_MIN;
+    let max_v = ProjectDetails::CUSTOM_RATIO_MAX;
+    let n = raw.trim().parse::<u32>().unwrap_or(0);
+    if n < min_v {
+        return (min_v, min_v.to_string(), false);
+    }
+    if n > max_v {
+        return (max_v, max_v.to_string(), false);
+    }
+    if n % 2 != 0 {
+        let even = (n + 1).min(max_v);
+        return (even, even.to_string(), true);
+    }
+    (n, n.to_string(), false)
+}
+
 /// Interactive `Project settings` modal dialog (`ProjectConfigDialog.qml`).
 pub(super) fn show_modify_dialog(
     ui: &egui::Ui,
@@ -2638,28 +2709,9 @@ pub(super) fn show_modify_dialog(
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    let draft = ui_state.modify_draft.get_or_insert_with(|| {
-        let fps = if state.details.frame_rate.ends_with("fps")
-            && !state.details.frame_rate.contains(' ')
-        {
-            state.details.frame_rate.replace("fps", " fps")
-        } else {
-            state.details.frame_rate.clone()
-        };
-        ModifyDialogDraft {
-            tab: 0,
-            name: state.details.name.clone(),
-            copy_media: false,
-            color_space: "Rec. 709 SDR".to_owned(),
-            arrange_layers: state.details.arrange_layers,
-            aspect_ratio: state.details.aspect_ratio.clone(),
-            resolution: state.details.resolution.clone(),
-            frame_rate: fps,
-            proxy_enabled: state.details.proxy_enabled,
-            proxy_resolution: "720P".to_owned(),
-            open_combo: None,
-        }
-    });
+    let draft = ui_state
+        .modify_draft
+        .get_or_insert_with(|| ModifyDialogDraft::from_workspace_state(state));
 
     // Modal scrim backdrop (blocks hover/clicks on underlying editor panels).
     egui::Area::new(egui::Id::NULL.with("ed_modify_scrim"))
@@ -2674,14 +2726,20 @@ pub(super) fn show_modify_dialog(
                 Color32::from_rgba_unmultiplied(0, 0, 0, 125),
             );
         });
-    let dlg_h = if draft.tab == 0 { 616.0 } else { 252.0 };
+    let show_custom_ratio = draft.tab == 0 && draft.resolution == "Custom";
+    let dlg_h = if draft.tab == 0 {
+        if show_custom_ratio { 648.0 } else { 616.0 }
+    } else {
+        252.0
+    };
     let dlg_size = Vec2::new(512.0, dlg_h);
     let dlg_pos = Pos2::new(
         (window_rect.center().x - dlg_size.x * 0.5).round(),
         (window_rect.center().y - dlg_size.y * 0.5).round(),
     );
     let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    let mut save = false;
+    let mut save = draft.open_combo.is_none() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut custom_odd_toast = false;
     let mut pending_tab: Option<usize> = None;
     let mut toggle_proxy = false;
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -2843,6 +2901,25 @@ pub(super) fn show_modify_dialog(
                 resp.clicked()
             };
 
+            // Precompute `Save` button rect so `width`/`height` focus loss on direct `Save` click
+            // defers validation to `Save` (`ProjectAttrConfigSubView.qml:567`: prevents `lost_focus`
+            // from normalizing on pointer-down and letting `Save` close on pointer-up).
+            let btn_y = dlg_rect.max.y - 44.0;
+            let btn_w = ((dlg_rect.width() - 32.0 - 8.0) * 0.5).floor();
+            let save_rect = Rect::from_min_size(
+                Pos2::new(dlg_rect.min.x + 16.0, btn_y),
+                Vec2::new(btn_w, 28.0),
+            );
+            let cancel_rect = Rect::from_min_size(
+                Pos2::new(save_rect.max.x + 8.0, btn_y),
+                Vec2::new(btn_w, 28.0),
+            );
+            let pointer_on_save = ui.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| save_rect.contains(p))
+            });
+
             if draft.tab == 0 {
                 let mut y = card_rect.min.y + 20.0;
                 cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 8.0), "Details", 11.5, CtWeight::Regular, header_fg, card_bg);
@@ -2976,7 +3053,89 @@ pub(super) fn show_modify_dialog(
                 if draft.open_combo == Some("resolution") {
                     active_combo_popup = Some(("resolution", res_rect, &["Adapted", "Custom"]));
                 }
-                y += 36.0;
+                if show_custom_ratio {
+                    // Exact CapCut 10.0 `ProjectAttrConfigSubView.qml:509-687`:
+                    // `spacing: 8`, `height: 22`, `[ 1920 ] (85px)   x   [ 1080 ] (85px)`.
+                    let custom_row_y = y + 24.0 + 8.0;
+                    let custom_layout =
+                        compute_project_settings_custom_row_layout(val_x, val_w, custom_row_y);
+
+                    ui.painter().rect_filled(
+                        custom_layout.width_rect,
+                        CornerRadius::same(4),
+                        field_bg,
+                    );
+                    let mut w_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(custom_layout.width_rect.shrink2(Vec2::new(6.0, 2.0))),
+                    );
+                    let w_resp = w_ui.add(
+                        egui::TextEdit::singleline(&mut draft.custom_width_text)
+                            .id(egui::Id::NULL.with("ed_ps_custom_w"))
+                            .frame(egui::Frame::NONE)
+                            .align(egui::Align2::CENTER_CENTER)
+                            .font(FontId::new(11.5, FontFamily::Proportional))
+                            .text_color(text_fg),
+                    );
+                    if draft.focus_custom_width {
+                        w_resp.request_focus();
+                        draft.focus_custom_width = false;
+                    }
+                    if w_resp.changed() {
+                        sanitize_custom_ratio_input_live(&mut draft.custom_width_text);
+                    }
+                    if w_resp.lost_focus() && !close && !save && !pointer_on_save {
+                        let (_, norm, odd) =
+                            validate_custom_ratio_dimension(&draft.custom_width_text);
+                        draft.custom_width_text = norm;
+                        if odd {
+                            custom_odd_toast = true;
+                        }
+                    }
+
+                    cleartype_text.paint_center_w(
+                        ui,
+                        custom_layout.x_center,
+                        "x",
+                        11.5,
+                        CtWeight::Medium,
+                        text_fg,
+                        card_bg,
+                    );
+
+                    ui.painter().rect_filled(
+                        custom_layout.height_rect,
+                        CornerRadius::same(4),
+                        field_bg,
+                    );
+                    let mut h_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(custom_layout.height_rect.shrink2(Vec2::new(6.0, 2.0))),
+                    );
+                    let h_resp = h_ui.add(
+                        egui::TextEdit::singleline(&mut draft.custom_height_text)
+                            .id(egui::Id::NULL.with("ed_ps_custom_h"))
+                            .frame(egui::Frame::NONE)
+                            .align(egui::Align2::CENTER_CENTER)
+                            .font(FontId::new(11.5, FontFamily::Proportional))
+                            .text_color(text_fg),
+                    );
+                    if h_resp.changed() {
+                        sanitize_custom_ratio_input_live(&mut draft.custom_height_text);
+                    }
+                    if h_resp.lost_focus() && !close && !save && !pointer_on_save {
+                        let (_, norm, odd) =
+                            validate_custom_ratio_dimension(&draft.custom_height_text);
+                        draft.custom_height_text = norm;
+                        if odd {
+                            custom_odd_toast = true;
+                        }
+                    }
+
+                    y = custom_row_y + 22.0 + 14.0;
+                } else {
+                    y += 36.0;
+                }
 
                 cleartype_text.paint_left_center_w(ui, Pos2::new(label_x, y + 12.0), "Frame rate", 11.5, CtWeight::Regular, text_fg, card_bg);
                 let fr_kw = cleartype_text.measure_width(ui, "Frame rate", 11.5, CtWeight::Regular, text_fg, card_bg);
@@ -3035,11 +3194,6 @@ pub(super) fn show_modify_dialog(
             }
 
             // Bottom Save & Cancel full-width 50/50 buttons (`height: 28`, `spacing: 8`).
-            let btn_y = dlg_rect.max.y - 44.0;
-            let btn_w = ((dlg_rect.width() - 32.0 - 8.0) * 0.5).floor();
-            let save_rect = Rect::from_min_size(Pos2::new(dlg_rect.min.x + 16.0, btn_y), Vec2::new(btn_w, 28.0));
-            let cancel_rect = Rect::from_min_size(Pos2::new(save_rect.max.x + 8.0, btn_y), Vec2::new(btn_w, 28.0));
-
             let save_resp = ui.interact(save_rect, egui::Id::NULL.with("ed_ps_save"), Sense::click());
             let sbg = if save_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -3143,15 +3297,15 @@ pub(super) fn show_modify_dialog(
                     );
                     if key == "aspect_ratio" {
                         let icon_sz = match opt {
-                            "16:9" => Some(Vec2::new(17.0, 9.0)),
+                            "16:9" => Some(Vec2::new(16.0, 9.0)),
                             "4:3" => Some(Vec2::new(16.0, 12.0)),
-                            "2.35:1" => Some(Vec2::new(17.0, 7.0)),
-                            "2:1" => Some(Vec2::new(17.0, 8.0)),
-                            "1.85:1" => Some(Vec2::new(17.0, 9.0)),
-                            "9:16" => Some(Vec2::new(9.0, 17.0)),
+                            "2.35:1" => Some(Vec2::new(16.0, 7.0)),
+                            "2:1" => Some(Vec2::new(16.0, 8.0)),
+                            "1.85:1" => Some(Vec2::new(16.0, 9.0)),
+                            "9:16" => Some(Vec2::new(9.0, 16.0)),
                             "3:4" => Some(Vec2::new(12.0, 16.0)),
-                            "5.8-inch" => Some(Vec2::new(8.0, 17.0)),
-                            "1:1" => Some(Vec2::new(15.0, 15.0)),
+                            "5.8-inch" => Some(Vec2::new(8.0, 16.0)),
+                            "1:1" => Some(Vec2::new(16.0, 16.0)),
                             _ => None,
                         };
                         if let Some(sz) = icon_sz {
@@ -3162,8 +3316,8 @@ pub(super) fn show_modify_dialog(
                             ui.painter().rect(
                                 ir,
                                 CornerRadius::ZERO,
-                                Color32::from_rgb(0x48, 0x48, 0x4C),
-                                Stroke::new(1.0, Color32::from_rgb(0xB8, 0xB8, 0xC0)),
+                                Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 0x20),
+                                Stroke::new(1.0, Color32::from_rgb(0xCC, 0xCC, 0xCC)),
                                 StrokeKind::Inside,
                             );
                         }
@@ -3171,8 +3325,21 @@ pub(super) fn show_modify_dialog(
                     if resp.clicked() {
                         match key {
                             "color_space" => draft.color_space = opt.to_owned(),
-                            "aspect_ratio" => draft.aspect_ratio = opt.to_owned(),
-                            "resolution" => draft.resolution = opt.to_owned(),
+                            "aspect_ratio" => {
+                                // `ProjectAttrConfigSubView.qml:448-452`: picking any non-Custom
+                                // aspect ratio automatically resets `Resolution` to `Adapted`.
+                                draft.aspect_ratio = opt.to_owned();
+                                draft.resolution = "Adapted".to_owned();
+                            }
+                            "resolution" => {
+                                draft.resolution = opt.to_owned();
+                                if opt == "Custom" {
+                                    // `ProjectAttrConfigSubView.qml:514-518`
+                                    draft.aspect_ratio = "Custom".to_owned();
+                                } else if draft.aspect_ratio == "Custom" {
+                                    draft.aspect_ratio = "Original".to_owned();
+                                }
+                            }
                             "frame_rate" => draft.frame_rate = opt.to_owned(),
                             "proxy_resolution" => draft.proxy_resolution = opt.to_owned(),
                             _ => {}
@@ -3203,14 +3370,62 @@ pub(super) fn show_modify_dialog(
         paint_instant_lv_tooltip(ui, tip_pos, window_rect, tip_text, cleartype_text);
     }
 
+    // Exact CapCut 10.0 `ProjectConfigDialog.qml:161-168`: on Save, validate Custom width & height
+    // first (`64..=4096`, multiples of 2). If either input needed correction, normalize in-place
+    // (showing the multiples-of-2 toast if odd) and keep the dialog open so the user sees it.
+    let mut validated_custom_dims: Option<(u32, u32)> = None;
+    if save && draft.resolution == "Custom" {
+        let (nw, nw_text, w_odd) = validate_custom_ratio_dimension(&draft.custom_width_text);
+        let (nh, nh_text, h_odd) = validate_custom_ratio_dimension(&draft.custom_height_text);
+        let changed = draft.custom_width_text != nw_text || draft.custom_height_text != nh_text;
+        draft.custom_width_text = nw_text;
+        draft.custom_height_text = nh_text;
+        if w_odd || h_odd {
+            custom_odd_toast = true;
+        }
+        if changed {
+            save = false;
+        } else {
+            validated_custom_dims = Some((nw, nh));
+        }
+    }
+
+    if custom_odd_toast {
+        let now = ui.input(|i| i.time);
+        ui_state.status_toast = Some((CUSTOM_RATIO_EVEN_TOAST.to_owned(), now));
+    }
+
     if save {
         if let Some(d) = ui_state.modify_draft.take() {
             let _ = state.rename_project(&d.name);
+            state.details.imported_media = if d.copy_media {
+                "Copy media to project".to_owned()
+            } else {
+                "Stay in original location".to_owned()
+            };
+            state.details.color_space = d.color_space.replace("Rec. ", "Rec.");
             state.details.arrange_layers = d.arrange_layers;
-            state.details.aspect_ratio = d.aspect_ratio;
-            state.details.resolution = d.resolution;
+            if let Some((cw, ch)) = validated_custom_dims {
+                state.details.custom_width = cw;
+                state.details.custom_height = ch;
+                state.details.resolution = "Custom".to_owned();
+                state.details.aspect_ratio = "Custom".to_owned();
+            } else {
+                state.details.resolution = "Adapted".to_owned();
+                state.details.aspect_ratio = if d.aspect_ratio == "Custom" {
+                    "Original".to_owned()
+                } else {
+                    d.aspect_ratio
+                };
+            }
             state.details.frame_rate = d.frame_rate.replace(" fps", "fps");
             state.details.proxy_enabled = d.proxy_enabled;
+            ui_state.timeline_still_key = None;
+            if let Some((cw, ch)) = state.timeline_canvas_dimensions() {
+                if !is_draft_ratio_valid_for_safe_area(cw as f64, ch as f64) {
+                    ui_state.player_safe_area = PlayerSocialSafeArea::None;
+                }
+            }
         }
         ui_state.modify_dialog_open = false;
     } else if close {

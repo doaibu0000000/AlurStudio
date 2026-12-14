@@ -306,6 +306,13 @@ fn multitrack_audio_and_video_transition_lookahead_match_capcut() {
     assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1080)));
     state.details.aspect_ratio = "5.8-inch".to_owned();
     assert_eq!(state.timeline_canvas_dimensions(), Some((1124, 2436)));
+    state.details.resolution = "Custom".to_owned();
+    state.details.aspect_ratio = "Custom".to_owned();
+    state.details.custom_width = 1200;
+    state.details.custom_height = 800;
+    assert_eq!(state.timeline_canvas_dimensions(), Some((1200, 800)));
+    assert_eq!(state.details.resolution_display_label(), "1200x800");
+    state.details.resolution = "Adapted".to_owned();
     state.details.aspect_ratio = "Original".to_owned();
     assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1920)));
 

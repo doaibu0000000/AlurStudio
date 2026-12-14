@@ -72,10 +72,67 @@ pub struct ModifyDialogDraft {
     pub arrange_layers: bool,
     pub aspect_ratio: String,
     pub resolution: String,
+    pub custom_width_text: String,
+    pub custom_height_text: String,
+    pub focus_custom_width: bool,
     pub frame_rate: String,
     pub proxy_enabled: bool,
     pub proxy_resolution: String,
     pub open_combo: Option<&'static str>,
+}
+
+impl ModifyDialogDraft {
+    /// Initializes `Project settings` (`ProjectConfigDialog.qml`) from the current workspace details.
+    pub fn from_workspace_state(state: &EditorWorkspaceState) -> Self {
+        let fps = if state.details.frame_rate.ends_with("fps")
+            && !state.details.frame_rate.contains(' ')
+        {
+            state.details.frame_rate.replace("fps", " fps")
+        } else {
+            state.details.frame_rate.clone()
+        };
+        let color_space = match state.details.color_space.as_str() {
+            "Rec.709 SDR" | "Rec. 709 SDR" => "Rec. 709 SDR".to_owned(),
+            "Rec.2020 SDR" | "Rec. 2020 SDR" => "Rec. 2020 SDR".to_owned(),
+            "Rec.2100 HLG" | "Rec. 2100 HLG" => "Rec. 2100 HLG".to_owned(),
+            "Rec.2100 PQ" | "Rec. 2100 PQ" => "Rec. 2100 PQ".to_owned(),
+            other => other.to_owned(),
+        };
+        let is_custom_res = state.details.resolution == "Custom"
+            || matches!(state.details.aspect_ratio.as_str(), "Custom" | "Customized");
+        Self {
+            tab: 0,
+            name: state.details.name.clone(),
+            copy_media: state.details.imported_media == "Copy media to project",
+            color_space,
+            arrange_layers: state.details.arrange_layers,
+            aspect_ratio: state.details.aspect_ratio.clone(),
+            resolution: if is_custom_res {
+                "Custom".to_owned()
+            } else {
+                "Adapted".to_owned()
+            },
+            custom_width_text: state.details.custom_width.to_string(),
+            custom_height_text: state.details.custom_height.to_string(),
+            focus_custom_width: false,
+            frame_rate: fps,
+            proxy_enabled: state.details.proxy_enabled,
+            proxy_resolution: "720P".to_owned(),
+            open_combo: None,
+        }
+    }
+
+    /// Initializes `Project settings` opened via Player `RatioSelectMenu` -> `Custom`
+    /// (`ProjectAttrConfigSubView.qml:511, 596-603`, `VECreator.dll:0x1852035c0`):
+    /// pre-selects `Resolution: Custom`, shows `[ W ] x [ H ]` (`1920 x 1080` default or saved custom),
+    /// keeps the current `Aspect ratio` display (`Original` by default), and focuses width input.
+    pub fn from_workspace_state_custom_ratio(state: &EditorWorkspaceState) -> Self {
+        let mut draft = Self::from_workspace_state(state);
+        draft.tab = 0;
+        draft.resolution = "Custom".to_owned();
+        draft.focus_custom_width = true;
+        draft
+    }
 }
 
 /// Active CapCut 10.0 `PlayerSafeAreaViewModel` social media safe-area preview mode
@@ -2013,26 +2070,34 @@ fn show_status_toast(
     ui.ctx().request_repaint();
     let toast_bg = Color32::from_rgb(0x32, 0x32, 0x37);
     let tw = cleartype_text.measure_width(ui, msg, 11.5, CtWeight::Medium, Color32::WHITE, toast_bg);
-    let rect = Rect::from_center_size(
-        Pos2::new(window_rect.center().x.round(), (window_rect.min.y + 56.0).round()),
-        Vec2::new((tw + 26.0).round(), 28.0),
+    let size = Vec2::new((tw + 26.0).round(), 28.0);
+    let pos = Pos2::new(
+        (window_rect.center().x - size.x * 0.5).round(),
+        (window_rect.min.y + 42.0).round(),
     );
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(6),
-        toast_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4E)),
-        StrokeKind::Inside,
-    );
-    cleartype_text.paint_center_w(
-        ui,
-        rect.center().round(),
-        msg,
-        11.5,
-        CtWeight::Medium,
-        Color32::WHITE,
-        toast_bg,
-    );
+    egui::Area::new(egui::Id::NULL.with("ed_status_toast"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(pos)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                toast_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4E)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                rect.center().round(),
+                msg,
+                11.5,
+                CtWeight::Medium,
+                Color32::WHITE,
+                toast_bg,
+            );
+        });
 }
 
 /// Paints a crisp 7×4 upward (`expanded = true`) or downward (`expanded = false`) chevron.

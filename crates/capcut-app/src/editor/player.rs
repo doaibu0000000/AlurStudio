@@ -90,6 +90,21 @@ pub(super) fn apply_playback_quality_dims(phys: (u32, u32), quality: PlayerPlayb
     (w.max(2), h.max(2))
 }
 
+/// Exact CapCut 10.0 `PlayerSafeAreaViewModel::updateDraftRatioValid` (`VECreator.dll` `0x18242c870`):
+/// `qFuzzyCompare(double(canvas_w) / double(canvas_h), 0.5625)` (`9.0 / 16.0`, tolerance `1e-12`).
+/// Returns `true` ONLY for exact `9:16` canvases (e.g. `1080×1920`, `720×1280`), hiding the social
+/// safe-area button & overlay on `3:4`, `5.8-inch`, `1:1`, and all landscape ratios.
+#[must_use]
+pub(super) fn is_draft_ratio_valid_for_safe_area(canvas_w: f64, canvas_h: f64) -> bool {
+    if !canvas_w.is_finite() || !canvas_h.is_finite() || canvas_w <= 0.0 || canvas_h <= 0.0 {
+        return false;
+    }
+    const TARGET_9_16: f64 = 0.5625; // `VECreator.dll` `0x18b7c6d00` (`9.0 / 16.0`)
+    const QFUZZY_SCALE: f64 = 1_000_000_000_000.0; // `VECreator.dll` `0x18858fdc8` (`1e12`)
+    let ratio = canvas_w / canvas_h;
+    (ratio - TARGET_9_16).abs() * QFUZZY_SCALE <= ratio.abs().min(TARGET_9_16)
+}
+
 /// Exact CapCut 10.0 `VEPlayerViewModel::canvasInfoLabel` (`VECreator.dll` `0x22d11b5` + `en.po`).
 pub(super) fn player_canvas_ratio_badge_label(aspect_ratio: &str) -> &'static str {
     match aspect_ratio {
@@ -171,7 +186,9 @@ pub(super) fn compute_player_right_controls_layout(
     );
     right = vline_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
 
-    let ratio_w = (ratio_text_w + PLAYER_BADGE_PAD_X).round().max(18.0);
+    // `ControlItem.qml:533`: `Layout.preferredWidth: canvasInfoLabel.contentWidth + 4`
+    // (allows compact badges like `1:1` = `15px` and `2:1` = `17px` exact to CapCut 10.0).
+    let ratio_w = (ratio_text_w + PLAYER_BADGE_PAD_X).round().max(12.0);
     let ratio_rect = Rect::from_min_size(
         Pos2::new(right - ratio_w, (cy - PLAYER_BADGE_HEIGHT * 0.5).round()),
         Vec2::new(ratio_w, PLAYER_BADGE_HEIGHT),
@@ -187,7 +204,7 @@ pub(super) fn compute_player_right_controls_layout(
     );
     right = zoom_rect.min.x - PLAYER_CONTROL_ROW_SPACING;
 
-    let quality_w = (quality_text_w + PLAYER_BADGE_PAD_X).round().max(18.0);
+    let quality_w = (quality_text_w + PLAYER_BADGE_PAD_X).round().max(12.0);
     let quality_rect = Rect::from_min_size(
         Pos2::new(
             right - quality_w,
@@ -600,7 +617,7 @@ pub(super) fn show_player_panel(
     if zoom_factor <= 1.0 + 1e-4 {
         ui_state.player_pan_norm = Vec2::ZERO;
     }
-    let mut timeline_canvas_is_portrait = false;
+    let mut timeline_canvas_safe_area_valid = false;
     let mut active_zoomed_frame: Option<Rect> = None;
 
     if let Some(ref asset) = selected_asset {
@@ -743,7 +760,8 @@ pub(super) fn show_player_panel(
             },
             |(w, h)| (w as f32, h as f32),
         );
-        timeline_canvas_is_portrait = canvas_h > canvas_w && canvas_w > 0.0;
+        timeline_canvas_safe_area_valid =
+            is_draft_ratio_valid_for_safe_area(canvas_w as f64, canvas_h as f64);
         if canvas_w > 0.0 && canvas_h > 0.0 && canvas_rect.is_positive() {
             let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
             let (raw_base_rect, raw_phys) =
@@ -892,8 +910,8 @@ pub(super) fn show_player_panel(
                 }
             }
 
-            // CapCut `PlayerSafeArea.qml`: operator 5%/10% safe frame and portrait social-media HUD mask.
-            let active_social = if timeline_canvas_is_portrait {
+            // CapCut `PlayerSafeArea.qml`: operator 5%/10% safe frame and `9:16` social-media HUD mask.
+            let active_social = if timeline_canvas_safe_area_valid {
                 ui_state.player_safe_area
             } else {
                 PlayerSocialSafeArea::None
@@ -1024,10 +1042,14 @@ pub(super) fn show_player_panel(
     let disabled_icon_tint = Color32::from_rgba_unmultiplied(255, 255, 255, 51); // `opacity: 0.2`
 
     // Right-side CapCut 10.0 Player controls (`ControlItem.qml:199-617`):
-    // `[Social Safe Area (portrait)]` `[Full]` `[🔍]` `[Ratio]` `|` `[⛶]`
-    let show_safe_area = has_timeline && selected_asset.is_none() && timeline_canvas_is_portrait;
+    // `[Social Safe Area (9:16 only per VECreator.dll:0x18242c870)]` `[Full]` `[🔍]` `[Ratio]` `|` `[⛶]`
+    let show_safe_area = has_timeline && selected_asset.is_none() && timeline_canvas_safe_area_valid;
     let quality_label = ui_state.player_quality.badge_label();
-    let ratio_label = player_canvas_ratio_badge_label(&state.details.aspect_ratio);
+    let ratio_label = if state.details.resolution == "Custom" {
+        "Custom"
+    } else {
+        player_canvas_ratio_badge_label(&state.details.aspect_ratio)
+    };
     let badge_enabled_fg = PLAYER_TIMECODE_TOTAL_FG; // `LVColor.Text_Primary` `#E0E0E0`
     let quality_text_w = cleartype_text.measure_width(
         ui,
@@ -3449,10 +3471,11 @@ pub(super) const PLAYER_RATIO_MENU_ITEMS: &[(&str, Option<(f32, f32)>)] = &[
 pub(super) fn compute_player_ratio_popup_layout(anchor: Rect, window_rect: Rect) -> PlayerRatioPopupLayout {
     const POP_W: f32 = 180.0;
     const PAD_X: f32 = 6.0;
-    const PAD_Y: f32 = 5.0; // `LVMenu.qml:104,117` (`contentPadding 6 - menuSpacing 4 / 2 = 4`) + `1px` border
+    // CapCut 10.0 pixel-verified (`180×318`, dividers at `+60` & `+201`): `3px` inner top/bottom pad + `1px` border.
+    const PAD_Y: f32 = 4.0;
     const ROW_H: f32 = 28.0; // `RatioSelectMenu.qml:12` (`canvasRateItemHeight: 28`)
     const DIV_H: f32 = 1.0; // `RatioSelectMenu.qml:201,292` (`splitLine1/2 height: 1`)
-    let pop_h = PAD_Y * 2.0 + ROW_H * 11.0 + DIV_H * 2.0; // `320.0`
+    let pop_h = PAD_Y * 2.0 + ROW_H * 11.0 + DIV_H * 2.0; // `318.0`
     let pop_x = (anchor.center().x - POP_W * 0.5)
         .clamp(
             window_rect.min.x + 8.0,
@@ -3545,9 +3568,16 @@ pub(super) fn show_player_ratio_popup(
                 } else {
                     menu_bg
                 };
-                let is_selected = state.details.aspect_ratio == opt
-                    || (opt == "Original" && state.details.aspect_ratio == "Adapted")
-                    || (opt == "Custom" && state.details.aspect_ratio == "Customized");
+                let is_custom_active = state.details.resolution == "Custom"
+                    || matches!(state.details.aspect_ratio.as_str(), "Custom" | "Customized");
+                let is_selected = if opt == "Custom" {
+                    is_custom_active
+                } else if is_custom_active {
+                    false
+                } else {
+                    state.details.aspect_ratio == opt
+                        || (opt == "Original" && state.details.aspect_ratio == "Adapted")
+                };
                 if is_selected {
                     // `PopupItem.qml:47-60`: `12×12` `combobox/hook.svg` at `leftMargin: 6`, vertically centered.
                     let chk_rect = Rect::from_min_size(
@@ -3586,12 +3616,14 @@ pub(super) fn show_player_ratio_popup(
                 if resp.clicked() {
                     if opt == "Custom" {
                         ui_state.modify_dialog_open = true;
-                        ui_state.modify_draft = None;
+                        ui_state.modify_draft =
+                            Some(ModifyDialogDraft::from_workspace_state_custom_ratio(state));
                     } else {
                         state.details.aspect_ratio = opt.to_owned();
+                        state.details.resolution = "Adapted".to_owned();
                         ui_state.timeline_still_key = None;
                         if let Some((cw, ch)) = state.timeline_canvas_dimensions() {
-                            if ch <= cw {
+                            if !is_draft_ratio_valid_for_safe_area(cw as f64, ch as f64) {
                                 ui_state.player_safe_area = PlayerSocialSafeArea::None;
                             }
                         }
@@ -3918,7 +3950,8 @@ pub(super) fn show_player_fullscreen_overlay(
                 .and_then(|(_, a)| (a.width > 0 && a.height > 0).then_some((a.width, a.height)))
         });
         let (canvas_w, canvas_h) = canvas_dims.map_or((0.0, 0.0), |(w, h)| (w as f32, h as f32));
-        let is_portrait = canvas_h > canvas_w && canvas_w > 0.0;
+        let safe_area_valid =
+            is_draft_ratio_valid_for_safe_area(canvas_w as f64, canvas_h as f64);
         if canvas_w > 0.0 && canvas_h > 0.0 && full.is_positive() {
             let (base_rect, raw_phys) =
                 compute_player_frame_rect_zoomed(full, canvas_w, canvas_h, 1.0, ppp);
@@ -4020,7 +4053,7 @@ pub(super) fn show_player_fullscreen_overlay(
                     }
                 }
             }
-            let active_social = if is_portrait {
+            let active_social = if safe_area_valid {
                 ui_state.player_safe_area
             } else {
                 PlayerSocialSafeArea::None

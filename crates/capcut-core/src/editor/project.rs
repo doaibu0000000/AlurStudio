@@ -8,11 +8,24 @@ pub struct ProjectDetails {
     pub proxy_enabled: bool,
     pub aspect_ratio: String,
     pub resolution: String,
+    /// Custom canvas width in pixels (`ProjectConfigDialog.qml`: `64..=4096`, even, default `1920`).
+    pub custom_width: u32,
+    /// Custom canvas height in pixels (`ProjectConfigDialog.qml`: `64..=4096`, even, default `1080`).
+    pub custom_height: u32,
     pub frame_rate: String,
     pub color_space: String,
 }
 
 impl ProjectDetails {
+    /// CapCut 10.0 `ProjectAttrConfigSubView.qml:14` minimum custom canvas edge (`64px`).
+    pub const CUSTOM_RATIO_MIN: u32 = 64;
+    /// CapCut 10.0 `ProjectConfigDialog.qml:19` + `VECreator.dll:0x181f91d10` default maximum edge (`4096px`).
+    pub const CUSTOM_RATIO_MAX: u32 = 4096;
+    /// CapCut 10.0 `VECreator.dll:0x1852035c0` default custom canvas width (`0x780 = 1920`).
+    pub const DEFAULT_CUSTOM_WIDTH: u32 = 1920;
+    /// CapCut 10.0 `VECreator.dll:0x1852035c0` default custom canvas height (`0x438 = 1080`).
+    pub const DEFAULT_CUSTOM_HEIGHT: u32 = 1080;
+
     /// Creates a new default project matching CapCut's auto-generated `MMDD` draft metadata.
     #[must_use]
     pub fn new_draft(name: impl Into<String>, projects_root: impl Into<String>) -> Self {
@@ -24,6 +37,8 @@ impl ProjectDetails {
             proxy_enabled: false,
             aspect_ratio: "Original".to_owned(),
             resolution: "Adapted".to_owned(),
+            custom_width: Self::DEFAULT_CUSTOM_WIDTH,
+            custom_height: Self::DEFAULT_CUSTOM_HEIGHT,
             frame_rate: "30.00fps".to_owned(),
             color_space: "Rec.709 SDR".to_owned(),
         }
@@ -36,10 +51,40 @@ impl ProjectDetails {
         format!("{root}/{}", self.name)
     }
 
+    /// Display label for the `Resolution:` row in `ProjectConfigView.qml` (`"Adapted"` or `"1920x1080"`
+    /// when `Resolution` is set to `"Custom"`).
+    #[must_use]
+    pub fn resolution_display_label(&self) -> String {
+        if self.resolution == "Custom"
+            || matches!(self.aspect_ratio.as_str(), "Custom" | "Customized")
+        {
+            let w = self
+                .custom_width
+                .clamp(Self::CUSTOM_RATIO_MIN, Self::CUSTOM_RATIO_MAX);
+            let h = self
+                .custom_height
+                .clamp(Self::CUSTOM_RATIO_MIN, Self::CUSTOM_RATIO_MAX);
+            format!("{w}x{h}")
+        } else {
+            self.resolution.clone()
+        }
+    }
+
     /// Explicit composition canvas dimensions `(width, height)` for a non-Original CapCut
-    /// `RatioSelectMenu.qml` aspect ratio preset (`None` for `"Original"` / `"Adapted"` / `"Custom"`).
+    /// `RatioSelectMenu.qml` aspect ratio preset or `Custom` resolution (`None` for `"Original"` / `"Adapted"`).
     #[must_use]
     pub fn aspect_ratio_dimensions(&self) -> Option<(u32, u32)> {
+        if self.resolution == "Custom"
+            || matches!(self.aspect_ratio.as_str(), "Custom" | "Customized")
+        {
+            let w = self
+                .custom_width
+                .clamp(Self::CUSTOM_RATIO_MIN, Self::CUSTOM_RATIO_MAX);
+            let h = self
+                .custom_height
+                .clamp(Self::CUSTOM_RATIO_MIN, Self::CUSTOM_RATIO_MAX);
+            return Some((w, h));
+        }
         match self.aspect_ratio.as_str() {
             "16:9" => Some((1920, 1080)),
             "4:3" => Some((1440, 1080)),

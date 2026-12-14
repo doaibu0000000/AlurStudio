@@ -6151,7 +6151,8 @@ pub(super) fn show_details_body(
         y += 17.0;
 
         paint_row(ui, cleartype_text, "Aspect ratio:", &state.details.aspect_ratio, None, &mut y);
-        paint_row(ui, cleartype_text, "Resolution:", &state.details.resolution, None, &mut y);
+        let res_label = state.details.resolution_display_label();
+        paint_row(ui, cleartype_text, "Resolution:", &res_label, None, &mut y);
         paint_row(ui, cleartype_text, "Frame rate:", &state.details.frame_rate, None, &mut y);
     });
 }
