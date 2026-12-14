@@ -1789,7 +1789,6 @@ pub(super) fn show_timeline_clips_pass(
     stack: &TimelineTrackStackLayout,
     origin_x: f32,
     px_per_sec: f32,
-    waveform_size: AudioWaveformSize,
     state: &EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
@@ -1866,12 +1865,13 @@ pub(super) fn show_timeline_clips_pass(
         let has_audio_strip = !minimal_mode
             && asset.kind != MediaAssetKind::Photo
             && !clip.quick_tools.audio_extracted;
+        let clip_waveform_size = state.track_waveform_size(clip.track_index);
         let wave_h = if !has_audio_strip {
             0.0
         } else if is_audio_only {
             (clip_rect.height() - clip_head_h).max(0.0)
         } else {
-            waveform_size.waveform_height_for_track_px(
+            clip_waveform_size.waveform_height_for_track_px(
                 clip_rect.height(),
                 clip_head_h,
                 clip.track_index == 0,
@@ -2143,7 +2143,7 @@ pub(super) fn show_timeline_clips_pass(
                 &live_clip,
                 &asset,
                 px_per_sec,
-                waveform_size,
+                clip_waveform_size,
                 track_muted,
                 vol_hovered_or_dragged,
                 selected,
@@ -2232,12 +2232,14 @@ pub(super) fn show_main_track_content(
     } else {
         TIMELINE_EMPTY_MAIN_CLIP_H
     };
-    let mut stack = compute_timeline_track_stack_with_audio(
+    let overlay_heights = state.overlay_track_heights();
+    let audio_heights = state.audio_track_heights();
+    let mut stack = compute_timeline_track_stack_with_heights(
         panel_rect,
         canvas,
         clip_h,
-        state.overlay_track_count(),
-        state.audio_track_count(),
+        &overlay_heights,
+        &audio_heights,
         ui_state.timeline_scroll_x,
         ui_state.timeline_scroll_y,
     );
@@ -2429,12 +2431,14 @@ pub(super) fn show_main_track_content(
             ui_state.dragging_timeline_clip = Some(drag);
         }
         if recompute_stack {
-            stack = compute_timeline_track_stack_with_audio(
+            let ov_h = state.overlay_track_heights();
+            let au_h = state.audio_track_heights();
+            stack = compute_timeline_track_stack_with_heights(
                 panel_rect,
                 canvas,
                 clip_h,
-                state.overlay_track_count(),
-                state.audio_track_count(),
+                &ov_h,
+                &au_h,
                 ui_state.timeline_scroll_x,
                 ui_state.timeline_scroll_y,
             );
@@ -2559,7 +2563,6 @@ pub(super) fn show_main_track_content(
         });
     let marquee_active = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
     let clips = state.timeline_clips.clone();
-    let waveform_size = state.main_track.waveform_size;
     let mut clip_pass_out = TimelineClipPassOut {
         over_any_clip: ui_state.trimming_clip.is_some()
             || ui_state.dragging_volume_clip_id.is_some()
@@ -2630,6 +2633,7 @@ pub(super) fn show_main_track_content(
                             Pos2::new(ov.header_icons[4].min.x, ov.header_icons[4].max.y + 4.0)
                         });
                         ui_state.track_more_anchor = anchor;
+                        ui_state.track_more_target_track = ov.track_index;
                         ui_state.track_more_menu_open = true;
                         ui_state.track_more_submenu = None;
                         ui_state.track_fold_menu_open = false;
@@ -2695,6 +2699,7 @@ pub(super) fn show_main_track_content(
                                             Pos2::new(ov.header_icons[4].min.x, ov.header_icons[4].max.y + 6.0)
                                         });
                                         ui_state.track_more_anchor = anchor;
+                                        ui_state.track_more_target_track = ov.track_index;
                                         ui_state.track_more_menu_open = true;
                                         ui_state.track_more_submenu = None;
                                         ui_state.track_fold_menu_open = false;
@@ -2710,12 +2715,19 @@ pub(super) fn show_main_track_content(
                                                 ui.ctx(),
                                             ),
                                             _ => {
-                                                ui_state.track_more_menu_open = !ui_state.track_more_menu_open;
-                                                ui_state.track_more_submenu = None;
-                                                ui_state.track_more_anchor = Pos2::new(
-                                                    r.min.x.round(),
-                                                    (r.max.y + 6.0).round(),
-                                                );
+                                                let same = ui_state.track_more_menu_open
+                                                    && ui_state.track_more_target_track == ov.track_index;
+                                                if same {
+                                                    ui_state.track_more_menu_open = false;
+                                                } else {
+                                                    ui_state.track_more_menu_open = true;
+                                                    ui_state.track_more_target_track = ov.track_index;
+                                                    ui_state.track_more_submenu = None;
+                                                    ui_state.track_more_anchor = Pos2::new(
+                                                        r.min.x.round(),
+                                                        (r.max.y + 6.0).round(),
+                                                    );
+                                                }
                                                 ui_state.track_fold_menu_open = false;
                                             }
                                         }
@@ -2796,7 +2808,6 @@ pub(super) fn show_main_track_content(
             &stack,
             origin_x,
             px_per_sec,
-            waveform_size,
             state,
             ui_state,
             editor_icons,
@@ -2929,6 +2940,7 @@ pub(super) fn show_main_track_content(
                         Pos2::new(layout.header_icons[4].min.x, layout.header_icons[4].max.y + 4.0)
                     });
                     ui_state.track_more_anchor = anchor;
+                    ui_state.track_more_target_track = 0;
                     ui_state.track_more_menu_open = true;
                     ui_state.track_more_submenu = None;
                     ui_state.track_fold_menu_open = false;
@@ -3006,6 +3018,7 @@ pub(super) fn show_main_track_content(
                                 Pos2::new(layout.header_icons[4].min.x, layout.header_icons[4].max.y + 6.0)
                             });
                             ui_state.track_more_anchor = anchor;
+                            ui_state.track_more_target_track = 0;
                             ui_state.track_more_menu_open = true;
                             ui_state.track_more_submenu = None;
                             ui_state.track_fold_menu_open = false;
@@ -3021,9 +3034,17 @@ pub(super) fn show_main_track_content(
                                     ui.ctx(),
                                 ),
                                 _ => {
-                                    ui_state.track_more_menu_open = !ui_state.track_more_menu_open;
-                                    ui_state.track_more_submenu = None;
-                                    ui_state.track_more_anchor = Pos2::new(r.min.x.round(), (r.max.y + 6.0).round());
+                                    let same = ui_state.track_more_menu_open
+                                        && ui_state.track_more_target_track == 0;
+                                    if same {
+                                        ui_state.track_more_menu_open = false;
+                                    } else {
+                                        ui_state.track_more_menu_open = true;
+                                        ui_state.track_more_target_track = 0;
+                                        ui_state.track_more_submenu = None;
+                                        ui_state.track_more_anchor =
+                                            Pos2::new(r.min.x.round(), (r.max.y + 6.0).round());
+                                    }
                                     ui_state.track_fold_menu_open = false;
                                 }
                             }
@@ -3139,7 +3160,6 @@ pub(super) fn show_main_track_content(
                 &stack,
                 origin_x,
                 px_per_sec,
-                waveform_size,
                 state,
                 ui_state,
                 editor_icons,
@@ -3257,6 +3277,7 @@ pub(super) fn show_main_track_content(
                             Pos2::new(au.header_icons[4].min.x, au.header_icons[4].max.y + 4.0)
                         });
                         ui_state.track_more_anchor = anchor;
+                        ui_state.track_more_target_track = au.track_index;
                         ui_state.track_more_menu_open = true;
                         ui_state.track_more_submenu = None;
                         ui_state.track_fold_menu_open = false;
@@ -3338,6 +3359,7 @@ pub(super) fn show_main_track_content(
                                             )
                                         });
                                         ui_state.track_more_anchor = anchor;
+                                        ui_state.track_more_target_track = au.track_index;
                                         ui_state.track_more_menu_open = true;
                                         ui_state.track_more_submenu = None;
                                         ui_state.track_fold_menu_open = false;
@@ -3353,13 +3375,19 @@ pub(super) fn show_main_track_content(
                                                 ui.ctx(),
                                             ),
                                             _ => {
-                                                ui_state.track_more_menu_open =
-                                                    !ui_state.track_more_menu_open;
-                                                ui_state.track_more_submenu = None;
-                                                ui_state.track_more_anchor = Pos2::new(
-                                                    r.min.x.round(),
-                                                    (r.max.y + 6.0).round(),
-                                                );
+                                                let same = ui_state.track_more_menu_open
+                                                    && ui_state.track_more_target_track == au.track_index;
+                                                if same {
+                                                    ui_state.track_more_menu_open = false;
+                                                } else {
+                                                    ui_state.track_more_menu_open = true;
+                                                    ui_state.track_more_target_track = au.track_index;
+                                                    ui_state.track_more_submenu = None;
+                                                    ui_state.track_more_anchor = Pos2::new(
+                                                        r.min.x.round(),
+                                                        (r.max.y + 6.0).round(),
+                                                    );
+                                                }
                                                 ui_state.track_fold_menu_open = false;
                                             }
                                         }
@@ -3439,7 +3467,6 @@ pub(super) fn show_main_track_content(
             &stack,
             origin_x,
             px_per_sec,
-            waveform_size,
             state,
             ui_state,
             editor_icons,
@@ -3888,7 +3915,7 @@ pub(super) fn show_main_track_content(
                         clip,
                         &asset,
                         px_per_sec,
-                        waveform_size,
+                        state.track_waveform_size(clip.track_index),
                         track_muted,
                         false,
                         true,
@@ -4113,7 +4140,7 @@ pub(super) fn show_main_track_content(
                             clip,
                             &asset,
                             px_per_sec,
-                            waveform_size,
+                            state.track_waveform_size(clip.track_index),
                             track_muted,
                             false,
                             true,
@@ -4473,7 +4500,7 @@ pub(super) fn paint_timeline_clip(
             let name_w =
                 cleartype_text.measure_width(ui, &asset.file_name, 10.0, CtWeight::Regular, fg, pill_bg);
             let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
-            let pill_y = (head.min.y + if is_audio_only { 1.0 } else { 2.0 }).round();
+            let pill_y = (head.min.y + 2.0).round();
             let pill_h = 14.0;
             let pill_left = (rect.min.x.max(vis_clip.min.x) + 4.0)
                 .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
@@ -4679,8 +4706,12 @@ pub(super) fn paint_timeline_clip(
     }
 }
 
-/// CapCut 9.9 expanded track header `...` (`Track settings`) popup (`TimeLineTrackHeader.qml`):
-/// `Track height >` (`Short` / `Default` / `Tall`) & `Audio waveform size >` (`30%` / `60%` / `100%`).
+/// CapCut 10.0 expanded track header `...` (`Track settings`) popup (`TimeLineTrackHeader.qml`
+/// + `VECreator.dll` `0x182770382..0x182770393`):
+/// - Video tracks (`Main` & `Overlay`): `Track height >` (`Short / Default / Tall`) &
+///   `Audio waveform size >` (`30% / 60% / 100%`), `148×62`.
+/// - Dedicated Audio tracks: `Track height >` ONLY (`Short` 24px / `Default` 50px / `Tall` 74px),
+///   compact `108×35` popup (verified across all 8 CapCut 10.0 screenshots).
 pub(super) fn show_track_more_menu_popup(
     ui: &egui::Ui,
     state: &mut EditorWorkspaceState,
@@ -4688,8 +4719,23 @@ pub(super) fn show_track_more_menu_popup(
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    let target_track = ui_state.track_more_target_track;
+    let is_audio = is_audio_track_index(target_track);
+    let rows: &[&str] = if is_audio {
+        &["Track height"]
+    } else {
+        &["Track height", "Audio waveform size"]
+    };
+    if is_audio && ui_state.track_more_submenu.is_some_and(|s| s >= rows.len()) {
+        ui_state.track_more_submenu = None;
+    }
+
     let bounds = ui.ctx().content_rect();
-    let popup_size = Vec2::new(148.0, 62.0);
+    let popup_size = if is_audio {
+        Vec2::new(108.0, 35.0)
+    } else {
+        Vec2::new(148.0, 62.0)
+    };
     let popup_pos = Pos2::new(
         ui_state.track_more_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - popup_size.x - 4.0).max(4.0)).round(),
         ui_state.track_more_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - popup_size.y - 4.0).max(4.0)).round(),
@@ -4710,7 +4756,7 @@ pub(super) fn show_track_more_menu_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
             paint_lv_menu_surface(ui.painter(), rect, 8);
-            for (idx, label) in ["Track height", "Audio waveform size"].into_iter().enumerate() {
+            for (idx, &label) in rows.iter().enumerate() {
                 let row = Rect::from_min_size(
                     Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 27.0),
                     Vec2::new(rect.width() - 8.0, 27.0),
@@ -4750,11 +4796,14 @@ pub(super) fn show_track_more_menu_popup(
         let sub_size = Vec2::new(102.0, 89.0);
         let raw_y = popup_rect.min.y + (sub_idx as f32) * 27.0;
         let sub_pos = Pos2::new(
-            (popup_rect.max.x + 4.0).min(bounds.max.x - sub_size.x - 4.0).round(),
+            (popup_rect.max.x + 2.0).min(bounds.max.x - sub_size.x - 4.0).round(),
             raw_y.clamp(bounds.min.y + 4.0, (bounds.max.y - sub_size.y - 4.0).max(4.0)).round(),
         );
         let srect = Rect::from_min_size(sub_pos, sub_size);
         sub_rect = Some(srect);
+
+        let cur_height_mode = state.track_height_mode(target_track);
+        let cur_waveform_size = state.track_waveform_size(target_track);
 
         egui::Area::new(egui::Id::NULL.with("ed_tl_track_more_sub"))
             .order(egui::Order::Foreground)
@@ -4780,7 +4829,7 @@ pub(super) fn show_track_more_menu_popup(
                         } else {
                             menu_bg
                         };
-                        if state.main_track.height_mode == mode {
+                        if cur_height_mode == mode {
                             ui.painter().image(
                                 editor_icons.menu_check_cyan.id(),
                                 Rect::from_center_size(Pos2::new(row.min.x + 13.0, row.center().y.round()), Vec2::splat(16.0)),
@@ -4798,7 +4847,7 @@ pub(super) fn show_track_more_menu_popup(
                             rbg,
                         );
                         if resp.clicked() || (primary_released && pointer_pos.is_some_and(|p| row.contains(p))) {
-                            state.main_track.height_mode = mode;
+                            state.set_track_height_mode(target_track, mode);
                             ui.ctx().request_repaint();
                             close = true;
                         }
@@ -4818,7 +4867,7 @@ pub(super) fn show_track_more_menu_popup(
                         } else {
                             menu_bg
                         };
-                        if state.main_track.waveform_size == sz {
+                        if cur_waveform_size == sz {
                             ui.painter().image(
                                 editor_icons.menu_check_cyan.id(),
                                 Rect::from_center_size(Pos2::new(row.min.x + 13.0, row.center().y.round()), Vec2::splat(16.0)),
@@ -4836,7 +4885,7 @@ pub(super) fn show_track_more_menu_popup(
                             rbg,
                         );
                         if resp.clicked() || (primary_released && pointer_pos.is_some_and(|p| row.contains(p))) {
-                            state.main_track.waveform_size = sz;
+                            state.set_track_waveform_size(target_track, sz);
                             ui.ctx().request_repaint();
                             close = true;
                         }

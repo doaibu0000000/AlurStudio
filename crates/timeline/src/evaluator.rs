@@ -1,7 +1,10 @@
 use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
 
 use crate::clip::TimelineClip;
-use crate::track::{audio_track_slot, is_audio_track_index, is_overlay_track_index};
+use crate::track::{
+    AudioTrackHeaderState, AudioWaveformSize, OverlayTrackHeaderState, TrackHeightMode,
+    audio_track_slot, is_audio_track_index, is_overlay_track_index,
+};
 use crate::workspace::EditorWorkspaceState;
 
 /// Trait boundary (`crates/timeline/README.md`) decoupling time-based timeline evaluation from UI & renderers.
@@ -182,6 +185,96 @@ impl EditorWorkspaceState {
         } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
             t.muted = !t.muted;
         }
+    }
+
+    /// Returns the independent `Track height` preset (`Short / Default / Tall`) for `track_index`.
+    #[must_use]
+    pub fn track_height_mode(&self, track_index: usize) -> TrackHeightMode {
+        if track_index == 0 {
+            self.main_track.height_mode
+        } else if let Some(slot) = audio_track_slot(track_index) {
+            self.audio_tracks
+                .get(slot)
+                .map_or(TrackHeightMode::Default, |t| t.height_mode)
+        } else {
+            self.overlay_tracks
+                .get(track_index - 1)
+                .map_or(TrackHeightMode::Default, |t| t.height_mode)
+        }
+    }
+
+    /// Sets the independent `Track height` preset (`Short / Default / Tall`) for `track_index`.
+    pub fn set_track_height_mode(&mut self, track_index: usize, mode: TrackHeightMode) {
+        if track_index == 0 {
+            self.main_track.height_mode = mode;
+        } else if let Some(slot) = audio_track_slot(track_index) {
+            if self.audio_tracks.len() <= slot {
+                self.audio_tracks
+                    .resize(slot + 1, AudioTrackHeaderState::default());
+            }
+            self.audio_tracks[slot].height_mode = mode;
+        } else if track_index >= 1 {
+            let idx = track_index - 1;
+            if self.overlay_tracks.len() <= idx {
+                self.overlay_tracks
+                    .resize(idx + 1, OverlayTrackHeaderState::default());
+            }
+            self.overlay_tracks[idx].height_mode = mode;
+        }
+    }
+
+    /// Returns the `Audio waveform size` preset (`30% / 60% / 100%`) for a video track (`Main` or `Overlay`).
+    #[must_use]
+    pub fn track_waveform_size(&self, track_index: usize) -> AudioWaveformSize {
+        if track_index == 0 {
+            self.main_track.waveform_size
+        } else if is_audio_track_index(track_index) {
+            AudioWaveformSize::Pct100
+        } else {
+            self.overlay_tracks
+                .get(track_index - 1)
+                .map_or(AudioWaveformSize::Pct30, |t| t.waveform_size)
+        }
+    }
+
+    /// Sets the `Audio waveform size` preset (`30% / 60% / 100%`) for a video track (`Main` or `Overlay`).
+    pub fn set_track_waveform_size(&mut self, track_index: usize, size: AudioWaveformSize) {
+        if track_index == 0 {
+            self.main_track.waveform_size = size;
+        } else if !is_audio_track_index(track_index) && track_index >= 1 {
+            let idx = track_index - 1;
+            if self.overlay_tracks.len() <= idx {
+                self.overlay_tracks
+                    .resize(idx + 1, OverlayTrackHeaderState::default());
+            }
+            self.overlay_tracks[idx].waveform_size = size;
+        }
+    }
+
+    /// Collects the ordered `TrackHeightMode` for each active overlay track (`track_index = 1..=N`).
+    #[must_use]
+    pub fn overlay_track_heights(&self) -> Vec<TrackHeightMode> {
+        let count = self.overlay_track_count();
+        (0..count)
+            .map(|i| {
+                self.overlay_tracks
+                    .get(i)
+                    .map_or(TrackHeightMode::Default, |t| t.height_mode)
+            })
+            .collect()
+    }
+
+    /// Collects the ordered `TrackHeightMode` for each active dedicated Audio track (`slot = 0..M`).
+    #[must_use]
+    pub fn audio_track_heights(&self) -> Vec<TrackHeightMode> {
+        let count = self.audio_track_count();
+        (0..count)
+            .map(|slot| {
+                self.audio_tracks
+                    .get(slot)
+                    .map_or(TrackHeightMode::Default, |t| t.height_mode)
+            })
+            .collect()
     }
 
     /// Returns whether `[start_secs, start_secs + duration_secs)` overlaps any existing clip on `track_index`.

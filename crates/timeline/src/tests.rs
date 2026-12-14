@@ -1717,4 +1717,28 @@ fn dedicated_audio_tracks_empty_project_auto_zoom_and_domain_isolation_match_cap
         MediaAssetKind::Photo,
         "Visual track clip at t=1.0s must outrank overlapping dedicated Audio track clip"
     );
+
+    // 7. Exact CapCut 10.0 `VECreator.dll` `0x1827730ee..0x182773170` per-track height presets
+    //    (`Short = 24`, `Tall = Default * 1.5 - 1`) & independent per-track height/waveform state.
+    assert_eq!(TrackHeightMode::Short.overlay_track_height_px(), 24.0);
+    assert_eq!(TrackHeightMode::Default.overlay_track_height_px(), 52.0);
+    assert_eq!(TrackHeightMode::Tall.overlay_track_height_px(), 77.0);
+    assert_eq!(TrackHeightMode::Short.audio_track_height_px(), 24.0);
+    assert_eq!(TrackHeightMode::Default.audio_track_height_px(), 50.0);
+    assert_eq!(TrackHeightMode::Tall.audio_track_height_px(), 74.0);
+    assert_eq!(TrackHeightMode::Short.audio_clip_height_px(), 22.0);
+    assert_eq!(TrackHeightMode::Default.audio_clip_height_px(), 48.0);
+    assert_eq!(TrackHeightMode::Tall.audio_clip_height_px(), 72.0);
+
+    st.set_track_height_mode(audio_track_index(0), TrackHeightMode::Short);
+    assert_eq!(st.track_height_mode(audio_track_index(0)), TrackHeightMode::Short);
+    assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
+    st.set_track_height_mode(audio_track_index(0), TrackHeightMode::Tall);
+    assert_eq!(st.track_height_mode(audio_track_index(0)), TrackHeightMode::Tall);
+    assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
+    st.set_track_height_mode(1, TrackHeightMode::Tall);
+    st.set_track_waveform_size(1, AudioWaveformSize::Pct60);
+    assert_eq!(st.track_height_mode(1), TrackHeightMode::Tall);
+    assert_eq!(st.track_waveform_size(1), AudioWaveformSize::Pct60);
+    assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
 }

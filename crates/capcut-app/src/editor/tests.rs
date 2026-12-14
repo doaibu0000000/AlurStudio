@@ -6364,3 +6364,245 @@ fn empty_timeline_video_photo_audio_drop_dedicated_tracks_and_inspectors_e2e_rea
 
     ui_st.stop_playback();
 }
+
+#[test]
+fn audio_track_settings_menu_and_per_track_short_default_tall_heights_e2e_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("audio_height_e2e", "C:/Drafts");
+    let a_id = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        53.6,
+        0,
+        0,
+        30.0,
+        "19:55:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline(a_id, 0.0, 1.0, "19:55:01".to_owned()).unwrap();
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_waveforms.insert(a_id, vec![0.45, 0.80, 0.96, 0.62, 0.88, 0.70]);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+    let tb_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), 32.0));
+    let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+    let run_tl = |st: &mut EditorWorkspaceState,
+                  ui_st: &mut EditorUiState,
+                  ct: &mut ClearTypeTextCache,
+                  t: f64,
+                  events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(bounds),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    let current_stack = |st: &EditorWorkspaceState| {
+        let canvas = compute_timeline_canvas_layout_ex(panel_rect, tb_rect, 0.0, false, true);
+        let ov_h = st.overlay_track_heights();
+        let au_h = st.audio_track_heights();
+        compute_timeline_track_stack_with_heights(
+            panel_rect,
+            &canvas,
+            st.main_track.height_mode.clip_height_px(),
+            &ov_h,
+            &au_h,
+            0.0,
+            0.0,
+        )
+    };
+
+    let audio_wave_max_span = |shapes: &[egui::epaint::ClippedShape]| -> f32 {
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for cs in shapes {
+            if let egui::Shape::Mesh(m) = &cs.shape {
+                if m.texture_id == egui::TextureId::default()
+                    && m.vertices.iter().any(|v| v.color == WAVE_BAR_AUDIO_BLUE)
+                {
+                    for v in &m.vertices {
+                        min_y = min_y.min(v.pos.y);
+                        max_y = max_y.max(v.pos.y);
+                    }
+                }
+            }
+        }
+        if max_y > min_y { max_y - min_y } else { 0.0 }
+    };
+
+    // 1. Default Audio track: `50px` lane / `48px` clip, waveform rendered, Main Track `76px`.
+    let default_shapes = run_tl(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let stack_def = current_stack(&st);
+    assert_eq!(stack_def.main.lane.height(), 76.0);
+    assert_eq!(stack_def.audio_tracks[0].lane.height(), 50.0);
+    assert_eq!(stack_def.audio_tracks[0].clip_h, 48.0);
+    let default_wave_h = audio_wave_max_span(&default_shapes);
+    assert!(
+        default_wave_h > 10.0,
+        "Default Audio clip (48px) must render blue waveform mesh bars (got height {default_wave_h})"
+    );
+
+    // 2. Click `...` (`header_icons[4]`) on Audio track -> opens compact 1-row `108×35` `Track height >` menu!
+    let au_more_pt = stack_def.audio_tracks[0].header_icons[4].center();
+    let _ = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.05,
+        vec![
+            egui::Event::PointerMoved(au_more_pt),
+            egui::Event::PointerButton {
+                pos: au_more_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.10,
+        vec![egui::Event::PointerButton {
+            pos: au_more_pt,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(ui_st.track_more_menu_open);
+    assert_eq!(ui_st.track_more_target_track, audio_track_index(0));
+    let menu_shapes = run_tl(&mut st, &mut ui_st, &mut ct, 1.15, vec![]);
+    let has_compact_108x35_menu = menu_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if (rs.rect.width() - 108.0).abs() < 1.0 && (rs.rect.height() - 35.0).abs() < 1.0
+        )
+    });
+    assert!(
+        has_compact_108x35_menu,
+        "Audio Track settings menu must be compact 1-row 108×35 (`Track height >` only, no `Audio waveform size`)"
+    );
+
+    let pick_audio_height = |st: &mut EditorWorkspaceState,
+                             ui_st: &mut EditorUiState,
+                             ct: &mut ClearTypeTextCache,
+                             base_t: f64,
+                             opt_idx: usize| {
+        assert!(ui_st.track_more_menu_open);
+        assert_eq!(ui_st.track_more_target_track, audio_track_index(0));
+        let popup_pos = Pos2::new(
+            ui_st.track_more_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - 108.0 - 4.0).max(4.0)).round(),
+            ui_st.track_more_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - 35.0 - 4.0).max(4.0)).round(),
+        );
+        let row_pt = Pos2::new(popup_pos.x + 50.0, popup_pos.y + 17.0);
+        let _ = run_tl(st, ui_st, ct, base_t, vec![egui::Event::PointerMoved(row_pt)]);
+        assert_eq!(ui_st.track_more_submenu, Some(0));
+        let sub_pos = Pos2::new(
+            (popup_pos.x + 108.0 + 2.0).min(bounds.max.x - 102.0 - 4.0).round(),
+            popup_pos.y.clamp(bounds.min.y + 4.0, (bounds.max.y - 89.0 - 4.0).max(4.0)).round(),
+        );
+        let opt_pt = Pos2::new(sub_pos.x + 50.0, sub_pos.y + 4.0 + (opt_idx as f32) * 27.0 + 13.0);
+        let _ = run_tl(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.04,
+            vec![
+                egui::Event::PointerMoved(opt_pt),
+                egui::Event::PointerButton {
+                    pos: opt_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_tl(
+            st,
+            ui_st,
+            ct,
+            base_t + 0.08,
+            vec![egui::Event::PointerButton {
+                pos: opt_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!ui_st.track_more_menu_open);
+    };
+
+    // 3. Pick `Short` (`opt_idx = 0`): Audio track shrinks to `24px` lane / `22px` clip (`minimalMode`,
+    //    hiding waveform!), while Main Track remains unaffected at `Default` (`76px`).
+    pick_audio_height(&mut st, &mut ui_st, &mut ct, 1.2, 0);
+    assert_eq!(st.track_height_mode(audio_track_index(0)), TrackHeightMode::Short);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Default);
+    let short_shapes = run_tl(&mut st, &mut ui_st, &mut ct, 1.4, vec![]);
+    let stack_short = current_stack(&st);
+    assert_eq!(stack_short.main.lane.height(), 76.0);
+    assert_eq!(stack_short.audio_tracks[0].lane.height(), 24.0);
+    assert_eq!(stack_short.audio_tracks[0].clip_h, 22.0);
+    let short_wave_h = audio_wave_max_span(&short_shapes);
+    assert_eq!(
+        short_wave_h, 0.0,
+        "Short Audio clip (22px minimalMode) must hide waveform bars (img3_short)"
+    );
+
+    // 4. Right-click Audio header -> pick `Tall` (`opt_idx = 2`): Audio expands to `74px` lane / `72px` clip!
+    let au_hdr_pt = stack_short.audio_tracks[0].header_icons[1].center();
+    let _ = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        vec![
+            egui::Event::PointerMoved(au_hdr_pt),
+            egui::Event::PointerButton {
+                pos: au_hdr_pt,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.55,
+        vec![egui::Event::PointerButton {
+            pos: au_hdr_pt,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    pick_audio_height(&mut st, &mut ui_st, &mut ct, 1.6, 2);
+    assert_eq!(st.track_height_mode(audio_track_index(0)), TrackHeightMode::Tall);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Default);
+    let tall_shapes = run_tl(&mut st, &mut ui_st, &mut ct, 1.8, vec![]);
+    let stack_tall = current_stack(&st);
+    assert_eq!(stack_tall.main.lane.height(), 76.0);
+    assert_eq!(stack_tall.audio_tracks[0].lane.height(), 74.0);
+    assert_eq!(stack_tall.audio_tracks[0].clip_h, 72.0);
+    let tall_wave_h = audio_wave_max_span(&tall_shapes);
+    assert!(
+        tall_wave_h > default_wave_h + 12.0,
+        "Tall Audio clip (72px) must render taller waveform bars across its 56px waveform strip (tall={tall_wave_h}, default={default_wave_h})"
+    );
+}

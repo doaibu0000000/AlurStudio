@@ -224,6 +224,7 @@ pub(super) struct MainTrackLayout {
 /// - Lower scroll padding below Main Track at bottom scroll: `52px` (pixel-verified `581..632`).
 /// - `bottomAdsorbRect` top apron above pinned Main Track: `8px` (`1px #000000` + `7px #2F2F2F`).
 pub(super) const TIMELINE_EMPTY_MAIN_CLIP_H: f32 = 48.0;
+#[cfg(test)]
 pub(super) const TIMELINE_OVERLAY_CLIP_H: f32 = 50.0;
 /// CapCut 10.0 `VECConstKeys::kAudioTrackHeight` (`VECreator.dll` `0x1811dd430 = 50.0`):
 /// `50px` audio track lane = `48px` audio clip + `1px` top/bottom `kSegmentVerticalGap`.
@@ -345,7 +346,8 @@ pub(super) fn compute_timeline_track_stack(
 
 /// Computes the vertical stack of the main video track (`track_index == 0`), overlay video tracks
 /// (`track_index = 1..=overlay_count`) above it, and dedicated Audio tracks (`AUDIO_TRACK_INDEX_BASE + slot`)
-/// below it, matching CapCut 10.0 `MainTimeLine.qml` (`bottomAdsorbRect` L1172-1193) and vertical scrolling.
+/// below it using default heights for overlays and audio tracks.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_timeline_track_stack_with_audio(
     panel_rect: Rect,
@@ -353,6 +355,34 @@ pub(super) fn compute_timeline_track_stack_with_audio(
     main_clip_h: f32,
     overlay_count: usize,
     audio_count: usize,
+    scroll_x: f32,
+    scroll_y: f32,
+) -> TimelineTrackStackLayout {
+    let ov_modes = vec![TrackHeightMode::Default; overlay_count];
+    let au_modes = vec![TrackHeightMode::Default; audio_count];
+    compute_timeline_track_stack_with_heights(
+        panel_rect,
+        canvas,
+        main_clip_h,
+        &ov_modes,
+        &au_modes,
+        scroll_x,
+        scroll_y,
+    )
+}
+
+/// Computes the vertical stack of the main video track (`track_index == 0`), overlay video tracks
+/// (`track_index = 1..=overlay_heights.len()`) above it, and dedicated Audio tracks
+/// (`AUDIO_TRACK_INDEX_BASE + slot`) below it using per-track CapCut 10.0 `Short / Default / Tall`
+/// heights (`VECreator.dll` `0x1827730ee..0x182773170`: Main `24/76/113`, Overlay `24/52/77`,
+/// Audio `24/50/74`) and `MainTimeLine.qml` (`bottomAdsorbRect` L1172-1193) vertical scrolling.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_timeline_track_stack_with_heights(
+    panel_rect: Rect,
+    canvas: &TimelineCanvasLayout,
+    main_clip_h: f32,
+    overlay_heights: &[TrackHeightMode],
+    audio_heights: &[TrackHeightMode],
     scroll_x: f32,
     scroll_y: f32,
 ) -> TimelineTrackStackLayout {
@@ -365,11 +395,16 @@ pub(super) fn compute_timeline_track_stack_with_audio(
         .round();
     let main_lane_h = clip_h + TIMELINE_SEGMENT_V_GAP * 2.0;
 
-    let overlay_lane_h = TIMELINE_OVERLAY_CLIP_H + TIMELINE_SEGMENT_V_GAP * 2.0; // 52px
-    let overlay_stride = overlay_lane_h + TIMELINE_TRACK_GAP; // 54px
-    let audio_lane_h = TIMELINE_AUDIO_CLIP_H + TIMELINE_SEGMENT_V_GAP * 2.0; // 50px
-    let audio_stride = audio_lane_h + TIMELINE_TRACK_GAP; // 52px
-    let audio_total_h = (audio_count as f32) * audio_stride;
+    let overlay_count = overlay_heights.len();
+    let audio_count = audio_heights.len();
+    let overlay_total_h: f32 = overlay_heights
+        .iter()
+        .map(|m| m.overlay_track_height_px() + TIMELINE_TRACK_GAP)
+        .sum();
+    let audio_total_h: f32 = audio_heights
+        .iter()
+        .map(|m| m.audio_track_height_px() + TIMELINE_TRACK_GAP)
+        .sum();
 
     let (
         main_top,
@@ -382,7 +417,7 @@ pub(super) fn compute_timeline_track_stack_with_audio(
         // Keep the Main Track top edge stably anchored (`vp_top + 64px`) across `Short` (24px),
         // `Default` (76px), and `Tall` (113px) so toggling `Track height` expands/contracts
         // downward from the same top Y without bouncing upward (scrolling vertically only when
-        // multiple dedicated Audio tracks below Main Track overflow `vp_bot`).
+        // dedicated Audio tracks below Main Track overflow `vp_bot`).
         let offset = 64.0_f32.min((vp_h - main_lane_h - 4.0).max(6.0));
         let content_h = offset + main_lane_h + audio_total_h + if audio_count > 0 { 16.0 } else { 0.0 };
         let max_sy = if audio_count > 0 {
@@ -394,8 +429,7 @@ pub(super) fn compute_timeline_track_stack_with_audio(
         let top = (vp_top + offset - sy).round();
         (top, top + main_lane_h, max_sy, sy, None, vp_bot)
     } else {
-        let main_virtual_top =
-            TIMELINE_UPPER_RESERVED_AREA + (overlay_count as f32) * overlay_stride;
+        let main_virtual_top = TIMELINE_UPPER_RESERVED_AREA + overlay_total_h;
         let lower_pad = TIMELINE_LOWER_RESERVED_AREA.max(audio_total_h + 16.0);
         let content_h = main_virtual_top + main_lane_h + lower_pad;
         let max_sy = (content_h - vp_h).max(0.0);
@@ -436,16 +470,20 @@ pub(super) fn compute_timeline_track_stack_with_audio(
         cover,
     };
 
+    let mut top_down_tops = vec![0.0_f32; overlay_count];
+    let mut ov_y = vp_top + TIMELINE_UPPER_RESERVED_AREA - applied_scroll_y;
+    for idx_from_top in 0..overlay_count {
+        let ov_idx = overlay_count - 1 - idx_from_top;
+        top_down_tops[ov_idx] = ov_y.round();
+        ov_y += overlay_heights[ov_idx].overlay_track_height_px() + TIMELINE_TRACK_GAP;
+    }
     let mut overlays = Vec::with_capacity(overlay_count);
-    for idx in 0..overlay_count {
+    for (idx, &mode) in overlay_heights.iter().enumerate() {
         let track_index = idx + 1;
-        let idx_from_top = overlay_count - track_index;
-        let lane_top = (vp_top
-            + TIMELINE_UPPER_RESERVED_AREA
-            + (idx_from_top as f32) * overlay_stride
-            - applied_scroll_y)
-            .round();
-        let lane_bot = lane_top + overlay_lane_h;
+        let lane_top = top_down_tops[idx];
+        let lane_h = mode.overlay_track_height_px();
+        let ov_clip_h = mode.overlay_clip_height_px();
+        let lane_bot = lane_top + lane_h;
         let lane = Rect::from_min_max(
             Pos2::new(panel_rect.min.x, lane_top),
             Pos2::new(panel_rect.max.x, lane_bot),
@@ -460,16 +498,19 @@ pub(super) fn compute_timeline_track_stack_with_audio(
             track_index,
             lane,
             clip_min_y: lane_top + TIMELINE_SEGMENT_V_GAP,
-            clip_h: TIMELINE_OVERLAY_CLIP_H,
+            clip_h: ov_clip_h,
             header_icons: ov_icons,
         });
     }
 
     let mut audio_tracks = Vec::with_capacity(audio_count);
-    for slot in 0..audio_count {
+    let mut au_y = audio_anchor_bot + TIMELINE_TRACK_GAP;
+    for (slot, &mode) in audio_heights.iter().enumerate() {
         let track_index = audio_track_index(slot);
-        let lane_top = (audio_anchor_bot + TIMELINE_TRACK_GAP + (slot as f32) * audio_stride).round();
-        let lane_bot = lane_top + audio_lane_h;
+        let lane_top = au_y.round();
+        let lane_h = mode.audio_track_height_px();
+        let au_clip_h = mode.audio_clip_height_px();
+        let lane_bot = lane_top + lane_h;
         let lane = Rect::from_min_max(
             Pos2::new(panel_rect.min.x, lane_top),
             Pos2::new(panel_rect.max.x, lane_bot),
@@ -485,9 +526,10 @@ pub(super) fn compute_timeline_track_stack_with_audio(
             slot,
             lane,
             clip_min_y: lane_top + TIMELINE_SEGMENT_V_GAP,
-            clip_h: TIMELINE_AUDIO_CLIP_H,
+            clip_h: au_clip_h,
             header_icons: au_icons,
         });
+        au_y += lane_h + TIMELINE_TRACK_GAP;
     }
 
     TimelineTrackStackLayout {
