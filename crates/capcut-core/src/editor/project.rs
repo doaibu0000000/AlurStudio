@@ -149,6 +149,22 @@ impl ImportedMediaAsset {
     }
 }
 
+/// CapCut 10.0 `SegmentTransformViewModel::initScaleSliderInfo` (`VECreator.dll` `0x1839ee820`)
+/// and `SegmentTransformView.qml` exact Transform control limits.
+pub const TRANSFORM_SCALE_SLIDER_MIN: f32 = 1.0;
+pub const TRANSFORM_SCALE_SLIDER_MAX: f32 = 500.0;
+pub const TRANSFORM_SCALE_EDIT_MIN: f32 = 1.0;
+pub const TRANSFORM_SCALE_EDIT_MAX: f32 = 9999.0;
+pub const TRANSFORM_POS_MIN: f32 = -9999.0;
+pub const TRANSFORM_POS_MAX: f32 = 9999.0;
+pub const TRANSFORM_ROTATE_MIN: f32 = -9999.0;
+pub const TRANSFORM_ROTATE_MAX: f32 = 9999.0;
+/// `VERotatingDial.qml:30-31` (`min_ratation: -9720`, `max_ratation: 9720`).
+pub const TRANSFORM_ROTATE_DIAL_MIN: f32 = -9720.0;
+pub const TRANSFORM_ROTATE_DIAL_MAX: f32 = 9720.0;
+/// `SegmentTransformView.qml` & `VECreator.dll` `0x1839efba0` toast key `pc_expand_maximum_scale_toast`.
+pub const TRANSFORM_MAX_SCALE_TOAST: &str = "Maximum scale reached";
+
 /// Video clip spatial transform properties (`SegmentTransformView.qml`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VideoTransform {
@@ -177,6 +193,381 @@ impl VideoTransform {
     /// Restores default identity transform (`100%`, `0`, `0`, `0.00°`).
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Effective horizontal and vertical scale percentages respecting `uniform_scale`.
+    #[must_use]
+    pub const fn effective_scales(&self) -> (f32, f32) {
+        if self.uniform_scale {
+            (self.scale_x, self.scale_x)
+        } else {
+            (self.scale_x, self.scale_y)
+        }
+    }
+}
+
+/// CapCut 10.0 `SettingEnum::SegmentAlignment` (`SegmentTransformView.qml:313-505` +
+/// `VECreator.dll` `0x1835ddd30` jump table `0..=7`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SegmentAlignment {
+    Left = 0,
+    HorizontalCenter = 1,
+    Right = 2,
+    Top = 3,
+    VerticalCenter = 4,
+    Bottom = 5,
+    DistributeHorizontally = 6,
+    DistributeVertically = 7,
+}
+
+impl SegmentAlignment {
+    pub const ALL: [Self; 8] = [
+        Self::Left,
+        Self::HorizontalCenter,
+        Self::Right,
+        Self::Top,
+        Self::VerticalCenter,
+        Self::Bottom,
+        Self::DistributeHorizontally,
+        Self::DistributeVertically,
+    ];
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[must_use]
+    pub const fn is_distribution(self) -> bool {
+        matches!(self, Self::DistributeHorizontally | Self::DistributeVertically)
+    }
+
+    /// Exact CapCut 10.0 `en.po` hover tooltip string (`SegmentTransformView.qml:350-496`).
+    #[must_use]
+    pub const fn tooltip(self) -> &'static str {
+        match self {
+            Self::Left => "Align left",
+            Self::HorizontalCenter => "Align center",
+            Self::Right => "Align right",
+            Self::Top => "Align top",
+            Self::VerticalCenter => "Align middle",
+            Self::Bottom => "Align bottom",
+            Self::DistributeHorizontally => "Distribute horizontally",
+            Self::DistributeVertically => "Distribute vertically",
+        }
+    }
+}
+
+/// Individual CapCut 10.0 Transform keyframe channels (`VECreator.dll` `KFType*` strings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransformChannel {
+    ScaleX,
+    ScaleY,
+    PosX,
+    PosY,
+    RotateDeg,
+}
+
+/// Logical keyframe button group in `SegmentTransformView.qml` & `VideoBasicSettingSubView.qml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransformKeyframeGroup {
+    /// Section header `< ◇ >` (`KFTypeScaleX/Y`, `KFTypePositionX/Y`, `KFTypeRotation`).
+    All,
+    /// `Scale` row when `Uniform scale` is ON (`KFTypeScaleX` + `KFTypeScaleY`).
+    ScaleUniform,
+    /// `Scale width` row (`KFTypeScaleX`).
+    ScaleX,
+    /// `Scale height` row (`KFTypeScaleY`).
+    ScaleY,
+    /// `Position` row (`KFTypePositionX` + `KFTypePositionY`).
+    Position,
+    /// `Rotate` row (`KFTypeRotation`).
+    Rotate,
+}
+
+impl TransformKeyframeGroup {
+    #[must_use]
+    pub const fn channels(self) -> &'static [TransformChannel] {
+        match self {
+            Self::All => &[
+                TransformChannel::ScaleX,
+                TransformChannel::ScaleY,
+                TransformChannel::PosX,
+                TransformChannel::PosY,
+                TransformChannel::RotateDeg,
+            ],
+            Self::ScaleUniform => &[TransformChannel::ScaleX, TransformChannel::ScaleY],
+            Self::ScaleX => &[TransformChannel::ScaleX],
+            Self::ScaleY => &[TransformChannel::ScaleY],
+            Self::Position => &[TransformChannel::PosX, TransformChannel::PosY],
+            Self::Rotate => &[TransformChannel::RotateDeg],
+        }
+    }
+}
+
+/// Single keyframe point stored in clip-local seconds (`0.0..=clip.duration_secs()`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScalarKeyframe {
+    pub offset_secs: f64,
+    pub value: f32,
+}
+
+/// Time-matching tolerance (~0.6 frame at 30fps) for keyframe hit/replace/jump queries.
+pub const KEYFRAME_TIME_EPS_SECS: f64 = 0.02;
+
+/// Per-clip Transform keyframe tracks (`KFTypeScaleX`, `KFTypeScaleY`, `KFTypePositionX`,
+/// `KFTypePositionY`, `KFTypeRotation`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TransformKeyframes {
+    pub scale_x: Vec<ScalarKeyframe>,
+    pub scale_y: Vec<ScalarKeyframe>,
+    pub pos_x: Vec<ScalarKeyframe>,
+    pub pos_y: Vec<ScalarKeyframe>,
+    pub rotate_deg: Vec<ScalarKeyframe>,
+}
+
+impl TransformKeyframes {
+    #[must_use]
+    pub fn channel(&self, ch: TransformChannel) -> &[ScalarKeyframe] {
+        match ch {
+            TransformChannel::ScaleX => &self.scale_x,
+            TransformChannel::ScaleY => &self.scale_y,
+            TransformChannel::PosX => &self.pos_x,
+            TransformChannel::PosY => &self.pos_y,
+            TransformChannel::RotateDeg => &self.rotate_deg,
+        }
+    }
+
+    pub fn channel_mut(&mut self, ch: TransformChannel) -> &mut Vec<ScalarKeyframe> {
+        match ch {
+            TransformChannel::ScaleX => &mut self.scale_x,
+            TransformChannel::ScaleY => &mut self.scale_y,
+            TransformChannel::PosX => &mut self.pos_x,
+            TransformChannel::PosY => &mut self.pos_y,
+            TransformChannel::RotateDeg => &mut self.rotate_deg,
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.scale_x.is_empty()
+            && self.scale_y.is_empty()
+            && self.pos_x.is_empty()
+            && self.pos_y.is_empty()
+            && self.rotate_deg.is_empty()
+    }
+
+    pub fn clear_all(&mut self) {
+        self.scale_x.clear();
+        self.scale_y.clear();
+        self.pos_x.clear();
+        self.pos_y.clear();
+        self.rotate_deg.clear();
+    }
+
+    fn eval_channel(keys: &[ScalarKeyframe], base: f32, offset_secs: f64) -> f32 {
+        let Some(first) = keys.first() else {
+            return base;
+        };
+        if keys.len() == 1 || offset_secs <= first.offset_secs {
+            return first.value;
+        }
+        let last = keys[keys.len() - 1];
+        if offset_secs >= last.offset_secs {
+            return last.value;
+        }
+        for pair in keys.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            if offset_secs >= a.offset_secs && offset_secs <= b.offset_secs {
+                let span = (b.offset_secs - a.offset_secs).max(1e-9);
+                let t = ((offset_secs - a.offset_secs) / span).clamp(0.0, 1.0) as f32;
+                return a.value + (b.value - a.value) * t;
+            }
+        }
+        last.value
+    }
+
+    /// Evaluates the clip's effective `VideoTransform` at clip-local `offset_secs`.
+    #[must_use]
+    pub fn evaluate_transform(&self, base: VideoTransform, offset_secs: f64) -> VideoTransform {
+        let scale_x = Self::eval_channel(&self.scale_x, base.scale_x, offset_secs);
+        let scale_y = if base.uniform_scale && self.scale_y.is_empty() {
+            scale_x
+        } else {
+            Self::eval_channel(&self.scale_y, base.scale_y, offset_secs)
+        };
+        VideoTransform {
+            scale_x,
+            scale_y,
+            uniform_scale: base.uniform_scale,
+            pos_x: Self::eval_channel(&self.pos_x, base.pos_x, offset_secs),
+            pos_y: Self::eval_channel(&self.pos_y, base.pos_y, offset_secs),
+            rotate_deg: Self::eval_channel(&self.rotate_deg, base.rotate_deg, offset_secs),
+        }
+    }
+
+    /// Inserts or updates a keyframe on `ch` at `offset_secs`, keeping keyframes sorted by time.
+    pub fn upsert(&mut self, ch: TransformChannel, offset_secs: f64, value: f32) {
+        let t = offset_secs.max(0.0);
+        let keys = self.channel_mut(ch);
+        if let Some(existing) = keys
+            .iter_mut()
+            .find(|k| (k.offset_secs - t).abs() <= KEYFRAME_TIME_EPS_SECS)
+        {
+            existing.value = value;
+            return;
+        }
+        keys.push(ScalarKeyframe {
+            offset_secs: t,
+            value,
+        });
+        keys.sort_by(|a, b| a.offset_secs.total_cmp(&b.offset_secs));
+    }
+
+    /// Removes any keyframe on `ch` within `KEYFRAME_TIME_EPS_SECS` of `offset_secs`.
+    pub fn remove_at(&mut self, ch: TransformChannel, offset_secs: f64) -> bool {
+        let keys = self.channel_mut(ch);
+        let before = keys.len();
+        keys.retain(|k| (k.offset_secs - offset_secs).abs() > KEYFRAME_TIME_EPS_SECS);
+        keys.len() != before
+    }
+
+    /// Returns `true` when at least one channel in `group` has a keyframe at `offset_secs`.
+    #[must_use]
+    pub fn has_keyframe_at(&self, group: TransformKeyframeGroup, offset_secs: f64) -> bool {
+        group.channels().iter().any(|&ch| {
+            self.channel(ch)
+                .iter()
+                .any(|k| (k.offset_secs - offset_secs).abs() <= KEYFRAME_TIME_EPS_SECS)
+        })
+    }
+
+    /// Returns the nearest keyframe strictly before `offset_secs` across `group`.
+    #[must_use]
+    pub fn prev_keyframe_before(
+        &self,
+        group: TransformKeyframeGroup,
+        offset_secs: f64,
+    ) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        for &ch in group.channels() {
+            for k in self.channel(ch) {
+                if k.offset_secs < offset_secs - KEYFRAME_TIME_EPS_SECS {
+                    best = Some(best.map_or(k.offset_secs, |b| b.max(k.offset_secs)));
+                }
+            }
+        }
+        best
+    }
+
+    /// Returns the nearest keyframe strictly after `offset_secs` across `group`.
+    #[must_use]
+    pub fn next_keyframe_after(
+        &self,
+        group: TransformKeyframeGroup,
+        offset_secs: f64,
+    ) -> Option<f64> {
+        let mut best: Option<f64> = None;
+        for &ch in group.channels() {
+            for k in self.channel(ch) {
+                if k.offset_secs > offset_secs + KEYFRAME_TIME_EPS_SECS {
+                    best = Some(best.map_or(k.offset_secs, |b| b.min(k.offset_secs)));
+                }
+            }
+        }
+        best
+    }
+
+    /// Returns deduplicated sorted clip-local timestamps of all Transform keyframes (for Timeline markers).
+    #[must_use]
+    pub fn all_unique_offsets(&self) -> Vec<f64> {
+        let mut all = Vec::new();
+        for &ch in TransformKeyframeGroup::All.channels() {
+            for k in self.channel(ch) {
+                all.push(k.offset_secs);
+            }
+        }
+        all.sort_by(f64::total_cmp);
+        let mut out: Vec<f64> = Vec::with_capacity(all.len());
+        for t in all {
+            if out.last().is_none_or(|&prev| (t - prev).abs() > KEYFRAME_TIME_EPS_SECS) {
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// Toggles keyframes for `group` at `offset_secs`: deletes if present, otherwise inserts evaluated values.
+    /// Returns `true` if keyframes were added, `false` if deleted.
+    pub fn toggle_group(
+        &mut self,
+        group: TransformKeyframeGroup,
+        base: VideoTransform,
+        offset_secs: f64,
+    ) -> bool {
+        if self.has_keyframe_at(group, offset_secs) {
+            for &ch in group.channels() {
+                self.remove_at(ch, offset_secs);
+            }
+            false
+        } else {
+            let eval = self.evaluate_transform(base, offset_secs);
+            for &ch in group.channels() {
+                let val = match ch {
+                    TransformChannel::ScaleX => eval.scale_x,
+                    TransformChannel::ScaleY => eval.scale_y,
+                    TransformChannel::PosX => eval.pos_x,
+                    TransformChannel::PosY => eval.pos_y,
+                    TransformChannel::RotateDeg => eval.rotate_deg,
+                };
+                self.upsert(ch, offset_secs, val);
+            }
+            true
+        }
+    }
+
+    /// Splits keyframe tracks at `split_offset_secs` into `(left_half, right_half)`.
+    #[must_use]
+    pub fn slice_for_split(&self, split_offset_secs: f64) -> (Self, Self) {
+        let split_vec = |src: &[ScalarKeyframe]| -> (Vec<ScalarKeyframe>, Vec<ScalarKeyframe>) {
+            let left = src
+                .iter()
+                .copied()
+                .filter(|k| k.offset_secs <= split_offset_secs + 1e-4)
+                .collect();
+            let right = src
+                .iter()
+                .copied()
+                .filter(|k| k.offset_secs >= split_offset_secs - 1e-4)
+                .map(|k| ScalarKeyframe {
+                    offset_secs: (k.offset_secs - split_offset_secs).max(0.0),
+                    value: k.value,
+                })
+                .collect();
+            (left, right)
+        };
+        let (sx_l, sx_r) = split_vec(&self.scale_x);
+        let (sy_l, sy_r) = split_vec(&self.scale_y);
+        let (px_l, px_r) = split_vec(&self.pos_x);
+        let (py_l, py_r) = split_vec(&self.pos_y);
+        let (rt_l, rt_r) = split_vec(&self.rotate_deg);
+        (
+            Self {
+                scale_x: sx_l,
+                scale_y: sy_l,
+                pos_x: px_l,
+                pos_y: py_l,
+                rotate_deg: rt_l,
+            },
+            Self {
+                scale_x: sx_r,
+                scale_y: sy_r,
+                pos_x: px_r,
+                pos_y: py_r,
+                rotate_deg: rt_r,
+            },
+        )
     }
 }
 

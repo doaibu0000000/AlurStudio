@@ -1244,3 +1244,182 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     state.click_text_group(TextTreeGroup::AddText);
     assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
 }
+
+#[test]
+fn transform_single_and_multi_clip_alignment_and_distribution_match_capcut_rea() {
+    use capcut_core::editor::SegmentAlignment;
+
+    let mut state = EditorWorkspaceState::new_project("1214", "C:/Drafts");
+    // 1920x1080 landscape canvas (`Original` uses first clip's 1920x1080 dims).
+    let m1 = state.add_imported_media(
+        "C:/Videos/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "08:00:00".to_owned(),
+    );
+    let c1 = state
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 0, 0.0, false, "08:00:01".to_owned())
+        .expect("c1");
+
+    // 1. Single clip scaled to 50% (960x540 on 1920x1080 canvas):
+    //    Align Left -> pos_x = -960 + 480 = -480; Align Right -> +480;
+    //    Align Top (Y-up!) -> +540 - 270 = +270; Align Bottom -> -270;
+    //    Align Center / Middle -> 0.
+    assert!(state.apply_transform_scale(TransformScaleAxis::ScaleOrWidth, 50.0, true));
+    assert!(state.apply_segment_alignment(SegmentAlignment::Left));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_x - (-480.0)).abs() < 1e-3);
+    assert!(state.apply_segment_alignment(SegmentAlignment::Right));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_x - 480.0).abs() < 1e-3);
+    assert!(state.apply_segment_alignment(SegmentAlignment::Top));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_y - 270.0).abs() < 1e-3);
+    assert!(state.apply_segment_alignment(SegmentAlignment::Bottom));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_y - (-270.0)).abs() < 1e-3);
+    assert!(state.apply_segment_alignment(SegmentAlignment::HorizontalCenter));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_x - 0.0).abs() < 1e-3);
+    assert!(state.apply_segment_alignment(SegmentAlignment::VerticalCenter));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_y - 0.0).abs() < 1e-3);
+
+    // Rotated 90°: 960x540 becomes 540x960 AABB -> Align Left puts center at -960 + 270 = -690;
+    // Align Top puts center at +540 - 480 = +60!
+    assert!(state.apply_transform_rotate(90.0, true));
+    assert!(state.apply_segment_alignment(SegmentAlignment::Left));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_x - (-690.0)).abs() < 1e-2);
+    assert!(state.apply_segment_alignment(SegmentAlignment::Top));
+    assert!((state.selected_timeline_clip().unwrap().transform.pos_y - 60.0).abs() < 1e-2);
+
+    // Distribute H/V requires >= 3 clips (`0x1835def27`).
+    assert!(!state.apply_segment_alignment(SegmentAlignment::DistributeHorizontally));
+    assert!(!state.apply_segment_alignment(SegmentAlignment::DistributeVertically));
+
+    // 2. Multi-clip (3 clips of 20% scale => 384x216 each):
+    //    Place at x = -500, -100, +500; y = -300, -100, +300 -> Distribute H/V centers middle clip at 0!
+    assert!(state.reset_transform_all());
+    let c2 = state
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 1, 0.0, true, "08:00:02".to_owned())
+        .expect("c2");
+    let c3 = state
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 2, 0.0, true, "08:00:03".to_owned())
+        .expect("c3");
+    state.set_timeline_clip_selection(vec![c1, c2, c3]);
+    assert!(state.apply_transform_scale(TransformScaleAxis::ScaleOrWidth, 20.0, true));
+    for (id, px, py) in [(c1, -500.0, -300.0), (c2, -100.0, -100.0), (c3, 500.0, 300.0)] {
+        let clip = state.timeline_clips.iter_mut().find(|c| c.id == id).unwrap();
+        clip.transform.pos_x = px;
+        clip.transform.pos_y = py;
+    }
+    let summary = state.transform_inspector_summary().expect("summary");
+    assert!(summary.multi_select);
+    assert!(summary.can_distribute);
+    assert!(summary.pos_x.is_mix);
+    assert!(summary.pos_y.is_mix);
+    assert!(!summary.scale_x.is_mix);
+
+    assert!(state.apply_segment_alignment(SegmentAlignment::DistributeHorizontally));
+    let x1 = state.timeline_clips.iter().find(|c| c.id == c1).unwrap().transform.pos_x;
+    let x2 = state.timeline_clips.iter().find(|c| c.id == c2).unwrap().transform.pos_x;
+    let x3 = state.timeline_clips.iter().find(|c| c.id == c3).unwrap().transform.pos_x;
+    assert!((x1 - (-500.0)).abs() < 1e-2);
+    assert!((x2 - 0.0).abs() < 1e-2);
+    assert!((x3 - 500.0).abs() < 1e-2);
+
+    assert!(state.apply_segment_alignment(SegmentAlignment::DistributeVertically));
+    let y1 = state.timeline_clips.iter().find(|c| c.id == c1).unwrap().transform.pos_y;
+    let y2 = state.timeline_clips.iter().find(|c| c.id == c2).unwrap().transform.pos_y;
+    let y3 = state.timeline_clips.iter().find(|c| c.id == c3).unwrap().transform.pos_y;
+    assert!((y1 - (-300.0)).abs() < 1e-2);
+    assert!((y2 - 0.0).abs() < 1e-2);
+    assert!((y3 - 300.0).abs() < 1e-2);
+
+    // Multi-clip Align Left aligns all 3 clips to the leftmost clip's left edge (all centers -> -500).
+    assert!(state.apply_segment_alignment(SegmentAlignment::Left));
+    for id in [c1, c2, c3] {
+        let px = state.timeline_clips.iter().find(|c| c.id == id).unwrap().transform.pos_x;
+        assert!((px - (-500.0)).abs() < 1e-2);
+    }
+
+    // Undo restores the pre-align positions cleanly.
+    assert!(state.undo_timeline());
+    let x3_after_undo = state.timeline_clips.iter().find(|c| c.id == c3).unwrap().transform.pos_x;
+    assert!((x3_after_undo - 500.0).abs() < 1e-2);
+}
+
+#[test]
+fn transform_keyframes_interpolation_jump_auto_keyframe_split_and_reset() {
+    use capcut_core::editor::TransformKeyframeGroup;
+
+    let mut state = EditorWorkspaceState::new_project("1214", "C:/Drafts");
+    let m1 = state.add_imported_media(
+        "C:/Videos/kf.mp4".to_owned(),
+        "kf.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "08:05:00".to_owned(),
+    );
+    let c1 = state
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 0, 0.0, false, "08:05:01".to_owned())
+        .expect("c1");
+    state.select_single_timeline_clip(c1);
+
+    // Add Scale keyframe at t=1.0s (100%) and edit Scale at t=5.0s -> auto-keyframes 200%!
+    state.timeline_playhead_secs = 1.0;
+    assert_eq!(
+        state.toggle_transform_keyframe(TransformKeyframeGroup::ScaleUniform),
+        Some(true)
+    );
+    state.timeline_playhead_secs = 5.0;
+    assert!(state.apply_transform_scale(TransformScaleAxis::ScaleOrWidth, 200.0, true));
+
+    // Midpoint t=3.0s interpolates linearly to 150%!
+    state.timeline_playhead_secs = 3.0;
+    let mid = state.transform_inspector_summary().expect("mid summary");
+    assert!((mid.scale_x.value - 150.0).abs() < 1e-2);
+    assert!(!mid.kf_scale_x.at_keyframe);
+    assert!(mid.kf_scale_x.has_prev);
+    assert!(mid.kf_scale_x.has_next);
+
+    // Jump `<` to 1.0s, then `>` to 5.0s.
+    assert!((state.jump_to_transform_keyframe(TransformKeyframeGroup::ScaleUniform, false).unwrap() - 1.0).abs() < 1e-4);
+    assert!(state.transform_inspector_summary().unwrap().kf_scale_x.at_keyframe);
+    assert!((state.jump_to_transform_keyframe(TransformKeyframeGroup::ScaleUniform, true).unwrap() - 5.0).abs() < 1e-4);
+    assert!((state.transform_inspector_summary().unwrap().scale_x.value - 200.0).abs() < 1e-2);
+
+    // Double-click Scale reset sets value at t=5.0s back to 100%, keeping t=1.0s keyframe intact.
+    assert!(state.reset_transform_scale(TransformScaleAxis::ScaleOrWidth));
+    assert!((state.transform_inspector_summary().unwrap().scale_x.value - 100.0).abs() < 1e-2);
+    assert!(state.undo_timeline());
+    assert!((state.transform_inspector_summary().unwrap().scale_x.value - 200.0).abs() < 1e-2);
+
+    // Splitting clip at t=3.0s preserves 1.0s keyframe on left clip and shifts 5.0s keyframe -> 2.0s on right clip!
+    state.timeline_playhead_secs = 3.0;
+    assert!(state.split_selected_timeline_clip());
+    assert_eq!(state.timeline_clips.len(), 2);
+    assert_eq!(state.timeline_clips[0].transform_keyframes.scale_x.len(), 1);
+    assert!((state.timeline_clips[0].transform_keyframes.scale_x[0].offset_secs - 1.0).abs() < 1e-4);
+    assert_eq!(state.timeline_clips[1].transform_keyframes.scale_x.len(), 1);
+    assert!((state.timeline_clips[1].transform_keyframes.scale_x[0].offset_secs - 2.0).abs() < 1e-4);
+
+    // Header Reset clears values AND removes keyframes on the selected clip.
+    assert!(state.reset_transform_all());
+    assert!(state.selected_timeline_clip().unwrap().transform_keyframes.is_empty());
+
+    // Multi-clip mixed Uniform scale produces `PartiallyChecked`.
+    state.timeline_clips[0].transform.uniform_scale = true;
+    state.timeline_clips[1].transform.uniform_scale = false;
+    state.set_timeline_clip_selection(vec![state.timeline_clips[0].id, state.timeline_clips[1].id]);
+    assert_eq!(
+        state.transform_inspector_summary().unwrap().uniform_state,
+        UniformScaleCheckState::PartiallyChecked
+    );
+    assert!(state.set_transform_uniform_scale(true));
+    assert_eq!(
+        state.transform_inspector_summary().unwrap().uniform_state,
+        UniformScaleCheckState::Checked
+    );
+}

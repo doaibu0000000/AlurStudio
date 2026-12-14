@@ -1,4 +1,4 @@
-use capcut_core::editor::VideoTransform;
+use capcut_core::editor::{TransformKeyframes, VideoTransform};
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
 pub const VOLUME_DB_MIN: f32 = -60.0;
@@ -107,6 +107,8 @@ pub struct TimelineClip {
     pub trim_in_secs: f64,
     pub trim_out_secs: f64,
     pub transform: VideoTransform,
+    /// Per-clip Transform keyframes (`Scale X/Y`, `Position X/Y`, `Rotate`).
+    pub transform_keyframes: TransformKeyframes,
     /// Audio clip volume gain in dB (`-60.0` = `-∞dB` mute .. `+20.0dB`, default `0.0dB`).
     pub volume_db: f32,
     /// When `true`, the clip is deactivated (`V`: `Activate/Deactivate clip`) — dimmed on the
@@ -127,6 +129,24 @@ impl TimelineClip {
     #[must_use]
     pub fn end_secs(&self) -> f64 {
         self.start_secs + self.duration_secs()
+    }
+
+    /// Clip-local offset in seconds clamped to `[0.0, duration_secs()]`.
+    #[must_use]
+    pub fn local_offset_secs(&self, timeline_secs: f64) -> f64 {
+        (timeline_secs - self.start_secs).clamp(0.0, self.duration_secs())
+    }
+
+    /// Evaluates the clip's effective `VideoTransform` at `timeline_secs` (interpolating any
+    /// active Transform keyframes on `Scale X/Y`, `Position X/Y`, and `Rotate`).
+    #[must_use]
+    pub fn effective_transform_at(&self, timeline_secs: f64) -> VideoTransform {
+        if self.transform_keyframes.is_empty() {
+            self.transform
+        } else {
+            self.transform_keyframes
+                .evaluate_transform(self.transform, self.local_offset_secs(timeline_secs))
+        }
     }
 
     /// Linear PCM amplitude multiplier derived from `volume_db` (`-60.0dB` -> `0.0` true mute,

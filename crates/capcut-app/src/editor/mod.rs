@@ -1114,7 +1114,7 @@ pub fn show_editor_workspace(
     if state.selected_timeline_clip().is_some() && !marquee_dragging {
         // `DraftInspectorVideo.qml` replaces `Details` while a Timeline video clip is selected
         // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
-        video_inspector::show_video_inspector_panel(
+        let fb = video_inspector::show_video_inspector_panel(
             ui,
             rects.details,
             state,
@@ -1123,6 +1123,19 @@ pub fn show_editor_workspace(
             editor_icons,
             cleartype_text,
         );
+        if fb.pause_playback && state.is_playing {
+            state.is_playing = false;
+            ui_state.timeline_follow_suppressed = false;
+            ui_state.stop_playback();
+            ui_state.scrub_cache.set_playback_active(false);
+        }
+        if fb.seeked_playhead {
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+        }
+        if let Some(msg) = fb.toast {
+            ui_state.show_toast(msg, ui.input(|i| i.time));
+        }
     } else if !state.timeline_clips.is_empty() {
         // `FunctionAssistantIndependentView.qml`: `Project | Details` tabs once Timeline has clips.
         let mut proj_toast = None;

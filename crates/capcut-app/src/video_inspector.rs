@@ -6,7 +6,7 @@
 //! `Position X/Y`, `Rotate` + dial, and alignment buttons).
 
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorPalette, VideoBasicSubTab, VideoInspectorTab, VideoTransform,
+    EditorLayoutMetrics, EditorPalette, VideoBasicSubTab, VideoInspectorTab,
 };
 use timeline::EditorWorkspaceState;
 use eframe::egui::{
@@ -16,6 +16,10 @@ use eframe::egui::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
+pub use crate::video_transform_ui::VideoInspectorFeedback;
+use crate::video_transform_ui::{
+    estimate_transform_section_height, paint_small_caret, render_transform_section,
+};
 
 /// Renders CapCut's Video Clip Inspector panel inside `rect` for the currently selected Timeline clip.
 #[allow(clippy::too_many_arguments)]
@@ -27,7 +31,8 @@ pub fn show_video_inspector_panel(
     tab_scroll_x: &mut f32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
-) {
+) -> VideoInspectorFeedback {
+    let mut feedback = VideoInspectorFeedback::default();
     let header_h = EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
     let r = EditorLayoutMetrics::PANEL_RADIUS;
     let header_bg = rgb(EditorPalette::PANEL_HEADER_BG);
@@ -219,7 +224,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
     if state.video_inspector_tab == VideoInspectorTab::Speed {
         crate::inspector_speed::render_speed_inspector_tab(
@@ -230,7 +235,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
     if state.video_inspector_tab == VideoInspectorTab::Animation {
         crate::inspector_animation::render_animation_inspector_tab(
@@ -241,7 +246,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
     if state.video_inspector_tab == VideoInspectorTab::Adjust {
         crate::inspector_adjust::render_adjust_inspector_tab(
@@ -252,7 +257,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
     if state.video_inspector_tab == VideoInspectorTab::Ai {
         crate::inspector_ai::render_ai_stylize_inspector_tab(
@@ -263,7 +268,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
 
     // --- Sub-tab segmented pill bar (`Basic | Remove BG | Mask | Retouch`) ---
@@ -358,7 +363,7 @@ pub fn show_video_inspector_panel(
                 uv,
             );
         });
-        return;
+        return feedback;
     }
 
     if state.video_inspector_tab == VideoInspectorTab::Video
@@ -373,7 +378,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
 
     if state.video_inspector_tab == VideoInspectorTab::Video
@@ -388,7 +393,7 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             uv,
         );
-        return;
+        return feedback;
     }
 
     if state.video_inspector_tab != VideoInspectorTab::Video
@@ -408,20 +413,15 @@ pub fn show_video_inspector_panel(
             rgb(EditorPalette::TEXT_MUTED),
             panel_bg,
         );
-        return;
+        return feedback;
     }
 
-    let Some(mut tf) = state.selected_timeline_clip().map(|c| c.transform) else {
-        return;
+    let Some(summary) = state.transform_inspector_summary() else {
+        return feedback;
     };
 
     // Estimate scrollable content height for `Transform` + all 17 collapsible `Video > Basic` rows.
-    let tf_h = if state.transform_expanded {
-        let extra_y_scale = if tf.uniform_scale { 0.0 } else { 44.0 };
-        248.0 + extra_y_scale
-    } else {
-        36.0
-    };
+    let tf_h = estimate_transform_section_height(state.transform_expanded, summary.uniform_state);
     const BASIC_ROW_H: f32 = 44.0;
     let total_h = 14.0 + tf_h + (VIDEO_BASIC_SECTIONS.len() as f32) * BASIC_ROW_H + 12.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
@@ -437,342 +437,25 @@ pub fn show_video_inspector_panel(
     let left_x = (scroll_rect.min.x + 12.0).round();
     let right_x = (scroll_rect.max.x - 12.0).round();
     let content_w = (right_x - left_x).max(120.0);
-    let mut transform_changed = false;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
         ui.set_clip_rect(scroll_rect);
         let mut y = (scroll_rect.min.y + 14.0 - *scroll_y).round();
 
-        // --- Section Header: `Transform ▲` + Reset (`↺`) + Keyframe (`< ◇ >`) ---
-        let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 22.0));
-        let hdr_cy = hdr_rect.center().y.round();
-        let fold_hit = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(96.0, 22.0));
-        let fold_resp = ui.interact(fold_hit, egui::Id::NULL.with("ed_tf_fold"), Sense::click());
-        if fold_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let tf_label = "Transform";
-        let tf_w = cleartype_text.measure_width(
+        render_transform_section(
             ui,
-            tf_label,
-            12.0,
-            CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_PRIMARY),
+            state,
+            summary,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
             panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
         );
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(left_x, hdr_cy),
-            tf_label,
-            12.0,
-            CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_PRIMARY),
-            panel_bg,
-        );
-        paint_small_caret(
-            ui.painter(),
-            Pos2::new((left_x + tf_w + 8.0).round(), hdr_cy),
-            state.transform_expanded,
-            Color32::from_rgb(0xA4, 0xA4, 0xAC),
-        );
-        if fold_resp.clicked() {
-            state.transform_expanded = !state.transform_expanded;
-        }
-
-        // Right-aligned `< ◇ >` keyframe indicator + `↺` reset button.
-        let kf_w = 34.0;
-        let kf_rect = Rect::from_min_size(Pos2::new(right_x - kf_w, y), Vec2::new(kf_w, 22.0));
-        paint_keyframe_cluster(ui.painter(), kf_rect);
-
-        let reset_rect = Rect::from_min_size(
-            Pos2::new((kf_rect.min.x - 24.0).round(), (hdr_cy - 9.0).round()),
-            Vec2::splat(18.0),
-        );
-        let reset_resp = ui.interact(reset_rect, egui::Id::NULL.with("ed_tf_reset"), Sense::click());
-        let reset_tint = if reset_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xC8, 0xC8, 0xCE)
-        };
-        ui.painter()
-            .image(editor_icons.insp_reset.id(), reset_rect, uv, reset_tint);
-        if reset_resp.clicked() {
-            tf.reset();
-            transform_changed = true;
-        }
-
-        y += 34.0;
-
-        if state.transform_expanded {
-            // --- 1. Scale Slider (`ParamSettingSliderViewEx`: label above, slider + `100% ↕` + `< ◇ >`) ---
-            let scale_lbl = if tf.uniform_scale { "Scale" } else { "Scale X" };
-            if paint_scale_slider_row(
-                ui,
-                "ed_tf_scale_x",
-                left_x,
-                right_x,
-                y,
-                scale_lbl,
-                &mut tf.scale_x,
-                panel_bg,
-                cleartype_text,
-            ) {
-                if tf.uniform_scale {
-                    tf.scale_y = tf.scale_x;
-                }
-                transform_changed = true;
-            }
-            y += 44.0;
-
-            if !tf.uniform_scale {
-                if paint_scale_slider_row(
-                    ui,
-                    "ed_tf_scale_y",
-                    left_x,
-                    right_x,
-                    y,
-                    "Scale Y",
-                    &mut tf.scale_y,
-                    panel_bg,
-                    cleartype_text,
-                ) {
-                    transform_changed = true;
-                }
-                y += 44.0;
-            }
-
-            // --- 2. Uniform scale toggle (`VESwitchButton`, cyan `#00C1CD` pill) ---
-            let uni_cy = (y + 11.0).round();
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(left_x, uni_cy),
-                "Uniform scale",
-                11.0,
-                CtWeight::Regular,
-                rgb(EditorPalette::TEXT_SECONDARY),
-                panel_bg,
-            );
-            let sw_rect = Rect::from_min_size(
-                Pos2::new((right_x - 32.0).round(), (uni_cy - 8.0).round()),
-                Vec2::new(32.0, 16.0),
-            );
-            let sw_resp = ui.interact(sw_rect, egui::Id::NULL.with("ed_tf_uniform"), Sense::click());
-            if sw_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            let sw_fill = if tf.uniform_scale {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                Color32::from_rgb(0x4A, 0x4A, 0x4F)
-            };
-            ui.painter().rect_filled(sw_rect, CornerRadius::same(8), sw_fill);
-            let thumb_x = if tf.uniform_scale {
-                sw_rect.max.x - 8.0
-            } else {
-                sw_rect.min.x + 8.0
-            };
-            ui.painter()
-                .circle_filled(Pos2::new(thumb_x, sw_rect.center().y), 6.0, Color32::WHITE);
-            if sw_resp.clicked() {
-                tf.uniform_scale = !tf.uniform_scale;
-                if tf.uniform_scale {
-                    tf.scale_y = tf.scale_x;
-                }
-                transform_changed = true;
-            }
-            y += 38.0;
-
-            // --- 3. Position (`X [ 0 ↕ ]  Y [ 0 ↕ ]` + `< ◇ >`) ---
-            let pos_cy = (y + 11.0).round();
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(left_x, pos_cy),
-                "Position",
-                11.0,
-                CtWeight::Regular,
-                rgb(EditorPalette::TEXT_SECONDARY),
-                panel_bg,
-            );
-            let kf_pos = Rect::from_min_size(Pos2::new(right_x - kf_w, y), Vec2::new(kf_w, 22.0));
-            paint_keyframe_cluster(ui.painter(), kf_pos);
-
-            let boxes_left = (left_x + 92.0).min(kf_pos.min.x - 130.0).max(left_x + 56.0);
-            let avail_boxes = (kf_pos.min.x - 8.0 - boxes_left).max(96.0);
-            let half_w = ((avail_boxes - 12.0) * 0.5).floor().max(44.0);
-            // X label + stepper box
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(boxes_left.round(), pos_cy),
-                "X",
-                10.5,
-                CtWeight::Regular,
-                Color32::from_rgb(0x98, 0x98, 0xA0),
-                panel_bg,
-            );
-            let x_box = Rect::from_min_size(
-                Pos2::new((boxes_left + 13.0).round(), y),
-                Vec2::new((half_w - 13.0).max(34.0), 22.0),
-            );
-            let pos_x_label = format!("{}", tf.pos_x.round() as i32);
-            if paint_numeric_stepper_box(
-                ui,
-                "ed_tf_pos_x",
-                x_box,
-                &mut tf.pos_x,
-                -9999.0..=9999.0,
-                5.0,
-                &pos_x_label,
-                cleartype_text,
-            ) {
-                transform_changed = true;
-            }
-            let y_lbl_x = (x_box.max.x + 10.0).round();
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(y_lbl_x, pos_cy),
-                "Y",
-                10.5,
-                CtWeight::Regular,
-                Color32::from_rgb(0x98, 0x98, 0xA0),
-                panel_bg,
-            );
-            let y_box = Rect::from_min_size(
-                Pos2::new((y_lbl_x + 13.0).round(), y),
-                Vec2::new((kf_pos.min.x - 8.0 - (y_lbl_x + 13.0)).max(34.0), 22.0),
-            );
-            let pos_y_label = format!("{}", tf.pos_y.round() as i32);
-            if paint_numeric_stepper_box(
-                ui,
-                "ed_tf_pos_y",
-                y_box,
-                &mut tf.pos_y,
-                -9999.0..=9999.0,
-                5.0,
-                &pos_y_label,
-                cleartype_text,
-            ) {
-                transform_changed = true;
-            }
-            y += 38.0;
-
-            // --- 4. Rotate (`[ 0.00° ↕ ]` + `VERotatingDial` `22×22` + `< ◇ >`) ---
-            let rot_cy = (y + 11.0).round();
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(left_x, rot_cy),
-                "Rotate",
-                11.0,
-                CtWeight::Regular,
-                rgb(EditorPalette::TEXT_SECONDARY),
-                panel_bg,
-            );
-            let kf_rot = Rect::from_min_size(Pos2::new(right_x - kf_w, y), Vec2::new(kf_w, 22.0));
-            paint_keyframe_cluster(ui.painter(), kf_rot);
-
-            let rot_box = Rect::from_min_size(
-                Pos2::new((boxes_left + 13.0).round(), y),
-                Vec2::new(72.0, 22.0),
-            );
-            let rot_label = format!("{:.2}°", tf.rotate_deg);
-            if paint_numeric_stepper_box(
-                ui,
-                "ed_tf_rot",
-                rot_box,
-                &mut tf.rotate_deg,
-                -360.0..=360.0,
-                1.0,
-                &rot_label,
-                cleartype_text,
-            ) {
-                transform_changed = true;
-            }
-            // `VERotatingDial` (`22×22`, `#1C1C1E` fill, `#444347` ring, white angle spoke).
-            let dial_rect = Rect::from_min_size(
-                Pos2::new((rot_box.max.x + 26.0).round(), y),
-                Vec2::splat(22.0),
-            );
-            let dial_resp =
-                ui.interact(dial_rect, egui::Id::NULL.with("ed_tf_rot_dial"), Sense::click_and_drag());
-            if dial_resp.hovered() || dial_resp.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if dial_resp.dragged() {
-                if let Some(p) = dial_resp.interact_pointer_pos() {
-                    let d = p - dial_rect.center();
-                    if d.length() > 2.0 {
-                        let deg = d.y.atan2(d.x).to_degrees() + 90.0;
-                        tf.rotate_deg = ((deg + 180.0).rem_euclid(360.0) - 180.0).round();
-                        transform_changed = true;
-                    }
-                }
-            }
-            let dc = dial_rect.center();
-            ui.painter().circle(
-                dc,
-                10.5,
-                Color32::from_rgb(0x1C, 0x1C, 0x1E),
-                Stroke::new(1.0, Color32::from_rgb(0x44, 0x43, 0x47)),
-            );
-            let rad = (tf.rotate_deg - 90.0).to_radians();
-            let spoke_end = Pos2::new(dc.x + rad.cos() * 7.5, dc.y + rad.sin() * 7.5);
-            ui.painter().line_segment(
-                [dc, spoke_end],
-                Stroke::new(1.5, Color32::from_rgb(0xE8, 0xE8, 0xEC)),
-            );
-            y += 38.0;
-
-            // --- 5. Alignment Bar (`segAlignItem`, `SegmentTransformView.qml` L313-505) ---
-            let align_bar = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 24.0));
-            ui.painter().rect_filled(
-                align_bar,
-                CornerRadius::same(4),
-                Color32::from_rgb(0x2C, 0x2C, 0x30),
-            );
-            let icons: [(&egui::TextureHandle, u8); 8] = [
-                (&editor_icons.insp_align_left, 0),
-                (&editor_icons.insp_align_hcenter, 1),
-                (&editor_icons.insp_align_right, 2),
-                (&editor_icons.insp_align_top, 3),
-                (&editor_icons.insp_align_vcenter, 4),
-                (&editor_icons.insp_align_bottom, 5),
-                (&editor_icons.insp_dist_h, 6),
-                (&editor_icons.insp_dist_v, 7),
-            ];
-            let slot_w = (align_bar.width() - 12.0) / 8.0;
-            for (idx, (tex, code)) in icons.into_iter().enumerate() {
-                if idx == 6 {
-                    let sx = (align_bar.min.x + 6.0 + 6.0 * slot_w).round();
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(sx, align_bar.min.y + 3.0), Vec2::new(1.0, 18.0)),
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(0x44, 0x44, 0x48),
-                    );
-                }
-                let bx = (align_bar.min.x + 6.0 + (idx as f32) * slot_w).round();
-                let brect = Rect::from_min_size(
-                    Pos2::new(bx, align_bar.min.y + 1.0),
-                    Vec2::new(slot_w.min(28.0), 22.0),
-                );
-                let bresp = ui.interact(
-                    brect,
-                    egui::Id::NULL.with(("ed_tf_align", code)),
-                    Sense::click(),
-                );
-                if idx < 6 && bresp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    ui.painter()
-                        .rect_filled(brect, CornerRadius::same(3), Color32::from_rgb(0x3E, 0x3E, 0x42));
-                }
-                let icon_rect = Rect::from_center_size(brect.center(), Vec2::new(24.0, 20.0));
-                ui.painter().image(tex.id(), icon_rect, uv, Color32::WHITE);
-                if bresp.clicked() && idx < 6 {
-                    apply_segment_alignment(&mut tf, code);
-                    transform_changed = true;
-                }
-            }
-            y += 38.0;
-        }
 
         // --- All 17 collapsible `Video > Basic` sections below `Transform` (`VideoBasicSettingSubView.qml`) ---
         render_inspector_section_rows(
@@ -810,225 +493,7 @@ pub fn show_video_inspector_panel(
         }
     });
 
-    if transform_changed {
-        if let Some(clip) = state.selected_timeline_clip_mut() {
-            clip.transform = tf;
-        }
-    }
-}
-
-/// Applies one of CapCut's 6 single-clip transform alignment shortcuts (`SegmentTransformView.qml`).
-fn apply_segment_alignment(tf: &mut VideoTransform, code: u8) {
-    match code {
-        0 => tf.pos_x = -120.0, // Align Left
-        1 => tf.pos_x = 0.0,    // Align Horizontal Center
-        2 => tf.pos_x = 120.0,  // Align Right
-        3 => tf.pos_y = -120.0, // Align Top
-        4 => tf.pos_y = 0.0,    // Align Vertical Center
-        5 => tf.pos_y = 120.0,  // Align Bottom
-        _ => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_scale_slider_row(
-    ui: &mut egui::Ui,
-    id: &str,
-    left_x: f32,
-    right_x: f32,
-    y: f32,
-    label: &str,
-    value: &mut f32,
-    panel_bg: Color32,
-    cleartype_text: &mut ClearTypeTextCache,
-) -> bool {
-    let mut changed = false;
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(left_x, (y + 6.0).round()),
-        label,
-        11.0,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_SECONDARY),
-        panel_bg,
-    );
-
-    let row_y = (y + 18.0).round();
-    let kf_w = 34.0;
-    let kf_rect = Rect::from_min_size(Pos2::new(right_x - kf_w, row_y), Vec2::new(kf_w, 22.0));
-    paint_keyframe_cluster(ui.painter(), kf_rect);
-
-    let box_w = 56.0;
-    let box_rect = Rect::from_min_size(
-        Pos2::new((kf_rect.min.x - 8.0 - box_w).round(), row_y),
-        Vec2::new(box_w, 22.0),
-    );
-    let scale_label = format!("{}%", value.round() as i32);
-    if paint_numeric_stepper_box(
-        ui,
-        id,
-        box_rect,
-        value,
-        1.0..=500.0,
-        5.0,
-        &scale_label,
-        cleartype_text,
-    ) {
-        changed = true;
-    }
-
-    let slider_rect = Rect::from_min_size(
-        Pos2::new(left_x, row_y),
-        Vec2::new((box_rect.min.x - 10.0 - left_x).max(40.0), 22.0),
-    );
-    let sresp = ui.interact(
-        slider_rect,
-        egui::Id::NULL.with((id, "slider")),
-        Sense::click_and_drag(),
-    );
-    if sresp.hovered() || sresp.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    // Non-linear CapCut feel: 0..0.25 -> 1%..100%, 0.25..1.0 -> 100%..500% (so default 100% sits at ~22%).
-    let val_to_t = |v: f32| -> f32 {
-        if v <= 100.0 {
-            ((v - 1.0) / 99.0).clamp(0.0, 1.0) * 0.22
-        } else {
-            0.22 + ((v - 100.0) / 400.0).clamp(0.0, 1.0) * 0.78
-        }
-    };
-    let t_to_val = |t: f32| -> f32 {
-        let t = t.clamp(0.0, 1.0);
-        if t <= 0.22 {
-            (1.0 + (t / 0.22) * 99.0).round()
-        } else {
-            (100.0 + ((t - 0.22) / 0.78) * 400.0).round()
-        }
-    };
-    if sresp.clicked() || sresp.dragged() {
-        if let Some(p) = sresp.interact_pointer_pos() {
-            let t = ((p.x - (slider_rect.min.x + 5.0)) / (slider_rect.width() - 10.0).max(1.0))
-                .clamp(0.0, 1.0);
-            let nv = t_to_val(t);
-            if (nv - *value).abs() > 0.01 {
-                *value = nv;
-                changed = true;
-            }
-        }
-    }
-
-    let cy = slider_rect.center().y.round();
-    let track = Rect::from_min_size(
-        Pos2::new(slider_rect.min.x, cy - 1.0),
-        Vec2::new(slider_rect.width(), 2.0),
-    );
-    ui.painter()
-        .rect_filled(track, CornerRadius::same(1), Color32::from_rgb(0x46, 0x46, 0x4A));
-    let frac = val_to_t(*value);
-    let knob_x = (slider_rect.min.x + 5.0 + frac * (slider_rect.width() - 10.0)).round();
-    ui.painter().rect_filled(
-        Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y)),
-        CornerRadius::same(1),
-        Color32::from_rgb(0xD8, 0xD8, 0xDE),
-    );
-    ui.painter()
-        .circle_filled(Pos2::new(knob_x, cy), 5.0, Color32::WHITE);
-
-    changed
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_numeric_stepper_box(
-    ui: &mut egui::Ui,
-    id: &str,
-    rect: Rect,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    step: f32,
-    display: &str,
-    cleartype_text: &mut ClearTypeTextCache,
-) -> bool {
-    let mut changed = false;
-    let resp = ui.interact(rect, egui::Id::NULL.with((id, "box")), Sense::click_and_drag());
-    let bg = if resp.hovered() || resp.dragged() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-        Color32::from_rgb(0x34, 0x34, 0x39)
-    } else {
-        Color32::from_rgb(0x2C, 0x2C, 0x30)
-    };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(4),
-        bg,
-        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3F)),
-        StrokeKind::Inside,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((rect.min.x + 6.0).round(), rect.center().y.round()),
-        display,
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        bg,
-    );
-
-    // Subtle right-side up/down stepper carets (`VENamedSpinBox`).
-    let cx = (rect.max.x - 7.0).round();
-    let cy = rect.center().y.round();
-    let caret_fg = Color32::from_rgb(0x88, 0x88, 0x90);
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(cx, cy - 4.5),
-            Pos2::new(cx - 2.5, cy - 1.5),
-            Pos2::new(cx + 2.5, cy - 1.5),
-        ],
-        caret_fg,
-        Stroke::NONE,
-    ));
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(cx, cy + 4.5),
-            Pos2::new(cx - 2.5, cy + 1.5),
-            Pos2::new(cx + 2.5, cy + 1.5),
-        ],
-        caret_fg,
-        Stroke::NONE,
-    ));
-
-    if resp.dragged() {
-        let dx = resp.drag_delta().x;
-        if dx.abs() > 0.1 {
-            *value = (*value + dx * (step * 0.25)).clamp(*range.start(), *range.end());
-            changed = true;
-        }
-    } else if resp.clicked() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            if p.x >= rect.max.x - 14.0 {
-                let delta = if p.y < rect.center().y { step } else { -step };
-                *value = (*value + delta).clamp(*range.start(), *range.end());
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
-fn paint_small_caret(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
-    let pts = if up {
-        vec![
-            Pos2::new(center.x, center.y - 2.5),
-            Pos2::new(center.x - 3.5, center.y + 2.0),
-            Pos2::new(center.x + 3.5, center.y + 2.0),
-        ]
-    } else {
-        vec![
-            Pos2::new(center.x, center.y + 2.5),
-            Pos2::new(center.x - 3.5, center.y - 2.0),
-            Pos2::new(center.x + 3.5, center.y - 2.0),
-        ]
-    };
-    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    feedback
 }
 
 /// Paints CapCut's `< ◇ >` keyframe indicator cluster (`VEKeyFrame.qml`).
