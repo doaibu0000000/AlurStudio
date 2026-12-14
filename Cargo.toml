@@ -2,6 +2,8 @@
 members = [
     "crates/capcut-core",
     "crates/timeline",
+    "crates/media",
+    "crates/audio",
     "crates/capcut-app",
 ]
 default-members = ["crates/capcut-app"]

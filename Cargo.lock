@@ -409,6 +409,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio"
+version = "0.2.0"
+dependencies = [
+ "capcut-core",
+ "media",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -568,8 +576,10 @@ version = "0.2.0"
 name = "capcut-desktop-app"
 version = "0.2.0"
 dependencies = [
+ "audio",
  "capcut-core",
  "eframe",
+ "media",
  "timeline",
  "winresource",
 ]
@@ -1781,6 +1791,13 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "media"
+version = "0.2.0"
+dependencies = [
+ "capcut-core",
+]
 
 [[package]]
 name = "memchr"

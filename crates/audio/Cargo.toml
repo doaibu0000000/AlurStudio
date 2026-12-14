@@ -1,0 +1,11 @@
+[package]
+name = "audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Multi-track audio mixer, lookahead limiter DSP, waveform peak folder, and playback engine for AlurStudio"
+
+[dependencies]
+capcut-core = { path = "../capcut-core" }
+media = { path = "../media" }

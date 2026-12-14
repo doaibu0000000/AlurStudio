@@ -1,0 +1,10 @@
+[package]
+name = "media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "GUI-agnostic media probing, frame decoding, scrub frame cache, and video playback primitives for AlurStudio"
+
+[dependencies]
+capcut-core = { path = "../capcut-core" }
