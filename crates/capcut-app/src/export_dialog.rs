@@ -2083,7 +2083,7 @@ pub fn show_export_dialog(
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(8),
-                Stroke::new(0.8, Color32::from_rgb(0x3C, 0x3C, 0x40)),
+                Stroke::new(1.0, Color32::from_rgb(0x35, 0x35, 0x35)),
                 StrokeKind::Inside,
             );
 
@@ -2274,17 +2274,17 @@ pub fn show_export_dialog(
                     );
                 } else {
                     ui.painter().image(
-                        editor_icons.th_cover_edit.id(),
+                        editor_icons.export_cover_pencil.id(),
                         Rect::from_min_size(
-                            Pos2::new(edit_btn_rect.min.x + 5.0, (edit_btn_rect.center().y - 6.5).round()),
-                            Vec2::splat(13.0),
+                            Pos2::new(edit_btn_rect.min.x + 5.0, (edit_btn_rect.center().y - 7.0).round()),
+                            Vec2::splat(14.0),
                         ),
                         uv,
                         Color32::WHITE,
                     );
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(edit_btn_rect.min.x + 21.0, edit_btn_rect.center().y),
+                        Pos2::new(edit_btn_rect.min.x + 22.0, edit_btn_rect.center().y),
                         "Edit cover",
                         11.0,
                         CtWeight::SemiBold,
@@ -2492,7 +2492,12 @@ pub fn show_export_dialog(
                     };
                     ui.painter()
                         .rect_filled(folder_btn_rect, CornerRadius::same(4), fbg);
-                    paint_capcut_folder_icon(ui.painter(), folder_btn_rect.center(), Color32::WHITE);
+                    ui.painter().image(
+                        editor_icons.export_edit_path.id(),
+                        Rect::from_center_size(folder_btn_rect.center(), Vec2::splat(16.0)),
+                        uv,
+                        Color32::WHITE,
+                    );
                     if path_resp.clicked() || folder_resp.clicked() {
                         pick_export_folder_async(dialog, ui.ctx().clone());
                     }
@@ -3336,9 +3341,9 @@ pub fn show_export_dialog(
                 }
             }
 
-            // 3. Footer divider & controls (`ExportHomeBottom` / `ExportCompileBottom` / `ExportFinishBottom`)
+            // 3. Footer divider (`1px #373737`) & controls (`ExportHomeBottom` / `ExportCompileBottom` / `ExportFinishBottom`)
             ui.painter()
-                .hline(rect.min.x..=rect.max.x, footer_top, Stroke::new(1.0, divider_c));
+                .hline(rect.min.x..=rect.max.x, footer_top, Stroke::new(1.0, Color32::from_rgb(0x37, 0x37, 0x37)));
             let foot_cy = (footer_top + footer_h * 0.5).round();
 
             match &dialog.stage {
@@ -3347,16 +3352,20 @@ pub fn show_export_dialog(
                     let est = estimate_export_size_bytes(&dialog.settings, dur);
                     let any_en = dialog.settings.any_output_enabled();
 
-                    // CapCut filmstrip video icon (`20x20`) + `Duration: 21s | Size: about 20 MB` + white `(!)` circle
+                    // CapCut `ExportHomeBottom.qml`: `20×20` `#AEAEB2` `video.svg` + `4px` gap +
+                    // `Duration: 21s | Size: about 20 MB` + `12px` gap + `12×12` `#FFFFFF` `!` circle.
                     let mut fx = rect.min.x + 16.0;
                     if any_en {
                         ui.painter().image(
-                            editor_icons.th_video.id(),
-                            Rect::from_center_size(Pos2::new(fx + 8.0, foot_cy), Vec2::splat(16.0)),
+                            editor_icons.export_video_film.id(),
+                            Rect::from_min_size(
+                                Pos2::new(fx, (foot_cy - 10.0).round()),
+                                Vec2::splat(20.0),
+                            ),
                             uv,
-                            Color32::from_rgb(0xA8, 0xA8, 0xAE),
+                            Color32::WHITE,
                         );
-                        fx += 22.0;
+                        fx += 24.0;
                     }
                     let meta = if any_en {
                         format_capcut_export_footer_info(dur, est)
@@ -3364,7 +3373,7 @@ pub fn show_export_dialog(
                         "Select at least one export option".to_owned()
                     };
                     let meta_col = if any_en {
-                        Color32::from_rgb(0xD8, 0xD8, 0xDE)
+                        Color32::from_rgb(0xD6, 0xD6, 0xD8)
                     } else {
                         Color32::from_rgb(0xF5, 0xB8, 0x3D)
                     };
@@ -3386,26 +3395,25 @@ pub fn show_export_dialog(
                             meta_col,
                             modal_bg,
                         );
-                        let bang_c = Pos2::new((fx + mw + 14.0).round(), foot_cy);
-                        let bang_r = Rect::from_center_size(bang_c, Vec2::splat(16.0));
+                        let bang_x = (fx + mw + 12.0).round();
+                        let bang_rect = Rect::from_min_size(
+                            Pos2::new(bang_x, (foot_cy - 6.0).round()),
+                            Vec2::splat(12.0),
+                        );
                         let bresp = ui.interact(
-                            bang_r,
+                            bang_rect.expand(3.0),
                             egui::Id::NULL.with("ed_exp_size_info_bang"),
                             Sense::hover(),
                         );
-                        ui.painter().circle_filled(bang_c, 6.5, Color32::from_rgb(0xE8, 0xE8, 0xEC));
-                        cleartype_text.paint_center_w(
-                            ui,
-                            Pos2::new(bang_c.x, bang_c.y - 0.5),
-                            "!",
-                            9.5,
-                            CtWeight::Bold,
-                            modal_bg,
-                            Color32::from_rgb(0xE8, 0xE8, 0xEC),
+                        ui.painter().image(
+                            editor_icons.export_info_bang.id(),
+                            bang_rect,
+                            uv,
+                            Color32::WHITE,
                         );
                         if bresp.hovered() {
                             pending_tooltip = Some((
-                                Pos2::new(bang_c.x, bang_c.y - 26.0),
+                                Pos2::new(bang_rect.center().x, bang_rect.min.y - 22.0),
                                 "Move your media from external hard drives or network shared folders to this device to speed up exporting",
                             ));
                         }
@@ -3427,6 +3435,8 @@ pub fn show_export_dialog(
                     );
                     let ok_bg = if !can_export {
                         Color32::from_rgb(0x28, 0x54, 0x58)
+                    } else if ok_resp.is_pointer_button_down_on() {
+                        rgb(EditorPalette::BRAND_CYAN_PRESSED)
                     } else if ok_resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         rgb(EditorPalette::BRAND_CYAN_HOVER)
@@ -3442,7 +3452,7 @@ pub fn show_export_dialog(
                         11.5,
                         CtWeight::SemiBold,
                         if can_export {
-                            Color32::WHITE
+                            Color32::from_rgb(0xFA, 0xFA, 0xFA)
                         } else {
                             Color32::from_rgb(0x90, 0xA8, 0xAA)
                         },
@@ -3462,11 +3472,13 @@ pub fn show_export_dialog(
                         egui::Id::NULL.with("ed_export_cancel_btn"),
                         Sense::click(),
                     );
-                    let cancel_bg = if cancel_resp.hovered() {
+                    let cancel_bg = if cancel_resp.is_pointer_button_down_on() {
+                        Color32::from_rgb(0x42, 0x42, 0x42)
+                    } else if cancel_resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0x5E, 0x5E, 0x62)
+                        Color32::from_rgb(0x5E, 0x5E, 0x5E)
                     } else {
-                        Color32::from_rgb(0x4F, 0x4F, 0x52)
+                        Color32::from_rgb(0x4F, 0x4F, 0x4F)
                     };
                     ui.painter()
                         .rect_filled(cancel_rect, CornerRadius::same(4), cancel_bg);
@@ -3476,7 +3488,7 @@ pub fn show_export_dialog(
                         "Cancel",
                         11.5,
                         CtWeight::SemiBold,
-                        Color32::WHITE,
+                        Color32::from_rgb(0xFA, 0xFA, 0xFA),
                         cancel_bg,
                     );
                     if cancel_resp.clicked() {
@@ -4324,21 +4336,6 @@ fn paint_chevron_small(painter: &egui::Painter, center: Pos2, up: bool, color: C
         ]
     };
     painter.add(egui::Shape::line(pts, Stroke::new(1.4, color)));
-}
-
-fn paint_capcut_folder_icon(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let x0 = (center.x - 6.0).round();
-    let y0 = (center.y - 4.5).round();
-    let pts = vec![
-        Pos2::new(x0, y0 + 1.0),
-        Pos2::new(x0 + 4.5, y0 + 1.0),
-        Pos2::new(x0 + 6.0, y0 + 2.8),
-        Pos2::new(x0 + 12.0, y0 + 2.8),
-        Pos2::new(x0 + 12.0, y0 + 9.5),
-        Pos2::new(x0, y0 + 9.5),
-        Pos2::new(x0, y0 + 1.0),
-    ];
-    painter.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
 }
 
 /// Top-aligned, horizontally-centered aspect-ratio fit matching CapCut `ExportCoverPreview.qml`.

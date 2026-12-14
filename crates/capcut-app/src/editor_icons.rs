@@ -57,6 +57,10 @@ pub struct EditorIconTextures {
     pub credits_star: TextureHandle,
     pub share: TextureHandle,
     pub export: TextureHandle,
+    pub export_video_film: TextureHandle,
+    pub export_info_bang: TextureHandle,
+    pub export_edit_path: TextureHandle,
+    pub export_cover_pencil: TextureHandle,
     pub tab_media: TextureHandle,
     pub tab_media_sel: TextureHandle,
     pub tab_audio: TextureHandle,
@@ -324,6 +328,10 @@ impl EditorIconTextures {
             credits_star: upload("ed_credits_star", 8.0, 8.0, 10, 10, OPS_CREDITS_STAR),
             share: upload("ed_share", 20.0, 20.0, 20, 20, OPS_SHARE),
             export: upload("ed_export", 20.0, 20.0, 20, 20, OPS_EXPORT),
+            export_video_film: upload("ed_export_video_film", 20.0, 20.0, 20, 20, OPS_EXPORT_VIDEO_FILM),
+            export_info_bang: upload("ed_export_info_bang", 12.0, 12.0, 12, 12, OPS_EXPORT_INFO_BANG),
+            export_edit_path: upload("ed_export_edit_path", 16.0, 16.0, 16, 16, OPS_EXPORT_EDIT_PATH),
+            export_cover_pencil: upload("ed_export_cover_pencil", 14.0, 14.0, 14, 14, OPS_EXPORT_COVER_PENCIL),
             tab_media: upload("ed_tab_media", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA),
             tab_media_sel: upload("ed_tab_media_sel", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA_SEL),
             tab_audio: upload("ed_tab_audio", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO),
@@ -2473,6 +2481,46 @@ const OPS_VOICEOVER_SPIN_DOWN: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `qrc:/Export/resources/video.svg` (`20×20`, `#AEAEB2` filmstrip with 10 sprocket cutouts & 2 frames)
+const OPS_EXPORT_VIDEO_FILM: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M17.16 16.86C17.634 16.86 18.016 16.717 18.305 16.434C18.594 16.15 18.738 15.774 18.738 15.304V4.688C18.738 4.22 18.594 3.845 18.305 3.563C18.015 3.283 17.635 3.142 17.16 3.142H2.84C2.36 3.142 1.978 3.282 1.691 3.563C1.405 3.845 1.261 4.22 1.261 4.689V15.306C1.261 15.774 1.405 16.151 1.691 16.435C1.978 16.718 2.361 16.86 2.84 16.86H17.16ZM3.738 5.937H2.824C2.72 5.937 2.634 5.904 2.566 5.839C2.499 5.774 2.465 5.694 2.465 5.601V4.804C2.465 4.548 2.592 4.421 2.848 4.421H3.738C3.842 4.421 3.926 4.455 3.988 4.522C4.051 4.59 4.082 4.676 4.082 4.78V5.6C4.082 5.694 4.051 5.774 3.988 5.839C3.926 5.904 3.842 5.937 3.738 5.937ZM14.441 9.358H5.543C5.433 9.358 5.346 9.326 5.281 9.261C5.216 9.196 5.184 9.106 5.184 8.991V4.781C5.184 4.671 5.216 4.584 5.281 4.519C5.346 4.453 5.434 4.421 5.543 4.421H14.441C14.556 4.421 14.646 4.453 14.711 4.519C14.776 4.584 14.809 4.671 14.809 4.78V8.991C14.809 9.106 14.776 9.196 14.711 9.261C14.646 9.326 14.556 9.358 14.441 9.358ZM17.161 5.937H16.254C16.15 5.937 16.065 5.904 16 5.839C15.935 5.774 15.902 5.694 15.902 5.601V4.781C15.902 4.676 15.935 4.591 16 4.522C16.065 4.455 16.15 4.421 16.254 4.421H17.144C17.4 4.421 17.527 4.548 17.527 4.804V5.601C17.527 5.694 17.495 5.774 17.43 5.839C17.365 5.904 17.275 5.937 17.16 5.937ZM3.737 8.374H2.823C2.719 8.374 2.633 8.34 2.565 8.272C2.498 8.205 2.464 8.124 2.464 8.03V7.22C2.464 7.12 2.496 7.037 2.562 6.97C2.627 6.902 2.714 6.868 2.823 6.868H3.737C3.841 6.868 3.925 6.902 3.987 6.97C4.05 7.037 4.081 7.12 4.081 7.22V8.032C4.081 8.126 4.05 8.207 3.987 8.274C3.925 8.342 3.841 8.376 3.737 8.374ZM17.159 8.374H16.253C16.149 8.374 16.064 8.34 15.999 8.272C15.934 8.205 15.901 8.124 15.901 8.03V7.22C15.901 7.12 15.934 7.037 15.999 6.97C16.064 6.902 16.149 6.868 16.253 6.868H17.159C17.274 6.868 17.364 6.902 17.429 6.97C17.494 7.037 17.526 7.12 17.526 7.22V8.032C17.526 8.126 17.494 8.207 17.429 8.274C17.364 8.342 17.274 8.376 17.159 8.374ZM3.738 10.75H2.824C2.72 10.75 2.634 10.716 2.566 10.648C2.499 10.581 2.465 10.5 2.465 10.406V9.602C2.465 9.497 2.497 9.412 2.563 9.344C2.628 9.276 2.715 9.242 2.824 9.242H3.738C3.842 9.242 3.926 9.276 3.988 9.344C4.051 9.411 4.082 9.497 4.082 9.602V10.406C4.082 10.5 4.051 10.581 3.988 10.648C3.926 10.716 3.842 10.75 3.738 10.75ZM17.16 10.75H16.254C16.15 10.75 16.065 10.716 16 10.648C15.935 10.581 15.902 10.5 15.902 10.406V9.602C15.902 9.497 15.935 9.412 16 9.344C16.065 9.276 16.15 9.242 16.254 9.242H17.16C17.275 9.242 17.365 9.276 17.43 9.344C17.495 9.411 17.527 9.497 17.527 9.602V10.406C17.527 10.5 17.495 10.581 17.43 10.648C17.365 10.716 17.275 10.75 17.16 10.75ZM14.441 15.563H5.543C5.433 15.563 5.346 15.531 5.281 15.469C5.216 15.406 5.184 15.318 5.184 15.203V11.016C5.184 10.901 5.216 10.812 5.281 10.75C5.346 10.687 5.434 10.656 5.543 10.656H14.441C14.556 10.656 14.646 10.687 14.711 10.75C14.776 10.813 14.809 10.901 14.809 11.016V15.203C14.809 15.318 14.776 15.406 14.711 15.469C14.646 15.531 14.556 15.563 14.441 15.563ZM3.738 13.133H2.824C2.72 13.133 2.634 13.1 2.566 13.035C2.499 12.97 2.465 12.888 2.465 12.789V11.992C2.465 11.882 2.497 11.796 2.563 11.73C2.628 11.665 2.715 11.633 2.824 11.633H3.738C3.842 11.633 3.926 11.665 3.988 11.73C4.051 11.796 4.082 11.883 4.082 11.992V12.789C4.082 12.888 4.051 12.97 3.988 13.035C3.926 13.1 3.842 13.133 3.738 13.133ZM17.16 13.133H16.254C16.15 13.133 16.065 13.1 16 13.035C15.935 12.97 15.902 12.888 15.902 12.789V11.992C15.902 11.882 15.935 11.796 16 11.73C16.065 11.665 16.15 11.633 16.254 11.633H17.16C17.275 11.633 17.365 11.665 17.43 11.73C17.495 11.796 17.527 11.883 17.527 11.992V12.789C17.527 12.888 17.495 12.97 17.43 13.035C17.365 13.1 17.275 13.133 17.16 13.133ZM3.738 15.563H2.848C2.592 15.563 2.465 15.437 2.465 15.187V14.398C2.465 14.299 2.499 14.216 2.566 14.148C2.634 14.081 2.72 14.047 2.824 14.047H3.738C3.842 14.047 3.926 14.081 3.988 14.148C4.051 14.216 4.082 14.299 4.082 14.398V15.218C4.082 15.323 4.051 15.406 3.988 15.468C3.926 15.531 3.842 15.563 3.738 15.563ZM17.145 15.563H16.254C16.15 15.563 16.065 15.531 16 15.469C15.935 15.406 15.902 15.323 15.902 15.219V14.399C15.902 14.299 15.935 14.216 16 14.149C16.065 14.081 16.15 14.047 16.254 14.047H17.16C17.275 14.047 17.365 14.081 17.43 14.148C17.495 14.216 17.527 14.299 17.527 14.398V15.188C17.527 15.438 17.4 15.562 17.145 15.562Z",
+        color: Color32::from_rgb(0xAE, 0xAE, 0xB2),
+    },
+];
+
+// CapCut 10.0 REA SVG: Export footer `12×12` white circle with crisp `!` cutout (`#FFFFFF`,
+// identical geometry to CapCut `Alert.svg` `12×12` verified pixel-for-pixel against `ExportHomeBottom`).
+const OPS_EXPORT_INFO_BANG: &[DrawOp] = &[
+    DrawOp::FillNonZero {
+        path: "M6 12C9.29188 12 12 9.29052 12 5.99699C12 2.70346 9.29188 0 6 0C2.70812 0 0 2.70346 0 5.99699C0 9.29052 2.70812 12 6 12ZM6 6.858C5.60883 6.858 5.38014 6.64124 5.36209 6.24385L5.27182 3.75113C5.24774 3.32965 5.54865 3.04666 5.99398 3.04666C6.43932 3.04666 6.74624 3.33567 6.72217 3.75715L6.6319 6.23783C6.61384 6.64124 6.38516 6.858 6 6.858ZM6 8.90517C5.55466 8.90517 5.20562 8.62218 5.20562 8.19468C5.20562 7.76718 5.55466 7.47817 6 7.47817C6.45135 7.47817 6.78836 7.76718 6.78836 8.19468C6.78836 8.62218 6.44534 8.90517 6 8.90517Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/Export/resources/EditPath.svg` (`16×16` crisp white rounded folder)
+const OPS_EXPORT_EDIT_PATH: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M2.75 4.25C2.75 3.7 3.2 3.25 3.75 3.25H6.4L8.6 4.75H12.25C12.8 4.75 13.25 5.2 13.25 5.75V11.25C13.25 11.8 12.8 12.25 12.25 12.25H3.75C3.2 12.25 2.75 11.8 2.75 11.25Z",
+        width: 1.5,
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `qrc:/Export/resources/cover_edit_btn.svg` (`14×14`, `#D4D4D4`)
+const OPS_EXPORT_COVER_PENCIL: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M8.43828 2.20987L10.8248 4.58575L5.79028 9.5944L3.24984 9.74767L3.40379 7.21852L8.43828 2.20987Z",
+        width: 1.17,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+    DrawOp::Stroke {
+        path: "M2.44189 12.2319H11.1141",
+        width: 1.17,
+        color: Color32::from_rgb(0xD4, 0xD4, 0xD4),
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2517,6 +2565,10 @@ mod tests {
             ("credits_star", 8.0, 8.0, 10, 10, OPS_CREDITS_STAR),
             ("share", 20.0, 20.0, 20, 20, OPS_SHARE),
             ("export", 20.0, 20.0, 20, 20, OPS_EXPORT),
+            ("export_video_film", 20.0, 20.0, 20, 20, OPS_EXPORT_VIDEO_FILM),
+            ("export_info_bang", 12.0, 12.0, 12, 12, OPS_EXPORT_INFO_BANG),
+            ("export_edit_path", 16.0, 16.0, 16, 16, OPS_EXPORT_EDIT_PATH),
+            ("export_cover_pencil", 14.0, 14.0, 14, 14, OPS_EXPORT_COVER_PENCIL),
             ("tab_media", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA),
             ("tab_media_sel", 20.0, 20.0, 20, 20, OPS_TAB_MEDIA_SEL),
             ("tab_audio", 21.0, 20.0, 20, 20, OPS_TAB_AUDIO),
@@ -2782,5 +2834,19 @@ mod tests {
         assert_eq!(row0, vec![0x4C, 0x4C, 0x4C, 0x1D, 0, 0, 0, 0, 0, 0x1D, 0x4C, 0x4C]);
         let row3: Vec<u8> = (0..12).map(|x| stripes.pixels()[3 * 12 + x].a()).collect();
         assert_eq!(row3, vec![0x1D, 0x4C, 0x4C, 0x4C, 0x4C, 0x4C, 0x1D, 0, 0, 0, 0, 0]);
+
+        // CapCut 10.0 `ExportHomeBottom` footer icons: verify hollow cutouts in `video.svg` and `!` badge.
+        let film = rasterize_linear_rect(20.0, 20.0, 20, 20, OPS_EXPORT_VIDEO_FILM);
+        assert_eq!(film.pixels()[7 * 20 + 10].a(), 0); // top film frame interior cutout
+        assert_eq!(film.pixels()[13 * 20 + 10].a(), 0); // bottom film frame interior cutout
+        // Middle bar spans y=9.358..10.656 (split across rows 9 & 10 with ~65% coverage each).
+        assert!(film.pixels()[9 * 20 + 10].a() > 140);
+        assert!(film.pixels()[10 * 20 + 10].a() > 140);
+        let bang = rasterize_linear_rect(12.0, 12.0, 12, 12, OPS_EXPORT_INFO_BANG);
+        assert!(bang.pixels()[6 * 12 + 3].a() > 240); // solid white outer disk
+        assert!(bang.pixels()[2 * 12 + 6].a() > 240); // solid white above `!` stem
+        assert!(bang.pixels()[4 * 12 + 6].a() < 120); // `!` stem cutout
+        assert!(bang.pixels()[8 * 12 + 6].a() < 120); // `!` dot cutout
+        assert!(bang.pixels()[9 * 12 + 6].a() > 240); // solid white below `!` dot
     }
 }
