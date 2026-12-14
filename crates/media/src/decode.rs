@@ -283,15 +283,20 @@ pub fn decode_video_frame_at(
 /// CapCut `.waveDataV2` (`V3_jianyingpro`) exact waveform decimation: `21` stereo frames at
 /// `44,100 Hz` = `2,100` peak buckets/sec (`0.476 ms`/bucket), preserving frame-zoom vocal ripples.
 
-/// Decodes an 8-tile Timeline filmstrip directly to raw RGBA (using `-skip_frame nokey` fast path
-/// on clips `>= 4s` to avoid decoding every inter-frame).
+/// Number of evenly-spaced tiles decoded into each video's horizontal filmstrip sprite sheet.
+/// Uses `12` tiles at `100×92` (exact 2× HiDPI of CapCut's `50×46` `kResourceFrameWidth × kResourceFrameHeight`,
+/// `VECreator.dll` `0x1811c7c10` / `0x1811c7f80`), covering wide Media List strips & Timeline clips cleanly.
+pub const VIDEO_FILMSTRIP_TILE_COUNT: usize = 12;
+
+/// Decodes a 12-tile horizontal video filmstrip directly to raw RGBA (using `-skip_frame nokey` fast path
+/// on clips `>= 4s` to avoid decoding every inter-frame, falling back to full decode if sparse keyframes).
 pub fn decode_video_filmstrip(path: &Path, duration_secs: f64) -> Option<RgbaFrame> {
-    const TILES: usize = 8;
-    const TILE_W: usize = 96;
-    const TILE_H: usize = 104;
+    const TILES: usize = VIDEO_FILMSTRIP_TILE_COUNT;
+    const TILE_W: usize = 100;
+    const TILE_H: usize = 92;
     let strip_w = TILE_W * TILES;
     let expected = strip_w * TILE_H * 4;
-    let sample_fps = ((TILES as f64 + 0.5) / duration_secs.max(0.5)).clamp(0.1, 10.0);
+    let sample_fps = ((TILES as f64) / duration_secs.max(0.5)).clamp(0.05, 24.0);
     let vf = format!(
         "fps={sample_fps:.4},scale={TILE_W}:{TILE_H}:force_original_aspect_ratio=increase,crop={TILE_W}:{TILE_H},tile={TILES}x1"
     );

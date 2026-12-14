@@ -4060,7 +4060,7 @@ pub(super) fn paint_timeline_clip(
             painter.rect_filled(vis_strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
             if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
                 let ts = tex.resolution_vec2();
-                let tiles = 8.0_f32;
+                let tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT as f32;
                 let tile_w = (strip_h * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
                 let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
                 while strip_inner.min.x + k * tile_w < vis_strip.max.x {

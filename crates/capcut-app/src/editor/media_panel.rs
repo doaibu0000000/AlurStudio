@@ -1,5 +1,123 @@
 use super::*;
 
+/// Exact CapCut Desktop REA constants for Media Bin List / Filmstrip View
+/// (`VECreator.dll` `VECConstKeys::kResourceFrameWidth` `0x1811c7c10` = `50.0`,
+/// `VECConstKeys::kResourceFrameHeight` `0x1811c7f80` = `46.0`, `LocalMediaImport2.qml:864`
+/// `itemRowSpacing: 32`, and CapCut 10.0 live pixel measurement `r = 8px`).
+pub(super) const MEDIA_LIST_TILE_W: f32 = 50.0;
+pub(super) const MEDIA_LIST_CARD_H: f32 = 46.0;
+pub(super) const MEDIA_LIST_CARD_RADIUS: u8 = 8;
+pub(super) const MEDIA_LIST_ROW_GAP: f32 = 14.0;
+
+/// Computes exact CapCut `MediaInfoViewModel::refreshFrameItems` (`VECreator.dll` `0x18204c2e4..0x18204c4a8`)
+/// tile rectangles and `PreserveAspectCrop` UVs across a horizontal Media List filmstrip card:
+/// - `tile_count = ceil(width / 50.0)`
+/// - Tile `i` spans `[min.x + i * 50, min(min.x + (i+1) * 50, max.x)] × [min.y, max.y]`
+/// - Samples source tile index linearly across `[0..sheet_tiles)` using `t_frac = (i * 50) / width`
+///   (`step_us = (50 / width) * duration_us`), center-cropping each tile to `50:46` and trimming the
+///   right UV edge on the trailing partial tile so it clips cleanly without horizontal squishing.
+#[must_use]
+pub(super) fn compute_media_list_filmstrip_tiles(
+    thumb_rect: Rect,
+    sheet_tiles: usize,
+    tile_src_aspect: f32,
+) -> Vec<(Rect, Rect)> {
+    let w = thumb_rect.width().max(1.0);
+    let h = thumb_rect.height().max(1.0);
+    let count = (w / MEDIA_LIST_TILE_W).ceil().max(1.0) as usize;
+    let src_tiles = sheet_tiles.max(1);
+    let u_slot = 1.0 / (src_tiles as f32);
+    let target_aspect = MEDIA_LIST_TILE_W / h;
+    let src_aspect = tile_src_aspect.max(0.05);
+
+    let (u_margin, keep_u, v0, v1) = if src_aspect > target_aspect {
+        let ku = (target_aspect / src_aspect).clamp(0.01, 1.0);
+        ((1.0 - ku) * 0.5, ku, 0.0_f32, 1.0_f32)
+    } else {
+        let kv = (src_aspect / target_aspect).clamp(0.01, 1.0);
+        let vm = (1.0 - kv) * 0.5;
+        (0.0_f32, 1.0_f32, vm, 1.0 - vm)
+    };
+
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let x0 = thumb_rect.min.x + (i as f32) * MEDIA_LIST_TILE_W;
+        let x1 = (x0 + MEDIA_LIST_TILE_W).min(thumb_rect.max.x);
+        if x1 <= x0 + 0.05 {
+            break;
+        }
+        let tile_rect = Rect::from_min_max(
+            Pos2::new(x0, thumb_rect.min.y),
+            Pos2::new(x1, thumb_rect.max.y),
+        );
+        let vis_frac = (tile_rect.width() / MEDIA_LIST_TILE_W).clamp(0.0, 1.0);
+        let t_frac = (((i as f32) * MEDIA_LIST_TILE_W) / w).clamp(0.0, 0.9999);
+        let src_idx = ((t_frac * (src_tiles as f32)).floor() as usize).min(src_tiles - 1);
+        let u0 = (src_idx as f32) * u_slot + u_margin * u_slot;
+        let u1 = u0 + keep_u * vis_frac * u_slot;
+        out.push((tile_rect, Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1))));
+    }
+    out
+}
+
+/// Masks the 4 outer corner spandrels outside a rounded rectangle of `radius` with `mask_color`,
+/// matching CapCut `MediaInfoView.qml:358` `OpacityMask { radius: 8 }` so multi-tile filmstrips
+/// always have smooth `r = 8` rounded corners even when the trailing partial tile is narrower than `r`.
+fn paint_rounded_corner_spandrel_mask(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    mask_color: Color32,
+) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    if r <= 0.5 {
+        return;
+    }
+    const SEGS: usize = 12;
+    let mut mesh = egui::Mesh::default();
+    let corners = [
+        // (outer_corner, arc_center, start_angle, end_angle)
+        (
+            Pos2::new(rect.min.x - 0.5, rect.min.y - 0.5),
+            Pos2::new(rect.min.x + r, rect.min.y + r),
+            std::f32::consts::PI,
+            std::f32::consts::FRAC_PI_2 * 3.0,
+        ),
+        (
+            Pos2::new(rect.max.x + 0.5, rect.min.y - 0.5),
+            Pos2::new(rect.max.x - r, rect.min.y + r),
+            std::f32::consts::FRAC_PI_2 * 3.0,
+            std::f32::consts::TAU,
+        ),
+        (
+            Pos2::new(rect.max.x + 0.5, rect.max.y + 0.5),
+            Pos2::new(rect.max.x - r, rect.max.y - r),
+            0.0,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.min.x - 0.5, rect.max.y + 0.5),
+            Pos2::new(rect.min.x + r, rect.max.y - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+    ];
+    for (corner, center, a0, a1) in corners {
+        let base_idx = mesh.vertices.len() as u32;
+        mesh.colored_vertex(corner, mask_color);
+        for s in 0..=SEGS {
+            let t = (s as f32) / (SEGS as f32);
+            let a = a0 + (a1 - a0) * t;
+            let p = Pos2::new(center.x + a.cos() * r, center.y + a.sin() * r);
+            mesh.colored_vertex(p, mask_color);
+        }
+        for s in 0..SEGS {
+            mesh.add_triangle(base_idx, base_idx + 1 + s as u32, base_idx + 2 + s as u32);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Pure CapCut 9.9 REA classification of whether a pointer press clears the Media bin selection
 /// (`VECollectionView.qml:217`, `LocalMediaImport2.qml:1843-1857,3214`, `MainTimeLine.qml:690`,
 /// `VECreator.dll` `ResourceGlobalSelect::unselectResources` `0x2487940`).
@@ -1991,11 +2109,19 @@ pub(super) fn show_media_panel(
         // Scrollable media asset area matching `LocalMediaImport2.qml:831-866` + `MediaInfoView.qml`:
         // `collectionListView.anchors.top = breadcrumb.bottom` (`all_y + 8.0` = `content_rect.min.y + 64.0`)
         // with `gridview.topMargin = 8.0` above Row 1 (`content_rect.min.y + 72.0`).
-        // Grid mode (`120×80`, `r=8`, `col_gap=16`, `row_pitch=112`) OR Filmstrip List mode (`full_w × 52`, `r=4`).
+        // Grid mode (`120×80`, `r=8`, `col_gap=16`, `row_pitch=112`) OR Filmstrip List mode
+        // (`full_w × 46`, `50px` tiles, `r=8`, `row_pitch=78 = 46 + 32`).
         let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_rect.min.y);
         let usable_w = (grid_rect.width() - 24.0).max(120.0);
         let (card_w, thumb_h, thumb_radius, cols, col_gap, row_gap) = if ui_state.media_list_mode {
-            (usable_w, 52.0, 4_u8, 1_usize, 0.0, 12.0)
+            (
+                usable_w,
+                MEDIA_LIST_CARD_H,
+                MEDIA_LIST_CARD_RADIUS,
+                1_usize,
+                0.0,
+                MEDIA_LIST_ROW_GAP,
+            )
         } else {
             let cw = 120.0;
             let cg = 16.0;
@@ -2375,21 +2501,65 @@ pub(super) fn show_media_panel(
                     .rect_filled(thumb_rect, CornerRadius::same(thumb_radius), card_bg);
 
                 if ui_state.media_list_mode {
-                    // Filmstrip row mode: rounded multi-frame contact strip (matching CapCut List view).
-                    if let Some(strip) = ui_state.media_filmstrips.get(&asset.id) {
+                    // CapCut List / Filmstrip row mode (`MediaInfoView.qml:343-366` + `VECreator.dll`
+                    // `MediaInfoViewModel::refreshFrameItems` `0x18204c2e4..0x18204c4a8`):
+                    // `50×46` (`kResourceFrameWidth × kResourceFrameHeight`) center-cropped frame tiles
+                    // spanning `0%..100%` of video duration, masked to `r=8` rounded corners.
+                    if asset.kind == MediaAssetKind::Audio {
+                        let steel_bg = Color32::from_rgb(0x16, 0x3D, 0x62);
+                        ui.painter()
+                            .rect_filled(thumb_rect, CornerRadius::same(thumb_radius), steel_bg);
+                        if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
+                            let inner = thumb_rect.shrink2(Vec2::new(4.0, 4.0));
+                            let bar_col = Color32::from_rgb(0x3E, 0x82, 0xBE);
+                            let mut dx = 0.0_f32;
+                            let max_w = inner.width().max(1.0);
+                            while dx < max_w {
+                                let frac = (dx / max_w).clamp(0.0, 0.9999);
+                                let pi = ((frac * peaks.len() as f32).floor() as usize).min(peaks.len() - 1);
+                                let bh = (peaks[pi].clamp(0.05, 1.0) * inner.height()).max(2.0);
+                                let x = (inner.min.x + dx).round();
+                                ui.painter().rect_filled(
+                                    Rect::from_min_max(
+                                        Pos2::new(x, (inner.max.y - bh).round()),
+                                        Pos2::new(x + 1.0, inner.max.y),
+                                    ),
+                                    CornerRadius::ZERO,
+                                    bar_col,
+                                );
+                                dx += 2.0;
+                            }
+                        }
+                    } else if let Some(strip) = ui_state.media_filmstrips.get(&asset.id) {
                         let ts = strip.resolution_vec2();
-                        let scale = thumb_rect.height() / ts.y.max(1.0);
-                        let draw_w = (ts.x * scale).max(1.0);
-                        let u_max = (thumb_rect.width() / draw_w).min(1.0);
-                        let strip_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(u_max, 1.0));
-                        egui::Image::from_texture((strip.id(), thumb_rect.size()))
-                            .uv(strip_uv)
-                            .corner_radius(CornerRadius::same(thumb_radius))
-                            .paint_at(ui, thumb_rect);
+                        let sheet_tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
+                        let tile_src_aspect = (ts.x / (sheet_tiles as f32)) / ts.y.max(1.0);
+                        let tiles = compute_media_list_filmstrip_tiles(thumb_rect, sheet_tiles, tile_src_aspect);
+                        for (tile_rect, tile_uv) in tiles {
+                            ui.painter().image(strip.id(), tile_rect, tile_uv, Color32::WHITE);
+                        }
+                        paint_rounded_corner_spandrel_mask(
+                            ui.painter(),
+                            thumb_rect,
+                            thumb_radius as f32,
+                            panel_bg,
+                        );
                     } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
-                        egui::Image::from_texture((tex.id(), thumb_rect.size()))
-                            .corner_radius(CornerRadius::same(thumb_radius))
-                            .paint_at(ui, thumb_rect);
+                        let ts = tex.resolution_vec2();
+                        let tiles = compute_media_list_filmstrip_tiles(
+                            thumb_rect,
+                            1,
+                            ts.x / ts.y.max(1.0),
+                        );
+                        for (tile_rect, tile_uv) in tiles {
+                            ui.painter().image(tex.id(), tile_rect, tile_uv, Color32::WHITE);
+                        }
+                        paint_rounded_corner_spandrel_mask(
+                            ui.painter(),
+                            thumb_rect,
+                            thumb_radius as f32,
+                            panel_bg,
+                        );
                     }
                 } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
                     let ts = tex.resolution_vec2();
@@ -2449,21 +2619,26 @@ pub(super) fn show_media_panel(
                 if asset.kind != MediaAssetKind::Photo {
                     let dur_str = asset.format_card_duration();
                     if ui_state.media_list_mode {
-                        let dur_pos = Pos2::new((thumb_rect.max.x - 5.0).round(), (thumb_rect.min.y + 10.0).round());
+                        let dur_pos = Pos2::new((thumb_rect.max.x - 6.0).round(), (thumb_rect.min.y + 10.0).round());
                         let dur_font = FontId::new(10.0, FontFamily::Proportional);
-                        ui.painter().text(
-                            Pos2::new(dur_pos.x + 1.0, dur_pos.y + 1.0),
-                            Align2::RIGHT_CENTER,
-                            &dur_str,
-                            dur_font.clone(),
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 175),
-                        );
+                        // Soft all-around DropShadow (`MediaInfoView.qml:535-541`, `Alpha50B_Black_05`)
+                        // so `00:54` stays crisp over bright filmstrip highlights.
+                        let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 150);
+                        for (dx, dy) in [(-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.8), (0.8, 0.8)] {
+                            ui.painter().text(
+                                Pos2::new(dur_pos.x + dx, dur_pos.y + dy),
+                                Align2::RIGHT_CENTER,
+                                &dur_str,
+                                dur_font.clone(),
+                                shadow,
+                            );
+                        }
                         ui.painter().text(
                             dur_pos,
                             Align2::RIGHT_CENTER,
                             &dur_str,
                             dur_font,
-                            Color32::from_rgb(0xF2, 0xF2, 0xF5),
+                            Color32::from_rgb(0xF5, 0xF5, 0xF7),
                         );
                     } else {
                         let dur_w = cleartype_text.measure_width(

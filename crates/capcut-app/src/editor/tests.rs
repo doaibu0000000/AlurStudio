@@ -4401,3 +4401,115 @@ fn track_height_and_waveform_size_menu_layout_match_capcut_rea() {
 
     ui_st.stop_playback();
 }
+
+#[test]
+fn media_list_filmstrip_view_tiles_geometry_and_e2e_match_capcut_rea() {
+    // 1. Exact CapCut VECreator.dll constants (`0x1811c7c10`, `0x1811c7f80`, `LocalMediaImport2.qml:864`).
+    assert_eq!(MEDIA_LIST_TILE_W, 50.0);
+    assert_eq!(MEDIA_LIST_CARD_H, 46.0);
+    assert_eq!(MEDIA_LIST_CARD_RADIUS, 8);
+    assert_eq!(MEDIA_LIST_ROW_GAP, 14.0);
+    assert_eq!(::media::VIDEO_FILMSTRIP_TILE_COUNT, 12);
+    // Row pitch = `46 + 18 (caption) + 14 (gap) = 78 = 46 + 32 (itemRowSpacing)`.
+    assert_eq!(MEDIA_LIST_CARD_H + 18.0 + MEDIA_LIST_ROW_GAP, 78.0);
+
+    // 2. Exact `MediaInfoViewModel::refreshFrameItems` (`0x18204c2e4..0x18204c4a8`) tiling on `325×46`
+    //    card (matching CapCut screenshot `w=325, h=46`): `ceil(325 / 50) = 7` tiles (`6` × `50px` + `1` × `25px`).
+    let card = Rect::from_min_size(Pos2::new(16.0, 71.0), Vec2::new(325.0, MEDIA_LIST_CARD_H));
+    let sheet_tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
+    let tiles = compute_media_list_filmstrip_tiles(card, sheet_tiles, 100.0 / 92.0);
+    assert_eq!(tiles.len(), 7);
+    for (i, (r, _)) in tiles.iter().enumerate() {
+        assert_eq!(r.height(), 46.0);
+        assert_eq!(r.min.x, 16.0 + (i as f32) * 50.0);
+        if i < 6 {
+            assert_eq!(r.width(), 50.0);
+        } else {
+            assert_eq!(r.width(), 25.0);
+        }
+    }
+    // Trailing partial `25px` tile crops right half of UV (`0.5×` width) rather than squishing horizontally!
+    let full_du = tiles[0].1.width();
+    let partial_du = tiles[6].1.width();
+    assert!((partial_du - full_du * 0.5).abs() < 1e-4);
+    // Tile timestamps span linearly across the 12-tile sheet (`0%..100%` of the video).
+    assert!(tiles[0].1.min.x < 0.01);
+    assert!(tiles[6].1.min.x > 0.85, "Rightmost tile must sample near the end of the video, got u0={}", tiles[6].1.min.x);
+
+    // 3. Portrait (`9:16`) single-thumbnail fallback center-crops vertically (`v0 > 0`, `v1 < 1`) with zero stretch.
+    let portrait_tiles = compute_media_list_filmstrip_tiles(card, 1, 9.0 / 16.0);
+    assert_eq!(portrait_tiles.len(), 7);
+    assert!(portrait_tiles[0].1.min.y > 0.2 && portrait_tiles[0].1.max.y < 0.8);
+    assert!((portrait_tiles[0].1.width() - 1.0).abs() < 1e-4);
+    assert!((portrait_tiles[6].1.width() - 0.5).abs() < 1e-4);
+
+    // 4. Headless E2E: toggle List view, render Video (12-tile filmstrip), Photo (single texture), and Audio
+    //    (waveform strip), select Video card, hover preview axis, and verify zero panics.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("media_list_e2e", "C:/Drafts");
+    let v_id = st.add_imported_media(
+        "C:/Videos/ClipDown.App_CA48C252F9E6E62_C8C848BAF_video_dashinit.mp4".to_owned(),
+        "ClipDown.App_CA48C252F9E6E62_C8C848BAF_video_dashinit.mp4".to_owned(),
+        MediaAssetKind::Video,
+        54.0,
+        1920,
+        1080,
+        30.0,
+        "14:31:00".to_owned(),
+    );
+    let p_id = st.add_imported_media(
+        "C:/Photos/poster.jpg".to_owned(),
+        "poster.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1920,
+        30.0,
+        "14:31:01".to_owned(),
+    );
+    let a_id = st.add_imported_media(
+        "C:/Audio/track.mp3".to_owned(),
+        "track.mp3".to_owned(),
+        MediaAssetKind::Audio,
+        42.0,
+        0,
+        0,
+        30.0,
+        "14:31:02".to_owned(),
+    );
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_list_mode = true;
+    st.select_single_media(v_id);
+    st.preview_time_secs = 4.0;
+    let strip_tex = ctx.load_texture(
+        "test_filmstrip_12",
+        egui::ColorImage::new([1200, 92], vec![Color32::from_rgb(0x40, 0x70, 0x80); 1200 * 92]),
+        egui::TextureOptions::LINEAR,
+    );
+    let photo_tex = ctx.load_texture(
+        "test_photo_9x16",
+        egui::ColorImage::new([90, 160], vec![Color32::from_rgb(0x80, 0x60, 0x40); 90 * 160]),
+        egui::TextureOptions::LINEAR,
+    );
+    ui_st.media_filmstrips.insert(v_id, strip_tex);
+    ui_st.media_textures.insert(p_id, photo_tex);
+    ui_st.media_waveforms.insert(a_id, vec![0.2, 0.7, 0.9, 0.4, 0.85, 0.5]);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 48.0), Vec2::new(470.0, 314.0));
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+        time: Some(1.0),
+        events: vec![egui::Event::PointerMoved(Pos2::new(220.0, 145.0))],
+        ..Default::default()
+    };
+    raw.focused = true;
+    let mut out = ctx.run_ui(raw, |ui| {
+        show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(ui_st.media_list_mode);
+    assert!(st.is_media_selected(v_id));
+    ui_st.stop_playback();
+}
