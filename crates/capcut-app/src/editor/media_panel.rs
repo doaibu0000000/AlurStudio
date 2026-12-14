@@ -1650,19 +1650,136 @@ pub(super) fn show_media_panel(
             ui_state.media_import_menu_open = false;
         }
 
-        // Active filter breadcrumb (`All` / `Video` / `Audio` / `Image`, `Breadcrumb` `topMargin: 48, height: 16`).
+        // Active filter breadcrumb (`All` / `Video` / `Audio` / `Image`, `Breadcrumb` `topMargin: 48, height: 16`)
+        // plus optional folder pills/breadcrumb when folders were created via `"New folder with selected item"`.
         let filter_labels = ["All", "Video", "Audio", "Image"];
         let active_filter_label = filter_labels[ui_state.media_filter_kind.min(3)];
         let all_y = (content_rect.min.y + 48.0 + 8.0).round();
-        cleartype_text.paint_left_center_w(
+        let active_folder_name = ui_state.active_media_folder_id.and_then(|fid| {
+            ui_state
+                .media_folders
+                .iter()
+                .find(|f| f.id == fid)
+                .map(|f| f.name.clone())
+        });
+        let all_w = cleartype_text.measure_width(
             ui,
-            Pos2::new(left_x, all_y),
             active_filter_label,
             11.0,
             CtWeight::Medium,
             rgb(EditorPalette::TEXT_PRIMARY),
             panel_bg,
         );
+        let all_rect = Rect::from_min_size(
+            Pos2::new(left_x, all_y - 8.0),
+            Vec2::new(all_w + 4.0, 16.0),
+        );
+        if active_folder_name.is_some() {
+            let all_resp = ui.interact(
+                all_rect,
+                egui::Id::NULL.with("ed_media_crumb_all"),
+                Sense::click(),
+            );
+            let fg = if all_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::WHITE
+            } else {
+                rgb(EditorPalette::TEXT_SECONDARY)
+            };
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, all_y),
+                active_filter_label,
+                11.0,
+                CtWeight::Medium,
+                fg,
+                panel_bg,
+            );
+            if all_resp.clicked() {
+                ui_state.active_media_folder_id = None;
+            }
+            if let Some(ref fname) = active_folder_name {
+                let sep_x = (left_x + all_w + 6.0).round();
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(sep_x, all_y),
+                    ">",
+                    10.5,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_MUTED),
+                    panel_bg,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(sep_x + 12.0, all_y),
+                    fname,
+                    11.0,
+                    CtWeight::Medium,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    panel_bg,
+                );
+            }
+        } else {
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, all_y),
+                active_filter_label,
+                11.0,
+                CtWeight::Medium,
+                rgb(EditorPalette::TEXT_PRIMARY),
+                panel_bg,
+            );
+            // Compact folder filter chips inline beside `All` whenever folders exist.
+            let mut chip_x = (left_x + all_w + 10.0).round();
+            let folders_snap: Vec<(u64, String, usize)> = ui_state
+                .media_folders
+                .iter()
+                .map(|f| (f.id, f.name.clone(), f.media_ids.len()))
+                .collect();
+            for (fid, fname, count) in folders_snap {
+                let chip_label = format!("{fname} ({count})");
+                let cw = cleartype_text.measure_width(
+                    ui,
+                    &chip_label,
+                    10.0,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_SECONDARY),
+                    Color32::from_rgb(0x2A, 0x2A, 0x2E),
+                ) + 12.0;
+                if chip_x + cw > content_rect.max.x - 10.0 {
+                    break;
+                }
+                let crect = Rect::from_min_size(
+                    Pos2::new(chip_x, all_y - 8.0),
+                    Vec2::new(cw.round(), 16.0),
+                );
+                let cresp = ui.interact(
+                    crect,
+                    egui::Id::NULL.with(("ed_media_folder_chip", fid)),
+                    Sense::click(),
+                );
+                let cbg = if cresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    Color32::from_rgb(0x38, 0x38, 0x3E)
+                } else {
+                    Color32::from_rgb(0x2A, 0x2A, 0x2E)
+                };
+                ui.painter().rect_filled(crect, CornerRadius::same(4), cbg);
+                cleartype_text.paint_center_w(
+                    ui,
+                    crect.center().round(),
+                    &chip_label,
+                    10.0,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_SECONDARY),
+                    cbg,
+                );
+                if cresp.clicked() {
+                    ui_state.active_media_folder_id = Some(fid);
+                }
+                chip_x = crect.max.x + 6.0;
+            }
+        }
 
         // Bottom 41px `AI clipper` bar (`roughCutEnter`, `LocalMediaImport2.qml:964-1054` +
         // `AIClipperStatusBar.qml`). Starts 1px right of `tree_rect.max.x` so the vertical sidebar
@@ -1676,12 +1793,22 @@ pub(super) fn show_media_panel(
         );
 
         // Filter & sort visible media indices.
+        let active_folder_ids: Option<Vec<u64>> = ui_state.active_media_folder_id.and_then(|fid| {
+            ui_state
+                .media_folders
+                .iter()
+                .find(|f| f.id == fid)
+                .map(|f| f.media_ids.clone())
+        });
         let query_lc = ui_state.media_search_query.trim().to_ascii_lowercase();
         let mut visible_indices: Vec<usize> = state
             .imported_media
             .iter()
             .enumerate()
             .filter(|(_, a)| {
+                let folder_ok = active_folder_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&a.id));
                 let kind_ok = match ui_state.media_filter_kind {
                     1 => a.kind == MediaAssetKind::Video,
                     2 => a.kind == MediaAssetKind::Audio,
@@ -1690,7 +1817,7 @@ pub(super) fn show_media_panel(
                 };
                 let query_ok =
                     query_lc.is_empty() || a.file_name.to_ascii_lowercase().contains(&query_lc);
-                kind_ok && query_ok
+                folder_ok && kind_ok && query_ok
             })
             .map(|(i, _)| i)
             .collect();
@@ -1807,10 +1934,11 @@ pub(super) fn show_media_panel(
         }
         let marquee_active = media_marquee_box.is_some();
 
-        // Deferred Media card selection/seek/autoplay event + hover tooltips.
+        // Deferred Media card selection/seek/autoplay event + right-click context menu + hover tooltips.
         let mut media_action: Option<(u64, MediaCardClickOutcome)> = None;
         let mut media_ctrl_toggle: Option<u64> = None;
         let mut media_shift_range: Option<u64> = None;
+        let mut media_context_open: Option<(u64, Pos2)> = None;
         let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
         let mut add_btn_tooltip: Option<Pos2> = None;
         let mut add_btn_add: Option<(u64, f32, f32)> = None;
@@ -1960,6 +2088,7 @@ pub(super) fn show_media_panel(
                     && !handle_dragging
                     && !dragging_media
                     && !marquee_active
+                    && !ui_state.media_click_over_popup
                     && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| thumb_hit.contains(p)));
                 let mut add_btn_hovered = false;
                 let mut add_btn_clicked = false;
@@ -1987,24 +2116,36 @@ pub(super) fn show_media_panel(
 
                 let card_hovered =
                     (pointer_over_thumb || add_btn_hovered) && !handle_active && !dragging_media;
-                // Record a potential drag-out press (left or right button) on the card thumbnail (`VEDataItem.qml`).
-                if !handle_active && !add_btn_hovered && !dragging_media {
-                    let (prim, sec, press) = ui.input(|i| {
+                // Record a potential drag-out press (primary button only; right-click opens CapCut's
+                // Media context menu `MediaInfoView.qml` `onRightClicked`).
+                if !handle_active && !add_btn_hovered && !dragging_media && !ui_state.media_click_over_popup {
+                    let (prim, press) = ui.input(|i| {
                         (
                             i.pointer.primary_pressed(),
-                            i.pointer.secondary_pressed(),
                             i.pointer.interact_pos(),
                         )
                     });
-                    if let Some(p) = press.filter(|p| (prim || sec) && thumb_hit.contains(*p)) {
+                    if let Some(p) = press.filter(|p| prim && thumb_hit.contains(*p)) {
                         drag_candidate = Some(MediaDragCandidate {
                             media_id: asset.id,
                             press_pos: p,
                         });
                     }
                 }
-                if !handle_active && !add_btn_hovered && !add_btn_clicked && !dragging_media && !marquee_active {
-                    if resp.clicked() && ctrl_mod {
+                if !handle_active
+                    && !add_btn_hovered
+                    && !add_btn_clicked
+                    && !dragging_media
+                    && !marquee_active
+                    && !ui_state.media_click_over_popup
+                {
+                    if resp.secondary_clicked() {
+                        hit_any_media_card = true;
+                        let anchor = resp
+                            .interact_pointer_pos()
+                            .unwrap_or_else(|| thumb_rect.center());
+                        media_context_open = Some((asset.id, anchor));
+                    } else if resp.clicked() && ctrl_mod {
                         hit_any_media_card = true;
                         media_ctrl_toggle = Some(asset.id);
                     } else if resp.clicked() && shift_mod && state.has_media_selection() {
@@ -2355,6 +2496,10 @@ pub(super) fn show_media_panel(
                         tip_bg,
                     );
                 });
+        }
+        if let Some((ctx_id, anchor_pos)) = media_context_open {
+            open_media_context_menu(state, ui_state, ctx_id, anchor_pos);
+            media_action = None;
         }
         if let Some((id, in_r, out_r)) = add_btn_add {
             let selected = state.selected_media_ids_effective();

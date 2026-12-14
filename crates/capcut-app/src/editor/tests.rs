@@ -3236,3 +3236,174 @@ fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
     out.textures_delta.clear();
     assert!(!ui_st.credits_usage_dialog_open);
 }
+
+#[test]
+fn capcut_10_media_card_context_menu_rename_delete_and_lut_submenu_match_rea() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut st = EditorWorkspaceState::new_project("MediaCtxUi", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+    // 1. Exact CapCut 10.0 10-item menu order, `222×288` dimensions, `[Free]` badges, & `Restore LUT` submenu.
+    let labels: Vec<&str> = MediaContextMenuItem::ALL.iter().map(|i| i.label()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Open file location",
+            "Rename",
+            "Delete",
+            "Create multi-camera clip",
+            "Restore LUT",
+            "New folder with selected item",
+            "New timeline with selected item",
+            "Link to media",
+            "Split scenes",
+            "Export selected clips",
+        ]
+    );
+    assert_eq!(MEDIA_CTX_MENU_WIDTH, 222.0);
+    assert_eq!(MEDIA_CTX_MENU_HEIGHT, 288.0);
+    assert_eq!(MEDIA_RENAME_MODAL_W, 212.0);
+    assert_eq!(MEDIA_RENAME_MODAL_H, 148.0);
+    assert!(MediaContextMenuItem::CreateMultiCameraClip.has_free_badge());
+    assert!(MediaContextMenuItem::SplitScenes.has_free_badge());
+    assert!(MediaContextMenuItem::RestoreLut.has_submenu());
+
+    let (m1, _) = st.upsert_imported_media(
+        "C:/Downloads/1212_jernih_hd_1080p.mp4".to_owned(),
+        "1212_jernih_hd_1080p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        21.0,
+        1080,
+        1920,
+        30.0,
+        "10:33:27".to_owned(),
+    );
+    let (m2, _) = st.upsert_imported_media(
+        "C:/Downloads/second_clip.mp4".to_owned(),
+        "second_clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "10:33:28".to_owned(),
+    );
+
+    // Single online video clip: matches `frame_002.png` (Create multi-camera & Link to media disabled).
+    let single_online = compute_media_context_enable_flags(&st, &[m1], |_| true);
+    assert!(single_online.open_file_location);
+    assert!(single_online.rename);
+    assert!(single_online.delete);
+    assert!(!single_online.create_multi_camera);
+    assert!(single_online.restore_lut);
+    assert!(single_online.new_folder);
+    assert!(single_online.new_timeline);
+    assert!(!single_online.link_to_media);
+    assert!(single_online.split_scenes);
+    assert!(single_online.export_selected);
+
+    // Multi-selection of 2 online video clips enables `Create multi-camera clip` & disables single-only items.
+    let multi_online = compute_media_context_enable_flags(&st, &[m1, m2], |_| true);
+    assert!(!multi_online.open_file_location);
+    assert!(!multi_online.rename);
+    assert!(multi_online.create_multi_camera);
+    assert!(!multi_online.split_scenes);
+    assert!(multi_online.export_selected);
+
+    // Missing/offline file enables `Link to media` and disables file-backed operations.
+    let single_missing = compute_media_context_enable_flags(&st, &[m1], |_| false);
+    assert!(single_missing.link_to_media);
+    assert!(!single_missing.open_file_location);
+    assert!(!single_missing.restore_lut);
+    assert!(!single_missing.split_scenes);
+
+    // 2. Right-clicking opens context menu, selects card, pauses playback, & renders main menu + LUT submenu cleanly.
+    st.is_playing = true;
+    open_media_context_menu(&mut st, &mut ui_st, m1, Pos2::new(223.0, 189.0));
+    assert!(ui_st.media_ctx_menu.open);
+    assert!(!st.is_playing);
+    assert!(st.is_media_selected(m1));
+    assert!(st.selected_media_id.is_none()); // Player returns to `"Player-Timeline 01"` (`frame_002.png`).
+
+    ui_st.media_ctx_menu.restore_lut_open = true;
+    let raw = egui::RawInput {
+        screen_rect: Some(win),
+        time: Some(1.0),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        show_media_context_menu(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    let mrect = ui_st.media_ctx_menu.last_menu_rect.expect("main menu rect");
+    assert_eq!(mrect.size(), Vec2::new(222.0, 288.0));
+
+    // 3. Rename dialog pre-fills stem WITHOUT `.mp4`, strips forbidden chars, and commits on Save.
+    ui_st.media_ctx_menu.close();
+    ui_st
+        .media_rename_dialog
+        .open_for_asset(st.media_by_id(m1).unwrap());
+    assert!(ui_st.media_rename_dialog.open);
+    assert_eq!(ui_st.media_rename_dialog.draft, "1212_jernih_hd_1080p");
+    assert_eq!(ui_st.media_rename_dialog.original_ext, ".mp4");
+    ui_st.media_rename_dialog.draft = r#"custom/name*01"#.to_owned();
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        show_media_rename_dialog(ui, win, &mut st, &mut ui_st, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert_eq!(ui_st.media_rename_dialog.draft, "customname01");
+
+    // Pressing Escape cancels Rename without modifying the asset (`frame_006.png -> frame_007.png`).
+    let mut esc_raw = raw.clone();
+    esc_raw.time = Some(1.2);
+    esc_raw.events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out = ctx.run_ui(esc_raw, |ui| {
+        show_media_rename_dialog(ui, win, &mut st, &mut ui_st, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(!ui_st.media_rename_dialog.open);
+    assert_eq!(
+        st.media_by_id(m1).unwrap().file_name,
+        "1212_jernih_hd_1080p.mp4"
+    );
+
+    // 4. Delete unused media removes immediately (`frame_020.png -> frame_022.png`) and cleans UI caches.
+    ui_st.media_restore_luts.insert(m1, "Rec709".to_owned());
+    assert_eq!(execute_delete_media_now(&mut st, &mut ui_st, &[m1], false), 1);
+    assert!(st.media_by_id(m1).is_none());
+    assert!(!ui_st.media_restore_luts.contains_key(&m1));
+
+    // Delete confirm dialog renders & confirms cleanly when deleting media used on Timeline.
+    let _ = st
+        .add_media_to_timeline(m2, 0.0, 1.0, "10:34:05".to_owned())
+        .expect("clip on timeline");
+    ui_st.media_delete_confirm = MediaDeleteConfirmState {
+        open: true,
+        media_ids: vec![m2],
+    };
+    let mut enter_raw = raw;
+    enter_raw.time = Some(1.5);
+    enter_raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out = ctx.run_ui(enter_raw, |ui| {
+        show_media_delete_confirm_dialog(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    assert!(!ui_st.media_delete_confirm.open);
+    assert!(st.imported_media.is_empty());
+    assert!(st.timeline_clips.is_empty());
+}

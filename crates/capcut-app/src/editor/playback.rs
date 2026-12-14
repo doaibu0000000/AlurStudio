@@ -176,6 +176,9 @@ pub(super) fn poll_media_imports_and_playback(
         && !ui_state.empty_export_alert_open
         && !ui_state.export_dialog.open
         && !ui_state.share_dialog_open
+        && !ui_state.media_ctx_menu.open
+        && !ui_state.media_rename_dialog.open
+        && !ui_state.media_delete_confirm.open
         && !ui_state.voiceover_dialog.open
         && !ui.ctx().egui_wants_keyboard_input()
     {

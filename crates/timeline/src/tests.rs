@@ -1423,3 +1423,76 @@ fn transform_keyframes_interpolation_jump_auto_keyframe_split_and_reset() {
         UniformScaleCheckState::Checked
     );
 }
+
+#[test]
+fn media_context_rename_delete_relink_new_timeline_and_multicam_match_capcut_10_rea() {
+    assert_eq!(
+        split_media_file_stem_and_ext("1212_jernih_hd_1080p.mp4"),
+        ("1212_jernih_hd_1080p", ".mp4")
+    );
+    assert_eq!(split_media_file_stem_and_ext("no_ext"), ("no_ext", ""));
+    assert_eq!(
+        sanitize_media_rename_input(r#"clip\/:*?"<>|name"#),
+        "clipname"
+    );
+
+    let mut st = EditorWorkspaceState::new_project("MediaCtx", "C:/Projects");
+    let m1 = st.add_imported_media(
+        "C:/Videos/1212_jernih_hd_1080p.mp4".to_owned(),
+        "1212_jernih_hd_1080p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        21.0,
+        1080,
+        1920,
+        30.0,
+        "10:33:27".to_owned(),
+    );
+    let m2 = st.add_imported_media(
+        "C:/Videos/broll.mp4".to_owned(),
+        "broll.mp4".to_owned(),
+        MediaAssetKind::Video,
+        8.0,
+        1080,
+        1920,
+        30.0,
+        "10:33:28".to_owned(),
+    );
+
+    // Rename strips forbidden chars and preserves `.mp4` extension.
+    let renamed = st
+        .rename_imported_media(m1, r#"intro:final*cut?"#, "10:33:40".to_owned())
+        .expect("renamed");
+    assert_eq!(renamed, "introfinalcut.mp4");
+    assert_eq!(st.media_by_id(m1).unwrap().file_name, "introfinalcut.mp4");
+    assert_eq!(st.auto_saved_time.as_deref(), Some("10:33:40"));
+    assert!(st.rename_imported_media(m1, r#"\/:*?"<>|"#, "10:33:41".to_owned()).is_none());
+
+    // New timeline with selected items replaces timeline sequentially from 0.0s and records Undo.
+    let added = st.create_new_timeline_with_media(&[m1, m2], &[], "10:33:50".to_owned());
+    assert_eq!(added, 2);
+    assert_eq!(st.timeline_clips.len(), 2);
+    assert!((st.timeline_clips[0].start_secs - 0.0).abs() < 1e-6);
+    assert!((st.timeline_clips[1].start_secs - 21.0).abs() < 1e-6);
+    assert!(st.selected_media_id.is_none());
+
+    // Multi-camera stacks 2+ clips aligned at 0.0s across separate tracks.
+    let stacked = st.create_multicam_on_timeline(&[m1, m2], "10:34:00".to_owned());
+    assert_eq!(stacked, 2);
+    assert!(st.overlay_track_count() >= 2);
+
+    // Relink updates source path and filename.
+    assert!(st.relink_imported_media(
+        m2,
+        "D:/Archive/broll_v2.mp4".to_owned(),
+        "broll_v2.mp4".to_owned(),
+        "10:34:10".to_owned(),
+    ));
+    assert_eq!(st.media_by_id(m2).unwrap().path, "D:/Archive/broll_v2.mp4");
+    assert_eq!(st.media_by_id(m2).unwrap().file_name, "broll_v2.mp4");
+
+    // Delete with `remove_timeline_clips = true` purges both Media bin asset and referencing clips.
+    assert_eq!(st.remove_imported_media(&[m1], true, "10:34:20".to_owned()), 1);
+    assert!(st.media_by_id(m1).is_none());
+    assert!(st.timeline_clips.iter().all(|c| c.media_id != m1));
+    assert_eq!(st.auto_saved_time.as_deref(), Some("10:34:20"));
+}

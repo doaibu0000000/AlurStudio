@@ -442,4 +442,270 @@ impl EditorWorkspaceState {
         self.details.name = cleaned;
         true
     }
+
+    /// Renames an imported Media bin asset matching CapCut 10.0 `NameDialogViewModel`
+    /// (`media_rename_8c1ccc9.qml`), stripping forbidden filename characters (`\ / : * ? " < > |`)
+    /// and preserving the original file extension (e.g. `.mp4`).
+    pub fn rename_imported_media(
+        &mut self,
+        media_id: u64,
+        raw_stem: &str,
+        saved_hms: String,
+    ) -> Option<String> {
+        let cleaned = sanitize_media_rename_input(raw_stem).trim().to_owned();
+        if cleaned.is_empty() {
+            return None;
+        }
+        let asset = self.imported_media.iter_mut().find(|m| m.id == media_id)?;
+        let (_, orig_ext) = split_media_file_stem_and_ext(&asset.file_name);
+        let new_name = if !orig_ext.is_empty()
+            && !cleaned
+                .to_ascii_lowercase()
+                .ends_with(&orig_ext.to_ascii_lowercase())
+        {
+            format!("{cleaned}{orig_ext}")
+        } else {
+            cleaned
+        };
+        asset.file_name = new_name.clone();
+        self.auto_saved_time = Some(saved_hms);
+        Some(new_name)
+    }
+
+    /// Deletes imported Media bin asset(s) (`MediaInfoViewModel::remove("menu")`).
+    /// When `remove_timeline_clips` is true, also removes any Timeline clips referencing the deleted
+    /// assets (recording an Undo snapshot first). Returns the number of media assets deleted.
+    pub fn remove_imported_media(
+        &mut self,
+        media_ids: &[u64],
+        remove_timeline_clips: bool,
+        saved_hms: String,
+    ) -> usize {
+        if media_ids.is_empty() {
+            return 0;
+        }
+        let before = self.imported_media.len();
+        self.imported_media.retain(|m| !media_ids.contains(&m.id));
+        let removed = before.saturating_sub(self.imported_media.len());
+        if removed == 0 {
+            return 0;
+        }
+
+        if self
+            .selected_media_id
+            .is_some_and(|id| media_ids.contains(&id))
+        {
+            self.selected_media_id = None;
+            self.preview_time_secs = 0.0;
+            self.is_playing = false;
+        }
+        self.selected_media_ids.retain(|id| !media_ids.contains(id));
+
+        if remove_timeline_clips
+            && self
+                .timeline_clips
+                .iter()
+                .any(|c| media_ids.contains(&c.media_id))
+        {
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+            self.timeline_clips
+                .retain(|c| !media_ids.contains(&c.media_id));
+            self.selected_timeline_clip_ids
+                .retain(|cid| self.timeline_clips.iter().any(|c| c.id == *cid));
+            if self
+                .selected_timeline_clip_id
+                .is_some_and(|cid| !self.timeline_clips.iter().any(|c| c.id == cid))
+            {
+                self.selected_timeline_clip_id = self.selected_timeline_clip_ids.first().copied();
+            }
+            let max_track = self
+                .timeline_clips
+                .iter()
+                .map(|c| c.track_index)
+                .max()
+                .unwrap_or(0);
+            self.overlay_tracks.truncate(max_track);
+            if self.timeline_clips.is_empty() {
+                self.timeline_playhead_secs = 0.0;
+                self.is_playing = false;
+            }
+        }
+        self.auto_saved_time = Some(saved_hms);
+        removed
+    }
+
+    /// Relinks a missing/offline Media bin asset to a replacement source path (`pc_link_media`).
+    pub fn relink_imported_media(
+        &mut self,
+        media_id: u64,
+        new_path: String,
+        new_file_name: String,
+        saved_hms: String,
+    ) -> bool {
+        let Some(asset) = self.imported_media.iter_mut().find(|m| m.id == media_id) else {
+            return false;
+        };
+        asset.path = new_path;
+        if !new_file_name.trim().is_empty() {
+            asset.file_name = new_file_name;
+        }
+        self.auto_saved_time = Some(saved_hms);
+        true
+    }
+
+    /// Replaces the active Timeline with a fresh sequential timeline built from `media_ids`
+    /// (`pc_material_create_new_timeline` / `createMultiTimelineClicked`), pushing an Undo snapshot
+    /// first so `Ctrl+Z` restores the previous Timeline.
+    pub fn create_new_timeline_with_media(
+        &mut self,
+        media_ids: &[u64],
+        trim_ranges: &[(u64, f32, f32)],
+        saved_hms: String,
+    ) -> usize {
+        let valid: Vec<u64> = media_ids
+            .iter()
+            .copied()
+            .filter(|id| self.media_by_id(*id).is_some())
+            .collect();
+        if valid.is_empty() {
+            return 0;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips.clear();
+        self.overlay_tracks.clear();
+        self.selected_timeline_clip_id = None;
+        self.selected_timeline_clip_ids.clear();
+        self.timeline_playhead_secs = 0.0;
+        self.clear_media_selection();
+        self.is_playing = false;
+
+        let mut cursor = 0.0_f64;
+        let mut added = 0_usize;
+        for id in valid {
+            let Some(asset) = self.media_by_id(id).cloned() else {
+                continue;
+            };
+            let dur = asset.duration_secs.max(0.1);
+            let (in_r, out_r) = trim_ranges
+                .iter()
+                .find(|&&(mid, _, _)| mid == id)
+                .map(|&(_, a, b)| (a.clamp(0.0, 0.99) as f64, b.clamp(0.01, 1.0) as f64))
+                .unwrap_or((0.0, 1.0));
+            let trim_in = in_r * dur;
+            let trim_out = (out_r * dur).max(trim_in + 0.1);
+            let clip_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            self.timeline_clips.push(TimelineClip {
+                id: clip_id,
+                media_id: id,
+                track_index: 0,
+                start_secs: cursor,
+                trim_in_secs: trim_in,
+                trim_out_secs: trim_out,
+                transform: capcut_core::editor::VideoTransform::default(),
+                transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+                volume_db: 0.0,
+                disabled: false,
+                quick_tools: crate::clip::ClipQuickTools::default(),
+            });
+            cursor += (trim_out - trim_in).max(0.1);
+            added += 1;
+        }
+        if let Some(first_id) = self.timeline_clips.first().map(|c| c.id) {
+            self.selected_timeline_clip_id = Some(first_id);
+            self.selected_timeline_clip_ids = vec![first_id];
+        }
+        self.auto_saved_time = Some(saved_hms);
+        added
+    }
+
+    /// Stacks 2+ selected Media bin assets onto synchronized stacked video tracks starting at `0.0s`
+    /// (`pc_multi_camera_create_compound` / `createMultiCamera`).
+    pub fn create_multicam_on_timeline(&mut self, media_ids: &[u64], saved_hms: String) -> usize {
+        let valid: Vec<u64> = media_ids
+            .iter()
+            .copied()
+            .filter(|id| self.media_by_id(*id).is_some())
+            .collect();
+        if valid.len() < 2 {
+            return 0;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.clear_media_selection();
+        self.is_playing = false;
+
+        let base_track = if self.timeline_clips.is_empty() {
+            0
+        } else {
+            self.timeline_clips
+                .iter()
+                .map(|c| c.track_index)
+                .max()
+                .unwrap_or(0)
+                + 1
+        };
+        let mut created_ids = Vec::with_capacity(valid.len());
+        for (idx, id) in valid.into_iter().enumerate() {
+            let Some(asset) = self.media_by_id(id).cloned() else {
+                continue;
+            };
+            let track_index = base_track + idx;
+            let clip_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            self.timeline_clips.push(TimelineClip {
+                id: clip_id,
+                media_id: id,
+                track_index,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                trim_out_secs: asset.duration_secs.max(0.1),
+                transform: capcut_core::editor::VideoTransform::default(),
+                transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+                volume_db: 0.0,
+                disabled: false,
+                quick_tools: crate::clip::ClipQuickTools::default(),
+            });
+            created_ids.push(clip_id);
+        }
+        let max_track = self
+            .timeline_clips
+            .iter()
+            .map(|c| c.track_index)
+            .max()
+            .unwrap_or(0);
+        if self.overlay_tracks.len() < max_track {
+            self.overlay_tracks
+                .resize(max_track, OverlayTrackHeaderState::default());
+        }
+        self.selected_timeline_clip_id = created_ids.first().copied();
+        self.selected_timeline_clip_ids = created_ids.clone();
+        self.timeline_playhead_secs = 0.0;
+        self.auto_saved_time = Some(saved_hms);
+        created_ids.len()
+    }
+}
+
+/// Splits a media filename into `(stem, dot_extension)` so CapCut's Rename dialog edits only the
+/// stem (`1212_jernih_hd_1080p`) while preserving `.mp4` on save (`frame_004.png`).
+#[must_use]
+pub fn split_media_file_stem_and_ext(file_name: &str) -> (&str, &str) {
+    if let Some(dot) = file_name.rfind('.') {
+        if dot > 0 && dot + 1 < file_name.len() {
+            return (&file_name[..dot], &file_name[dot..]);
+        }
+    }
+    (file_name, "")
+}
+
+/// Strips CapCut 10.0's forbidden filename characters (`\ / : * ? " < > | \n \r`,
+/// `NameDialogViewModel` `media_rename_8c1ccc9.qml:185`) and caps length at 100 chars.
+#[must_use]
+pub fn sanitize_media_rename_input(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r'))
+        .take(100)
+        .collect()
 }
