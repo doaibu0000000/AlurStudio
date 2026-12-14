@@ -146,9 +146,44 @@ pub(super) fn compute_media_playline_x(
     Some(raw_x.clamp(thumb_rect.min.x + 2.0, thumb_rect.max.x - 2.0))
 }
 
-/// CapCut 10.0 `VECollectionView` marquee rubber-band box (`selectedBox` `LVColor.White0A` fill
-/// `#363636` over `#262626`, `LVColor.White1A` border `#3E3E3E`, `radius: 2`, `4px` move threshold).
-pub(super) const MEDIA_MARQUEE_THRESHOLD_PX: f32 = 4.0;
+/// CapCut 10.0 `LocalMediaImport2.qml:831-860,1800-1812`:
+/// - `Breadcrumb` (`"All"`) sits at `topMargin: 48`, `height: 16` (`[+48..+64]`, `all_y = +56`).
+/// - `collectionListView` / `VECollectionView` anchors directly to `breadcrumb.bottom` (`+64`)
+///   with `gridview.topMargin: 8`, placing Row 1 at `+72` and exposing the full `8px` top marquee
+///   drag strip `[+64..+72)`.
+pub(super) const MEDIA_BREADCRUMB_TOP_MARGIN: f32 = 48.0;
+pub(super) const MEDIA_BREADCRUMB_HEIGHT: f32 = 16.0;
+pub(super) const MEDIA_GRID_TOP_MARGIN: f32 = 8.0;
+
+/// Computes CapCut 10.0 `LocalMediaImport2.qml` `(all_y, grid_rect)` for `content_rect` and `clipper_min_y`.
+#[must_use]
+pub(super) fn compute_media_grid_rect(content_rect: Rect, clipper_min_y: f32) -> (f32, Rect) {
+    let all_y = (content_rect.min.y + MEDIA_BREADCRUMB_TOP_MARGIN + MEDIA_BREADCRUMB_HEIGHT * 0.5)
+        .round();
+    let grid_top = all_y + MEDIA_BREADCRUMB_HEIGHT * 0.5;
+    let grid_rect = Rect::from_min_max(
+        Pos2::new(content_rect.min.x, grid_top),
+        Pos2::new(content_rect.max.x, clipper_min_y),
+    );
+    (all_y, grid_rect)
+}
+
+/// Resolves the pointer position where a mouse button actually went down (`press_origin` preferred
+/// over `interact_pos`) so a fast press+drag in the same frame from the `8px` top gap into Row 1
+/// never lets Row 1 steal the press as a card drag instead of starting a marquee box.
+#[must_use]
+pub(super) fn media_press_origin_for_hit(
+    press_origin: Option<Pos2>,
+    interact_pos: Option<Pos2>,
+) -> Option<Pos2> {
+    press_origin.or(interact_pos)
+}
+
+/// CapCut 10.0 `VECollectionView` + `QUICollectionClipView` + `LongPressMouseArea` marquee box
+/// (`selectedBox`: `LVColor.White0A` fill `#363636` over `#262626`, `LVColor.White1A` border
+/// `#3E3E3E`, `radius: 2`; on desktop `!isTouchMode`, `onPositionChanged` activates immediately
+/// on the first `1px` of movement while a `0px` click stays a deselect click).
+pub(super) const MEDIA_MARQUEE_THRESHOLD_PX: f32 = 1.0;
 pub(super) const MEDIA_MARQUEE_FILL: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 pub(super) const MEDIA_MARQUEE_BORDER: Color32 = Color32::from_rgba_premultiplied(32, 32, 32, 32);
 
@@ -1697,11 +1732,15 @@ pub(super) fn show_media_panel(
             ui_state.media_import_menu_open = false;
         }
 
-        // Active filter breadcrumb (`All` / `Video` / `Audio` / `Image`, `Breadcrumb` `topMargin: 48, height: 16`)
+        // Active filter breadcrumb (`All` / `Video` / `Audio` / `Image`, `Breadcrumb` `topMargin: 48, height: 16`,
+        // `BreadcrumbItem.qml:59-64` `width: text + 6`, `radius: 4`, `LVColor.White0A` hover pill)
         // plus optional folder pills/breadcrumb when folders were created via `"New folder with selected item"`.
         let filter_labels = ["All", "Video", "Audio", "Image"];
         let active_filter_label = filter_labels[ui_state.media_filter_kind.min(3)];
-        let all_y = (content_rect.min.y + 48.0 + 8.0).round();
+        let all_y = (content_rect.min.y
+            + MEDIA_BREADCRUMB_TOP_MARGIN
+            + MEDIA_BREADCRUMB_HEIGHT * 0.5)
+            .round();
         let active_folder_name = ui_state.active_media_folder_id.and_then(|fid| {
             ui_state
                 .media_folders
@@ -1718,20 +1757,22 @@ pub(super) fn show_media_panel(
             panel_bg,
         );
         let all_rect = Rect::from_min_size(
-            Pos2::new(left_x, all_y - 8.0),
-            Vec2::new(all_w + 4.0, 16.0),
+            Pos2::new((left_x - 3.0).round(), all_y - MEDIA_BREADCRUMB_HEIGHT * 0.5),
+            Vec2::new((all_w + 6.0).round(), MEDIA_BREADCRUMB_HEIGHT),
         );
+        let all_hover_bg = Color32::from_rgb(0x36, 0x36, 0x36); // `LVColor.White0A` over `#262626`
         if active_folder_name.is_some() {
             let all_resp = ui.interact(
                 all_rect,
                 egui::Id::NULL.with("ed_media_crumb_all"),
                 Sense::click(),
             );
-            let fg = if all_resp.hovered() {
+            let (fg, bg) = if all_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::WHITE
+                ui.painter().rect_filled(all_rect, CornerRadius::same(4), all_hover_bg);
+                (Color32::WHITE, all_hover_bg)
             } else {
-                rgb(EditorPalette::TEXT_SECONDARY)
+                (rgb(EditorPalette::TEXT_SECONDARY), panel_bg)
             };
             cleartype_text.paint_left_center_w(
                 ui,
@@ -1740,7 +1781,7 @@ pub(super) fn show_media_panel(
                 11.0,
                 CtWeight::Medium,
                 fg,
-                panel_bg,
+                bg,
             );
             if all_resp.clicked() {
                 ui_state.active_media_folder_id = None;
@@ -1767,6 +1808,17 @@ pub(super) fn show_media_panel(
                 );
             }
         } else {
+            let all_resp = ui.interact(
+                all_rect,
+                egui::Id::NULL.with("ed_media_crumb_all_root"),
+                Sense::click(),
+            );
+            let bg = if all_resp.hovered() && ui_state.media_marquee.is_none() {
+                ui.painter().rect_filled(all_rect, CornerRadius::same(4), all_hover_bg);
+                all_hover_bg
+            } else {
+                panel_bg
+            };
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, all_y),
@@ -1774,7 +1826,7 @@ pub(super) fn show_media_panel(
                 11.0,
                 CtWeight::Medium,
                 rgb(EditorPalette::TEXT_PRIMARY),
-                panel_bg,
+                bg,
             );
             // Compact folder filter chips inline beside `All` whenever folders exist.
             let mut chip_x = (left_x + all_w + 10.0).round();
@@ -1883,12 +1935,11 @@ pub(super) fn show_media_panel(
             if ui_state.media_sort_latest_first { ord.reverse() } else { ord }
         });
 
-        // Scrollable media asset area matching `LocalMediaImport2.qml` + `MediaInfoView.qml`:
+        // Scrollable media asset area matching `LocalMediaImport2.qml:831-866` + `MediaInfoView.qml`:
+        // `collectionListView.anchors.top = breadcrumb.bottom` (`all_y + 8.0` = `content_rect.min.y + 64.0`)
+        // with `gridview.topMargin = 8.0` above Row 1 (`content_rect.min.y + 72.0`).
         // Grid mode (`120×80`, `r=8`, `col_gap=16`, `row_pitch=112`) OR Filmstrip List mode (`full_w × 52`, `r=4`).
-        let grid_rect = Rect::from_min_max(
-            Pos2::new(content_rect.min.x, all_y + 12.0),
-            Pos2::new(content_rect.max.x, clipper_rect.min.y),
-        );
+        let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_rect.min.y);
         let usable_w = (grid_rect.width() - 24.0).max(120.0);
         let (card_w, thumb_h, thumb_radius, cols, col_gap, row_gap) = if ui_state.media_list_mode {
             (usable_w, 52.0, 4_u8, 1_usize, 0.0, 12.0)
@@ -1903,7 +1954,7 @@ pub(super) fn show_media_panel(
         let total_grid_h = if rows == 0 {
             0.0
         } else {
-            4.0 + (rows as f32) * card_h + ((rows - 1) as f32) * row_gap + 16.0
+            MEDIA_GRID_TOP_MARGIN + (rows as f32) * card_h + ((rows - 1) as f32) * row_gap + 16.0
         };
         let max_grid_scroll = (total_grid_h - grid_rect.height()).max(0.0);
         let mut grid_scrolled_this_frame = false;
@@ -1980,7 +2031,7 @@ pub(super) fn show_media_panel(
                 let col = v_idx % cols;
                 let row = v_idx / cols;
                 let cx = (left_x + (col as f32) * (card_w + col_gap)).round();
-                let cy = (grid_rect.min.y + 4.0 - ui_state.media_grid_scroll_y
+                let cy = (grid_rect.min.y + MEDIA_GRID_TOP_MARGIN - ui_state.media_grid_scroll_y
                     + (row as f32) * (card_h + row_gap))
                     .round();
                 let thumb_rect = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(card_w, thumb_h));
@@ -2016,7 +2067,24 @@ pub(super) fn show_media_panel(
         let mut drag_candidate: Option<MediaDragCandidate> = None;
         let dragging_media = ui_state.dragging_media_id.is_some();
         let mut hit_any_media_card = false;
-        let (ctrl_mod, shift_mod) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.command, i.modifiers.shift));
+        let (ctrl_mod, shift_mod, prim_pressed, sec_pressed, press_origin_pos, latest_pointer_pos, interact_pointer_pos) =
+            ui.input(|i| {
+                (
+                    i.modifiers.ctrl || i.modifiers.command,
+                    i.modifiers.shift,
+                    i.pointer.primary_pressed(),
+                    i.pointer.secondary_pressed(),
+                    media_press_origin_for_hit(i.pointer.press_origin(), i.pointer.interact_pos()),
+                    i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+                    i.pointer.interact_pos(),
+                )
+            });
+        let press_frame = prim_pressed || sec_pressed;
+        let card_hit_pos = if press_frame {
+            press_origin_pos
+        } else {
+            interact_pointer_pos
+        };
         ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
             ui.set_clip_rect(grid_rect);
             if visible_indices.is_empty() {
@@ -2042,7 +2110,7 @@ pub(super) fn show_media_panel(
                 } else {
                     card_rect.intersect(grid_rect)
                 };
-                if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| keep_rect.contains(p))) {
+                if card_hit_pos.is_some_and(|p| keep_rect.contains(p)) {
                     hit_any_media_card = true;
                 }
                 let is_preview_selected = state.selected_media_id == Some(asset.id);
@@ -2100,12 +2168,16 @@ pub(super) fn show_media_panel(
                         ui.ctx()
                             .set_cursor_image(Some(editor_icons.cursor_cut_left.clone()));
                         handle_active = true;
-                        hit_any_media_card = true;
+                        if !press_frame || press_origin_pos.is_some_and(|p| left_hit.contains(p)) {
+                            hit_any_media_card = true;
+                        }
                     } else if r_resp.hovered() || r_resp.dragged() {
                         ui.ctx()
                             .set_cursor_image(Some(editor_icons.cursor_cut_right.clone()));
                         handle_active = true;
-                        hit_any_media_card = true;
+                        if !press_frame || press_origin_pos.is_some_and(|p| right_hit.contains(p)) {
+                            hit_any_media_card = true;
+                        }
                     }
                     handle_dragging = l_resp.dragged() || r_resp.dragged();
                     if l_resp.dragged() || l_resp.drag_stopped() {
@@ -2178,7 +2250,9 @@ pub(super) fn show_media_panel(
                         );
                         if add_resp.hovered() {
                             add_btn_hovered = true;
-                            hit_any_media_card = true;
+                            if !press_frame || press_origin_pos.is_some_and(|p| add_hit.contains(p)) {
+                                hit_any_media_card = true;
+                            }
                             add_btn_tooltip =
                                 Some(Pos2::new(add_btn_rect.center().x, add_btn_rect.max.y + 4.0));
                         }
@@ -2193,15 +2267,10 @@ pub(super) fn show_media_panel(
                 let card_hovered =
                     (pointer_over_thumb || add_btn_hovered) && !handle_active && !dragging_media;
                 // Record a potential drag-out press (primary button only; right-click opens CapCut's
-                // Media context menu `MediaInfoView.qml` `onRightClicked`).
+                // Media context menu `MediaInfoView.qml` `onRightClicked`). Check `press_origin_pos`
+                // so a fast top-gap press+drag into Row 1 never starts a card drag instead of marquee.
                 if !handle_active && !add_btn_hovered && !dragging_media && !ui_state.media_click_over_popup {
-                    let (prim, press) = ui.input(|i| {
-                        (
-                            i.pointer.primary_pressed(),
-                            i.pointer.interact_pos(),
-                        )
-                    });
-                    if let Some(p) = press.filter(|p| prim && thumb_hit.contains(*p)) {
+                    if let Some(p) = press_origin_pos.filter(|p| prim_pressed && thumb_hit.contains(*p)) {
                         drag_candidate = Some(MediaDragCandidate {
                             media_id: asset.id,
                             press_pos: p,
@@ -2510,11 +2579,19 @@ pub(super) fn show_media_panel(
 
             // CapCut 10.0 `VECollectionView` translucent marquee rubber-band rectangle (`selectedBox`,
             // `r=2`, `LVColor.White0A` fill `#363636` / `LVColor.White1A` border `#3E3E3E`).
-            // Painted unclipped inside `grid_rect`'s clip rect so scrolled-off anchor edges clip cleanly.
+            // Painted unclipped inside `grid_rect`'s clip rect so scrolled-off anchor edges clip cleanly,
+            // and visible even for strictly vertical/horizontal drags (`width >= 1 || height >= 1`).
             if let Some(box_rect) = media_marquee_box {
-                if box_rect.width() >= 1.0 && box_rect.height() >= 1.0 {
+                if box_rect.width() >= 1.0 || box_rect.height() >= 1.0 {
+                    let paint_rect = Rect::from_min_max(
+                        box_rect.min,
+                        Pos2::new(
+                            box_rect.max.x.max(box_rect.min.x + 1.0),
+                            box_rect.max.y.max(box_rect.min.y + 1.0),
+                        ),
+                    );
                     ui.painter().rect(
-                        box_rect,
+                        paint_rect,
                         CornerRadius::same(2),
                         MEDIA_MARQUEE_FILL,
                         Stroke::new(1.0, MEDIA_MARQUEE_BORDER),
@@ -2805,41 +2882,64 @@ pub(super) fn show_media_panel(
             }
         }
 
-        // CapCut `VECollectionView.qml:217` + `LocalMediaImport2.qml:1843-1857,3214`:
-        // clicking blank Media grid space starts a potential marquee rubber-band multi-select (and
-        // deselects on click when not holding Ctrl); clicking the toolbar blank gap deselects.
-        let (is_prim, is_sec, press_pos) = ui.input(|i| {
-            (
-                i.pointer.primary_pressed(),
-                i.pointer.secondary_pressed(),
-                i.pointer.interact_pos(),
-            )
-        });
-        if let Some(pos) = press_pos {
-            if is_prim
+        // CapCut `VECollectionView.qml:199-246` + `LocalMediaImport2.qml:831-860,1843-1857,3214`:
+        // clicking blank Media grid space (including the full `8px` topMargin `[+64..+72)` below `"All"`)
+        // starts a marquee rubber-band multi-select (and deselects on a pure click when not holding Ctrl);
+        // clicking the toolbar blank gap deselects. Uses `press_origin_pos` so fast press+drag within the
+        // same frame from the top strip into Row 1 immediately activates marquee instead of failing.
+        if let Some(pos) = press_origin_pos {
+            if prim_pressed
                 && grid_rect.contains(pos)
                 && !hit_any_media_card
                 && !dragging_media
                 && !ui_state.media_click_over_popup
             {
+                let cur_pos = latest_pointer_pos.unwrap_or(pos);
+                let active = cur_pos.distance(pos) >= MEDIA_MARQUEE_THRESHOLD_PX;
+                let base_selection = if ctrl_mod {
+                    state.selected_media_ids_effective()
+                } else {
+                    Vec::new()
+                };
+                if active {
+                    let logical_box = compute_media_marquee_box_rect(
+                        pos,
+                        ui_state.media_grid_scroll_y,
+                        cur_pos,
+                        ui_state.media_grid_scroll_y,
+                        grid_rect,
+                    );
+                    let pairs: Vec<(u64, Rect)> =
+                        card_entries.iter().map(|&(id, _, cr)| (id, cr)).collect();
+                    let next_sel = compute_media_marquee_selected_ids(
+                        logical_box,
+                        &pairs,
+                        ctrl_mod,
+                        &base_selection,
+                    );
+                    let was_previewing = state.selected_media_id.is_some();
+                    state.set_media_box_selection(next_sel);
+                    if was_previewing {
+                        state.is_playing = false;
+                        state.preview_time_secs = 0.0;
+                        ui_state.reset_player_cache();
+                    }
+                    ui.ctx().request_repaint();
+                }
                 ui_state.media_marquee = Some(MediaMarqueeState {
                     start_pos: pos,
                     start_scroll_y: ui_state.media_grid_scroll_y,
-                    current_pos: pos,
-                    active: false,
+                    current_pos: cur_pos,
+                    active,
                     additive: ctrl_mod,
-                    base_selection: if ctrl_mod {
-                        state.selected_media_ids_effective()
-                    } else {
-                        Vec::new()
-                    },
+                    base_selection,
                 });
             }
             if !ctrl_mod
                 && classify_media_deselect_click(
                     pos,
-                    is_prim,
-                    is_sec,
+                    prim_pressed,
+                    sec_pressed,
                     grid_rect,
                     toolbar_blank_gap,
                     Rect::NOTHING,

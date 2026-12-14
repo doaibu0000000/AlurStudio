@@ -2316,6 +2316,146 @@ fn media_marquee_and_multi_drag_badge_and_ghosts_match_capcut_10_rea() {
         6,
         "all 6 clips including scrolled-off Row 3 must stay selected"
     );
+
+    // 5. CapCut 10.0 `LocalMediaImport2.qml:831-866,1800-1812` + `QUICollectionClipView.qml:128-137`:
+    //    `grid_rect.min.y = breadcrumb.bottom` (`content_top + 64.0`) with full `8px` `topMargin`
+    //    above Row 1 (`content_top + 72.0`), `1px` desktop marquee activation threshold, and
+    //    press-origin hit testing so fast downward drags from the top strip never fail or grab Row 1.
+    let content_top = media_panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let sample_content = Rect::from_min_max(
+        Pos2::new(media_panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, content_top),
+        media_panel_rect.max,
+    );
+    let (all_y, computed_grid) =
+        compute_media_grid_rect(sample_content, media_panel_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT);
+    assert_eq!(all_y, (content_top + 56.0).round());
+    assert_eq!(computed_grid.min.y, (content_top + 64.0).round());
+    assert_eq!(MEDIA_GRID_TOP_MARGIN, 8.0);
+    assert_eq!(MEDIA_MARQUEE_THRESHOLD_PX, 1.0);
+    assert_eq!(
+        media_press_origin_for_hit(Some(Pos2::new(167.0, content_top + 65.0)), Some(Pos2::new(170.0, content_top + 90.0))),
+        Some(Pos2::new(167.0, content_top + 65.0))
+    );
+
+    // Release previous drag & clear selection, verify scroll is at 0.0.
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.0,
+        vec![egui::Event::PointerButton {
+            pos: drag_above,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    st.clear_media_selection();
+    ui_st.media_grid_scroll_y = 0.0;
+    ui_st.media_drag_candidate = None;
+
+    // 5a. Press right at `breadcrumb.bottom` (`content_top + 64.0`, exact top edge from recording)
+    //     directly above Card 1 (`x = 167`), move down 12px into Card 1 -> selects Card 1 cleanly!
+    let top_edge_press = Pos2::new(167.0, content_top + 64.0);
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.1,
+        vec![
+            egui::Event::PointerMoved(top_edge_press),
+            egui::Event::PointerButton {
+                pos: top_edge_press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        ui_st.media_marquee.is_some(),
+        "pressing at breadcrumb.bottom (content_top + 64.0) must arm Media marquee"
+    );
+    assert!(ui_st.media_drag_candidate.is_none());
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.15,
+        vec![egui::Event::PointerMoved(Pos2::new(167.0, content_top + 82.0))],
+    );
+    assert_eq!(
+        st.selected_media_count(),
+        1,
+        "dragging straight down from breadcrumb.bottom into Row 1 must select Card 1"
+    );
+    // Continue dragging past bottom edge -> auto-scrolls & selects all 6!
+    for f in 1..=20 {
+        step_media(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            2.15 + (f as f64) * (1.0 / 30.0),
+            vec![egui::Event::PointerMoved(Pos2::new(360.0, 385.0))],
+        );
+    }
+    assert_eq!(st.selected_media_count(), 6);
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.0,
+        vec![egui::Event::PointerButton {
+            pos: Pos2::new(360.0, 385.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    // 5b. Fast single-frame flick: press in top 8px gap (`content_top + 66.0`) AND move into Card 1
+    //     (`content_top + 92.0`) in the VERY SAME frame -> must start active marquee & select Card 1
+    //     immediately without Card 1 stealing `media_drag_candidate`!
+    st.clear_media_selection();
+    ui_st.media_grid_scroll_y = 0.0;
+    ui_st.media_drag_candidate = None;
+    let fast_press = Pos2::new(167.0, content_top + 66.0);
+    let fast_move = Pos2::new(172.0, content_top + 92.0);
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        3.2,
+        vec![
+            egui::Event::PointerMoved(fast_press),
+            egui::Event::PointerButton {
+                pos: fast_press,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerMoved(fast_move),
+        ],
+    );
+    assert!(
+        ui_st.media_marquee.as_ref().is_some_and(|m| m.active),
+        "same-frame fast press+drag from 8px top gap into Card 1 must immediately activate marquee"
+    );
+    assert!(
+        ui_st.media_drag_candidate.is_none(),
+        "Card 1 must NOT steal drag_candidate when press originated in the 8px top gap"
+    );
+    assert_eq!(
+        st.selected_media_count(),
+        1,
+        "fast press+drag from top gap into Card 1 must select Card 1 on the same frame"
+    );
 }
 
 #[test]
