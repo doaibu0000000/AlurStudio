@@ -21,6 +21,9 @@ use ::timeline::EditorWorkspaceState;
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+use crate::cover_selector::{
+    show_cover_selector_dialog, CoverSelectionResult, CoverSelectorState,
+};
 use crate::editor::{paint_instant_lv_tooltip, paint_lv_menu_surface};
 use crate::editor_icons::EditorIconTextures;
 
@@ -586,8 +589,9 @@ pub struct ExportDialogState {
     pub stage: ExportUiStage,
     pub settings: ExportSettings,
     pub open_combo: Option<ExportOpenCombo>,
-    pub editing_cover: bool,
+    pub cover_selector: CoverSelectorState,
     pub cover_time_secs: f64,
+    pub custom_cover_path: Option<String>,
     pub cover_texture: Option<egui::TextureHandle>,
     resolution_user_modified: bool,
     cover_rx: Option<mpsc::Receiver<egui::ColorImage>>,
@@ -604,8 +608,9 @@ impl Default for ExportDialogState {
             stage: ExportUiStage::Home,
             settings: ExportSettings::default(),
             open_combo: None,
-            editing_cover: false,
+            cover_selector: CoverSelectorState::default(),
             cover_time_secs: 0.0,
+            custom_cover_path: None,
             cover_texture: None,
             resolution_user_modified: false,
             cover_rx: None,
@@ -651,10 +656,11 @@ impl ExportDialogState {
         self.settings.canvas_aspect_ratio = aspect;
         self.stage = ExportUiStage::Home;
         self.open_combo = None;
-        self.editing_cover = false;
+        self.cover_selector.close();
         self.cover_time_secs = state
             .timeline_playhead_secs
             .clamp(0.0, state.timeline_duration_secs());
+        self.custom_cover_path = None;
         self.cover_texture = None;
         self.cover_rx = None;
         self.open = true;
@@ -668,7 +674,7 @@ impl ExportDialogState {
         self.worker_rx = None;
         self.started_at = None;
         self.open_combo = None;
-        self.editing_cover = false;
+        self.cover_selector.close();
         self.open = false;
         self.stage = ExportUiStage::Home;
     }
@@ -1607,7 +1613,7 @@ fn start_export_job(
     dialog.cancel_flag = Some(cancel_flag);
     dialog.started_at = Some(started_at);
     dialog.open_combo = None;
-    dialog.editing_cover = false;
+    dialog.cover_selector.close();
     dialog.stage = ExportUiStage::Compiling {
         progress: 0.0,
         elapsed_secs: 0.0,
@@ -2048,7 +2054,7 @@ pub fn show_export_dialog(
     let mut toast: Option<String> = None;
 
     let is_compiling = matches!(dialog.stage, ExportUiStage::Compiling { .. });
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !dialog.cover_selector.open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if dialog.open_combo.is_some() {
             dialog.open_combo = None;
         } else if !is_compiling {
@@ -2269,124 +2275,71 @@ pub fn show_export_dialog(
                 }
             }
 
-            // Top-left `[✎ Edit cover]` dark pill (`res_a06fc92.qml:274-329`: `left: 8, top: 8, h: 22, r: 4, rgba(0,0,0,0.35)`).
+            // Top-left `[✎ Edit cover]` dark pill (`ExportCoverPreview.qml:274-340`:
+            // `left: 8, top: 8, w: max(76, row), h: 20, r: 4, rgba(0,0,0,0.30)`, `14×14` `cover_edit_btn.svg`).
             if matches!(dialog.stage, ExportUiStage::Home) && !audio_only {
-                let pill_w = if dialog.editing_cover { 60.0 } else { 82.0 };
+                let edit_lbl = "Edit cover";
+                let lbl_w = cleartype_text.measure_width(
+                    ui,
+                    edit_lbl,
+                    11.0,
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xEA, 0xEA, 0xEF),
+                    Color32::from_rgb(0x28, 0x28, 0x2C),
+                );
+                let pill_w = (3.0 + 14.0 + 3.0 + lbl_w + 5.0).max(76.0).round();
                 let edit_btn_rect = Rect::from_min_size(
                     Pos2::new(
                         (drawn_cover_rect.min.x + 8.0).round(),
                         (drawn_cover_rect.min.y + 8.0).round(),
                     ),
-                    Vec2::new(pill_w, 22.0),
+                    Vec2::new(pill_w, 20.0),
                 );
                 let edit_resp = ui.interact(
                     edit_btn_rect,
                     egui::Id::NULL.with("ed_export_edit_cover"),
                     Sense::click(),
                 );
-                let edit_bg = if edit_resp.hovered() {
+                let edit_bg = if edit_resp.is_pointer_button_down_on() {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 140)
+                } else if edit_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 145)
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 115)
                 } else {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 96)
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 77)
                 };
                 ui.painter()
                     .rect_filled(edit_btn_rect, CornerRadius::same(4), edit_bg);
-                if dialog.editing_cover {
-                    cleartype_text.paint_center_w(
-                        ui,
-                        edit_btn_rect.center(),
-                        "Done",
-                        11.0,
-                        CtWeight::SemiBold,
-                        Color32::WHITE,
-                        Color32::from_rgb(0x28, 0x28, 0x2C),
-                    );
-                } else {
-                    ui.painter().image(
-                        editor_icons.export_cover_pencil.id(),
-                        Rect::from_min_size(
-                            Pos2::new(edit_btn_rect.min.x + 5.0, (edit_btn_rect.center().y - 7.0).round()),
-                            Vec2::splat(14.0),
+                ui.painter().image(
+                    editor_icons.export_cover_pencil.id(),
+                    Rect::from_min_size(
+                        Pos2::new(
+                            edit_btn_rect.min.x + 3.0,
+                            (edit_btn_rect.center().y - 7.0).round(),
                         ),
-                        uv,
-                        Color32::WHITE,
-                    );
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(edit_btn_rect.min.x + 22.0, edit_btn_rect.center().y),
-                        "Edit cover",
-                        11.0,
-                        CtWeight::SemiBold,
-                        Color32::WHITE,
-                        Color32::from_rgb(0x28, 0x28, 0x2C),
-                    );
-                }
+                        Vec2::splat(14.0),
+                    ),
+                    uv,
+                    Color32::WHITE,
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(edit_btn_rect.min.x + 20.0, edit_btn_rect.center().y),
+                    edit_lbl,
+                    11.0,
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xEA, 0xEA, 0xEF),
+                    Color32::from_rgb(0x28, 0x28, 0x2C),
+                );
                 if edit_resp.clicked() {
-                    dialog.editing_cover = !dialog.editing_cover;
-                    if dialog.editing_cover {
-                        spawn_cover_frame_decode(
-                            dialog,
-                            state,
-                            dialog.cover_time_secs,
-                            ui.ctx().clone(),
-                        );
-                    }
-                }
-
-                if dialog.editing_cover {
-                    let below_y = drawn_cover_rect.max.y + 12.0;
-                    let dur = state.timeline_duration_secs().max(0.1);
-                    let slider_w = drawn_cover_rect.width().max(180.0);
-                    let slider_x = (drawn_cover_rect.center().x - slider_w * 0.5).round();
-                    let slider_rect =
-                        Rect::from_min_size(Pos2::new(slider_x, below_y), Vec2::new(slider_w, 20.0));
-                    let sresp = ui.interact(
-                        slider_rect,
-                        egui::Id::NULL.with("ed_export_cover_scrub"),
-                        Sense::click_and_drag(),
-                    );
-                    if sresp.hovered() || sresp.dragged() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    let frac = (dialog.cover_time_secs / dur).clamp(0.0, 1.0) as f32;
-                    let cy = slider_rect.center().y.round();
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(slider_x, cy - 1.5), Vec2::new(slider_w, 3.0)),
-                        CornerRadius::same(1),
-                        Color32::from_rgb(0x42, 0x42, 0x46),
-                    );
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(slider_x, cy - 1.5),
-                            Vec2::new(slider_w * frac, 3.0),
-                        ),
-                        CornerRadius::same(1),
-                        rgb(EditorPalette::BRAND_CYAN),
-                    );
-                    ui.painter()
-                        .circle_filled(Pos2::new(slider_x + slider_w * frac, cy), 5.5, Color32::WHITE);
-                    if (sresp.dragged() || sresp.clicked()) && sresp.interact_pointer_pos().is_some()
-                    {
-                        if let Some(p) = sresp.interact_pointer_pos() {
-                            let nf = ((p.x - slider_x) / slider_w).clamp(0.0, 1.0);
-                            dialog.cover_time_secs = f64::from(nf) * dur;
-                            spawn_cover_frame_decode(
-                                dialog,
-                                state,
-                                dialog.cover_time_secs,
-                                ui.ctx().clone(),
-                            );
-                        }
-                    }
-                    cleartype_text.paint_center_w(
-                        ui,
-                        Pos2::new(drawn_cover_rect.center().x, below_y + 26.0),
-                        &format!("Cover frame: {}", format_hms(dialog.cover_time_secs)),
-                        10.5,
-                        CtWeight::Regular,
-                        Color32::from_rgb(0x98, 0x98, 0xA0),
-                        modal_bg,
+                    dialog.open_combo = None;
+                    dialog.cover_selector.open_for_timeline(
+                        state,
+                        dialog.cover_time_secs,
+                        dialog.settings.canvas_aspect_ratio,
+                        dialog.settings.project_fps.nominal_fps(),
+                        dialog.custom_cover_path.as_deref(),
+                        Some(ui.ctx()),
                     );
                 }
             }
@@ -3518,7 +3471,8 @@ pub fn show_export_dialog(
                     );
                     if can_export
                         && (ok_resp.clicked()
-                            || (dialog.open_combo.is_none()
+                            || (!dialog.cover_selector.open
+                                && dialog.open_combo.is_none()
                                 && !ui.ctx().egui_wants_keyboard_input()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                     {
@@ -3698,6 +3652,56 @@ pub fn show_export_dialog(
 
     if let Some((tip_pos, tip_text)) = pending_tooltip {
         paint_instant_lv_tooltip(ui, tip_pos, parent_rect, tip_text, cleartype_text);
+    }
+
+    // Render CapCut 10.0 `Select a cover` modal (`CoverSelectorView.qml`) above the Export modal.
+    if dialog.cover_selector.open {
+        let fallback_tex = dialog
+            .cover_texture
+            .as_ref()
+            .or_else(|| player_live_texture.map(|(_, t)| t))
+            .or_else(|| {
+                state
+                    .timeline_clips
+                    .iter()
+                    .find_map(|c| media_textures.get(&c.media_id))
+            });
+        if let Some(selection) = show_cover_selector_dialog(
+            ui,
+            parent_rect,
+            state,
+            &mut dialog.cover_selector,
+            fallback_tex,
+            editor_icons,
+            cleartype_text,
+        ) {
+            match selection {
+                CoverSelectionResult::VideoFrame {
+                    time_secs,
+                    preview_image,
+                } => {
+                    dialog.cover_time_secs = time_secs;
+                    dialog.custom_cover_path = None;
+                    if let Some(img) = preview_image {
+                        dialog.cover_texture = Some(ui.ctx().load_texture(
+                            "ed_export_cover_frame",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    } else {
+                        spawn_cover_frame_decode(dialog, state, time_secs, ui.ctx().clone());
+                    }
+                }
+                CoverSelectionResult::LocalImage { path, image } => {
+                    dialog.custom_cover_path = path;
+                    dialog.cover_texture = Some(ui.ctx().load_texture(
+                        "ed_export_cover_frame",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+        }
     }
 
     if open_folder_clicked {
