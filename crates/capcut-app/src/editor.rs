@@ -352,6 +352,8 @@ pub struct EditorUiState {
     pub main_menu_submenu: Option<usize>,
     pub main_menu_import_open: bool,
     pub layout_menu_open: bool,
+    pub credits_popup_open: bool,
+    pub credits_popup_close_at: Option<f64>,
     pub select_tool_menu_open: bool,
     pub select_tool_highlight_idx: usize,
     /// Horizontal scroll offset (`contentX`, in logical px) of CapCut 10.0 `leftTabBar`.
@@ -3272,7 +3274,8 @@ fn show_title_bar(
     );
     cursor_x = credits_rect.min.x - 8.0;
     let credits_resp = ui.interact(credits_rect, egui::Id::NULL.with("ed_credits_btn"), Sense::click());
-    let credits_bg = if credits_resp.hovered() {
+    let credits_hovered = credits_resp.hovered();
+    let credits_bg = if credits_hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         rgb(EditorPalette::TITLEBAR_PILL_HOVER)
     } else {
@@ -3298,7 +3301,17 @@ fn show_title_bar(
         credits_bg,
     );
     if credits_resp.clicked() {
+        ui_state.credits_popup_open = false;
+        ui_state.credits_popup_close_at = None;
         ui_state.show_toast(format!("Remaining credits: {}", state.credits_balance), now);
+    } else if credits_hovered
+        && !ui_state.menu_open
+        && !ui_state.layout_menu_open
+        && !ui_state.share_dialog_open
+        && !ui_state.shortcuts_dialog_open
+    {
+        ui_state.credits_popup_open = true;
+        ui_state.credits_popup_close_at = None;
     }
 
     // 5. `Pro` subscribed pill (`MainTitleSubscribeView.qml` + `svip_text_subscribed_tag.svg`: `50×22`, `r=6`, `#4F4F4F`, `8 + 34 + 8`).
@@ -3413,10 +3426,269 @@ fn show_title_bar(
 
     // Popups anchored to titlebar buttons.
     if ui_state.menu_open {
+        ui_state.credits_popup_open = false;
         show_main_menu_popup(ui, menu_rect, state, ui_state, editor_icons, cleartype_text, command);
     }
     if ui_state.layout_menu_open {
+        ui_state.credits_popup_open = false;
         show_layout_menu_popup(ui, rect, layout_rect, state, ui_state, editor_icons, cleartype_text);
+    }
+    if ui_state.credits_popup_open {
+        show_credits_popup(
+            ui,
+            rect,
+            credits_rect,
+            credits_hovered,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            now,
+        );
+    }
+}
+
+/// CapCut 10.0 `MainWindowStyleTitleBar.qml:2323-2621` hover Credits breakdown popover (`306px` wide,
+/// `#2F2F2F` `Fill_Background_Level4`, `radius: 8`, `16px` margins/spacing, `200ms` close grace timer).
+#[allow(clippy::too_many_arguments)]
+fn show_credits_popup(
+    ui: &egui::Ui,
+    titlebar_rect: Rect,
+    credits_rect: Rect,
+    trigger_hovered: bool,
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    now: f64,
+) {
+    const POPUP_W: f32 = 306.0;
+    const MARGIN: f32 = 16.0;
+    const SPACING: f32 = 16.0;
+    const DIVIDER_H: f32 = 1.0;
+    const USAGE_H: f32 = 48.0;
+    const CLOSE_GRACE_SECS: f64 = 0.20;
+
+    // Height: top margin(16) + "Credits left"(16) + 12px gap + balance row(32) + 16 + divider(1)
+    // + 16 + "Credits by source"(15) + 16 + "Subscription credits"(18) + 16 + divider(1) + usage_h(48) = 227px.
+    let popup_h = 227.0;
+    let popup_x = (credits_rect.max.x - POPUP_W)
+        .max(titlebar_rect.min.x + 8.0)
+        .round();
+    let popup_y = (credits_rect.max.y + 8.0).round();
+    let popup_pos = Pos2::new(popup_x, popup_y);
+    let bg = Color32::from_rgb(0x2F, 0x2F, 0x2F);
+    let divider_col = Color32::from_rgb(0x36, 0x36, 0x36);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let credits_str = state.credits_balance.to_string();
+
+    let mut close_now = ui.input(|i| i.key_pressed(egui::Key::Escape))
+        || ui_state.share_dialog_open
+        || ui_state.shortcuts_dialog_open;
+
+    let area_resp = egui::Area::new(egui::Id::NULL.with("ed_credits_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(popup_pos)
+        .show(ui.ctx(), |ui| {
+            let (rect, _bg_resp) = ui.allocate_exact_size(Vec2::new(POPUP_W, popup_h), Sense::hover());
+            ui.painter().add(egui::Shape::rect_filled(
+                rect.translate(Vec2::new(0.0, 4.0)),
+                CornerRadius::same(8),
+                Color32::from_black_alpha(70),
+            ));
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(8),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x40)),
+                StrokeKind::Inside,
+            );
+
+            let inner_l = rect.min.x + MARGIN;
+            let inner_r = rect.max.x - MARGIN;
+            let mut y = rect.min.y + MARGIN;
+
+            // 1. "Credits left" (`LVFont.SubtitleRegular12`, `#D4D4D4`).
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(inner_l, (y + 8.0).round()),
+                "Credits left",
+                12.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xD4, 0xD4, 0xD4),
+                bg,
+            );
+            y += 16.0 + (SPACING - 4.0);
+
+            // 2. Balance row: `12×12` star + `28px` Medium balance + `"Upgrade"` cyan `LVButton` (`28px` h).
+            let row_cy = (y + 16.0).round();
+            ui.painter().image(
+                editor_icons.credits_star.id(),
+                Rect::from_min_size(Pos2::new(inner_l, row_cy - 6.0), Vec2::splat(12.0)),
+                uv,
+                Color32::WHITE,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(inner_l + 15.0, row_cy),
+                &credits_str,
+                28.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0),
+                bg,
+            );
+
+            let upg_tw = cleartype_text.measure_width(
+                ui,
+                "Upgrade",
+                12.0,
+                CtWeight::Medium,
+                Color32::WHITE,
+                rgb(EditorPalette::BRAND_CYAN),
+            );
+            let upg_w = (upg_tw + 24.0).round().max(64.0);
+            let upg_rect = Rect::from_min_size(
+                Pos2::new((inner_r - upg_w).round(), (row_cy - 14.0).round()),
+                Vec2::new(upg_w, 28.0),
+            );
+            let upg_resp = ui.interact(upg_rect, egui::Id::NULL.with("ed_credits_upgrade_btn"), Sense::click());
+            let upg_bg = if upg_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().rect_filled(upg_rect, CornerRadius::same(6), upg_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                upg_rect.center(),
+                "Upgrade",
+                12.0,
+                CtWeight::Medium,
+                Color32::WHITE,
+                upg_bg,
+            );
+            if upg_resp.clicked() {
+                close_now = true;
+                ui_state.show_toast("Upgrade Pro plan selected", now);
+            }
+
+            y += 32.0 + SPACING;
+
+            // 3. Divider 1 (`1px #363636`).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_r - inner_l, DIVIDER_H)),
+                CornerRadius::ZERO,
+                divider_col,
+            );
+            y += DIVIDER_H + SPACING;
+
+            // 4. "Credits by source" (`#909090`).
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(inner_l, (y + 7.5).round()),
+                "Credits by source",
+                12.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x90, 0x90, 0x90),
+                bg,
+            );
+            y += 15.0 + SPACING;
+
+            // 5. "Subscription credits" (`LVFont.SubtitleMedium14`, `#E0E0E0`) + balance on right.
+            let sub_cy = (y + 9.0).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(inner_l, sub_cy),
+                "Subscription credits",
+                14.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0),
+                bg,
+            );
+            let sub_amt_w = cleartype_text.measure_width(
+                ui,
+                &credits_str,
+                14.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0),
+                bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((inner_r - sub_amt_w).round(), sub_cy),
+                &credits_str,
+                14.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0),
+                bg,
+            );
+            y += 18.0 + SPACING;
+
+            // 6. Divider 2 (`1px #363636`).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(inner_l, y), Vec2::new(inner_r - inner_l, DIVIDER_H)),
+                CornerRadius::ZERO,
+                divider_col,
+            );
+            y += DIVIDER_H;
+
+            // 7. Full-bleed "Usage details" row (`height: 48`, hover `#3B3B3B`, `radius: 8`).
+            let usage_rect = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(POPUP_W, USAGE_H));
+            let usage_resp = ui.interact(usage_rect, egui::Id::NULL.with("ed_credits_usage_btn"), Sense::click());
+            let usage_bg = if usage_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                let hbg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+                ui.painter().rect_filled(usage_rect, CornerRadius::same(8), hbg);
+                hbg
+            } else {
+                bg
+            };
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(inner_l, usage_rect.center().y.round()),
+                "Usage details",
+                14.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE0, 0xE0, 0xE0),
+                usage_bg,
+            );
+            ui.painter().image(
+                editor_icons.menu_sub_arrow.id(),
+                Rect::from_center_size(
+                    Pos2::new((rect.max.x - 20.0 - 4.0).round(), usage_rect.center().y.round()),
+                    Vec2::new(7.0, 11.0),
+                ),
+                uv,
+                Color32::from_rgb(0xD4, 0xD4, 0xD4),
+            );
+            if usage_resp.clicked() {
+                close_now = true;
+                ui_state.show_toast("Credits usage details opened", now);
+            }
+        });
+
+    let popup_rect = area_resp.response.rect;
+    let pointer_in_popup = ui
+        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        .is_some_and(|p| popup_rect.contains(p));
+
+    if close_now {
+        ui_state.credits_popup_open = false;
+        ui_state.credits_popup_close_at = None;
+    } else if trigger_hovered || pointer_in_popup {
+        ui_state.credits_popup_close_at = None;
+    } else {
+        let close_at = *ui_state
+            .credits_popup_close_at
+            .get_or_insert(now + CLOSE_GRACE_SECS);
+        if now >= close_at {
+            ui_state.credits_popup_open = false;
+            ui_state.credits_popup_close_at = None;
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64((close_at - now).max(0.01)));
+        }
     }
 }
 
@@ -24960,5 +25232,67 @@ mod tests {
             st.selected_text_nav,
             TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
         );
+    }
+
+    #[test]
+    fn capcut_10_credits_popup_hover_and_actions_match_qml_rea() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        let mut st = EditorWorkspaceState::new_project("CreditsRea", "C:/Projects");
+        let mut ui_st = EditorUiState::default();
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let tb_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 42.0));
+        let credits_rect = Rect::from_min_size(Pos2::new(1020.0, 10.0), Vec2::new(49.0, 22.0));
+
+        let step = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                if ui_st.credits_popup_open {
+                    show_credits_popup(
+                        ui,
+                        tb_rect,
+                        credits_rect,
+                        ui.input(|i| i.pointer.latest_pos().is_some_and(|p| credits_rect.contains(p))),
+                        st,
+                        ui_st,
+                        &icons,
+                        ct,
+                        t,
+                    );
+                }
+            });
+            out.textures_delta.clear();
+        };
+
+        // Open popup by hovering `credits_rect`, keep open when moving inside popup, then auto-close after 200ms.
+        ui_st.credits_popup_open = true;
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![egui::Event::PointerMoved(credits_rect.center())]);
+        assert!(ui_st.credits_popup_open);
+        assert!(ui_st.credits_popup_close_at.is_none());
+
+        // Move into popup (`x = 1069 - 150 = 919`, `y = 32 + 8 + 40 = 80`) -> stays open.
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.05, vec![egui::Event::PointerMoved(Pos2::new(919.0, 80.0))]);
+        assert!(ui_st.credits_popup_open);
+        assert!(ui_st.credits_popup_close_at.is_none());
+
+        // Move outside both trigger and popup -> schedules 200ms grace close, then closes after 0.25s.
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.10, vec![egui::Event::PointerMoved(Pos2::new(200.0, 200.0))]);
+        assert!(ui_st.credits_popup_open);
+        assert!(ui_st.credits_popup_close_at.is_some());
+
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, vec![egui::Event::PointerMoved(Pos2::new(200.0, 200.0))]);
+        assert!(!ui_st.credits_popup_open);
     }
 }
