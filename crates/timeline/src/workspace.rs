@@ -344,6 +344,35 @@ impl EditorWorkspaceState {
         self.selected_media_ids.clear();
     }
 
+    /// Prunes the active Media bin selection to items matching `kind` (`None` = `All`),
+    /// matching CapCut `LocalMediaGridViewModel::setCurrentResourceFilterMode`:
+    /// - Hidden items are removed from `selected_media_ids`.
+    /// - If the single-previewed `selected_media_id` is hidden, it is cleared and this returns `true`
+    ///   so callers can stop media preview playback and reset the player cache.
+    /// - A box/batch selection narrowed down to 1 matching item keeps `selected_media_id = None`
+    ///   so the Player remains on `"Player-Timeline 01"` while `"1 items selected"` stays active.
+    pub fn prune_media_selection_by_kind(&mut self, kind: Option<MediaAssetKind>) -> bool {
+        let Some(target) = kind else {
+            return false;
+        };
+        let matches_kind = |id: u64| {
+            self.imported_media
+                .iter()
+                .find(|m| m.id == id)
+                .is_some_and(|m| m.kind == target)
+        };
+        self.selected_media_ids.retain(|&id| matches_kind(id));
+        if let Some(prev_id) = self.selected_media_id {
+            if !matches_kind(prev_id) {
+                self.selected_media_id = None;
+                self.is_playing = false;
+                self.preview_time_secs = 0.0;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Finds an imported media asset by id.
     #[must_use]
     pub fn media_by_id(&self, id: u64) -> Option<&ImportedMediaAsset> {

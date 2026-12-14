@@ -9,6 +9,156 @@ pub(super) const MEDIA_LIST_CARD_H: f32 = 46.0;
 pub(super) const MEDIA_LIST_CARD_RADIUS: u8 = 8;
 pub(super) const MEDIA_LIST_ROW_GAP: f32 = 14.0;
 
+/// Exact CapCut Desktop REA constants for Media Bin Audio cards (`AudioInfoView.qml:20-26` +
+/// `FusionUI.dll` `LVColor.Track_Steel` = `#0E3058`, `LVColor.Track_SteelV` = `#0E81B3`) rendered
+/// via `SoundWaveRenderer` (`VECreator.dll` `0x181eba29f–0x181eba39a`, `1px` bar + `1px` gap,
+/// `#F08A34` amber-orange `-6..-2 dBFS`, `#EA3223` red `-2..+2 dBFS`).
+pub(super) const MEDIA_AUDIO_WAVE_BG: Color32 = Color32::from_rgb(0x0E, 0x30, 0x58);
+pub(super) const MEDIA_AUDIO_WAVE_BAR: Color32 = Color32::from_rgb(0x0E, 0x81, 0xB3);
+
+/// Exact CapCut Desktop REA constants for `filterModeOptionMenu` & `SortMenu` (`LocalMediaImport2.qml:2003-2147`,
+/// `FusionUI.dll` `Fill_Background_Level4` `#303030`, `White0A` over `#303030` = `#404040`, `Black1` `#1B1B1C`).
+pub(super) const MEDIA_FILTER_POPUP_W: f32 = 104.0;
+pub(super) const MEDIA_FILTER_POPUP_ROW_H: f32 = 28.0;
+pub(super) const MEDIA_FILTER_POPUP_ROW_GAP: f32 = 4.0;
+pub(super) const MEDIA_POPUP_HOVER_BG: Color32 = Color32::from_rgb(0x40, 0x40, 0x40);
+pub(super) const MEDIA_POPUP_PRESS_BG: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1C);
+
+/// Maps Media bin filter index (`0=All, 1=Video, 2=Audio, 3=Image`) to `Option<MediaAssetKind>`.
+#[must_use]
+pub(super) fn media_filter_kind_to_asset_kind(filter_kind: usize) -> Option<MediaAssetKind> {
+    match filter_kind {
+        1 => Some(MediaAssetKind::Video),
+        2 => Some(MediaAssetKind::Audio),
+        3 => Some(MediaAssetKind::Photo),
+        _ => None,
+    }
+}
+
+/// CapCut `LocalMediaImport2.qml:1761-1772` empty-state copy when a filter or search has 0 results.
+#[must_use]
+pub(super) fn media_empty_filter_label(filter_kind: usize, has_query: bool) -> &'static str {
+    if has_query {
+        return "No results";
+    }
+    match filter_kind {
+        1 => "No videos found",
+        2 => "No audio found",
+        3 => "No photos found",
+        _ => "No matching media",
+    }
+}
+
+/// Computes exact CapCut `LocalMediaImport2.qml:2003-2019` `filterModeOptionMenu` popup rect (`104×136`).
+#[must_use]
+pub(super) fn compute_media_filter_popup_rect(filter_rect: Rect) -> Rect {
+    let pop_h = 12.0 + 4.0 * MEDIA_FILTER_POPUP_ROW_H + 3.0 * MEDIA_FILTER_POPUP_ROW_GAP;
+    let pop_pos = Pos2::new(
+        (filter_rect.max.x - MEDIA_FILTER_POPUP_W + 10.0).round(),
+        (filter_rect.max.y + 8.0).round(),
+    );
+    Rect::from_min_size(pop_pos, Vec2::new(MEDIA_FILTER_POPUP_W, pop_h))
+}
+
+/// Computes exact CapCut `LocalMediaImport2.qml:1863-1892` `SortMenu` popup rect (`160×243`).
+#[must_use]
+pub(super) fn compute_media_sort_popup_rect(sort_btn_rect: Rect, content_rect: Rect) -> Rect {
+    let pop_w = 160.0;
+    let row_h = MEDIA_FILTER_POPUP_ROW_H;
+    let row_gap = MEDIA_FILTER_POPUP_ROW_GAP;
+    let pop_h = 12.0 + 5.0 * row_h + 4.0 * row_gap + 11.0 + 2.0 * row_h + row_gap;
+    let pop_pos = Pos2::new(
+        (sort_btn_rect.max.x - pop_w + 46.0)
+            .clamp(
+                content_rect.min.x + 4.0,
+                (content_rect.max.x - pop_w - 4.0).max(content_rect.min.x + 4.0),
+            )
+            .round(),
+        (sort_btn_rect.max.y + 8.0).round(),
+    );
+    Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h))
+}
+
+/// Computes the window-max PCM peak across the `2px` bar column `[dx .. dx + 2]` spanning a
+/// Media bin Audio card of width `width`, matching CapCut `SoundWaveRenderer` envelope folding.
+#[must_use]
+pub(super) fn compute_media_audio_waveform_bar_peak(peaks: &[f32], dx: f32, width: f32) -> f32 {
+    if peaks.is_empty() || width <= 0.0 {
+        return 0.0;
+    }
+    let w = width.max(1.0);
+    let f0 = (dx / w).clamp(0.0, 0.999999);
+    let f1 = ((dx + 2.0) / w).clamp(f0, 1.0);
+    let pi0 = ((f0 * peaks.len() as f32).floor() as usize).min(peaks.len() - 1);
+    let pi_end = ((f1 * peaks.len() as f32).floor() as usize)
+        .max(pi0 + 1)
+        .min(peaks.len());
+    let mut raw_peak = peaks[pi0];
+    for &p in &peaks[(pi0 + 1)..pi_end] {
+        if p > raw_peak {
+            raw_peak = p;
+        }
+    }
+    raw_peak
+}
+
+/// Paints a CapCut `AudioInfoView.qml` full-bleed `SoundWaveRenderer` card (`#0E3058` `Track_Steel`
+/// fill + `1px` bar / `1px` gap `#0E81B3` `Track_SteelV` / `#F08A34` amber-orange / `#EA3223` red
+/// dBFS zones) in both Grid (`120×80`) and List (`full_w × 46`) views, masked to `thumb_radius`.
+fn paint_media_audio_waveform_card(
+    painter: &egui::Painter,
+    thumb_rect: Rect,
+    thumb_radius: u8,
+    panel_bg: Color32,
+    peaks: Option<&[f32]>,
+) {
+    painter.rect_filled(thumb_rect, CornerRadius::same(thumb_radius), MEDIA_AUDIO_WAVE_BG);
+    if let Some(peaks) = peaks.filter(|p| !p.is_empty()) {
+        let base_y = thumb_rect.max.y.round();
+        let strip_h = (base_y - thumb_rect.min.y.round()).max(1.0);
+        let width = thumb_rect.width().max(1.0);
+        let dx_end = (width - 1.0).max(0.0);
+        let mut dx = 1.0_f32;
+        let mut wave_mesh = egui::Mesh::default();
+        while dx < dx_end {
+            let raw_peak = compute_media_audio_waveform_bar_peak(peaks, dx, width);
+            let (base_h, orange_h, red_h) = compute_waveform_bar_zones(raw_peak, strip_h);
+            let x = (thumb_rect.min.x + dx).round();
+            if base_h >= 1.0 {
+                let y_top = base_y - base_h;
+                push_crisp_quad(
+                    &mut wave_mesh,
+                    Rect::from_min_max(Pos2::new(x, y_top), Pos2::new(x + 1.0, base_y)),
+                    MEDIA_AUDIO_WAVE_BAR,
+                );
+            }
+            if orange_h >= 1.0 {
+                let y_bot = base_y - base_h;
+                let y_top = y_bot - orange_h;
+                push_crisp_quad(
+                    &mut wave_mesh,
+                    Rect::from_min_max(Pos2::new(x, y_top), Pos2::new(x + 1.0, y_bot)),
+                    WAVE_BAR_WARN_ORANGE,
+                );
+            }
+            if red_h >= 1.0 {
+                let y_bot = base_y - base_h - orange_h;
+                let y_top = y_bot - red_h;
+                push_crisp_quad(
+                    &mut wave_mesh,
+                    Rect::from_min_max(Pos2::new(x, y_top), Pos2::new(x + 1.0, y_bot)),
+                    WAVE_BAR_CLIP_RED,
+                );
+            }
+            dx += 2.0;
+        }
+        if !wave_mesh.is_empty() {
+            painter.add(egui::Shape::mesh(wave_mesh));
+            paint_rounded_corner_spandrel_mask(painter, thumb_rect, thumb_radius as f32, panel_bg);
+        }
+    }
+}
+
 /// Computes exact CapCut `MediaInfoViewModel::refreshFrameItems` (`VECreator.dll` `0x18204c2e4..0x18204c4a8`)
 /// tile rectangles and `PreserveAspectCrop` UVs across a horizontal Media List filmstrip card:
 /// - `tile_count = ceil(width / 50.0)`
@@ -1728,16 +1878,12 @@ pub(super) fn show_media_panel(
                         CornerRadius::same(4),
                         Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x1A),
                     );
-                } else if sresp.hovered() || ui_state.media_sort_menu_open {
+                } else if sresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     ui.painter().rect_filled(
                         s_rect,
                         CornerRadius::same(4),
-                        if ui_state.media_sort_menu_open {
-                            Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 0x26)
-                        } else {
-                            Color32::from_rgba_unmultiplied(0xFA, 0xFA, 0xFA, 0x1F)
-                        },
+                        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x1F),
                     );
                 }
                 ui.painter().image(
@@ -1761,6 +1907,7 @@ pub(super) fn show_media_panel(
                     ui_state.media_sort_menu_open = !ui_state.media_sort_menu_open;
                     ui_state.media_filter_menu_open = false;
                     ui_state.media_import_menu_open = false;
+                    ui.ctx().request_repaint();
                 }
             }
 
@@ -1861,16 +2008,12 @@ pub(super) fn show_media_panel(
                 CornerRadius::same(4),
                 Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x1A),
             );
-        } else if fresp.hovered() || ui_state.media_filter_menu_open {
+        } else if fresp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             ui.painter().rect_filled(
                 filter_rect,
                 CornerRadius::same(4),
-                if ui_state.media_filter_menu_open {
-                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x26)
-                } else {
-                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x1F)
-                },
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x1F),
             );
         }
         let filter_active = ui_state.media_filter_kind != 0;
@@ -1901,13 +2044,47 @@ pub(super) fn show_media_panel(
             ui_state.media_filter_menu_open = !ui_state.media_filter_menu_open;
             ui_state.media_sort_menu_open = false;
             ui_state.media_import_menu_open = false;
+            ui.ctx().request_repaint();
         }
 
-        // Active filter breadcrumb (`All` / `Video` / `Audio` / `Image`, `Breadcrumb` `topMargin: 48, height: 16`,
-        // `BreadcrumbItem.qml:59-64` `width: text + 6`, `radius: 4`, `LVColor.White0A` hover pill)
-        // plus optional folder pills/breadcrumb when folders were created via `"New folder with selected item"`.
-        let filter_labels = ["All", "Video", "Audio", "Image"];
-        let active_filter_label = filter_labels[ui_state.media_filter_kind.min(3)];
+        // Pre-block grid hover, click, and marquee whenever the pointer is over an open Media
+        // toolbar popup (`AddAssetSourceMenu` / `SortMenu` / `filterModeOptionMenu`) so clicking
+        // a popup row never clicks through onto cards or blank grid space underneath.
+        let pre_over_open_toolbar_popup = {
+            let mut open_rects: [Option<Rect>; 3] = [None, None, None];
+            if ui_state.media_import_menu_open && !ui_state.media_search_open {
+                open_rects[0] = Some(
+                    compute_media_import_popup_layout(compute_media_import_popup_pos_for_toolbar(
+                        imp_btn_rect,
+                    ))
+                    .pop_rect,
+                );
+            }
+            if ui_state.media_sort_menu_open && !ui_state.media_search_open {
+                open_rects[1] = Some(compute_media_sort_popup_rect(sort_btn_rect, content_rect));
+            }
+            if ui_state.media_filter_menu_open {
+                open_rects[2] = Some(compute_media_filter_popup_rect(filter_rect));
+            }
+            ui.input(|i| {
+                let pts = [
+                    i.pointer.hover_pos(),
+                    i.pointer.interact_pos(),
+                    i.pointer.press_origin(),
+                ];
+                open_rects.iter().flatten().any(|r| {
+                    pts.iter().flatten().any(|p| r.contains(*p))
+                })
+            })
+        };
+        if pre_over_open_toolbar_popup {
+            ui_state.media_click_over_popup = true;
+        }
+
+        // Folder breadcrumb (`LocalMediaImport2.qml:1800-1827` `Breadcrumb` `topMargin: 48, height: 16`,
+        // `BreadcrumbItem.qml:59-64` `width: text + 6`, `radius: 4`, `LVColor.White0A` hover pill).
+        // Root breadcrumb always reads `"All"` regardless of active Filter (`Video`/`Audio`/`Image`).
+        let active_filter_label = "All";
         let all_y = (content_rect.min.y
             + MEDIA_BREADCRUMB_TOP_MARGIN
             + MEDIA_BREADCRUMB_HEIGHT * 0.5)
@@ -2272,7 +2449,7 @@ pub(super) fn show_media_panel(
                 cleartype_text.paint_center_w(
                     ui,
                     grid_rect.center(),
-                    "No matching media",
+                    media_empty_filter_label(ui_state.media_filter_kind, !query_lc.is_empty()),
                     11.0,
                     CtWeight::Regular,
                     rgb(EditorPalette::TEXT_MUTED),
@@ -2495,98 +2672,96 @@ pub(super) fn show_media_panel(
                     }
                 }
 
-                // Thumbnail container (`LVColor.Fill_Background_Level5` = `#3B3B3B`, `r=8` Grid / `r=4` List).
+                // Thumbnail container (`LVColor.Fill_Background_Level5` = `#3B3B3B`, `r=8`),
+                // or full-bleed `AudioInfoView.qml` `Track_Steel` `#0E3058` + `SoundWaveRenderer`
+                // waveform in both Grid (`120×80`) and List (`full_w × 46`) views.
                 let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
-                ui.painter()
-                    .rect_filled(thumb_rect, CornerRadius::same(thumb_radius), card_bg);
+                if asset.kind == MediaAssetKind::Audio {
+                    paint_media_audio_waveform_card(
+                        ui.painter(),
+                        thumb_rect,
+                        thumb_radius,
+                        panel_bg,
+                        ui_state.media_waveforms.get(&asset.id).map(Vec::as_slice),
+                    );
+                } else {
+                    ui.painter()
+                        .rect_filled(thumb_rect, CornerRadius::same(thumb_radius), card_bg);
 
-                if ui_state.media_list_mode {
-                    // CapCut List / Filmstrip row mode (`MediaInfoView.qml:343-366` + `VECreator.dll`
-                    // `MediaInfoViewModel::refreshFrameItems` `0x18204c2e4..0x18204c4a8`):
-                    // `50×46` (`kResourceFrameWidth × kResourceFrameHeight`) center-cropped frame tiles
-                    // spanning `0%..100%` of video duration, masked to `r=8` rounded corners.
-                    if asset.kind == MediaAssetKind::Audio {
-                        let steel_bg = Color32::from_rgb(0x16, 0x3D, 0x62);
-                        ui.painter()
-                            .rect_filled(thumb_rect, CornerRadius::same(thumb_radius), steel_bg);
-                        if let Some(peaks) = ui_state.media_waveforms.get(&asset.id).filter(|p| !p.is_empty()) {
-                            let inner = thumb_rect.shrink2(Vec2::new(4.0, 4.0));
-                            let bar_col = Color32::from_rgb(0x3E, 0x82, 0xBE);
-                            let mut dx = 0.0_f32;
-                            let max_w = inner.width().max(1.0);
-                            while dx < max_w {
-                                let frac = (dx / max_w).clamp(0.0, 0.9999);
-                                let pi = ((frac * peaks.len() as f32).floor() as usize).min(peaks.len() - 1);
-                                let bh = (peaks[pi].clamp(0.05, 1.0) * inner.height()).max(2.0);
-                                let x = (inner.min.x + dx).round();
-                                ui.painter().rect_filled(
-                                    Rect::from_min_max(
-                                        Pos2::new(x, (inner.max.y - bh).round()),
-                                        Pos2::new(x + 1.0, inner.max.y),
-                                    ),
-                                    CornerRadius::ZERO,
-                                    bar_col,
-                                );
-                                dx += 2.0;
+                    if ui_state.media_list_mode {
+                        // CapCut List / Filmstrip row mode (`MediaInfoView.qml:343-366` + `VECreator.dll`
+                        // `MediaInfoViewModel::refreshFrameItems` `0x18204c2e4..0x18204c4a8`):
+                        // `50×46` (`kResourceFrameWidth × kResourceFrameHeight`) center-cropped frame tiles
+                        // spanning `0%..100%` of video duration (or repeated `50px` tiles for photos),
+                        // masked to `r=8` rounded corners.
+                        if let Some(strip) = ui_state.media_filmstrips.get(&asset.id) {
+                            let ts = strip.resolution_vec2();
+                            let sheet_tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
+                            let tile_src_aspect = (ts.x / (sheet_tiles as f32)) / ts.y.max(1.0);
+                            let tiles = compute_media_list_filmstrip_tiles(thumb_rect, sheet_tiles, tile_src_aspect);
+                            for (tile_rect, tile_uv) in tiles {
+                                ui.painter().image(strip.id(), tile_rect, tile_uv, Color32::WHITE);
                             }
+                            paint_rounded_corner_spandrel_mask(
+                                ui.painter(),
+                                thumb_rect,
+                                thumb_radius as f32,
+                                panel_bg,
+                            );
+                        } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
+                            let ts = tex.resolution_vec2();
+                            let tiles = compute_media_list_filmstrip_tiles(
+                                thumb_rect,
+                                1,
+                                ts.x / ts.y.max(1.0),
+                            );
+                            for (tile_rect, tile_uv) in tiles {
+                                ui.painter().image(tex.id(), tile_rect, tile_uv, Color32::WHITE);
+                            }
+                            paint_rounded_corner_spandrel_mask(
+                                ui.painter(),
+                                thumb_rect,
+                                thumb_radius as f32,
+                                panel_bg,
+                            );
                         }
-                    } else if let Some(strip) = ui_state.media_filmstrips.get(&asset.id) {
-                        let ts = strip.resolution_vec2();
-                        let sheet_tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
-                        let tile_src_aspect = (ts.x / (sheet_tiles as f32)) / ts.y.max(1.0);
-                        let tiles = compute_media_list_filmstrip_tiles(thumb_rect, sheet_tiles, tile_src_aspect);
-                        for (tile_rect, tile_uv) in tiles {
-                            ui.painter().image(strip.id(), tile_rect, tile_uv, Color32::WHITE);
-                        }
-                        paint_rounded_corner_spandrel_mask(
-                            ui.painter(),
-                            thumb_rect,
-                            thumb_radius as f32,
-                            panel_bg,
-                        );
                     } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
                         let ts = tex.resolution_vec2();
-                        let tiles = compute_media_list_filmstrip_tiles(
-                            thumb_rect,
-                            1,
-                            ts.x / ts.y.max(1.0),
-                        );
-                        for (tile_rect, tile_uv) in tiles {
-                            ui.painter().image(tex.id(), tile_rect, tile_uv, Color32::WHITE);
+                        if ts.x > 0.0 && ts.y > 0.0 {
+                            let scale = (thumb_rect.width() / ts.x).min(thumb_rect.height() / ts.y);
+                            let draw_sz = Vec2::new((ts.x * scale).round(), (ts.y * scale).round());
+                            let draw_rect = Rect::from_center_size(thumb_rect.center(), draw_sz);
+                            let touches_edge = (draw_sz.x >= thumb_rect.width() - 2.0)
+                                && (draw_sz.y >= thumb_rect.height() - 2.0);
+                            if touches_edge {
+                                egui::Image::from_texture((tex.id(), draw_sz))
+                                    .corner_radius(CornerRadius::same(thumb_radius))
+                                    .paint_at(ui, draw_rect);
+                            } else {
+                                ui.painter().image(tex.id(), draw_rect, uv, Color32::WHITE);
+                                let near_corners = draw_sz.x > thumb_rect.width() - 2.0 * (thumb_radius as f32)
+                                    && draw_sz.y >= thumb_rect.height() - 2.0;
+                                if near_corners {
+                                    paint_rounded_corner_spandrel_mask(
+                                        ui.painter(),
+                                        thumb_rect,
+                                        thumb_radius as f32,
+                                        panel_bg,
+                                    );
+                                }
+                            }
                         }
-                        paint_rounded_corner_spandrel_mask(
-                            ui.painter(),
-                            thumb_rect,
-                            thumb_radius as f32,
-                            panel_bg,
+                    } else {
+                        cleartype_text.paint_center_w(
+                            ui,
+                            thumb_rect.center(),
+                            "Media",
+                            10.0,
+                            CtWeight::Medium,
+                            rgb(EditorPalette::TEXT_MUTED),
+                            card_bg,
                         );
                     }
-                } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
-                    let ts = tex.resolution_vec2();
-                    if ts.x > 0.0 && ts.y > 0.0 {
-                        let scale = (thumb_rect.width() / ts.x).min(thumb_rect.height() / ts.y);
-                        let draw_sz = Vec2::new((ts.x * scale).round(), (ts.y * scale).round());
-                        let draw_rect = Rect::from_center_size(thumb_rect.center(), draw_sz);
-                        let touches_edge = (draw_sz.x >= thumb_rect.width() - 2.0)
-                            && (draw_sz.y >= thumb_rect.height() - 2.0);
-                        if touches_edge {
-                            egui::Image::from_texture((tex.id(), draw_sz))
-                                .corner_radius(CornerRadius::same(thumb_radius))
-                                .paint_at(ui, draw_rect);
-                        } else {
-                            ui.painter().image(tex.id(), draw_rect, uv, Color32::WHITE);
-                        }
-                    }
-                } else {
-                    cleartype_text.paint_center_w(
-                        ui,
-                        thumb_rect.center(),
-                        if asset.kind == MediaAssetKind::Audio { "Audio" } else { "Media" },
-                        10.0,
-                        CtWeight::Medium,
-                        rgb(EditorPalette::TEXT_MUTED),
-                        card_bg,
-                    );
                 }
 
                 // Clean top-right duration label (`00:14`, `MediaInfoView.qml` L591-616: `rightMargin: 4, topMargin: 4`).
@@ -2618,49 +2793,27 @@ pub(super) fn show_media_panel(
                 }
                 if asset.kind != MediaAssetKind::Photo {
                     let dur_str = asset.format_card_duration();
-                    if ui_state.media_list_mode {
-                        let dur_pos = Pos2::new((thumb_rect.max.x - 6.0).round(), (thumb_rect.min.y + 10.0).round());
-                        let dur_font = FontId::new(10.0, FontFamily::Proportional);
-                        // Soft all-around DropShadow (`MediaInfoView.qml:535-541`, `Alpha50B_Black_05`)
-                        // so `00:54` stays crisp over bright filmstrip highlights.
-                        let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 150);
-                        for (dx, dy) in [(-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.8), (0.8, 0.8)] {
-                            ui.painter().text(
-                                Pos2::new(dur_pos.x + dx, dur_pos.y + dy),
-                                Align2::RIGHT_CENTER,
-                                &dur_str,
-                                dur_font.clone(),
-                                shadow,
-                            );
-                        }
+                    let dur_pos = Pos2::new((thumb_rect.max.x - 5.0).round(), (thumb_rect.min.y + 10.0).round());
+                    let dur_font = FontId::new(10.0, FontFamily::Proportional);
+                    // Soft all-around DropShadow (`MediaInfoView.qml:530-616`, `Alpha50B_Black_05`)
+                    // in both Grid & List views so duration stays crisp over Audio waveforms and bright frames.
+                    let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, 150);
+                    for (dx, dy) in [(-0.7, 0.0), (0.7, 0.0), (0.0, -0.7), (0.0, 0.8), (0.8, 0.8)] {
                         ui.painter().text(
-                            dur_pos,
+                            Pos2::new(dur_pos.x + dx, dur_pos.y + dy),
                             Align2::RIGHT_CENTER,
                             &dur_str,
-                            dur_font,
-                            Color32::from_rgb(0xF5, 0xF5, 0xF7),
-                        );
-                    } else {
-                        let dur_w = cleartype_text.measure_width(
-                            ui,
-                            &dur_str,
-                            10.0,
-                            CtWeight::Regular,
-                            Color32::from_rgb(0xE8, 0xE8, 0xEC),
-                            card_bg,
-                        );
-                        let dur_x = (thumb_rect.max.x - dur_w - 5.0).round();
-                        let dur_y = (thumb_rect.min.y + 10.5).round();
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(dur_x, dur_y),
-                            &dur_str,
-                            10.0,
-                            CtWeight::Regular,
-                            Color32::from_rgb(0xE8, 0xE8, 0xEC),
-                            card_bg,
+                            dur_font.clone(),
+                            shadow,
                         );
                     }
+                    ui.painter().text(
+                        dur_pos,
+                        Align2::RIGHT_CENTER,
+                        &dur_str,
+                        dur_font,
+                        Color32::from_rgb(0xF5, 0xF5, 0xF7),
+                    );
                 }
 
                 // Selected state (`ResourceInfoView.qml` L59-275, L486-506):
@@ -3577,17 +3730,12 @@ pub(super) fn show_media_panel(
 
         if ui_state.media_sort_menu_open && !ui_state.media_search_open {
             // CapCut `LocalMediaImport2.qml` `SortMenu`: `listItemHeight: 28`, `spacing: 4`, `padding: 6`, `radius: 8`.
-            let pop_w = 160.0;
-            let row_h = 28.0;
-            let row_gap = 4.0;
-            let pop_h = 12.0 + 5.0 * row_h + 4.0 * row_gap + 11.0 + 2.0 * row_h + row_gap;
-            let pop_pos = Pos2::new(
-                (sort_btn_rect.max.x - pop_w + 46.0)
-                    .clamp(content_rect.min.x + 4.0, (content_rect.max.x - pop_w - 4.0).max(content_rect.min.x + 4.0))
-                    .round(),
-                (sort_btn_rect.max.y + 8.0).round(),
-            );
-            let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+            let row_h = MEDIA_FILTER_POPUP_ROW_H;
+            let row_gap = MEDIA_FILTER_POPUP_ROW_GAP;
+            let pop_rect = compute_media_sort_popup_rect(sort_btn_rect, content_rect);
+            let pop_pos = pop_rect.min;
+            let pop_w = pop_rect.width();
+            let pop_h = pop_rect.height();
             if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
                 ui_state.media_click_over_popup = true;
             }
@@ -3595,6 +3743,7 @@ pub(super) fn show_media_panel(
             egui::Area::new(egui::Id::NULL.with("ed_media_sort_popup"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(pop_pos)
+                .constrain(false)
                 .interactable(true)
                 .show(ui.ctx(), |ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
@@ -3604,11 +3753,14 @@ pub(super) fn show_media_panel(
                     for (idx, label) in ["Time imported", "Time created", "Name", "Type", "Duration"].into_iter().enumerate() {
                         let row = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, ry), Vec2::new(rect.width() - 12.0, row_h));
                         let resp = ui.interact(row, egui::Id::NULL.with(("ed_msort_f", idx)), Sense::click());
-                        let rbg = if resp.hovered() {
+                        let rbg = if resp.is_pointer_button_down_on() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                            h
+                            ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_PRESS_BG);
+                            MEDIA_POPUP_PRESS_BG
+                        } else if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_HOVER_BG);
+                            MEDIA_POPUP_HOVER_BG
                         } else {
                             menu_bg
                         };
@@ -3643,11 +3795,14 @@ pub(super) fn show_media_panel(
                     for (d_idx, (is_latest, label)) in [(true, "Latest to earliest"), (false, "Earliest to latest")].into_iter().enumerate() {
                         let row = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, ry), Vec2::new(rect.width() - 12.0, row_h));
                         let resp = ui.interact(row, egui::Id::NULL.with(("ed_msort_d", is_latest)), Sense::click());
-                        let rbg = if resp.hovered() {
+                        let rbg = if resp.is_pointer_button_down_on() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                            h
+                            ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_PRESS_BG);
+                            MEDIA_POPUP_PRESS_BG
+                        } else if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_HOVER_BG);
+                            MEDIA_POPUP_HOVER_BG
                         } else {
                             menu_bg
                         };
@@ -3685,16 +3840,15 @@ pub(super) fn show_media_panel(
         }
 
         if ui_state.media_filter_menu_open {
-            // CapCut `LocalMediaImport2.qml` `filterModeOptionMenu`: `listItemHeight: 28`, `spacing: 4`, `padding: 6`, `radius: 8`.
-            let pop_w = 112.0;
-            let row_h = 28.0;
-            let row_gap = 4.0;
-            let pop_h = 12.0 + 4.0 * row_h + 3.0 * row_gap;
-            let pop_pos = Pos2::new(
-                (filter_rect.max.x - pop_w + 10.0).round(),
-                (filter_rect.max.y + 8.0).round(),
-            );
-            let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+            // CapCut `LocalMediaImport2.qml:2003-2147` `filterModeOptionMenu`: `width: 104`,
+            // `listItemHeight: 28`, `spacing: 4`, `padding: 6`, `radius: 8`,
+            // hover `White0A` (`#404040`), pressed `Black1` (`#1B1B1C`).
+            let row_h = MEDIA_FILTER_POPUP_ROW_H;
+            let row_gap = MEDIA_FILTER_POPUP_ROW_GAP;
+            let pop_rect = compute_media_filter_popup_rect(filter_rect);
+            let pop_pos = pop_rect.min;
+            let pop_w = pop_rect.width();
+            let pop_h = pop_rect.height();
             if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
                 ui_state.media_click_over_popup = true;
             }
@@ -3702,6 +3856,7 @@ pub(super) fn show_media_panel(
             egui::Area::new(egui::Id::NULL.with("ed_media_filter_popup"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(pop_pos)
+                .constrain(false)
                 .interactable(true)
                 .show(ui.ctx(), |ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
@@ -3713,11 +3868,14 @@ pub(super) fn show_media_panel(
                             Vec2::new(rect.width() - 12.0, row_h),
                         );
                         let resp = ui.interact(row, egui::Id::NULL.with(("ed_mflt_opt", idx)), Sense::click());
-                        let rbg = if resp.hovered() {
+                        let rbg = if resp.is_pointer_button_down_on() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let h = Color32::from_rgb(0x48, 0x48, 0x4A);
-                            ui.painter().rect_filled(row, CornerRadius::same(4), h);
-                            h
+                            ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_PRESS_BG);
+                            MEDIA_POPUP_PRESS_BG
+                        } else if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_HOVER_BG);
+                            MEDIA_POPUP_HOVER_BG
                         } else {
                             menu_bg
                         };
@@ -3738,6 +3896,10 @@ pub(super) fn show_media_panel(
                         );
                         if resp.clicked() {
                             ui_state.media_filter_kind = idx;
+                            if state.prune_media_selection_by_kind(media_filter_kind_to_asset_kind(idx)) {
+                                ui_state.stop_playback();
+                                ui_state.reset_player_cache();
+                            }
                             close_flt = true;
                         }
                     }
