@@ -2150,6 +2150,172 @@ fn media_marquee_and_multi_drag_badge_and_ghosts_match_capcut_10_rea() {
     assert_eq!(slots.len(), 2);
     assert_eq!(slots[0].height(), 48.0);
     assert_eq!(slots[1].min.x, slots[0].max.x);
+
+    // 4. CapCut 10.0 `VECollectionView.qml:228-246` marquee edge auto-scroll (down + up) &
+    //    content-space unclipped anchor keeping scrolled-off rows selected (`6 items selected`).
+    let grid_r = Rect::from_min_max(Pos2::new(124.0, 140.0), Pos2::new(478.0, 315.0));
+    assert_eq!(
+        compute_media_marquee_auto_scroll_delta(220.0, grid_r, 0.0, 180.0, 0.016),
+        0.0
+    );
+    let d_slow = compute_media_marquee_auto_scroll_delta(grid_r.max.y + 8.0, grid_r, 0.0, 180.0, 0.02);
+    let d_fast = compute_media_marquee_auto_scroll_delta(grid_r.max.y + 45.0, grid_r, 0.0, 180.0, 0.02);
+    assert!(d_slow > 0.0 && d_fast > d_slow);
+    assert_eq!(
+        compute_media_marquee_auto_scroll_delta(grid_r.max.y + 45.0, grid_r, 180.0, 180.0, 0.02),
+        0.0
+    );
+    let u_fast = compute_media_marquee_auto_scroll_delta(grid_r.min.y - 35.0, grid_r, 180.0, 180.0, 0.02);
+    assert!(u_fast < 0.0);
+    assert_eq!(
+        compute_media_marquee_auto_scroll_delta(grid_r.min.y - 35.0, grid_r, 0.0, 180.0, 0.02),
+        0.0
+    );
+
+    // E2E 6-item Media grid (`3 rows × 2 cols`): marquee down past bottom edge auto-scrolls to bottom
+    // and selects all 6; click blank deselects; marquee up past top edge auto-scrolls to top & selects all 6!
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut st = EditorWorkspaceState::new_project("MarqueeScroll", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    for i in 1..=6_u32 {
+        let _ = st.upsert_imported_media(
+            format!("C:/Videos/clip_{i}.mp4"),
+            format!("clip_{i}.mp4"),
+            MediaAssetKind::Video,
+            20.0,
+            1080,
+            1920,
+            30.0,
+            "12:03:09".to_owned(),
+        );
+    }
+    st.clear_media_selection();
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let media_panel_rect = Rect::from_min_size(Pos2::new(8.0, 36.0), Vec2::new(470.0, 325.0));
+
+    let step_media = |ctx: &egui::Context,
+                      st: &mut EditorWorkspaceState,
+                      ui_st: &mut EditorUiState,
+                      ct: &mut ClearTypeTextCache,
+                      t: f64,
+                      events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(t),
+            predicted_dt: 1.0 / 30.0,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, media_panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // Initial render at scroll_y = 0.0.
+    step_media(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(ui_st.media_grid_scroll_y, 0.0);
+
+    // Press in left gutter beside Row 1 (`x = 128, y = 165`) and drag down past bottom edge (`y = 375`).
+    let start_down = Pos2::new(128.0, 165.0);
+    let drag_below = Pos2::new(390.0, 375.0);
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        vec![
+            egui::Event::PointerMoved(start_down),
+            egui::Event::PointerButton {
+                pos: start_down,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    // Hold pointer below grid for ~20 frames (~0.66s) -> auto-scrolls smoothly to bottom & selects all 6!
+    for f in 1..=20 {
+        step_media(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            0.2 + (f as f64) * (1.0 / 30.0),
+            vec![egui::Event::PointerMoved(drag_below)],
+        );
+    }
+    assert!(
+        ui_st.media_grid_scroll_y > 100.0,
+        "marquee below bottom edge must auto-scroll down (scroll_y={})",
+        ui_st.media_grid_scroll_y
+    );
+    assert_eq!(
+        st.selected_media_count(),
+        6,
+        "all 6 clips including scrolled-off Row 1 must stay selected"
+    );
+
+    // Release primary button -> keeps all 6 selected at bottom scroll offset.
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.0,
+        vec![egui::Event::PointerButton {
+            pos: drag_below,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(st.selected_media_count(), 6);
+
+    // Now start marquee from right blank space at bottom (`x = 420, y = 285`) and drag UP past top edge (`y = 115`).
+    st.clear_media_selection();
+    let start_up = Pos2::new(420.0, 285.0);
+    let drag_above = Pos2::new(140.0, 115.0);
+    step_media(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.2,
+        vec![
+            egui::Event::PointerMoved(start_up),
+            egui::Event::PointerButton {
+                pos: start_up,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for f in 1..=20 {
+        step_media(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            1.2 + (f as f64) * (1.0 / 30.0),
+            vec![egui::Event::PointerMoved(drag_above)],
+        );
+    }
+    assert!(
+        ui_st.media_grid_scroll_y < 1.0,
+        "marquee above top edge must auto-scroll all the way back to top (scroll_y={})",
+        ui_st.media_grid_scroll_y
+    );
+    assert_eq!(
+        st.selected_media_count(),
+        6,
+        "all 6 clips including scrolled-off Row 3 must stay selected"
+    );
 }
 
 #[test]
