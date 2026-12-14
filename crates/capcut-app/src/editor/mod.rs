@@ -367,14 +367,31 @@ fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<Timel
     }
 }
 
+/// Stage of CapCut 10.0 `WebReviewExport` (`CCReviewPreExport` -> `CCReviewSharing` -> `CCReviewShare`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum ShareDialogStage {
+    #[default]
+    Prepare,
+    Sharing {
+        started_at: f64,
+    },
+    Ready {
+        share_link: String,
+        access_public: bool,
+    },
+}
+
 #[derive(Default)]
 pub struct EditorUiState {
     pub menu_open: bool,
     pub main_menu_submenu: Option<usize>,
     pub main_menu_import_open: bool,
     pub layout_menu_open: bool,
+    pub pro_popup_open: bool,
     pub credits_popup_open: bool,
     pub credits_popup_close_at: Option<f64>,
+    pub credits_usage_dialog_open: bool,
+    pub export_dialog: crate::export_dialog::ExportDialogState,
     pub select_tool_menu_open: bool,
     pub select_tool_highlight_idx: usize,
     /// Horizontal scroll offset (`contentX`, in logical px) of CapCut 10.0 `leftTabBar`.
@@ -398,8 +415,17 @@ pub struct EditorUiState {
     pub shortcuts_state: crate::shortcuts_dialog::ShortcutsState,
     pub shortcuts_draft: Option<crate::shortcuts_dialog::ShortcutsDialogDraft>,
     pub share_dialog_open: bool,
+    pub share_stage: ShareDialogStage,
     pub share_name_draft: String,
     pub share_space_menu_open: bool,
+    pub share_spaces: Vec<String>,
+    pub share_selected_space_idx: usize,
+    pub share_creating_space: bool,
+    pub share_new_space_draft: String,
+    pub share_resolution_idx: usize,
+    pub share_format_idx: usize,
+    pub share_fps_idx: usize,
+    pub share_open_combo: Option<u8>,
     /// CapCut 10.0 `GlobalLinkageSettingDialog.qml` modal visibility, staged draft toggles, and
     /// cached `36×28` Overlay preview filmstrip tile (`frame_image.png`).
     pub linkage_dialog_open: bool,
@@ -1071,6 +1097,10 @@ pub fn show_editor_workspace(
     ui_state.media_click_over_popup = ui_state.modify_dialog_open
         || ui_state.shortcuts_dialog_open
         || ui_state.linkage_dialog_open
+        || ui_state.export_dialog.open
+        || ui_state.share_dialog_open
+        || ui_state.pro_popup_open
+        || ui_state.credits_usage_dialog_open
         || pointer_over_voiceover;
 
     let mut command: Option<EditorCommand> = None;
@@ -1274,11 +1304,25 @@ pub fn show_editor_workspace(
         }
     }
 
-    // 5. Optional Modify Project Settings & Shortcuts modal dialogs.
+    // 5. Optional Modify Project Settings, Export, Share, Credits Usage, & Shortcuts modal dialogs.
     if ui_state.modify_dialog_open {
         show_modify_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     }
+    if ui_state.export_dialog.open {
+        if let Some(msg) = crate::export_dialog::show_export_dialog(
+            ui,
+            full,
+            state,
+            &mut ui_state.export_dialog,
+            &ui_state.media_textures,
+            ui_state.player_live_texture.as_ref(),
+            cleartype_text,
+        ) {
+            ui_state.show_toast(msg, ui.input(|i| i.time));
+        }
+    }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
+    show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
         crate::shortcuts_dialog::show_shortcuts_dialog(

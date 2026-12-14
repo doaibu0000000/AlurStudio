@@ -750,7 +750,11 @@ pub(super) fn dispatch_editor_shortcuts(
         handle_toggle_preview_axis(state, ui_state, now);
     }
 
-    // --- Fullscreen & Basic App Actions (`Ctrl+I`, `Tab`, `Ctrl+Shift+F`, `Ctrl+F`, `Esc`) ---
+    // --- Fullscreen & Basic App Actions (`Ctrl+I`, `Ctrl+E`, `Tab`, `Ctrl+Shift+F`, `Ctrl+F`, `Esc`) ---
+    if pressed("ba_export") {
+        trigger_open_export_dialog(state, ui_state, now);
+        return;
+    }
     if pressed("ba_import_media") {
         let tx = ui_state.media_import_sender();
         let existing_keys = state.imported_media_path_keys();
