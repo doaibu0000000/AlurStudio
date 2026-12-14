@@ -152,11 +152,15 @@ fn adding_splitting_deleting_and_undoing_timeline_clips_works() {
     assert_eq!(state.timeline_clips.len(), 1);
 
     // Track height / waveform presets & edge trimming clamp cleanly within source bounds.
-    assert_eq!(TrackHeightMode::Short.clip_height_px(), 50.0);
+    assert_eq!(TrackHeightMode::Short.track_height_px(), 24.0);
+    assert_eq!(TrackHeightMode::Default.track_height_px(), 76.0);
+    assert_eq!(TrackHeightMode::Tall.track_height_px(), 113.0);
+    assert_eq!(TrackHeightMode::Short.clip_height_px(), 22.0);
     assert_eq!(TrackHeightMode::Default.clip_height_px(), 74.0);
-    assert_eq!(TrackHeightMode::Tall.clip_height_px(), 102.0);
-    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, 17.0), 16.0);
-    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 17.0), 57.0);
+    assert_eq!(TrackHeightMode::Tall.clip_height_px(), 111.0);
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, 18.0), 16.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, 18.0), 37.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 18.0), 56.0);
     let rem_id = state.timeline_clips[0].id;
     let orig_dur = state.timeline_clips[0].duration_secs();
     assert!(state.trim_timeline_clip(rem_id, false, -2.0));
@@ -1495,4 +1499,45 @@ fn media_context_rename_delete_relink_new_timeline_and_multicam_match_capcut_10_
     assert!(st.media_by_id(m1).is_none());
     assert!(st.timeline_clips.iter().all(|c| c.media_id != m1));
     assert_eq!(st.auto_saved_time.as_deref(), Some("10:34:20"));
+}
+
+#[test]
+fn track_height_and_audio_waveform_size_match_capcut_rea() {
+    // CapCut 9.9 VECreator.dll exact track/clip heights (`kSegmentVerticalGap = 1.0`):
+    // Short = 24px lane / 22px clip (`minimalMode`), Default = 76px / 74px, Tall = 113px / 111px.
+    assert_eq!(TrackHeightMode::Short.track_height_px(), 24.0);
+    assert_eq!(TrackHeightMode::Short.clip_height_px(), 22.0);
+    assert!(TrackHeightMode::Short.is_minimal_mode());
+    assert!(TrackHeightMode::is_minimal_clip_height(22.0));
+    assert!(TrackHeightMode::is_minimal_clip_height(32.0));
+    assert!(!TrackHeightMode::is_minimal_clip_height(33.0));
+
+    assert_eq!(TrackHeightMode::Default.track_height_px(), 76.0);
+    assert_eq!(TrackHeightMode::Default.clip_height_px(), 74.0);
+    assert!(!TrackHeightMode::Default.is_minimal_mode());
+
+    assert_eq!(TrackHeightMode::Tall.track_height_px(), 113.0);
+    assert_eq!(TrackHeightMode::Tall.clip_height_px(), 111.0);
+    assert!(!TrackHeightMode::Tall.is_minimal_mode());
+
+    let head = 18.0;
+    // Short (`minimalMode`): waveform hidden across all 3 presets.
+    for sz in AudioWaveformSize::ALL {
+        assert_eq!(sz.waveform_height_px(22.0, head), 0.0);
+    }
+
+    // Default (`body = 56px`): main-track `38/54` (`30%`), `18/54` (`60%`), `0` (`100%`).
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, head), 16.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, head), 37.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, head), 56.0);
+
+    // Tall (`body = 93px`): exact match to live CapCut recording (`film=66/wave=27`, `31/62`, `0/93`).
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(111.0, head), 27.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(111.0, head), 62.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(111.0, head), 93.0);
+
+    // Overlay track (`50px` clip -> `body = 32px`): `24/40` (`30%`), `14/40` (`60%`), `0` (`100%`).
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_for_track_px(50.0, head, false), 12.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_for_track_px(50.0, head, false), 20.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_for_track_px(50.0, head, false), 32.0);
 }
