@@ -1608,35 +1608,79 @@ pub(super) fn snap_trim_edge_secs(
     (snapped, snap_x)
 }
 
-/// Paints CapCut 10.0 `MainTimeLineAxis::paint` (`VECreator.dll` `0x182a07180..0x182a07340` +
-/// `FusionUI.dll` `LVColor.State_Warning_Default` = `#D4A500`):
-/// - Solid `1.5px` `#D4A500` line in `Select` / `Select leftward` / `Select rightward` modes (`r9d = 1 = Qt::SolidLine`).
-/// - Dashed `[1, 3]` `1.5px` `#D4A500` line when `Preview axis` is ON in `Split` mode.
+/// CapCut `FusionUI.dll` (`LVColor.State_Warning_Default` = `#D4A500`) base warning gold.
 pub(super) const PREVIEW_AXIS_COLOR: Color32 = Color32::from_rgb(0xD4, 0xA5, 0x00);
+
+/// CapCut `MainTimeLineAxis::paint` (`VECreator.dll` `0x1829c4979..0x1829c4a11`) +
+/// `MainTimeLine.qml:1773` (`width: 1.5`, `x: 0`, `QLineF(0, 0, 0, height)`):
+/// the `1.5px` stroke centered at `x = 0.0` is clipped at the left edge `x = 0.0`, leaving
+/// `x ∈ [0.0, 0.75]` — a crisp **1 physical pixel** hairline at **75% coverage (`alpha = 191`)**
+/// of `#D4A500`, compositing to exact `#A9860A` (`169, 134, 10`) over `#262626`.
+pub(super) const PREVIEW_AXIS_ALPHA: u8 = 191;
+
+/// Vertical gap below Timeline toolbar divider (`RULER_TOP_MARGIN = 3px`, flush with ruler ticks)
+/// and above horizontal scrollbar (`canvasBottomMargin 10 - scrollbar 6 - bottomMargin 2 = 2px`).
+pub(super) const PREVIEW_AXIS_TOP_INSET: f32 = 3.0;
+pub(super) const PREVIEW_AXIS_BOTTOM_GAP: f32 = 2.0;
+
+#[must_use]
+pub(super) fn preview_axis_stroke_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        PREVIEW_AXIS_COLOR.r(),
+        PREVIEW_AXIS_COLOR.g(),
+        PREVIEW_AXIS_COLOR.b(),
+        PREVIEW_AXIS_ALPHA,
+    )
+}
+
+/// Computes exact CapCut `MainTimeLineAxis` `(y_min, y_max)` spanning from the ruler tick top
+/// (`playhead_top + 3px`) down to `2px` above the bottom horizontal scrollbar (`scrollbar_top - 2px`).
+#[must_use]
+pub(super) fn compute_preview_axis_y_bounds(playhead_top: f32, scrollbar_top: f32) -> (f32, f32) {
+    let y_min = (playhead_top + PREVIEW_AXIS_TOP_INSET).round();
+    let y_max = (scrollbar_top - PREVIEW_AXIS_BOTTOM_GAP).max(y_min).round();
+    (y_min, y_max)
+}
+
+/// Computes the exact 1-physical-pixel rectangle for `MainTimeLineAxis::paint` snapped cleanly to
+/// the physical pixel grid (`1.0 / ppp`) with zero adjacent-column bleed.
+#[must_use]
+pub(super) fn compute_preview_axis_hairline_rect(
+    x: f32,
+    y_min: f32,
+    y_max: f32,
+    ppp: f32,
+) -> Rect {
+    let scale = ppp.max(0.5);
+    let px_w = 1.0 / scale;
+    let x0 = (x * scale).round() / scale;
+    let y0 = (y_min * scale).round() / scale;
+    let y1 = (y_max * scale).round() / scale;
+    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x0 + px_w, y1.max(y0)))
+}
 
 pub(super) fn paint_preview_axis_line(
     painter: &egui::Painter,
     x: f32,
     y_min: f32,
     y_max: f32,
+    ppp: f32,
     dashed: bool,
 ) {
+    let col = preview_axis_stroke_color();
+    let full = compute_preview_axis_hairline_rect(x, y_min, y_max, ppp);
     if !dashed {
-        painter.rect_filled(
-            Rect::from_min_max(Pos2::new(x - 0.75, y_min.floor()), Pos2::new(x + 0.75, y_max.ceil())),
-            CornerRadius::ZERO,
-            PREVIEW_AXIS_COLOR,
-        );
+        painter.rect_filled(full, CornerRadius::ZERO, col);
         return;
     }
-    let mut y = y_min.floor();
-    let end_y = y_max.ceil();
+    let mut y = full.min.y;
+    let end_y = full.max.y;
     while y < end_y {
         let seg_h = (end_y - y).min(1.5);
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(x - 0.75, y), Vec2::new(1.5, seg_h)),
+            Rect::from_min_max(Pos2::new(full.min.x, y), Pos2::new(full.max.x, y + seg_h)),
             CornerRadius::ZERO,
-            PREVIEW_AXIS_COLOR,
+            col,
         );
         y += 4.0; // `dashPattern: [1, 3]` -> 4px period
     }

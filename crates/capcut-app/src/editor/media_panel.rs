@@ -2548,10 +2548,17 @@ pub(super) fn show_media_panel(
                                             px,
                                             thumb_radius as f32,
                                         );
-                                        ui.painter().vline(
-                                            px.round(),
-                                            (thumb_rect.min.y + inset_y)..=(thumb_rect.max.y - inset_y),
-                                            Stroke::new(1.5, MEDIA_PREVIEW_AXIS_COLOR),
+                                        // CapCut `ResourceInfoView.qml:94`: `width: 1 / dpiRealData` (1 physical pixel).
+                                        let line_rect = compute_preview_axis_hairline_rect(
+                                            px,
+                                            thumb_rect.min.y + inset_y,
+                                            thumb_rect.max.y - inset_y,
+                                            ui.ctx().pixels_per_point(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            line_rect,
+                                            CornerRadius::ZERO,
+                                            MEDIA_PREVIEW_AXIS_COLOR,
                                         );
                                         hovered_media_preview = Some((asset.id, hover_secs));
                                     }
@@ -2600,10 +2607,17 @@ pub(super) fn show_media_panel(
                                 lx,
                                 thumb_radius as f32,
                             );
-                            ui.painter().vline(
+                            // CapCut `ResourceInfoView.qml:70`: `width: 1 / dpiRealData` (1 physical pixel).
+                            let play_rect = compute_preview_axis_hairline_rect(
                                 lx,
-                                (thumb_rect.min.y + inset_y)..=(thumb_rect.max.y - inset_y),
-                                Stroke::new(1.5, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 215)),
+                                thumb_rect.min.y + inset_y,
+                                thumb_rect.max.y - inset_y,
+                                ui.ctx().pixels_per_point(),
+                            );
+                            ui.painter().rect_filled(
+                                play_rect,
+                                CornerRadius::ZERO,
+                                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 215),
                             );
                         }
                     }
