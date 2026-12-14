@@ -541,6 +541,7 @@ pub struct EditorUiState {
     pub track_more_submenu: Option<usize>,
     pub track_more_anchor: Pos2,
     pub track_fold_menu_open: bool,
+    pub track_fold_target_track: usize,
     pub track_fold_anchor: Pos2,
     pub timeline_scroll_x: f32,
     pub timeline_scroll_y: f32,

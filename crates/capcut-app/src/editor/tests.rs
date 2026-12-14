@@ -6130,6 +6130,38 @@ fn empty_timeline_video_photo_audio_drop_dedicated_tracks_and_inspectors_e2e_rea
         Vec2::new(rects.timeline.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
     );
     let tl_canvas = compute_timeline_canvas_layout_ex(rects.timeline, tb_rect, 0.0, false, true);
+    let origin_x_unscrolled = tl_canvas.playhead_min_x.round();
+    let gutter_x_min = tl_canvas.header_divider.max.x;
+    // CapCut 10.0 `MainTimeLineTrackBase.qml` (`x: viewModel.x` = `00:00` / `origin_x`):
+    // NO track lane fill (`#282828`, `#2E2E2E`) or `#333333` highlight hairline may bleed left of
+    // `origin_x` into the `50px` left gutter beneath `Cover`!
+    let gutter_lane_bleed = settled_audio_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if (rs.fill == Color32::from_rgb(0x28, 0x28, 0x28)
+                    || rs.fill == Color32::from_rgb(0x2E, 0x2E, 0x2E)
+                    || rs.fill == Color32::from_rgb(0x33, 0x33, 0x33))
+                    && rs.rect.min.y >= tl_canvas.header_divider.min.y
+                    && rs.rect.min.x >= gutter_x_min - 0.5
+                    && rs.rect.min.x < origin_x_unscrolled - 0.5
+        )
+    });
+    assert!(
+        !gutter_lane_bleed,
+        "Track lanes and highlight borders must start at origin_x ({origin_x_unscrolled}), never bleeding into the 50px left gutter ({gutter_x_min}..{origin_x_unscrolled})"
+    );
+    // Unit-check `compute_track_lane_canvas_rect` for both unscrolled and horizontally scrolled states.
+    let sample_clip_bounds = Rect::from_min_max(
+        Pos2::new(gutter_x_min, tl_canvas.header_divider.min.y),
+        Pos2::new(rects.timeline.max.x - 6.0, tl_canvas.scrollbar_rect.min.y - 2.0),
+    );
+    let sample_lane = Rect::from_min_max(Pos2::new(rects.timeline.min.x, 555.0), Pos2::new(rects.timeline.max.x, 605.0));
+    let unscrolled_lane = compute_track_lane_canvas_rect(origin_x_unscrolled, sample_lane, sample_clip_bounds);
+    assert_eq!(unscrolled_lane.min.x, origin_x_unscrolled);
+    let scrolled_lane = compute_track_lane_canvas_rect(gutter_x_min - 40.0, sample_lane, sample_clip_bounds);
+    assert_eq!(scrolled_lane.min.x, gutter_x_min);
+
     let stack = compute_timeline_track_stack_with_audio(
         rects.timeline,
         &tl_canvas,
@@ -6151,6 +6183,43 @@ fn empty_timeline_video_photo_audio_drop_dedicated_tracks_and_inspectors_e2e_rea
         audio_clip_rect.min.y + 21.0,
         "Audio fade anchors must sit at clip_top + 21px matching MainTimeLineSegmentAudio.qml L958"
     );
+
+    // Folded header (`TimeLineTrackHeader.qml` L123-148): Audio track shows clickable `...` opening
+    // the folded per-track menu targeting `audio_track_index(0)` without `Hide track`.
+    ui_st.timeline_header_folded = true;
+    let _ = step(&mut st, &mut ui_st, vec![]);
+    let folded_au_more = Pos2::new(
+        (rects.timeline.min.x + 14.0).round(),
+        stack.audio_tracks[0].lane.center().y.round(),
+    );
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(folded_au_more),
+            egui::Event::PointerButton {
+                pos: folded_au_more,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerButton {
+            pos: folded_au_more,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(ui_st.track_fold_menu_open, "Clicking folded Audio `...` must open track fold menu");
+    assert_eq!(ui_st.track_fold_target_track, audio_track_index(0));
+    ui_st.track_fold_menu_open = false;
+    ui_st.timeline_header_folded = false;
+    let _ = step(&mut st, &mut ui_st, vec![]);
 
     // Click Mute (`header_icons[3]`) on dedicated Audio track -> toggles mute while hidden stays false.
     let au_mute_pt = stack.audio_tracks[0].header_icons[3].center();

@@ -2580,11 +2580,7 @@ pub(super) fn show_main_track_content(
             } else {
                 Color32::from_rgb(0x28, 0x28, 0x28)
             };
-            let ov_canvas_lane = Rect::from_min_max(
-                Pos2::new(overlay_canvas_clip.min.x, ov.lane.min.y),
-                Pos2::new(overlay_canvas_clip.max.x, ov.lane.max.y),
-            )
-            .intersect(overlay_canvas_clip);
+            let ov_canvas_lane = compute_track_lane_canvas_rect(origin_x, ov.lane, overlay_canvas_clip);
             if ov_canvas_lane.is_positive() {
                 ui.painter()
                     .rect_filled(ov_canvas_lane, CornerRadius::ZERO, lane_bg);
@@ -2730,14 +2726,61 @@ pub(super) fn show_main_track_content(
                         }
                     });
                 } else {
+                    // Folded populated overlay header (`TimeLineTrackHeader.qml` L123-148): clickable `...`.
                     ui.scope_builder(egui::UiBuilder::new().max_rect(overlay_header_clip), |ui| {
                         ui.set_clip_rect(overlay_header_clip);
                         let r = Rect::from_center_size(
                             Pos2::new((panel_rect.min.x + 14.0).round(), ov.lane.center().y.round()),
                             Vec2::splat(16.0),
                         );
-                        if r.intersect(overlay_header_clip).is_positive() {
-                            ui.painter().image(editor_icons.th_video.id(), r, uv, Color32::WHITE);
+                        let hit = r.expand(1.0).intersect(overlay_header_clip);
+                        if hit.height() >= 8.0 {
+                            let resp = ui.interact(
+                                hit,
+                                egui::Id::NULL.with(("ed_ov_th_fold_more", ov.track_index)),
+                                Sense::click(),
+                            );
+                            let pressed = resp.is_pointer_button_down_on();
+                            let active_here = ui_state.track_fold_menu_open
+                                && ui_state.track_fold_target_track == ov.track_index;
+                            if resp.hovered() || pressed {
+                                header_icon_interacted = true;
+                            }
+                            if resp.hovered() || active_here || pressed {
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    if !ui_state.track_fold_menu_open {
+                                        header_tip = Some((
+                                            Pos2::new(
+                                                r.center().x,
+                                                r.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                                            ),
+                                            "Track settings",
+                                        ));
+                                    }
+                                }
+                                paint_track_header_button_mask(
+                                    ui.painter(),
+                                    r,
+                                    resp.hovered() || active_here,
+                                    pressed,
+                                );
+                            }
+                            if resp.clicked() {
+                                header_icon_interacted = true;
+                                if active_here {
+                                    ui_state.track_fold_menu_open = false;
+                                } else {
+                                    ui_state.track_fold_menu_open = true;
+                                    ui_state.track_fold_target_track = ov.track_index;
+                                    ui_state.track_fold_anchor = Pos2::new(
+                                        (panel_rect.min.x + 10.0).round(),
+                                        (hit.max.y + 4.0).round(),
+                                    );
+                                }
+                                ui_state.track_more_menu_open = false;
+                            }
+                            ui.painter().image(editor_icons.th_more.id(), r, uv, Color32::WHITE);
                         }
                     });
                 }
@@ -2817,11 +2860,7 @@ pub(super) fn show_main_track_content(
             (false, true) => Color32::from_rgb(0x2E, 0x2E, 0x2E),
             (false, false) => Color32::from_rgb(0x28, 0x28, 0x28),
         };
-        let main_canvas_lane = Rect::from_min_max(
-            Pos2::new(canvas_clip.min.x, layout.lane.min.y),
-            Pos2::new(canvas_clip.max.x, layout.lane.max.y),
-        )
-        .intersect(canvas_clip);
+        let main_canvas_lane = compute_track_lane_canvas_rect(origin_x, layout.lane, canvas_clip);
         if main_canvas_lane.is_positive() {
             ui.painter()
                 .rect_filled(main_canvas_lane, CornerRadius::ZERO, main_lane_bg);
@@ -3003,10 +3042,11 @@ pub(super) fn show_main_track_content(
         let hit = r.expand(1.0);
         let resp = ui.interact(hit, egui::Id::NULL.with("ed_th_fold_more"), Sense::click());
         let pressed = resp.is_pointer_button_down_on();
+        let active_here = ui_state.track_fold_menu_open && ui_state.track_fold_target_track == 0;
         if resp.hovered() || pressed {
             header_icon_interacted = true;
         }
-        if resp.hovered() || ui_state.track_fold_menu_open || pressed {
+        if resp.hovered() || active_here || pressed {
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 if !ui_state.track_fold_menu_open {
@@ -3019,15 +3059,21 @@ pub(super) fn show_main_track_content(
             paint_track_header_button_mask(
                 ui.painter(),
                 r,
-                resp.hovered() || ui_state.track_fold_menu_open,
+                resp.hovered() || active_here,
                 pressed,
             );
         }
         ui.painter().image(editor_icons.th_more.id(), r, uv, Color32::WHITE);
         if resp.clicked() {
             header_icon_interacted = true;
-            ui_state.track_fold_menu_open = !ui_state.track_fold_menu_open;
-            ui_state.track_fold_anchor = Pos2::new((panel_rect.min.x + 10.0).round(), (hit.max.y + 4.0).round());
+            if active_here {
+                ui_state.track_fold_menu_open = false;
+            } else {
+                ui_state.track_fold_menu_open = true;
+                ui_state.track_fold_target_track = 0;
+                ui_state.track_fold_anchor =
+                    Pos2::new((panel_rect.min.x + 10.0).round(), (hit.max.y + 4.0).round());
+            }
             ui_state.track_more_menu_open = false;
         }
     }
@@ -3103,11 +3149,13 @@ pub(super) fn show_main_track_content(
                 &mut clip_pass_out,
             );
         } else {
+            // Exact CapCut 10.0 `MainTimeLineTrackBase.qml` L80-110 (`trackPlaceHolder`):
+            // `anchors.top: parent.top; left: parent.left (origin_x); rightMargin: 12; height: root.height - 2; radius: 8`.
             let ph_left = origin_x.round();
             let ph_right = (canvas_clip.max.x - 12.0).max(ph_left + 48.0).round();
             let ph_rect = Rect::from_min_max(
-                Pos2::new(ph_left, stack.main_clip_min_y),
-                Pos2::new(ph_right, stack.main_clip_min_y + stack.main_clip_h),
+                Pos2::new(ph_left, layout.lane.min.y),
+                Pos2::new(ph_right, (layout.lane.max.y - 2.0).max(layout.lane.min.y + 16.0)),
             );
             if ph_rect.intersect(canvas_clip).is_positive() {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
@@ -3159,11 +3207,7 @@ pub(super) fn show_main_track_content(
             } else {
                 Color32::from_rgb(0x28, 0x28, 0x28)
             };
-            let au_canvas_lane = Rect::from_min_max(
-                Pos2::new(canvas_clip.min.x, au.lane.min.y),
-                Pos2::new(canvas_clip.max.x, au.lane.max.y),
-            )
-            .intersect(canvas_clip);
+            let au_canvas_lane = compute_track_lane_canvas_rect(origin_x, au.lane, canvas_clip);
             if au_canvas_lane.is_positive() {
                 ui.painter()
                     .rect_filled(au_canvas_lane, CornerRadius::ZERO, lane_bg);
@@ -3326,14 +3370,61 @@ pub(super) fn show_main_track_content(
                         }
                     });
                 } else {
+                    // Folded populated audio header (`TimeLineTrackHeader.qml` L123-148): clickable `...`.
                     ui.scope_builder(egui::UiBuilder::new().max_rect(main_header_clip), |ui| {
                         ui.set_clip_rect(main_header_clip);
                         let r = Rect::from_center_size(
                             Pos2::new((panel_rect.min.x + 14.0).round(), au.lane.center().y.round()),
                             Vec2::splat(16.0),
                         );
-                        if r.intersect(main_header_clip).is_positive() {
-                            ui.painter().image(editor_icons.th_audio.id(), r, uv, Color32::WHITE);
+                        let hit = r.expand(1.0).intersect(main_header_clip);
+                        if hit.height() >= 8.0 {
+                            let resp = ui.interact(
+                                hit,
+                                egui::Id::NULL.with(("ed_au_th_fold_more", au.slot)),
+                                Sense::click(),
+                            );
+                            let pressed = resp.is_pointer_button_down_on();
+                            let active_here = ui_state.track_fold_menu_open
+                                && ui_state.track_fold_target_track == au.track_index;
+                            if resp.hovered() || pressed {
+                                header_icon_interacted = true;
+                            }
+                            if resp.hovered() || active_here || pressed {
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    if !ui_state.track_fold_menu_open {
+                                        header_tip = Some((
+                                            Pos2::new(
+                                                r.center().x,
+                                                r.max.y + TRACK_HEADER_TIP_ANCHOR_Y_OFFSET,
+                                            ),
+                                            "Track settings",
+                                        ));
+                                    }
+                                }
+                                paint_track_header_button_mask(
+                                    ui.painter(),
+                                    r,
+                                    resp.hovered() || active_here,
+                                    pressed,
+                                );
+                            }
+                            if resp.clicked() {
+                                header_icon_interacted = true;
+                                if active_here {
+                                    ui_state.track_fold_menu_open = false;
+                                } else {
+                                    ui_state.track_fold_menu_open = true;
+                                    ui_state.track_fold_target_track = au.track_index;
+                                    ui_state.track_fold_anchor = Pos2::new(
+                                        (panel_rect.min.x + 10.0).round(),
+                                        (hit.max.y + 4.0).round(),
+                                    );
+                                }
+                                ui_state.track_more_menu_open = false;
+                            }
+                            ui.painter().image(editor_icons.th_more.id(), r, uv, Color32::WHITE);
                         }
                     });
                 }
@@ -4768,16 +4859,29 @@ pub(super) fn show_track_more_menu_popup(
     }
 }
 
-/// CapCut 9.9 folded populated track header `...` popup (`TimeLineTrackHeader.qml` L123-148):
-/// `Lock track`, `Hide track`, `Mute track` (`frame_036.png`).
+/// CapCut 10.0 folded populated track header `...` popup (`TimeLineTrackHeader.qml` L123-148):
+/// `Lock track`, `Hide track` (video tracks only), `Mute track` (`frame_036.png`).
 pub(super) fn show_track_fold_menu_popup(
     ui: &egui::Ui,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    let target_track = ui_state.track_fold_target_track;
+    let is_audio = is_audio_track_index(target_track);
+    let locked = state.is_track_locked(target_track);
+    let hidden = state.is_track_hidden(target_track);
+    let muted = state.is_track_muted(target_track);
+
+    let mut rows: Vec<(u8, &'static str)> = Vec::with_capacity(3);
+    rows.push((1, if locked { "Unlock track" } else { "Lock track" }));
+    if !is_audio {
+        rows.push((2, if hidden { "Show track" } else { "Hide track" }));
+    }
+    rows.push((3, if muted { "Unmute track" } else { "Mute track" }));
+
     let bounds = ui.ctx().content_rect();
-    let popup_size = Vec2::new(176.0, 89.0);
+    let popup_size = Vec2::new(176.0, 8.0 + (rows.len() as f32) * 27.0);
     let popup_pos = Pos2::new(
         ui_state.track_fold_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - popup_size.x - 4.0).max(4.0)).round(),
         ui_state.track_fold_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - popup_size.y - 4.0).max(4.0)).round(),
@@ -4787,12 +4891,6 @@ pub(super) fn show_track_fold_menu_popup(
     let hover_bg = Color32::from_rgb(0x48, 0x48, 0x4A);
     let mut close = false;
 
-    let labels = [
-        if state.main_track.locked { "Unlock track" } else { "Lock track" },
-        if state.main_track.hidden { "Show track" } else { "Hide track" },
-        if state.main_track.muted { "Unmute track" } else { "Mute track" },
-    ];
-
     egui::Area::new(egui::Id::NULL.with("ed_tl_track_fold_popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(popup_pos)
@@ -4800,7 +4898,7 @@ pub(super) fn show_track_fold_menu_popup(
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
             paint_lv_menu_surface(ui.painter(), rect, 8);
-            for (idx, label) in labels.into_iter().enumerate() {
+            for (idx, (code, label)) in rows.into_iter().enumerate() {
                 let row = Rect::from_min_size(
                     Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (idx as f32) * 27.0),
                     Vec2::new(rect.width() - 8.0, 27.0),
@@ -4823,7 +4921,7 @@ pub(super) fn show_track_fold_menu_popup(
                     rbg,
                 );
                 if resp.clicked() {
-                    handle_track_header_toggle(state, ui_state, 0, (idx + 1) as u8, ui.ctx());
+                    handle_track_header_toggle(state, ui_state, target_track, code, ui.ctx());
                     close = true;
                 }
             }
