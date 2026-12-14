@@ -165,6 +165,44 @@ impl TrackHeightMode {
         self.track_height_px() - 2.0
     }
 
+    /// Overlay video track lane height matching CapCut 10.0 `VECreator.dll` `0x1827730ee..0x182773170`:
+    /// - `Short`: `24.0` (`22.0` clip, `minimalMode`)
+    /// - `Default` (`kSecondaryTrackHeight`): `52.0` (`50.0` clip)
+    /// - `Tall` (`default * 1.5 - 1.0`): `77.0` (`75.0` clip)
+    #[must_use]
+    pub const fn overlay_track_height_px(self) -> f32 {
+        match self {
+            Self::Short => 24.0,
+            Self::Default => 52.0,
+            Self::Tall => 77.0,
+        }
+    }
+
+    /// Overlay video clip height in logical pixels (`Short` = `22`, `Default` = `50`, `Tall` = `75`).
+    #[must_use]
+    pub const fn overlay_clip_height_px(self) -> f32 {
+        self.overlay_track_height_px() - 2.0
+    }
+
+    /// Dedicated Audio track lane height matching CapCut 10.0 `VECreator.dll` `0x1827730ee..0x182773170`:
+    /// - `Short`: `24.0` (`22.0` clip, `minimalMode` — hides waveform/volume/fade)
+    /// - `Default` (`kAudioTrackHeight`): `50.0` (`48.0` clip)
+    /// - `Tall` (`default * 1.5 - 1.0`): `74.0` (`72.0` clip)
+    #[must_use]
+    pub const fn audio_track_height_px(self) -> f32 {
+        match self {
+            Self::Short => 24.0,
+            Self::Default => 50.0,
+            Self::Tall => 74.0,
+        }
+    }
+
+    /// Dedicated Audio clip height in logical pixels (`Short` = `22`, `Default` = `48`, `Tall` = `72`).
+    #[must_use]
+    pub const fn audio_clip_height_px(self) -> f32 {
+        self.audio_track_height_px() - 2.0
+    }
+
     /// Returns `true` when this preset renders in CapCut `minimalMode` (title bar only).
     #[must_use]
     pub const fn is_minimal_mode(self) -> bool {
@@ -259,13 +297,15 @@ pub struct MainTrackHeaderState {
     pub waveform_size: AudioWaveformSize,
 }
 
-/// Toggle states for an overlay video track (`track_index` in `1..AUDIO_TRACK_INDEX_BASE`,
-/// `MainTimeLineVideoTrack.qml`).
+/// Toggle states and display presets for an overlay video track (`track_index` in
+/// `1..AUDIO_TRACK_INDEX_BASE`, `MainTimeLineVideoTrack.qml`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OverlayTrackHeaderState {
     pub locked: bool,
     pub hidden: bool,
     pub muted: bool,
+    pub height_mode: TrackHeightMode,
+    pub waveform_size: AudioWaveformSize,
 }
 
 /// First `track_index` reserved for dedicated Audio tracks stacked downward below the Main Track
@@ -303,10 +343,11 @@ pub const fn audio_track_index(slot: usize) -> usize {
     AUDIO_TRACK_INDEX_BASE + slot
 }
 
-/// Toggle states for a dedicated Audio track below Main Track (`TimeLineTrackHeader.qml`:
-/// `[audio.svg] [Lock] [empty gap — no Hide/Eye] [Mute] [...]`).
+/// Toggle states and height preset for a dedicated Audio track below Main Track (`TimeLineTrackHeader.qml`:
+/// `[audio.svg] [Lock] [empty gap — no Hide/Eye] [Mute] [...]`, `Track settings -> Track height`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AudioTrackHeaderState {
     pub locked: bool,
     pub muted: bool,
+    pub height_mode: TrackHeightMode,
 }

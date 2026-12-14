@@ -538,6 +538,7 @@ pub struct EditorUiState {
     /// Last populated Timeline `(viewport_w, time_left_margin)` for CapCut `kWidthRatioForEmptyProject = 0.33` auto-zoom.
     pub(super) last_timeline_viewport_metrics: (f32, f32),
     pub track_more_menu_open: bool,
+    pub track_more_target_track: usize,
     pub track_more_submenu: Option<usize>,
     pub track_more_anchor: Pos2,
     pub track_fold_menu_open: bool,
