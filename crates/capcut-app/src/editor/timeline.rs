@@ -1309,13 +1309,58 @@ pub(super) fn show_timeline_panel(
             let span = (tl_canvas.playhead_max_x - tl_canvas.playhead_min_x).max(1.0);
             state.timeline.playhead_fraction = ((sx - tl_canvas.playhead_min_x) / span).clamp(0.0, 1.0);
         }
+        ui_state.timeline_preview_axis_suppressed = true;
+        ui_state.timeline_preview_axis_last_pos = pointer_pos;
     } else if was_scrubbing && !step.scrubbing {
-        // Releasing the playhead settles onto ONE crisp 1:1 Lanczos-3 frame in `show_player_panel`.
+        // Releasing the playhead settles onto ONE crisp 1:1 Lanczos-3 frame in `show_player_panel`
+        // and keeps the yellow preview axis suppressed until the pointer actually moves.
         ui_state.timeline_auto_scroll_start = None;
         ui_state.playhead_adsorbed = false;
         ui_state.timeline_still_key = None;
+        ui_state.timeline_preview_axis_suppressed = true;
+        ui_state.timeline_preview_axis_last_pos = pointer_pos;
         ui.ctx().request_repaint();
     }
+
+    // Precompute CapCut `MainTimeLine.qml:1650,1660-1795` Timeline Preview Axis eligibility & hover
+    // point BEFORE painting the white playhead's 1-frame ruler mask so `MainTimeLine.qml:1792`
+    // (`!previewAxisLoader.previewAxisVisible`) hides the white 1-frame mask while yellow axis shows.
+    // Horizontal bounds start at `origin_x.max(vp_left)` (`00:00`, excluding the left `Cover` column,
+    // verified `frame_032.png`) and end at `origin_x + total * px_per_sec`.
+    let total_tl_secs = state.timeline_duration_secs();
+    let preview_axis_left = origin_x.max(vp_left);
+    let preview_axis_right = (origin_x + (total_tl_secs as f32) * px_per_sec).min(vp_right);
+    let pointer_in_preview_zone = show_ruler
+        && total_tl_secs > 0.0
+        && pointer_pos.is_some_and(|p| {
+            p.x >= preview_axis_left
+                && p.x <= preview_axis_right + 1.0
+                && p.y >= tl_canvas.playhead_head.min.y
+                && p.y <= tl_canvas.scrollbar_rect.min.y
+        });
+    if !pointer_in_preview_zone {
+        ui_state.timeline_preview_axis_suppressed = false;
+        ui_state.timeline_preview_axis_last_pos = None;
+    }
+    let preview_axis_allowed = state.timeline.preview_axis
+        && show_ruler
+        && !state.timeline_clips.is_empty()
+        && !state.is_playing
+        && !scrub_blocked
+        && !ui_state.playhead_scrubbing
+        && state.selected_media_id.is_none();
+    let preview_hover_pt = if preview_axis_allowed && pointer_in_preview_zone {
+        let (next_sup, next_pos) = resolve_preview_axis_suppression(
+            ui_state.timeline_preview_axis_suppressed,
+            ui_state.timeline_preview_axis_last_pos,
+            pointer_pos,
+        );
+        ui_state.timeline_preview_axis_suppressed = next_sup;
+        ui_state.timeline_preview_axis_last_pos = next_pos;
+        (!next_sup).then_some(pointer_pos).flatten()
+    } else {
+        None
+    };
 
     // Recompute playhead geometry after any immediate press/scrub/auto-scroll seek for zero-lag rendering.
     let (playhead_x, playhead_head, playhead_stem, playhead_visible) = if show_ruler {
@@ -1333,10 +1378,10 @@ pub(super) fn show_timeline_panel(
         )
     };
     // CapCut 9.9 `MainTimeLine.qml` L1788–1795 single-frame ruler highlight rectangle:
-    // visible whenever `zoomPixelSize > VECConstKeys.kRulerPixelSize1s` (`300 px/s`), spanning
-    // `[playhead_x, playhead_x + frame_width]` across `timelineRuler.height` (`24px`) in `White1A`
-    // (`#3F3F3F` over `#262626`), painted right beneath the playhead U-cap & stem.
-    if show_ruler {
+    // visible whenever `!previewAxisVisible && zoomPixelSize > VECConstKeys.kRulerPixelSize1s` (`300 px/s`),
+    // spanning `[playhead_x, playhead_x + frame_width]` across `timelineRuler.height` (`24px`) in
+    // `White1A` (`#3F3F3F` over `#262626`), painted right beneath the playhead U-cap & stem.
+    if show_ruler && preview_hover_pt.is_none() {
         let frame_clip = Rect::from_min_max(
             Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
             Pos2::new(rect.max.x - 4.0, tl_canvas.playhead_head.min.y + RULER_HEIGHT_EXPANDED),
@@ -1432,29 +1477,14 @@ pub(super) fn show_timeline_panel(
     }
 
     // CapCut 10.0 `MainTimeLine.qml:1660-1787` Preview Axis (`MainTimeLineAxis`):
-    // Hovering across ruler/tracks while `preview_axis` is ON paints a `1.5px` dashed `[1, 3]`
-    // `#FCCF15` (`LVColor.State_Warning_Default`) vertical axis + optional 1-frame `White1A` ruler
-    // highlight, live-scrubbing Player frame/timecode (and optional 60ms audio grain in `video and audio`
-    // mode) WITHOUT moving the committed white playhead; exiting immediately restores the playhead frame.
-    let preview_axis_allowed = state.timeline.preview_axis
-        && show_ruler
-        && !state.timeline_clips.is_empty()
-        && !state.is_playing
-        && !scrub_blocked
-        && !ui_state.playhead_scrubbing
-        && state.selected_media_id.is_none();
-    let preview_hover_pt = preview_axis_allowed
-        .then(|| {
-            pointer_pos.filter(|p| {
-                p.x >= vp_left
-                    && p.x <= vp_right
-                    && p.y >= tl_canvas.playhead_head.min.y
-                    && p.y <= tl_canvas.scrollbar_rect.min.y
-            })
-        })
-        .flatten();
+    // Hovering across `[00:00 .. total]` while `preview_axis` is ON & paused paints a `1.5px` solid
+    // (or dashed `[1, 3]` in Split mode) `#D4A500` (`LVColor.State_Warning_Default`) vertical axis
+    // + optional 1-frame `White1A` ruler highlight, live-scrubbing Player frame/timecode (and
+    // optional 60ms audio grain in `video and audio` mode) WITHOUT moving the committed white
+    // playhead; exiting immediately restores the playhead frame, and pressing `Space` jumps the
+    // white playhead to the yellow axis and starts playback (`PlayerControlModelImpl::playOrPauseClicked`).
     if let Some(hp) = preview_hover_pt {
-        let total = state.timeline_duration_secs();
+        let total = total_tl_secs;
         let raw_t = (f64::from((hp.x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
         let hover_t = if px_per_sec > RULER_PIXEL_SIZE_1S {
             let fps = f64::from(timeline_fps.max(1.0));

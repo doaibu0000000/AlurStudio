@@ -556,6 +556,20 @@ pub struct EditorUiState {
     pub preview_axis_hover_secs: Option<f64>,
     pub preview_axis_last_audio_secs: Option<f64>,
     pub preview_axis_last_audio_at: f64,
+    /// Suppresses Timeline yellow preview axis while cursor stays stationary after `Space`
+    /// play/pause or playhead click/scrub (`t34_04`, `frame_049`: only re-activates on mouse move).
+    pub timeline_preview_axis_suppressed: bool,
+    pub timeline_preview_axis_last_pos: Option<Pos2>,
+    /// Live CapCut `ResourceInfoView.qml:85-107` yellow `previewLine` (`#F2C921`) hover scrub
+    /// `(asset_id, hover_secs)` on the selected non-photo Media bin card when `Preview axis` is ON.
+    pub media_preview_axis_hover: Option<(u64, f64)>,
+    /// Suppresses Media card yellow `previewLine` while cursor stays stationary after `Space`
+    /// play/pause or card click/seek until the pointer actually moves (`>= 1px`) or re-enters.
+    pub media_preview_axis_suppressed: bool,
+    pub media_preview_axis_last_pos: Option<Pos2>,
+    /// Timestamp-keyed still frame decode `(asset_id, phys_w, phys_h, secs_ms)` for Media preview
+    /// so exiting the yellow `previewLine` restores the exact white `playLine` frame.
+    pub media_preview_still_key: Option<(u64, u32, u32, i64)>,
     pub audio_scrub_worker: media_playback::AudioScrubWorker,
     /// True while the Timeline playhead is actively snapped (`header_adsorb.svg` cyan cap).
     pub playhead_adsorbed: bool,
@@ -843,6 +857,8 @@ impl EditorUiState {
         self.scrub_cache.set_playback_active(false);
         self.player_live_texture = None;
         self.player_still_req_key = None;
+        self.media_preview_axis_hover = None;
+        self.media_preview_still_key = None;
         self.timeline_still_key = None;
         self.last_scrub_frame_key = None;
         self.last_fast_scrub_key = None;

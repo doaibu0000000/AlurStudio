@@ -28,7 +28,7 @@ fn new_project_defaults_match_capcut_editor_state() {
     assert!(state.timeline.main_track_magnet);
     assert!(state.timeline.auto_snapping);
     assert!(state.timeline.linkage);
-    assert!(!state.timeline.preview_axis);
+    assert!(state.timeline.preview_axis);
     assert_eq!(
         TimelineSelectTool::ALL.map(TimelineSelectTool::shortcut),
         ["A", "B", "[", "]"]

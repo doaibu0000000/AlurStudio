@@ -60,7 +60,7 @@ impl Default for TimelineToolState {
             auto_snapping: true,
             linkage: true,
             linkage_settings: MainTrackLinkageSettings::default(),
-            preview_axis: false,
+            preview_axis: true,
             zoom_level: 0.35,
             playhead_fraction: 0.0,
         }
