@@ -3050,22 +3050,44 @@ fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
     let tb_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 36.0));
     let pro_rect = Rect::from_min_size(Pos2::new(960.0, 7.0), Vec2::new(50.0, 22.0));
 
-    // 1. Empty timeline blocks Export and Share with CapCut's exact `pc_Can't_export_timeline_is_empty` toast.
+    // 1. Empty timeline blocks Export and Share with CapCut 10.0's centered `280×220` `LVModalDialog`
+    // warning alert (`pc_Can't_export_timeline_is_empty` / `NativePopupViewModel`), NOT a toast.
     trigger_open_export_dialog(&mut st, &mut ui_st, 1.0);
     assert!(!ui_st.export_dialog.open);
-    assert_eq!(
-        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
-        Some("Couldn't export. Timeline is empty.")
-    );
-    ui_st.status_toast = None;
+    assert!(ui_st.empty_export_alert_open);
+    assert!(ui_st.status_toast.is_none());
+    let mut alert_raw = egui::RawInput {
+        screen_rect: Some(win),
+        time: Some(1.05),
+        ..Default::default()
+    };
+    let mut alert_out = ctx.run_ui(alert_raw.clone(), |ui| {
+        show_empty_export_alert_dialog(ui, win, &mut ui_st, &icons, &mut ct);
+    });
+    alert_out.textures_delta.clear();
+    assert!(ui_st.empty_export_alert_open);
+
+    // Pressing Enter dismisses the centered empty-timeline alert modal cleanly.
+    alert_raw.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut alert_out = ctx.run_ui(alert_raw, |ui| {
+        show_empty_export_alert_dialog(ui, win, &mut ui_st, &icons, &mut ct);
+    });
+    alert_out.textures_delta.clear();
+    assert!(!ui_st.empty_export_alert_open);
+
     trigger_open_share_dialog(&mut st, &mut ui_st, 1.1);
     assert!(!ui_st.share_dialog_open);
-    assert_eq!(
-        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
-        Some("Couldn't export. Timeline is empty.")
-    );
+    assert!(ui_st.empty_export_alert_open);
+    ui_st.empty_export_alert_open = false;
 
-    // 2. Add a video clip with Pro features (`auto_removal` & `enhance_voice`).
+    // 2. Importing a video into the Media bin while the Timeline is STILL empty must still show the
+    // exact same centered `Couldn't export. Timeline is empty.` alert modal.
     let (mid, _) = st.upsert_imported_media(
         "C:/Videos/sample.mp4".to_owned(),
         "sample.mp4".to_owned(),
@@ -3076,6 +3098,12 @@ fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
         30.0,
         "10:00:00".to_owned(),
     );
+    trigger_open_export_dialog(&mut st, &mut ui_st, 1.2);
+    assert!(!ui_st.export_dialog.open);
+    assert!(ui_st.empty_export_alert_open);
+    ui_st.empty_export_alert_open = false;
+
+    // 3. Adding the media clip onto the Timeline with Pro features (`auto_removal` & `enhance_voice`).
     let cid = st
         .add_media_to_timeline(mid, 0.0, 1.0, "10:00:01".to_owned())
         .expect("timeline clip");

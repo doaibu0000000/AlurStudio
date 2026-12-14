@@ -392,6 +392,9 @@ pub struct EditorUiState {
     pub credits_popup_close_at: Option<f64>,
     pub credits_usage_dialog_open: bool,
     pub export_dialog: crate::export_dialog::ExportDialogState,
+    /// CapCut 10.0 `LVModalDialog` (`NativePopupViewModel`, `280×220`) shown when Export/Share
+    /// is triggered with an empty timeline (`pc_Can't_export_timeline_is_empty`).
+    pub empty_export_alert_open: bool,
     pub select_tool_menu_open: bool,
     pub select_tool_highlight_idx: usize,
     /// Horizontal scroll offset (`contentX`, in logical px) of CapCut 10.0 `leftTabBar`.
@@ -1098,6 +1101,7 @@ pub fn show_editor_workspace(
         || ui_state.shortcuts_dialog_open
         || ui_state.linkage_dialog_open
         || ui_state.export_dialog.open
+        || ui_state.empty_export_alert_open
         || ui_state.share_dialog_open
         || ui_state.pro_popup_open
         || ui_state.credits_usage_dialog_open
@@ -1323,6 +1327,7 @@ pub fn show_editor_workspace(
         }
     }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
+    show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
     show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
