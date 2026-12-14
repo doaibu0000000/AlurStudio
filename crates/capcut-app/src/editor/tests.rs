@@ -6851,4 +6851,19 @@ fn photo_clip_50px_cover_tiles_and_all_height_waveform_presets_e2e_rea() {
         has_93px_teal_body,
         "Tall 100% Photo clip must render full 93px solid #004D52 teal body below 18px header"
     );
+
+    // State 6 (delete last clip from Tall + 100%, then re-insert Photo):
+    // CapCut 10.0 destroys the emptied Main Track (`VECreator.dll` `0x18276fa40`), so re-inserting
+    // the Photo starts fresh at `Default` (`76px` / `74px`) + `30%` (`50×40` cover tiles)!
+    assert!(st.delete_selected_timeline_clip());
+    assert!(st.timeline_clips.is_empty());
+    let _ = run_tl(&mut st, &mut ui_st, &mut ct, 3.6, vec![]);
+    let _ = st.add_media_to_timeline(p_id, 0.0, 1.0, "19:59:10".to_owned()).unwrap();
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Default);
+    assert_eq!(st.main_track.waveform_size, AudioWaveformSize::Pct30);
+    let s_reinserted = run_tl(&mut st, &mut ui_st, &mut ct, 3.8, vec![]);
+    let t_reinserted = inspect_photo_tiles(&s_reinserted);
+    assert!(!t_reinserted.is_empty(), "Re-inserted Photo after delete must show 50×40 filmstrip again");
+    assert!((t_reinserted[0].0 - 50.0).abs() < 0.5 && (t_reinserted[0].1 - 40.0).abs() < 0.5);
+    assert_eq!(current_stack(&st).main.lane.height(), 76.0);
 }

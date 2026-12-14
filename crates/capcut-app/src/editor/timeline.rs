@@ -1254,6 +1254,11 @@ pub(super) fn show_timeline_panel(
     } else {
         ui_state.timeline_marquee = None;
         ui_state.directional_group_drag = None;
+        ui_state.track_more_menu_open = false;
+        ui_state.track_more_submenu = None;
+        ui_state.track_fold_menu_open = false;
+        ui_state.timeline_scroll_x = 0.0;
+        ui_state.timeline_scroll_y = 0.0;
         (false, None, None)
     };
 
