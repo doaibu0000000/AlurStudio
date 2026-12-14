@@ -3734,9 +3734,31 @@ fn capcut_10_media_card_context_menu_rename_delete_and_lut_submenu_match_rea() {
 
 #[test]
 fn capcut_preview_axis_helpers_and_play_pause_commit_match_rea() {
-    // 1. Exact `FusionUI.dll` warning palette: `#D4A500` (Timeline) & `#F2C921` (Media card).
+    // 1. Exact `FusionUI.dll` warning palette & `MainTimeLineAxis::paint` (`0x1829c4979`) 1-phys-px
+    //    `75%` alpha (`alpha = 191`) stroke geometry & vertical bounds (`+3px` top / `-2px` bottom).
     assert_eq!(PREVIEW_AXIS_COLOR, Color32::from_rgb(0xD4, 0xA5, 0x00));
     assert_eq!(MEDIA_PREVIEW_AXIS_COLOR, Color32::from_rgb(0xF2, 0xC9, 0x21));
+    let stroke = preview_axis_stroke_color();
+    assert_eq!(stroke.a(), PREVIEW_AXIS_ALPHA);
+    // Premultiplied sRGB blend over `#262626` `(38,38,38)` matches CapCut's exact `#A9860A` `(169,134,10)`.
+    let blend = |pre: u8, bg: u8, a: u8| -> u8 {
+        pre.saturating_add(((u16::from(bg) * u16::from(255 - a) + 127) / 255) as u8)
+    };
+    assert_eq!(
+        (
+            blend(stroke.r(), 0x26, stroke.a()),
+            blend(stroke.g(), 0x26, stroke.a()),
+            blend(stroke.b(), 0x26, stroke.a()),
+        ),
+        (169, 134, 10)
+    );
+    assert_eq!(compute_preview_axis_y_bounds(400.0, 633.0), (403.0, 631.0));
+    let r1 = compute_preview_axis_hairline_rect(250.4, 403.0, 631.0, 1.0);
+    assert!((r1.width() - 1.0).abs() < 1e-5);
+    assert_eq!(r1.min.y, 403.0);
+    assert_eq!(r1.max.y, 631.0);
+    let r125 = compute_preview_axis_hairline_rect(250.4, 403.0, 631.0, 1.25);
+    assert!((r125.width() - 0.8).abs() < 1e-5);
 
     // 2. Media card preview axis coordinate/timestamp mapping + rounded corner vertical inset.
     let thumb = Rect::from_min_size(Pos2::new(140.0, 140.0), Vec2::new(120.0, 80.0));

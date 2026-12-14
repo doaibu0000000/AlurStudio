@@ -1493,6 +1493,10 @@ pub(super) fn show_timeline_panel(
             raw_t
         };
         let prev_x = (origin_x + (hover_t as f32) * px_per_sec).round();
+        let (axis_y_min, axis_y_max) = compute_preview_axis_y_bounds(
+            tl_canvas.playhead_head.min.y,
+            tl_canvas.scrollbar_rect.min.y,
+        );
         let axis_clip = Rect::from_min_max(
             Pos2::new(vp_left, tl_canvas.playhead_head.min.y),
             Pos2::new(vp_right, tl_canvas.scrollbar_rect.min.y),
@@ -1519,8 +1523,8 @@ pub(super) fn show_timeline_panel(
                     paint_cutting_axis_line(
                         ui.painter(),
                         prev_x,
-                        tl_canvas.playhead_head.min.y,
-                        tl_canvas.scrollbar_rect.min.y,
+                        axis_y_min,
+                        axis_y_max,
                         clip_min_y,
                         clip_max_y,
                     );
@@ -1528,8 +1532,9 @@ pub(super) fn show_timeline_panel(
                     paint_preview_axis_line(
                         ui.painter(),
                         prev_x,
-                        tl_canvas.playhead_head.min.y,
-                        tl_canvas.scrollbar_rect.min.y,
+                        axis_y_min,
+                        axis_y_max,
+                        ppp,
                         true,
                     );
                 }
@@ -1537,8 +1542,9 @@ pub(super) fn show_timeline_panel(
                 paint_preview_axis_line(
                     ui.painter(),
                     prev_x,
-                    tl_canvas.playhead_head.min.y,
-                    tl_canvas.scrollbar_rect.min.y,
+                    axis_y_min,
+                    axis_y_max,
+                    ppp,
                     false,
                 );
             }
