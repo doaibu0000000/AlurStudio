@@ -503,6 +503,13 @@ pub struct EditorUiState {
     /// Multi-track Timeline playback engine (master clock + mixed audio bus + pre-warmed video).
     pub timeline_playback: Option<TimelinePlaybackEngine>,
     pub audio_levels: [f32; 2],
+    /// CapCut 10.0 `AudioIndicatorPanel.qml` (`200ms` bar decline) & `AudioIndicatorViewModel`
+    /// (`VECreator.dll` `0x1824650f4`: `4.0s` peak hold + `400ms` peak-line decline).
+    pub audio_indicator_panel_open: bool,
+    pub audio_indicator_panel_width: Option<f32>,
+    pub audio_panel_levels: [f32; 2],
+    pub audio_peak_hold_ratios: [f32; 2],
+    pub audio_peak_hold_times: [f64; 2],
     pub last_preview_tick: Option<f64>,
     pub favorites_filter_open: bool,
     pub favorites_filter_commercial: bool,
@@ -923,6 +930,9 @@ impl EditorUiState {
         self.last_fast_scrub_key = None;
         self.timeline_seek_dirty = false;
         self.audio_levels = [0.0, 0.0];
+        self.audio_panel_levels = [0.0, 0.0];
+        self.audio_peak_hold_ratios = [0.0, 0.0];
+        self.audio_peak_hold_times = [0.0, 0.0];
     }
 
     /// Returns a sender into the persistent realtime media-import event channel.
@@ -1316,7 +1326,34 @@ pub fn show_editor_workspace(
     } else {
         show_details_panel(ui, rects.details, state, ui_state, editor_icons, cleartype_text);
     }
-    show_timeline_panel(ui, rects.timeline, state, ui_state, editor_icons, cleartype_text);
+    let effective_timeline_rect = if ui_state.audio_indicator_panel_open {
+        let desired_w = ui_state
+            .audio_indicator_panel_width
+            .unwrap_or(AUDIO_INDICATOR_PANEL_DEFAULT_W);
+        let (tl_rect, split_handle_rect, ind_rect) =
+            compute_timeline_audio_indicator_split(rects.timeline, desired_w);
+        let split_resp = ui.interact(
+            split_handle_rect,
+            egui::Id::NULL.with("ed_tl_audio_indicator_split"),
+            Sense::drag(),
+        );
+        if split_resp.hovered() || split_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if split_resp.dragged() {
+            let next_w = (ind_rect.width() - split_resp.drag_delta().x).clamp(
+                AUDIO_INDICATOR_PANEL_MIN_W,
+                AUDIO_INDICATOR_PANEL_MAX_W,
+            );
+            ui_state.audio_indicator_panel_width = Some(next_w);
+        }
+        show_timeline_panel(ui, tl_rect, state, ui_state, editor_icons, cleartype_text);
+        show_audio_indicator_panel(ui, ind_rect, ui_state, cleartype_text);
+        tl_rect
+    } else {
+        show_timeline_panel(ui, rects.timeline, state, ui_state, editor_icons, cleartype_text);
+        rects.timeline
+    };
     show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
 
     // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`):
@@ -1338,10 +1375,10 @@ pub fn show_editor_workspace(
         };
         let timeline_drop = Rect::from_min_max(
             Pos2::new(
-                rects.timeline.min.x,
-                rects.timeline.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
+                effective_timeline_rect.min.x,
+                effective_timeline_rect.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
             ),
-            rects.timeline.max,
+            effective_timeline_rect.max,
         );
         let (pointer, released, cancel) = ui.input(|i| {
             (

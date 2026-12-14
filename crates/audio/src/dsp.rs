@@ -177,6 +177,20 @@ pub fn capcut_db_to_meter_ratio(db: f64) -> f32 {
     ratio.clamp(0.0, 1.0) as f32
 }
 
+/// Exact inverse of `capcut_db_to_meter_ratio` (`AudioIndicatorFunc.js` `VECreator.dll` `0x9449701`),
+/// used by CapCut's `AudioIndicatorPanel.qml` top peak dB readout (`-∞` when `< -100`).
+pub fn capcut_meter_ratio_to_db(ratio: f32) -> f64 {
+    if !ratio.is_finite() || ratio <= 1e-4 {
+        return -99_999.0;
+    }
+    let r = f64::from(ratio.clamp(0.0, 1.0));
+    if r >= 0.85 {
+        ((r - 0.85) / 0.15) * 6.0
+    } else {
+        (51.5 * (r / 0.85).log10()).max(-99_999.0)
+    }
+}
+
 /// Maps a pre-limiter floating-point stereo mix buffer `(mix_l, mix_r)` to `[left, right]` meter
 /// ratios in `0.0..=1.0` using CapCut's exact peak-dBFS `dBToRatio` (`VECreator.dll` `0x9449701`).
 /// Summing multiple tracks cleanly drives peaks into `0.70+` (orange) and `0.85+` (red).
