@@ -738,10 +738,12 @@ pub(super) fn compute_media_marquee_selected_ids(
 
 /// Promotes a recorded Media card press into a single or multi-item drag-out (`VEDataItem.qml` +
 /// Qt DnD threshold). Dragging any already-selected card drags ALL currently selected media items
-/// in grid order (`DragEffect.qml` `dragEffectCount`).
+/// in grid order (`DragFllowItem.qml` `itemCount`), clears Media selection (`cancelAllSelectedItem`),
+/// stops Media preview/playback, and immediately returns Player to `"Player-Timeline 01"`
+/// (matching CapCut 10.0 `rec1_013 -> rec1_014 -> rec1_016` & `rec2_010 -> rec2_012 -> rec2_013`).
 pub(super) fn update_media_drag_state(
     ui: &egui::Ui,
-    state: &EditorWorkspaceState,
+    state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
 ) {
     let Some(c) = ui_state.media_drag_candidate else {
@@ -765,6 +767,15 @@ pub(super) fn update_media_drag_state(
         ui_state.dragging_media_id = Some(c.media_id);
         ui_state.dragging_media_ids = batch;
         ui_state.media_drag_candidate = None;
+        ui_state.media_lv_tooltip = None;
+        let was_previewing =
+            state.selected_media_id.is_some() || ui_state.media_preview_axis_hover.is_some();
+        state.clear_media_selection();
+        if was_previewing {
+            state.is_playing = false;
+            state.preview_time_secs = 0.0;
+            ui_state.reset_player_cache();
+        }
     }
 }
 
@@ -774,22 +785,207 @@ pub(super) fn should_start_media_drag(c: &MediaDragCandidate, pointer: Pos2) -> 
     pointer.distance(c.press_pos) >= 6.0
 }
 
-/// Exact CapCut 9.9 `grabDragger` floating drag cover rect (`70×70`, arrow tip at `+15,+51` so
-/// the `9×9` `[+]` copy badge sits cleanly `1px` below the bottom cyan border).
-pub(super) fn compute_media_drag_preview_rect(pointer: Pos2) -> Rect {
-    const SIZE: f32 = 70.0;
-    let pos = Pos2::new((pointer.x - 15.0).round(), (pointer.y - 51.0).round());
-    Rect::from_min_size(pos, Vec2::splat(SIZE))
+/// Exact CapCut 10.0 `MaterialPanel/drag_follow/DragFllowItem.qml` (`VECreator.dll` `0x98fcd8c`)
+/// visual tokens & geometry measured 1:1 from live CapCut 10.0 screenshots.
+pub(super) const MEDIA_DRAG_COVER_SIZE: f32 = 72.0;
+pub(super) const MEDIA_DRAG_CARD_RADIUS: f32 = 8.0;
+pub(super) const MEDIA_DRAG_ROTATION_DEG: f32 = 3.0;
+pub(super) const MEDIA_DRAG_CARD_BG: Color32 = Color32::from_rgb(0x21, 0x20, 0x23);
+pub(super) const MEDIA_DRAG_CARD_BORDER: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD);
+pub(super) const MEDIA_DRAG_CIRCLE_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
+
+/// Media category icon chips shown inside CapCut `DragFllowItem.qml` when `isIconMode` is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MediaDragTypeChipKind {
+    Video,
+    Photo,
+    Audio,
+    Folder,
 }
 
-/// CapCut 10.0 `DragEffect.qml:83-99` (`VECreator.dll`) top-right `20×20` `#00C1CD` multi-drag
-/// count circle overlapping the `cover` corner (`80×80` container with cover at `(0, 8)` -> badge
-/// top-right at `(cover.max.x - 12, cover.min.y - 8)`, center `(cover.max.x - 2, cover.min.y + 2)`).
-pub(super) fn compute_media_drag_badge_rect(cover: Rect) -> Rect {
+/// Aggregated category counts across the dragged Media batch (`DragFllowItem.qml:19-28`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct MediaDragTypeSummary {
+    pub item_count: usize,
+    pub video_count: usize,
+    pub photo_count: usize,
+    pub audio_count: usize,
+    pub folder_count: usize,
+}
+
+impl MediaDragTypeSummary {
+    #[must_use]
+    pub(super) fn from_media_ids(state: &EditorWorkspaceState, drag_ids: &[u64]) -> Self {
+        let mut s = Self {
+            item_count: drag_ids.len(),
+            ..Self::default()
+        };
+        for &id in drag_ids {
+            if let Some(asset) = state.media_by_id(id) {
+                match asset.kind {
+                    MediaAssetKind::Video => s.video_count += 1,
+                    MediaAssetKind::Photo => s.photo_count += 1,
+                    MediaAssetKind::Audio => s.audio_count += 1,
+                }
+            }
+        }
+        s
+    }
+
+    /// `DragFllowItem.qml:24`: `readonly property bool isIconMode : audioCount > 0 || folderCount > 0`.
+    #[must_use]
+    pub(super) const fn is_icon_mode(self) -> bool {
+        self.audio_count > 0 || self.folder_count > 0
+    }
+
+    /// `DragFllowItem.qml:25`: all 4 categories present -> 2×2 grid (`centerItemContainerFull`).
+    #[must_use]
+    pub(super) const fn is_full_mode(self) -> bool {
+        self.video_count > 0
+            && self.photo_count > 0
+            && self.audio_count > 0
+            && self.folder_count > 0
+    }
+
+    /// `DragFllowItem.qml:28`: `spacing : (photoCount === 0 && videoCount === 0) ? 0 : -4`.
+    #[must_use]
+    pub(super) const fn chip_spacing(self) -> f32 {
+        if self.photo_count == 0 && self.video_count == 0 {
+            0.0
+        } else {
+            -4.0
+        }
+    }
+}
+
+/// Computes exact CapCut 10.0 `DragFllowItem.qml:96-198` circular icon chip rects centered in `center`.
+#[must_use]
+pub(super) fn compute_media_drag_type_chips(
+    summary: MediaDragTypeSummary,
+    center: Pos2,
+) -> Vec<(MediaDragTypeChipKind, Rect)> {
+    let spacing = summary.chip_spacing();
+    if summary.is_full_mode() {
+        let sz = 24.0_f32;
+        let step = sz + spacing; // 20px pitch
+        let total = sz + step; // 44px
+        let x0 = center.x - total * 0.5;
+        let y0 = center.y - total * 0.5;
+        return vec![
+            (
+                MediaDragTypeChipKind::Video,
+                Rect::from_min_size(Pos2::new(x0, y0), Vec2::splat(sz)),
+            ),
+            (
+                MediaDragTypeChipKind::Photo,
+                Rect::from_min_size(Pos2::new(x0, y0 + step), Vec2::splat(sz)),
+            ),
+            (
+                MediaDragTypeChipKind::Audio,
+                Rect::from_min_size(Pos2::new(x0 + step, y0), Vec2::splat(sz)),
+            ),
+            (
+                MediaDragTypeChipKind::Folder,
+                Rect::from_min_size(Pos2::new(x0 + step, y0 + step), Vec2::splat(sz)),
+            ),
+        ];
+    }
+
+    let mut specs: Vec<(MediaDragTypeChipKind, f32)> = Vec::with_capacity(4);
+    if summary.video_count > 0 {
+        specs.push((MediaDragTypeChipKind::Video, 24.0));
+    }
+    if summary.photo_count > 0 {
+        specs.push((MediaDragTypeChipKind::Photo, 24.0));
+    }
+    if summary.audio_count > 0 {
+        let d = if summary.photo_count == 0 && summary.video_count == 0 {
+            32.0
+        } else {
+            24.0
+        };
+        specs.push((MediaDragTypeChipKind::Audio, d));
+    }
+    if summary.folder_count > 0 {
+        let d = if summary.photo_count == 0
+            && summary.video_count == 0
+            && summary.audio_count == 0
+        {
+            32.0
+        } else {
+            24.0
+        };
+        specs.push((MediaDragTypeChipKind::Folder, d));
+    }
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let total_w: f32 = specs.iter().map(|&(_, d)| d).sum::<f32>()
+        + spacing * ((specs.len().saturating_sub(1)) as f32);
+    let mut x = center.x - total_w * 0.5;
+    let mut out = Vec::with_capacity(specs.len());
+    for (kind, d) in specs {
+        let r = Rect::from_min_size(Pos2::new(x, center.y - d * 0.5), Vec2::splat(d));
+        out.push((kind, r));
+        x += d + spacing;
+    }
+    out
+}
+
+/// Exact CapCut 10.0 `MaterialPanel/drag_follow/DragFllowItem.qml` floating drag cover rect
+/// (`72×72`, cursor arrow tip at `+18,+55` so the `9×9` `[+]` copy badge sits cleanly below the
+/// bottom cyan border).
+#[must_use]
+pub(super) fn compute_media_drag_preview_rect(pointer: Pos2) -> Rect {
+    let pos = Pos2::new((pointer.x - 18.0).round(), (pointer.y - 55.0).round());
+    Rect::from_min_size(pos, Vec2::splat(MEDIA_DRAG_COVER_SIZE))
+}
+
+/// Exact CapCut 10.0 `MaterialPanel/drag_follow/DragFllowItem.qml:201-215` `transmissionCount`
+/// pill/circle centered at `(cover.max.x, cover.min.y)`:
+/// `height: 14, radius: 7`, `width: itemCount < 10 ? 14 : (itemCount < 100 ? 27 : 40)`.
+#[must_use]
+pub(super) fn compute_media_drag_badge_rect(cover: Rect, item_count: usize) -> Rect {
+    let w = if item_count < 10 {
+        14.0
+    } else if item_count < 100 {
+        27.0
+    } else {
+        40.0
+    };
     Rect::from_center_size(
-        Pos2::new((cover.max.x - 2.0).round(), (cover.min.y + 2.0).round()),
-        Vec2::splat(20.0),
+        Pos2::new(cover.max.x.round(), cover.min.y.round()),
+        Vec2::new(w, 14.0),
     )
+}
+
+/// Builds perimeter points for a rounded rectangle rotated by `angle_deg` clockwise around its center.
+fn build_rotated_rounded_rect_points(rect: Rect, radius: f32, angle_deg: f32) -> Vec<Pos2> {
+    const CORNER_SEGS: usize = 7;
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+    let c = rect.center();
+    let rad = angle_deg.to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let rot = |p: Pos2| -> Pos2 {
+        let dx = p.x - c.x;
+        let dy = p.y - c.y;
+        Pos2::new(c.x + dx * cos_a - dy * sin_a, c.y + dx * sin_a + dy * cos_a)
+    };
+    let corners = [
+        (Pos2::new(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+    ];
+    let mut pts = Vec::with_capacity(4 * (CORNER_SEGS + 1));
+    for (cc, a0, a1) in corners {
+        for s in 0..=CORNER_SEGS {
+            let t = (s as f32) / (CORNER_SEGS as f32);
+            let a = a0 + (a1 - a0) * t;
+            pts.push(rot(Pos2::new(cc.x + a.cos() * r, cc.y + a.sin() * r)));
+        }
+    }
+    pts
 }
 
 /// Computes side-by-side sequential segment rectangles on the Timeline for multi-media drag
@@ -823,70 +1019,185 @@ pub(super) fn compute_multi_drag_segment_rects(
     rects
 }
 
-/// Floating drag cover (`r=8`, `2px #00C1CD` border, center-cropped thumbnail) plus CapCut 10.0
-/// `DragEffect.qml` top-right `20×20` `#00C1CD` count circle (`"2"`, `"3"`, ...) when `drag_count > 1`.
+/// Renders CapCut 10.0 `MaterialPanel/drag_follow/DragFllowItem.qml` (`VECreator.dll` `0x98fcd8c`):
+/// - `72×72` `#212023` (`LVColor.Black2`) rounded card (`r=8`, `2px #00C1CD` border)
+/// - Stacked `+3°`-rotated `#212023` + `2px #00C1CD` card (`borderBackgrondRotateRect`) when `itemCount > 1`
+/// - Icon mode (`audioCount > 0 || folderCount > 0`): centered `#4F4F4F` circular icon chips (`2px #212023` ring,
+///   `32×32` for single-category Audio/Folder, `24×24` with `-4px` overlap for mixed batches) using genuine
+///   CapCut `TimeLine/resources/Drag/{video,photo,audio,folder}.svg` vectors
+/// - Media thumbnail mode (Video/Photo only): edge-to-edge center-cropped (`PreserveAspectCrop`) square thumbnail
+/// - Top-right `14×14` / `27×14` / `40×14` (`r=7`) `#00C1CD` `transmissionCount` badge when `itemCount > 1`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_media_drag_preview(
-    ui: &egui::Ui,
+    ui: &mut egui::Ui,
     pointer: Pos2,
     media_id: u64,
-    drag_count: usize,
+    drag_ids: &[u64],
+    state: &EditorWorkspaceState,
     ui_state: &EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    let summary = MediaDragTypeSummary::from_media_ids(state, drag_ids);
+    let item_count = summary.item_count.max(1);
     let cover = compute_media_drag_preview_rect(pointer);
-    let badge = compute_media_drag_badge_rect(cover);
-    let area_min = Pos2::new(cover.min.x, badge.min.y.min(cover.min.y));
-    let area_max = Pos2::new(badge.max.x.max(cover.max.x), cover.max.y);
-    let area_size = area_max - area_min;
-    egui::Area::new(egui::Id::NULL.with("ed_media_drag_preview"))
-        .order(egui::Order::Tooltip)
-        .fixed_pos(area_min)
-        .interactable(false)
-        .show(ui.ctx(), |ui| {
-            let (area_rect, _) = ui.allocate_exact_size(area_size, Sense::hover());
-            let offset = area_rect.min - area_min;
-            let rect = cover.translate(offset);
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(8), Color32::from_rgb(0x3B, 0x3B, 0x3B));
-            if let Some(tex) = ui_state.media_textures.get(&media_id) {
-                let ts = tex.resolution_vec2();
-                if ts.x > 0.0 && ts.y > 0.0 {
-                    let aspect = ts.x / ts.y;
-                    let uv = if aspect > 1.0 {
-                        let w = 1.0 / aspect;
-                        Rect::from_min_max(Pos2::new(0.5 - w * 0.5, 0.0), Pos2::new(0.5 + w * 0.5, 1.0))
-                    } else {
-                        let h = aspect;
-                        Rect::from_min_max(Pos2::new(0.0, 0.5 - h * 0.5), Pos2::new(1.0, 0.5 + h * 0.5))
-                    };
-                    egui::Image::from_texture((tex.id(), rect.size()))
-                        .uv(uv)
-                        .corner_radius(CornerRadius::same(8))
-                        .paint_at(ui, rect);
-                }
-            }
+    let badge = compute_media_drag_badge_rect(cover, item_count);
+    let pad = 10.0_f32;
+    let area_min = Pos2::new(
+        (cover.min.x - pad).min(badge.min.x - 2.0),
+        (cover.min.y - pad).min(badge.min.y - 2.0),
+    );
+    let area_max = Pos2::new(
+        (cover.max.x + pad).max(badge.max.x + 2.0),
+        (cover.max.y + pad).max(badge.max.y + 2.0),
+    );
+    let area_rect = Rect::from_min_max(area_min, area_max);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let drag_layer = egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::NULL.with("ed_media_drag_preview"),
+    );
+
+    ui.scope_builder(
+        egui::UiBuilder::new().layer_id(drag_layer).max_rect(area_rect),
+        |ui| {
+            ui.set_clip_rect(area_rect);
+            let rect = cover;
+
+            // 1. Straight base card (`borderBackgrondRect`, `rotation: 0`, `r=8`, `#212023`, `2px #00C1CD`).
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(MEDIA_DRAG_CARD_RADIUS as u8),
+                MEDIA_DRAG_CARD_BG,
+            );
             ui.painter().rect_stroke(
                 rect,
-                CornerRadius::same(8),
-                Stroke::new(2.0, Color32::from_rgb(0x00, 0xC1, 0xCD)),
+                CornerRadius::same(MEDIA_DRAG_CARD_RADIUS as u8),
+                Stroke::new(2.0, MEDIA_DRAG_CARD_BORDER),
                 StrokeKind::Inside,
             );
-            if drag_count > 1 {
-                let b = badge.translate(offset);
-                let badge_bg = Color32::from_rgb(0x00, 0xC1, 0xCD);
-                ui.painter().circle_filled(b.center(), 10.0, badge_bg);
-                let count_label = drag_count.to_string();
+
+            // 2. Stacked `+3°` rotated card (`borderBackgrondRotateRect`, `visible: itemCount > 1`).
+            if item_count > 1 {
+                let fill_pts =
+                    build_rotated_rounded_rect_points(rect, MEDIA_DRAG_CARD_RADIUS, MEDIA_DRAG_ROTATION_DEG);
+                ui.painter().add(egui::Shape::convex_polygon(
+                    fill_pts,
+                    MEDIA_DRAG_CARD_BG,
+                    Stroke::NONE,
+                ));
+                let stroke_pts = build_rotated_rounded_rect_points(
+                    rect.shrink(1.0),
+                    (MEDIA_DRAG_CARD_RADIUS - 1.0).max(1.0),
+                    MEDIA_DRAG_ROTATION_DEG,
+                );
+                ui.painter().add(egui::Shape::closed_line(
+                    stroke_pts,
+                    Stroke::new(2.0, MEDIA_DRAG_CARD_BORDER),
+                ));
+            }
+
+            // 3. Content layer: Icon mode (`audioCount > 0 || folderCount > 0`) vs Thumbnail mode.
+            if summary.is_icon_mode() {
+                let chips = compute_media_drag_type_chips(summary, rect.center());
+                for (kind, chip_rect) in chips {
+                    let r = chip_rect.width() * 0.5;
+                    let cc = chip_rect.center();
+                    // Outer `2px` `#212023` ring + inner `#4F4F4F` fill (`LVColor.Grey0_Btn_Level3`).
+                    ui.painter().circle_filled(cc, r, MEDIA_DRAG_CARD_BG);
+                    ui.painter().circle_filled(cc, (r - 2.0).max(1.0), MEDIA_DRAG_CIRCLE_BG);
+                    match kind {
+                        MediaDragTypeChipKind::Video => {
+                            ui.painter().image(
+                                editor_icons.drag_type_video.id(),
+                                chip_rect,
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                        MediaDragTypeChipKind::Photo => {
+                            ui.painter().image(
+                                editor_icons.drag_type_photo.id(),
+                                chip_rect,
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                        MediaDragTypeChipKind::Audio => {
+                            let tex = if chip_rect.width() >= 30.0 {
+                                &editor_icons.drag_type_audio_32
+                            } else {
+                                &editor_icons.drag_type_audio_24
+                            };
+                            ui.painter().image(tex.id(), chip_rect, uv, Color32::WHITE);
+                        }
+                        MediaDragTypeChipKind::Folder => {
+                            let icon_r = Rect::from_center_size(cc, Vec2::new(12.0, 10.0));
+                            ui.painter().image(
+                                editor_icons.drag_type_folder.id(),
+                                icon_r,
+                                uv,
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let inner = rect.shrink(2.0);
+                if let Some(tex) = ui_state.media_textures.get(&media_id) {
+                    let ts = tex.resolution_vec2();
+                    if ts.x > 0.0 && ts.y > 0.0 {
+                        let aspect = ts.x / ts.y;
+                        let crop_uv = if aspect > 1.0 {
+                            let w = 1.0 / aspect;
+                            Rect::from_min_max(
+                                Pos2::new(0.5 - w * 0.5, 0.0),
+                                Pos2::new(0.5 + w * 0.5, 1.0),
+                            )
+                        } else {
+                            let h = aspect;
+                            Rect::from_min_max(
+                                Pos2::new(0.0, 0.5 - h * 0.5),
+                                Pos2::new(1.0, 0.5 + h * 0.5),
+                            )
+                        };
+                        egui::Image::from_texture((tex.id(), inner.size()))
+                            .uv(crop_uv)
+                            .corner_radius(CornerRadius::same(6))
+                            .paint_at(ui, inner);
+                    }
+                }
+                if item_count == 1 {
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(MEDIA_DRAG_CARD_RADIUS as u8),
+                        Stroke::new(2.0, MEDIA_DRAG_CARD_BORDER),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+
+            // 4. Top-right `transmissionCount` badge (`DragFllowItem.qml:201-215`: `14×14`/`27×14`/`40×14`, `r=7`).
+            if item_count > 1 {
+                ui.painter()
+                    .rect_filled(badge, CornerRadius::same(7), MEDIA_DRAG_CARD_BORDER);
+                let count_label = if item_count < 100 {
+                    item_count.to_string()
+                } else {
+                    "99+".to_owned()
+                };
                 cleartype_text.paint_center_w(
                     ui,
-                    b.center().round(),
+                    badge.center().round(),
                     &count_label,
-                    11.5,
-                    CtWeight::Medium,
+                    10.0,
+                    CtWeight::Regular,
                     Color32::WHITE,
-                    badge_bg,
+                    MEDIA_DRAG_CARD_BORDER,
                 );
             }
-        });
+        },
+    );
 }
 
 /// CapCut 10.0 `AddAssetSourceMenu.qml` + `LVPopupMenu.qml` + `LVMenu.qml` + `LVMenuItem.qml`

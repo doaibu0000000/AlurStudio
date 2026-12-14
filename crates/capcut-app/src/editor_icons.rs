@@ -110,6 +110,11 @@ pub struct EditorIconTextures {
     pub media_handle_left: TextureHandle,
     pub media_handle_right: TextureHandle,
     pub media_card_add: TextureHandle,
+    pub drag_type_video: TextureHandle,
+    pub drag_type_photo: TextureHandle,
+    pub drag_type_audio_24: TextureHandle,
+    pub drag_type_audio_32: TextureHandle,
+    pub drag_type_folder: TextureHandle,
     pub ai_clipper: TextureHandle,
     pub ai_generate: TextureHandle,
     pub ai_avatars: TextureHandle,
@@ -386,6 +391,11 @@ impl EditorIconTextures {
             media_handle_left: upload("ed_media_handle_left", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_LEFT),
             media_handle_right: upload("ed_media_handle_right", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_RIGHT),
             media_card_add: upload("ed_media_card_add", 18.0, 18.0, 18, 18, OPS_MEDIA_CARD_ADD),
+            drag_type_video: upload("ed_drag_type_video", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_VIDEO),
+            drag_type_photo: upload("ed_drag_type_photo", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_PHOTO),
+            drag_type_audio_24: upload("ed_drag_type_audio_24", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_AUDIO),
+            drag_type_audio_32: upload("ed_drag_type_audio_32", 24.0, 24.0, 32, 32, OPS_DRAG_TYPE_AUDIO),
+            drag_type_folder: upload("ed_drag_type_folder", 16.0, 14.0, 12, 10, OPS_DRAG_TYPE_FOLDER),
             ai_clipper: upload("ed_ai_clipper", 20.0, 20.0, 20, 20, OPS_AI_CLIPPER),
             ai_generate: upload("ed_ai_generate", 16.0, 16.0, 18, 18, OPS_AI_GENERATE),
             ai_avatars: upload("ed_ai_avatars", 16.0, 16.0, 18, 18, OPS_AI_AVATARS),
@@ -2060,6 +2070,58 @@ const OPS_MEDIA_CARD_ADD: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Drag/video.svg` (`24×24`, `VECreator.dll` QRC `0x9550bb4`)
+const OPS_DRAG_TYPE_VIDEO: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M6.61816 7.70312H6.11816V8.20312V15.8007V16.3007H6.61816H17.3814H17.8814V15.8007V8.20312V7.70312H17.3814H6.61816ZM7.11816 15.3007V8.70312H16.8814V15.3007H7.11816ZM10.8893 13.8706L13.7015 12.0012L10.8893 10.1317V13.8706Z",
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Drag/photo.svg` (`24×24`, `VECreator.dll` QRC `0x9550a61`)
+const OPS_DRAG_TYPE_PHOTO: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M6.53027 8.20703H17.29027V15.80703H6.53027Z",
+        width: 1.0,
+        color: Color32::WHITE,
+    },
+    DrawOp::Stroke {
+        path: "M6.51318 14.6312L9.60566 11.8996L12.772 13.8308L15.8949 11.5234",
+        width: 1.0,
+        color: Color32::WHITE,
+    },
+    DrawOp::Ellipse {
+        cx: 12.4091,
+        cy: 10.5624,
+        rx: 0.996039,
+        ry: 0.996039,
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Drag/audio.svg` (`24×24`, `VECreator.dll` QRC `0x9550e45`)
+const OPS_DRAG_TYPE_AUDIO: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M13.2219 13.2367L13.2217 7.7832L15.7084 9.30189",
+        width: 1.0,
+        color: Color32::WHITE,
+    },
+    DrawOp::Stroke {
+        path: "M13.2222 13.238C13.2222 14.4439 12.2447 15.4215 11.0389 15.4215C9.833 15.4215 8.85547 14.4439 8.85547 13.238C8.85547 12.0322 9.833 11.0547 11.0389 11.0547C11.2993 11.0547 11.549 11.1003 11.7806 11.1839",
+        width: 1.0,
+        color: Color32::WHITE,
+    },
+];
+
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Drag/folder.svg` (`16×14`, `VECreator.dll` QRC `0x9550d3f`)
+const OPS_DRAG_TYPE_FOLDER: &[DrawOp] = &[
+    DrawOp::Stroke {
+        path: "M1.22754 1.67969H6.30693L9.12882 3.36009H14.7726V12.3222H1.22754L1.22754 1.67969Z",
+        width: 1.5,
+        color: Color32::WHITE,
+    },
+];
+
 // CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/video.svg` (`16×16`)
 const OPS_TH_VIDEO: &[DrawOp] = &[
     DrawOp::Stroke {
@@ -2874,6 +2936,11 @@ mod tests {
             ("media_handle_left", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_LEFT),
             ("media_handle_right", 3.0, 18.0, 3, 18, OPS_MEDIA_HANDLE_RIGHT),
             ("media_card_add", 18.0, 18.0, 18, 18, OPS_MEDIA_CARD_ADD),
+            ("drag_type_video", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_VIDEO),
+            ("drag_type_photo", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_PHOTO),
+            ("drag_type_audio_24", 24.0, 24.0, 24, 24, OPS_DRAG_TYPE_AUDIO),
+            ("drag_type_audio_32", 24.0, 24.0, 32, 32, OPS_DRAG_TYPE_AUDIO),
+            ("drag_type_folder", 16.0, 14.0, 12, 10, OPS_DRAG_TYPE_FOLDER),
             ("th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
             ("th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
             ("th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),

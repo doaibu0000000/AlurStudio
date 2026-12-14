@@ -419,7 +419,7 @@ fn populated_timeline_drag_layout_and_transform_match_capcut_rea() {
 
     // 3. Drag-out threshold (`VEDataItem.qml` `LongPressMouseArea` + Qt DnD) starts after `6px`
     //    movement for both unselected and already-selected cards (even inside card bounds),
-    //    and places the `70×70` floating cover so the `[+]` badge clears the bottom cyan edge by 1px.
+    //    and places the `72×72` floating cover (`DragFllowItem.qml`) so the `[+]` badge clears the bottom cyan edge.
     let candidate = MediaDragCandidate {
         media_id: 1,
         press_pos: Pos2::new(150.0, 140.0),
@@ -427,7 +427,7 @@ fn populated_timeline_drag_layout_and_transform_match_capcut_rea() {
     assert!(!should_start_media_drag(&candidate, Pos2::new(153.0, 140.0)));
     assert!(should_start_media_drag(&candidate, Pos2::new(157.0, 140.0)));
     let preview = compute_media_drag_preview_rect(Pos2::new(64.0, 119.0));
-    assert_eq!(preview, Rect::from_min_size(Pos2::new(49.0, 68.0), Vec2::splat(70.0)));
+    assert_eq!(preview, Rect::from_min_size(Pos2::new(46.0, 64.0), Vec2::splat(72.0)));
 
     // 4. `apply_video_transform_rect` maps scale & position accurately around viewport center.
     let base = Rect::from_min_size(Pos2::new(900.0, 100.0), Vec2::new(288.0, 540.0));
@@ -2143,13 +2143,15 @@ fn media_marquee_and_multi_drag_badge_and_ghosts_match_capcut_10_rea() {
         vec![2, 1]
     );
 
-    // 2. Floating multi-drag cover count badge (`DragEffect.qml:83-99`: `20×20` `#00C1CD` circle
-    //    overlapping cover top-right corner at `(cover.max.x - 2, cover.min.y + 2)`).
+    // 2. Floating multi-drag cover count pill (`MaterialPanel/drag_follow/DragFllowItem.qml:201-215`:
+    //    `14×14` / `27×14` / `40×14` `#00C1CD` pill centered at `(cover.max.x, cover.min.y)`).
     let cover = compute_media_drag_preview_rect(Pos2::new(180.0, 312.0));
-    let badge = compute_media_drag_badge_rect(cover);
-    assert_eq!(badge.width(), 20.0);
-    assert_eq!(badge.height(), 20.0);
-    assert_eq!(badge.center(), Pos2::new(cover.max.x - 2.0, cover.min.y + 2.0));
+    let badge_3 = compute_media_drag_badge_rect(cover, 3);
+    assert_eq!(badge_3.width(), 14.0);
+    assert_eq!(badge_3.height(), 14.0);
+    assert_eq!(badge_3.center(), Pos2::new(cover.max.x, cover.min.y));
+    assert_eq!(compute_media_drag_badge_rect(cover, 12).size(), Vec2::new(27.0, 14.0));
+    assert_eq!(compute_media_drag_badge_rect(cover, 100).size(), Vec2::new(40.0, 14.0));
 
     // 3. Side-by-side Timeline multi-drag ghost bars (`1px` gap) & main-track placeholders (`0px` seam).
     let ghosts = compute_multi_drag_segment_rects(147.0, 428.0, 50.0, &[20.2, 20.2], 6.188, 1.0);
@@ -5602,6 +5604,321 @@ fn media_click_outside_thumb_while_playing_deselects_and_lvtooltip_500ms_delay_e
         ],
     );
     assert!(find_tip_rect(&s_click).is_none(), "Clicking must dismiss filename LVToolTip");
+
+    ui_st.stop_playback();
+}
+
+#[test]
+fn media_drag_follow_item_single_multi_icon_modes_and_cancel_e2e_rea() {
+    // 1. Unit tests for CapCut 10.0 `MaterialPanel/drag_follow/DragFllowItem.qml` (`VECreator.dll` `0x98fcd8c`):
+    assert_eq!(MEDIA_DRAG_COVER_SIZE, 72.0);
+    assert_eq!(MEDIA_DRAG_ROTATION_DEG, 3.0);
+    assert_eq!(MEDIA_DRAG_CARD_BG, Color32::from_rgb(0x21, 0x20, 0x23));
+    assert_eq!(MEDIA_DRAG_CARD_BORDER, Color32::from_rgb(0x00, 0xC1, 0xCD));
+    assert_eq!(MEDIA_DRAG_CIRCLE_BG, Color32::from_rgb(0x4F, 0x4F, 0x4F));
+
+    let center = Pos2::new(136.0, 136.0);
+    // Single Audio -> `is_icon_mode == true`, `spacing == 0.0`, single centered `32×32` Audio chip.
+    let s_audio = MediaDragTypeSummary {
+        item_count: 1,
+        video_count: 0,
+        photo_count: 0,
+        audio_count: 1,
+        folder_count: 0,
+    };
+    assert!(s_audio.is_icon_mode());
+    assert!(!s_audio.is_full_mode());
+    assert_eq!(s_audio.chip_spacing(), 0.0);
+    let audio_chips = compute_media_drag_type_chips(s_audio, center);
+    assert_eq!(audio_chips.len(), 1);
+    assert_eq!(audio_chips[0].0, MediaDragTypeChipKind::Audio);
+    assert_eq!(audio_chips[0].1.size(), Vec2::splat(32.0));
+    assert_eq!(audio_chips[0].1.center(), center);
+
+    // Mixed 3-item (Video + Photo + Audio) -> `is_icon_mode == true`, `spacing == -4.0` (`20px` pitch),
+    // 3 overlapping `24×24` chips in exact CapCut order `[Video, Photo, Audio]`.
+    let s_mixed = MediaDragTypeSummary {
+        item_count: 3,
+        video_count: 1,
+        photo_count: 1,
+        audio_count: 1,
+        folder_count: 0,
+    };
+    assert!(s_mixed.is_icon_mode());
+    assert!(!s_mixed.is_full_mode());
+    assert_eq!(s_mixed.chip_spacing(), -4.0);
+    let mixed_chips = compute_media_drag_type_chips(s_mixed, center);
+    assert_eq!(mixed_chips.len(), 3);
+    assert_eq!(mixed_chips[0].0, MediaDragTypeChipKind::Video);
+    assert_eq!(mixed_chips[1].0, MediaDragTypeChipKind::Photo);
+    assert_eq!(mixed_chips[2].0, MediaDragTypeChipKind::Audio);
+    for (_, r) in &mixed_chips {
+        assert_eq!(r.size(), Vec2::splat(24.0));
+    }
+    assert_eq!(mixed_chips[1].1.center().x - mixed_chips[0].1.center().x, 20.0);
+    assert_eq!(mixed_chips[2].1.center().x - mixed_chips[1].1.center().x, 20.0);
+    assert_eq!(mixed_chips[1].1.center(), center);
+
+    // Single Video / Single Photo / Multi Video+Photo (no Audio) -> `!is_icon_mode` (thumbnail crop mode).
+    let s_vp = MediaDragTypeSummary {
+        item_count: 2,
+        video_count: 1,
+        photo_count: 1,
+        audio_count: 0,
+        folder_count: 0,
+    };
+    assert!(!s_vp.is_icon_mode());
+
+    // 4-category full mode (`isFullMode`) -> 2×2 grid of `24×24` chips at `20px` pitch.
+    let s_full = MediaDragTypeSummary {
+        item_count: 4,
+        video_count: 1,
+        photo_count: 1,
+        audio_count: 1,
+        folder_count: 1,
+    };
+    assert!(s_full.is_icon_mode());
+    assert!(s_full.is_full_mode());
+    let full_chips = compute_media_drag_type_chips(s_full, center);
+    assert_eq!(full_chips.len(), 4);
+    assert_eq!(full_chips[1].1.min.y - full_chips[0].1.min.y, 20.0);
+    assert_eq!(full_chips[2].1.min.x - full_chips[0].1.min.x, 20.0);
+
+    // 2. Full Headless E2E across List & Grid modes (`rec1_013 -> rec1_014 -> rec1_016`, `rec2`, & Images 1–10):
+    let ctx = egui::Context::default();
+    let sidebar_icons = SidebarIconTextures::load(&ctx);
+    let mut icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("DragFollowREA", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_list_mode = true;
+    ui_st.media_sort_latest_first = false;
+
+    let (a_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\1214.mp3".into(),
+        "1214.MP3".into(),
+        MediaAssetKind::Audio,
+        54.0,
+        0,
+        0,
+        30.0,
+        "18:01:56".into(),
+    );
+    let (p_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\founders.jpg".into(),
+        "274813927.webp.jpg".into(),
+        MediaAssetKind::Photo,
+        5.0,
+        800,
+        800,
+        30.0,
+        "18:01:56".into(),
+    );
+    let (v_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\clip.mp4".into(),
+        "ClipDown.App_video_dashinit.mp4".into(),
+        MediaAssetKind::Video,
+        54.0,
+        1080,
+        1920,
+        30.0,
+        "18:01:56".into(),
+    );
+    // Attach dummy textures for Photo & Video so thumbnail-crop mode renders cleanly.
+    let dummy_img = egui::ColorImage::filled([32, 32], Color32::from_rgb(0x80, 0x90, 0xA0));
+    ui_st.media_textures.insert(
+        p_id,
+        ctx.load_texture("test_p_tex", dummy_img.clone(), egui::TextureOptions::LINEAR),
+    );
+    ui_st.media_textures.insert(
+        v_id,
+        ctx.load_texture("test_v_tex", dummy_img, egui::TextureOptions::LINEAR),
+    );
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1214.0, 650.0));
+    let m = EditorLayoutMetrics::OUTER_MARGIN;
+    let workspace_grid = Rect::from_min_max(
+        Pos2::new(full.min.x + m, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+        Pos2::new(full.max.x - m, full.max.y - m),
+    );
+    let rects = compute_panel_rects(workspace_grid, &st);
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((rects.media.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            rects.media.min.x + tree_w,
+            rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        rects.media.max,
+    );
+    let clipper_min_y = content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT;
+    let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_min_y);
+    let r_row0 = Rect::from_min_size(
+        Pos2::new((content_rect.min.x + 12.0).round(), (grid_rect.min.y + MEDIA_GRID_TOP_MARGIN).round()),
+        Vec2::new((grid_rect.width() - 24.0).max(120.0), MEDIA_LIST_CARD_H),
+    );
+
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        frame_t += 0.03;
+        let raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let _ = show_editor_workspace(
+                        ui,
+                        st,
+                        ui_st,
+                        None,
+                        &sidebar_icons,
+                        &mut icons,
+                        &mut ct,
+                        false,
+                    );
+                });
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    // A. Multi-select all 3 mixed items (`a_id`, `p_id`, `v_id`), press on Row 0 and drag >= 6px inside Media panel:
+    //    - Drag starts with all 3 IDs (`dragging_media_ids.len() == 3`),
+    //    - Media selection is immediately cleared & Player returns to `"Player-Timeline 01"`,
+    //    - Floating `DragFllowItem` paints `+3°` rotated cyan border (`Shape::Path` closed_line),
+    //      3 circular `#4F4F4F` icon chips (`r=10.0`), and `14×14` `#00C1CD` count badge!
+    st.set_media_box_selection(vec![a_id, p_id, v_id]);
+    assert_eq!(st.selected_media_count(), 3);
+    let drag_start = r_row0.center();
+    let drag_mid = Pos2::new(drag_start.x + 12.0, drag_start.y + 38.0);
+    let _ = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(drag_start)]);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let drag_shapes = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(drag_mid)]);
+    assert_eq!(ui_st.dragging_media_ids, vec![a_id, p_id, v_id]);
+    assert_eq!(
+        st.selected_media_count(),
+        0,
+        "Starting Media drag must clear card selection matching CapCut rec1_014 / rec2_012"
+    );
+    assert!(resolve_active_media_preview(&st, &ui_st).is_none());
+
+    let rotated_border_count = drag_shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Path(ps)
+                    if ps.closed
+                        && ps.stroke.color == eframe::epaint::ColorMode::Solid(MEDIA_DRAG_CARD_BORDER)
+                        && ps.points.len() >= 16
+            )
+        })
+        .count();
+    let small_icon_circles = drag_shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Circle(c)
+                    if c.fill == MEDIA_DRAG_CIRCLE_BG && (c.radius - 10.0).abs() < 0.25
+            )
+        })
+        .count();
+    let has_14x14_badge = drag_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == MEDIA_DRAG_CARD_BORDER
+                    && (rs.rect.width() - 14.0).abs() < 0.5
+                    && (rs.rect.height() - 14.0).abs() < 0.5
+        )
+    });
+    assert!(rotated_border_count >= 1, "Multi-drag must render +3deg rotated cyan border");
+    assert_eq!(
+        small_icon_circles, 3,
+        "Mixed Video+Photo+Audio drag must render 3 overlapping 24px #4F4F4F circles"
+    );
+    assert!(has_14x14_badge, "Multi-drag must render 14×14 #00C1CD count badge");
+
+    // Release inside Media panel (cancel drag without dropping on Timeline): selection stays cleared (`rec1_016`)!
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(drag_mid),
+            egui::Event::PointerButton {
+                pos: drag_mid,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(ui_st.dragging_media_id.is_none());
+    assert_eq!(st.selected_media_count(), 0, "Cancelling drag inside Media panel keeps selection cleared");
+
+    // B. Single Audio drag (`1214.MP3`, Image 6): NO rotated border, NO count badge, 1 big `32px` `#4F4F4F` circle (`r=14.0`)!
+    let _ = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(drag_start)]);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let single_audio_shapes = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(drag_mid)]);
+    assert_eq!(ui_st.dragging_media_ids, vec![a_id]);
+    let big_audio_circles = single_audio_shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Circle(c)
+                    if c.fill == MEDIA_DRAG_CIRCLE_BG && (c.radius - 14.0).abs() < 0.25
+            )
+        })
+        .count();
+    let single_rotated = single_audio_shapes
+        .iter()
+        .filter(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Path(ps)
+                    if ps.closed
+                        && ps.stroke.color == eframe::epaint::ColorMode::Solid(MEDIA_DRAG_CARD_BORDER)
+                        && ps.points.len() >= 16
+            )
+        })
+        .count();
+    assert_eq!(big_audio_circles, 1, "Single Audio drag must render 1 centered 32px #4F4F4F circle");
+    assert_eq!(single_rotated, 0, "Single Audio drag must NOT render +3deg rotated stack");
 
     ui_st.stop_playback();
 }

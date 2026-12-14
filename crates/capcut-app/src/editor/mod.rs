@@ -1379,7 +1379,16 @@ pub fn show_editor_workspace(
             }
             if let Some(p) = pointer {
                 if !over_timeline {
-                    paint_media_drag_preview(ui, p, drag_id, drag_ids.len(), ui_state, cleartype_text);
+                    paint_media_drag_preview(
+                        ui,
+                        p,
+                        drag_id,
+                        &drag_ids,
+                        state,
+                        ui_state,
+                        editor_icons,
+                        cleartype_text,
+                    );
                 }
             }
             ui.ctx().request_repaint();
