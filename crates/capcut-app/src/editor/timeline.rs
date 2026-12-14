@@ -1807,14 +1807,29 @@ pub(super) fn show_timeline_clips_pass(
             continue;
         }
         let is_currently_selected = !track_locked && state.is_timeline_clip_selected(clip.id);
-        let wave_h = waveform_size.waveform_height_px(clip_rect.height(), TIMELINE_CLIP_HEAD_H);
-        let fade_anchor_hovered = !track_locked
+        let minimal_mode = TrackHeightMode::is_minimal_clip_height(clip_rect.height());
+        let is_audio_only =
+            clip.quick_tools.is_extracted_audio || asset.kind == MediaAssetKind::Audio;
+        let has_audio_strip = !minimal_mode
+            && asset.kind != MediaAssetKind::Photo
+            && !clip.quick_tools.audio_extracted;
+        let wave_h = if !has_audio_strip {
+            0.0
+        } else if is_audio_only {
+            (clip_rect.height() - TIMELINE_CLIP_HEAD_H).max(0.0)
+        } else {
+            waveform_size.waveform_height_for_track_px(
+                clip_rect.height(),
+                TIMELINE_CLIP_HEAD_H,
+                clip.track_index == 0,
+            )
+        };
+        let fade_anchor_hovered = has_audio_strip
+            && !track_locked
             && !split_mode
             && clip_rect.width() >= 24.0
             && pointer.is_some_and(|p| {
-                let anchor_y = (clip_rect.max.y - wave_h.max(12.0))
-                    .clamp(clip_rect.min.y + 20.0, clip_rect.max.y - 6.0)
-                    .round();
+                let anchor_y = compute_fade_anchor_y(clip_rect);
                 let left_c = Pos2::new((clip_rect.min.x + 5.0).round(), anchor_y);
                 let right_c = Pos2::new((clip_rect.max.x - 5.0).round(), anchor_y);
                 p.distance(left_c) <= 5.5 || p.distance(right_c) <= 5.5
@@ -1934,7 +1949,6 @@ pub(super) fn show_timeline_clips_pass(
         // Interactive horizontal audio volume line (`MainTimeLineSegmentVideo.qml` `SegmentKeyFrameAudioLine`
         // L1587-1693 + `VECreator.dll` `0x182a0b460`/`0x182a0b530` log dB curve + `0x182a0889a` `SizeVerCursor`).
         let mut live_clip = clip.clone();
-        let has_audio_strip = asset.kind != MediaAssetKind::Photo;
         let wave_rect = Rect::from_min_max(
             Pos2::new(
                 clip_rect.min.x,
@@ -2083,12 +2097,10 @@ pub(super) fn show_timeline_clips_pass(
                 ui_state,
                 cleartype_text,
             );
-            // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L402-436:
-            // `8×8` white ring + `4×4` dark core at bottom-left/right above waveform edge).
-            if clip_hovered && !track_locked && clip_rect.width() >= 24.0 {
-                let anchor_y = (clip_rect.max.y - wave_h.max(12.0))
-                    .clamp(clip_rect.min.y + 20.0, clip_rect.max.y - 6.0)
-                    .round();
+            // Hover fade-in / fade-out circular anchors (`MainTimeLineSegmentVideo.qml` L124-127, L3014-3142:
+            // `8×8` white ring + `4×4` dark core anchored at `bottomMargin: 12`, hidden in `minimalMode`).
+            if clip_hovered && has_audio_strip && !track_locked && clip_rect.width() >= 24.0 {
+                let anchor_y = compute_fade_anchor_y(clip_rect);
                 for ax in [clip_rect.min.x + 5.0, clip_rect.max.x - 5.0] {
                     let center = Pos2::new(ax.round(), anchor_y);
                     ui.painter().circle_filled(center, 4.0, Color32::WHITE);
@@ -2624,6 +2636,15 @@ pub(super) fn show_main_track_content(
                                             }
                                         }
                                     }
+                                    if resp.secondary_clicked() {
+                                        let anchor = resp.interact_pointer_pos().unwrap_or_else(|| {
+                                            Pos2::new(ov.header_icons[4].min.x, ov.header_icons[4].max.y + 6.0)
+                                        });
+                                        ui_state.track_more_anchor = anchor;
+                                        ui_state.track_more_menu_open = true;
+                                        ui_state.track_more_submenu = None;
+                                        ui_state.track_fold_menu_open = false;
+                                    }
                                     if resp.clicked() {
                                         header_icon_interacted = true;
                                         match code {
@@ -2882,6 +2903,15 @@ pub(super) fn show_main_track_content(
                                     ));
                                 }
                             }
+                        }
+                        if resp.secondary_clicked() {
+                            let anchor = resp.interact_pointer_pos().unwrap_or_else(|| {
+                                Pos2::new(layout.header_icons[4].min.x, layout.header_icons[4].max.y + 6.0)
+                            });
+                            ui_state.track_more_anchor = anchor;
+                            ui_state.track_more_menu_open = true;
+                            ui_state.track_more_submenu = None;
+                            ui_state.track_fold_menu_open = false;
                         }
                         if resp.clicked() {
                             header_icon_interacted = true;
@@ -3664,14 +3694,13 @@ pub(super) fn show_main_track_content(
                             ui_state,
                             cleartype_text,
                         );
-                        // CapCut `MainTimeLineSegmentVideo.qml:3003`: fade-in / fade-out `8×8` white
-                        // circles show ONLY on the mouse-hovered anchor clip (`seg2_06`, `seg3_16`).
-                        if clip.id == drag.clip_id && float_rect.width() >= 24.0 {
-                            let wave_h = waveform_size
-                                .waveform_height_px(float_rect.height(), TIMELINE_CLIP_HEAD_H);
-                            let anchor_y = (float_rect.max.y - wave_h.max(12.0))
-                                .clamp(float_rect.min.y + 20.0, float_rect.max.y - 6.0)
-                                .round();
+                        // CapCut `MainTimeLineSegmentVideo.qml:124-127, 3003`: fade-in / fade-out `8×8` white
+                        // circles show ONLY on the mouse-hovered anchor clip when `!minimalMode` with audio.
+                        let float_has_audio = !TrackHeightMode::is_minimal_clip_height(float_rect.height())
+                            && asset.kind != MediaAssetKind::Photo
+                            && !clip.quick_tools.audio_extracted;
+                        if clip.id == drag.clip_id && float_has_audio && float_rect.width() >= 24.0 {
+                            let anchor_y = compute_fade_anchor_y(float_rect);
                             for ax in [float_rect.min.x + 5.0, float_rect.max.x - 5.0] {
                                 let center = Pos2::new(ax.round(), anchor_y);
                                 ui.painter().circle_filled(center, 4.0, Color32::WHITE);
@@ -3898,16 +3927,26 @@ pub(super) fn paint_timeline_clip(
     ui_state: &EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    let minimal_mode = TrackHeightMode::is_minimal_clip_height(rect.height());
     let is_audio_only =
         clip.quick_tools.is_extracted_audio || asset.kind == MediaAssetKind::Audio;
-    let wave_h = if is_audio_only {
-        (rect.height() - TIMELINE_CLIP_HEAD_H).max(0.0)
-    } else if clip.quick_tools.audio_extracted || asset.kind == MediaAssetKind::Photo {
+    let head_h = TIMELINE_CLIP_HEAD_H.min(rect.height());
+    let wave_h = if minimal_mode || clip.quick_tools.audio_extracted || asset.kind == MediaAssetKind::Photo {
+        0.0
+    } else if is_audio_only {
+        (rect.height() - head_h).max(0.0)
+    } else {
+        waveform_size.waveform_height_for_track_px(
+            rect.height(),
+            head_h,
+            clip.track_index == 0,
+        )
+    };
+    let strip_h = if minimal_mode {
         0.0
     } else {
-        waveform_size.waveform_height_px(rect.height(), TIMELINE_CLIP_HEAD_H)
+        (rect.height() - head_h - wave_h).max(0.0)
     };
-    let strip_h = (rect.height() - TIMELINE_CLIP_HEAD_H - wave_h).max(0.0);
     let head_bg = if is_audio_only {
         Color32::from_rgb(0x16, 0x3D, 0x62)
     } else {
@@ -3919,12 +3958,13 @@ pub(super) fn paint_timeline_clip(
         Color32::from_rgb(0x1A, 0x5F, 0x64)
     };
     let wave_bg = head_bg;
-    let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TIMELINE_CLIP_HEAD_H));
+    let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), head_h));
     let strip = Rect::from_min_size(Pos2::new(rect.min.x, head.max.y), Vec2::new(rect.width(), strip_h));
     let wave = Rect::from_min_max(Pos2::new(rect.min.x, strip.max.y), rect.max);
 
     // `MainTimeLineSegmentVideo.qml` L2676 (`radius: viewModel.selected ? 0 : 4`): square corners
     // when selected so `L-L`/`R-L` outer 3px caps and 1px top/bottom bars meet with zero dark gap.
+    let full_radius = if selected { CornerRadius::ZERO } else { CornerRadius::same(4) };
     let head_radius = if selected {
         CornerRadius::ZERO
     } else {
@@ -3935,13 +3975,22 @@ pub(super) fn paint_timeline_clip(
     } else {
         CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 }
     };
-    ui.painter().rect_filled(head, head_radius, head_bg);
-    if strip_h > 0.5 {
-        // Fill full strip band in `shadowBkg` teal (`#004D52`) so `frameContent`'s `1px` left/right
-        // side margins (`MainTimeLineSegmentVideo.qml` L1453-1454) frame every seam crisply.
-        ui.painter().rect_filled(strip, CornerRadius::ZERO, head_bg);
+    if minimal_mode {
+        // `Short` (`22px`) CapCut `minimalMode`: single rounded teal bar containing title pills only;
+        // filmstrip, waveform, volume line, and fade handles are hidden (`MainTimeLineSegmentVideo.qml:1456, 1462`).
+        ui.painter().rect_filled(rect, full_radius, head_bg);
+    } else {
+        ui.painter().rect_filled(head, head_radius, head_bg);
+        if strip_h > 0.5 {
+            // Fill full strip band in `shadowBkg` teal (`#004D52`) so `frameContent`'s `1px` left/right
+            // side margins (`MainTimeLineSegmentVideo.qml` L1453-1454) frame every seam crisply.
+            let strip_r = if wave_h <= 0.5 { wave_radius } else { CornerRadius::ZERO };
+            ui.painter().rect_filled(strip, strip_r, head_bg);
+        }
+        if wave_h > 0.5 {
+            ui.painter().rect_filled(wave, wave_radius, wave_bg);
+        }
     }
-    ui.painter().rect_filled(wave, wave_radius, wave_bg);
 
     // Title pills: `[filename]` `[HH:MM:SS:FF]` matching CapCut 10.0 (`MainTimeLineSegmentVideo.qml`
     // L1366 `videoContent { clip: true }` + L1711-1740 `captionItem` `leftMargin: 4`, `topMargin: 2`,
@@ -4052,7 +4101,7 @@ pub(super) fn paint_timeline_clip(
     // Real PCM peak waveform bars scaled dynamically by `clip.volume_linear_gain()` using CapCut 9.9
     // `SoundWaveRenderer` dBFS curve + `#00777E` (teal) / `#F08A34` (amber-orange) / `#EA3223` (clip red)
     // peak zones (`VECreator.dll` `0x181eba29f–0x181eba39a`), plus `SegmentKeyFrameAudioLine`.
-    if wave.height() > 2.0 {
+    if !minimal_mode && wave_h > 2.0 && wave.height() > 2.0 {
         let vis_wave = wave.intersect(ui.clip_rect());
         if vis_wave.is_positive() {
             let wpainter = ui.painter().with_clip_rect(vis_wave);
@@ -4173,15 +4222,17 @@ pub(super) fn show_track_more_menu_popup(
         ui_state.track_more_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - popup_size.y - 4.0).max(4.0)).round(),
     );
     let popup_rect = Rect::from_min_size(popup_pos, popup_size);
+    let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-    let hover_bg = Color32::from_rgb(0x48, 0x48, 0x4A);
+    let hover_bg = Color32::from_rgb(0x40, 0x40, 0x40);
     let mut close = false;
     let mut sub_rect: Option<Rect> = None;
 
     egui::Area::new(egui::Id::NULL.with("ed_tl_track_more_popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(popup_pos)
+        .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (rect, _) = ui.allocate_exact_size(popup_size, Sense::hover());
@@ -4192,8 +4243,9 @@ pub(super) fn show_track_more_menu_popup(
                     Vec2::new(rect.width() - 8.0, 27.0),
                 );
                 let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_more_row", idx)), Sense::click());
-                let active = resp.hovered() || ui_state.track_more_submenu == Some(idx);
-                if resp.hovered() || resp.clicked() {
+                let is_hovered = resp.hovered() || pointer_pos.is_some_and(|p| row.contains(p));
+                let active = is_hovered || ui_state.track_more_submenu == Some(idx);
+                if is_hovered || resp.clicked() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     ui_state.track_more_submenu = Some(idx);
                 }
@@ -4225,7 +4277,7 @@ pub(super) fn show_track_more_menu_popup(
         let sub_size = Vec2::new(102.0, 89.0);
         let raw_y = popup_rect.min.y + (sub_idx as f32) * 27.0;
         let sub_pos = Pos2::new(
-            (popup_rect.max.x + 6.0).min(bounds.max.x - sub_size.x - 4.0).round(),
+            (popup_rect.max.x + 4.0).min(bounds.max.x - sub_size.x - 4.0).round(),
             raw_y.clamp(bounds.min.y + 4.0, (bounds.max.y - sub_size.y - 4.0).max(4.0)).round(),
         );
         let srect = Rect::from_min_size(sub_pos, sub_size);
@@ -4234,10 +4286,12 @@ pub(super) fn show_track_more_menu_popup(
         egui::Area::new(egui::Id::NULL.with("ed_tl_track_more_sub"))
             .order(egui::Order::Foreground)
             .fixed_pos(sub_pos)
+            .constrain(false)
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 let (rect, _) = ui.allocate_exact_size(sub_size, Sense::hover());
                 paint_lv_menu_surface(ui.painter(), rect, 8);
+                let primary_released = ui.input(|i| i.pointer.primary_released());
                 if sub_idx == 0 {
                     for (i, mode) in TrackHeightMode::ALL.into_iter().enumerate() {
                         let row = Rect::from_min_size(
@@ -4245,7 +4299,8 @@ pub(super) fn show_track_more_menu_popup(
                             Vec2::new(rect.width() - 8.0, 27.0),
                         );
                         let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_height_opt", i)), Sense::click());
-                        let rbg = if resp.hovered() {
+                        let is_hovered = resp.hovered() || pointer_pos.is_some_and(|p| row.contains(p));
+                        let rbg = if is_hovered {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             ui.painter().rect_filled(row, CornerRadius::same(4), hover_bg);
                             hover_bg
@@ -4269,8 +4324,9 @@ pub(super) fn show_track_more_menu_popup(
                             rgb(EditorPalette::TEXT_PRIMARY),
                             rbg,
                         );
-                        if resp.clicked() {
+                        if resp.clicked() || (primary_released && pointer_pos.is_some_and(|p| row.contains(p))) {
                             state.main_track.height_mode = mode;
+                            ui.ctx().request_repaint();
                             close = true;
                         }
                     }
@@ -4281,7 +4337,8 @@ pub(super) fn show_track_more_menu_popup(
                             Vec2::new(rect.width() - 8.0, 27.0),
                         );
                         let resp = ui.interact(row, egui::Id::NULL.with(("ed_th_wave_opt", i)), Sense::click());
-                        let rbg = if resp.hovered() {
+                        let is_hovered = resp.hovered() || pointer_pos.is_some_and(|p| row.contains(p));
+                        let rbg = if is_hovered {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             ui.painter().rect_filled(row, CornerRadius::same(4), hover_bg);
                             hover_bg
@@ -4305,8 +4362,9 @@ pub(super) fn show_track_more_menu_popup(
                             rgb(EditorPalette::TEXT_PRIMARY),
                             rbg,
                         );
-                        if resp.clicked() {
+                        if resp.clicked() || (primary_released && pointer_pos.is_some_and(|p| row.contains(p))) {
                             state.main_track.waveform_size = sz;
+                            ui.ctx().request_repaint();
                             close = true;
                         }
                     }

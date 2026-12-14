@@ -289,7 +289,10 @@ pub(super) fn compute_timeline_track_stack(
     let vp_top = canvas.header_divider.min.y.round();
     let vp_bot = (canvas.scrollbar_rect.min.y - 2.0).max(vp_top + 40.0).round();
     let vp_h = (vp_bot - vp_top).max(40.0);
-    let clip_h = main_clip_h.min((vp_h - TIMELINE_SEGMENT_V_GAP * 2.0).max(36.0)).round();
+    let min_clip_h = TrackHeightMode::Short.clip_height_px();
+    let clip_h = main_clip_h
+        .min((vp_h - TIMELINE_SEGMENT_V_GAP * 2.0).max(min_clip_h))
+        .round();
     let main_lane_h = clip_h + TIMELINE_SEGMENT_V_GAP * 2.0;
 
     let overlay_lane_h = TIMELINE_OVERLAY_CLIP_H + TIMELINE_SEGMENT_V_GAP * 2.0; // 52px
@@ -297,7 +300,10 @@ pub(super) fn compute_timeline_track_stack(
 
     let (main_top, max_scroll_y, applied_scroll_y, bottom_adsorb_rect, overlay_clip_max_y) =
         if overlay_count == 0 {
-            let offset = 64.0_f32.min(((vp_h - main_lane_h) * 0.5).max(6.0));
+            // Keep the Main Track top edge stably anchored (`vp_top + 64px`) across `Short` (24px),
+            // `Default` (76px), and `Tall` (113px) so toggling `Track height` expands/contracts
+            // downward from the same top Y without bouncing upward (only shifting if viewport is too short).
+            let offset = 64.0_f32.min((vp_h - main_lane_h - 4.0).max(6.0));
             let top = (vp_top + offset).round();
             (top, 0.0_f32, 0.0_f32, None, vp_bot)
         } else {
@@ -2001,6 +2007,16 @@ pub(super) fn handle_track_header_toggle(
         }
         _ => {}
     }
+}
+
+/// Exact CapCut 9.9 `MainTimeLineSegmentVideo.qml` L3014-3023 & L3104-3107 fade-in/fade-out
+/// anchor vertical center (`anchors.bottom: innerContentItem.bottom; anchors.bottomMargin: 12;
+/// height: 8` -> center at `clip_rect.max.y - 16.0` across `Default` & `Tall`, `30%`/`60%`/`100%`).
+#[must_use]
+pub(super) fn compute_fade_anchor_y(clip_rect: Rect) -> f32 {
+    (clip_rect.max.y - 16.0)
+        .clamp(clip_rect.min.y + TIMELINE_CLIP_HEAD_H + 4.0, clip_rect.max.y - 6.0)
+        .round()
 }
 
 /// Exact CapCut 9.9 `SegmentKeyFrameAudioLine::volumeToYPosition` (`VECreator.dll` `0x182a0b460`):

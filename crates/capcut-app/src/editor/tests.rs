@@ -397,15 +397,19 @@ fn populated_timeline_drag_layout_and_transform_match_capcut_rea() {
     assert_eq!(folded_pop.playhead_min_x - main_folded.cover.max.x, 8.0);
     assert_eq!(
         compute_main_track_layout(panel, &exp, TrackHeightMode::Short.clip_height_px(), 0.0).lane.height(),
-        50.0
+        22.0
     );
     assert_eq!(
         compute_main_track_layout(panel, &exp, TrackHeightMode::Tall.clip_height_px(), 0.0).lane.height(),
-        102.0
+        111.0
     );
     assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 16.0);
-    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 34.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 37.0);
     assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 56.0);
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(111.0, TIMELINE_CLIP_HEAD_H), 27.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(111.0, TIMELINE_CLIP_HEAD_H), 62.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(111.0, TIMELINE_CLIP_HEAD_H), 93.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(22.0, TIMELINE_CLIP_HEAD_H), 0.0);
 
     // 3. Drag-out threshold (`VEDataItem.qml` `LongPressMouseArea` + Qt DnD) starts after `6px`
     //    movement for both unselected and already-selected cards (even inside card bounds),
@@ -4109,6 +4113,291 @@ fn capcut_preview_axis_media_card_timeline_and_spacebar_e2e_rea() {
         .preview_axis_hover_secs
         .expect("Moving mouse on paused Timeline must immediately activate yellow preview axis");
     assert!((tl_h2 - 22.0).abs() < 0.25);
+
+    ui_st.stop_playback();
+}
+
+#[test]
+fn track_height_and_waveform_size_menu_layout_match_capcut_rea() {
+    // 1. Verify pinned Main Track top Y (`main_top` never jumps upward when toggling Short / Default / Tall)
+    //    and `Cover` (`38×38`) stays vertically centered on `main.lane` (overhanging 7px in `Short` 24px!).
+    let panel = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+    let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
+    let canvas = compute_timeline_canvas_layout_ex(panel, tb, 0.0, false, true);
+
+    let stack_short = compute_timeline_track_stack(
+        panel,
+        &canvas,
+        TrackHeightMode::Short.clip_height_px(),
+        0,
+        0.0,
+        0.0,
+    );
+    let stack_default = compute_timeline_track_stack(
+        panel,
+        &canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        0,
+        0.0,
+        0.0,
+    );
+    let stack_tall = compute_timeline_track_stack(
+        panel,
+        &canvas,
+        TrackHeightMode::Tall.clip_height_px(),
+        0,
+        0.0,
+        0.0,
+    );
+
+    assert_eq!(stack_short.main.lane.height(), 24.0);
+    assert_eq!(stack_short.main_clip_h, 22.0);
+    assert_eq!(stack_default.main.lane.height(), 76.0);
+    assert_eq!(stack_default.main_clip_h, 74.0);
+    assert_eq!(stack_tall.main.lane.height(), 113.0);
+    assert_eq!(stack_tall.main_clip_h, 111.0);
+
+    // Top edge stays pinned across all 3 height presets (matching CapCut `y = 491` in Short/Default/Tall).
+    assert_eq!(stack_short.main.lane.min.y, stack_default.main.lane.min.y);
+    assert_eq!(stack_default.main.lane.min.y, stack_tall.main.lane.min.y);
+
+    // `Cover` is always `38×38` vertically centered on `main.lane` (overhanging 7px above/below Short 24px).
+    for s in [&stack_short, &stack_default, &stack_tall] {
+        assert_eq!(s.main.cover.size(), Vec2::splat(38.0));
+        assert!((s.main.cover.center().y - s.main.lane.center().y.round()).abs() <= 0.5);
+    }
+    assert_eq!(stack_short.main.lane.min.y - stack_short.main.cover.min.y, 7.0);
+    assert_eq!(stack_short.main.cover.max.y - stack_short.main.lane.max.y, 7.0);
+
+    // 2. Fade-in / fade-out circular anchors stay pinned at `clip_rect.max.y - 16.0` (`bottomMargin: 12`,
+    //    `height: 8`) in both `Default` (74px) and `Tall` (111px), independent of 30%/60%/100% waveform ratio.
+    let def_clip = Rect::from_min_size(Pos2::new(184.0, 492.0), Vec2::new(220.0, 74.0));
+    let tall_clip = Rect::from_min_size(Pos2::new(184.0, 492.0), Vec2::new(220.0, 111.0));
+    assert_eq!(compute_fade_anchor_y(def_clip), def_clip.max.y - 16.0);
+    assert_eq!(compute_fade_anchor_y(tall_clip), tall_clip.max.y - 16.0);
+
+    // 3. Headless E2E interaction: click `...` -> `Track height` -> `Short` / `Tall` / `Default`
+    //    and `Audio waveform size` -> `60%` / `100%` / `30%`, plus right-click anywhere on track header.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("track_height_e2e", "C:/Drafts");
+    let media_id = st.add_imported_media(
+        "C:/Videos/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        35.0,
+        1080,
+        1920,
+        30.0,
+        "13:02:33".to_owned(),
+    );
+    let _ = st.add_media_to_timeline(media_id, 0.0, 1.0, "13:02:34".to_owned());
+    let mut ui_st = EditorUiState::default();
+    ui_st.media_waveforms.insert(media_id, vec![0.35, 0.72, 0.95, 0.55, 0.88, 0.60]);
+
+    let run_tl = |ctx: &egui::Context,
+                  st: &mut EditorWorkspaceState,
+                  ui_st: &mut EditorUiState,
+                  ct: &mut ClearTypeTextCache,
+                  t: f64,
+                  events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let panel_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 282.0));
+            show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // Initial render in `Default` + `30%`.
+    run_tl(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Default);
+    assert_eq!(st.main_track.waveform_size, AudioWaveformSize::Pct30);
+
+    // Click main-track `...` icon (`header_icons[4]`) to open `Track settings` popup.
+    let more_pt = stack_default.main.header_icons[4].center();
+    run_tl(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.05,
+        vec![
+            egui::Event::PointerMoved(more_pt),
+            egui::Event::PointerButton {
+                pos: more_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    run_tl(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.08,
+        vec![egui::Event::PointerButton {
+            pos: more_pt,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(ui_st.track_more_menu_open, "Clicking `...` must open Track settings popup");
+
+    // Helper to hover a main-menu row (`0` = Track height, `1` = Audio waveform size) and click submenu option `opt_idx`.
+    let pick_option = |st: &mut EditorWorkspaceState,
+                       ui_st: &mut EditorUiState,
+                       ct: &mut ClearTypeTextCache,
+                       base_t: f64,
+                       row_idx: usize,
+                       opt_idx: usize| {
+        assert!(ui_st.track_more_menu_open);
+        let bounds = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+        let popup_pos = Pos2::new(
+            ui_st.track_more_anchor.x.clamp(bounds.min.x + 4.0, (bounds.max.x - 148.0 - 4.0).max(4.0)).round(),
+            ui_st.track_more_anchor.y.clamp(bounds.min.y + 4.0, (bounds.max.y - 62.0 - 4.0).max(4.0)).round(),
+        );
+        let row_pt = Pos2::new(popup_pos.x + 60.0, popup_pos.y + 4.0 + (row_idx as f32) * 27.0 + 13.0);
+        run_tl(&ctx, st, ui_st, ct, base_t, vec![egui::Event::PointerMoved(row_pt)]);
+        assert_eq!(ui_st.track_more_submenu, Some(row_idx));
+        let sub_pos = Pos2::new(
+            (popup_pos.x + 148.0 + 4.0).min(bounds.max.x - 102.0 - 4.0).round(),
+            (popup_pos.y + (row_idx as f32) * 27.0)
+                .clamp(bounds.min.y + 4.0, (bounds.max.y - 89.0 - 4.0).max(4.0))
+                .round(),
+        );
+        let opt_pt = Pos2::new(sub_pos.x + 50.0, sub_pos.y + 4.0 + (opt_idx as f32) * 27.0 + 13.0);
+        run_tl(
+            &ctx,
+            st,
+            ui_st,
+            ct,
+            base_t + 0.04,
+            vec![
+                egui::Event::PointerMoved(opt_pt),
+                egui::Event::PointerButton {
+                    pos: opt_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_tl(
+            &ctx,
+            st,
+            ui_st,
+            ct,
+            base_t + 0.08,
+            vec![egui::Event::PointerButton {
+                pos: opt_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!ui_st.track_more_menu_open, "Picking an option must close the popup");
+    };
+
+    // Select `Track height -> Short` (row 0, opt 0).
+    pick_option(&mut st, &mut ui_st, &mut ct, 1.2, 0, 0);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Short);
+    run_tl(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, vec![]);
+
+    // Right-click directly on the `lock` header icon (`header_icons[1]`) in `Short` mode -> opens Track settings!
+    let short_lock_pt = stack_short.main.header_icons[1].center();
+    run_tl(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.4,
+        vec![
+            egui::Event::PointerMoved(short_lock_pt),
+            egui::Event::PointerButton {
+                pos: short_lock_pt,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    run_tl(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.44,
+        vec![egui::Event::PointerButton {
+            pos: short_lock_pt,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(ui_st.track_more_menu_open, "Right-clicking track header icon must open Track settings popup");
+
+    // Select `Track height -> Tall` (row 0, opt 2) and settle 1 layout frame in `Tall`.
+    pick_option(&mut st, &mut ui_st, &mut ct, 1.5, 0, 2);
+    assert_eq!(st.main_track.height_mode, TrackHeightMode::Tall);
+    run_tl(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, vec![]);
+
+    // Cycle `Audio waveform size` through `60%` -> `100%` -> `30%` while in `Tall` mode.
+    for (i, (opt_idx, expected)) in [
+        (1, AudioWaveformSize::Pct60),
+        (2, AudioWaveformSize::Pct100),
+        (0, AudioWaveformSize::Pct30),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = 2.0 + (i as f64) * 0.5;
+        let tall_more = stack_tall.main.header_icons[4].center();
+        run_tl(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(tall_more),
+                egui::Event::PointerButton {
+                    pos: tall_more,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_tl(
+            &ctx,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            t + 0.04,
+            vec![egui::Event::PointerButton {
+                pos: tall_more,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        pick_option(&mut st, &mut ui_st, &mut ct, t + 0.1, 1, opt_idx);
+        assert_eq!(st.main_track.waveform_size, expected);
+        // Render one full frame with hovered clip in every waveform mode to verify zero panics.
+        let clip_pt = Pos2::new(canvas.playhead_min_x + 40.0, stack_tall.main_clip_min_y + 40.0);
+        run_tl(&ctx, &mut st, &mut ui_st, &mut ct, t + 0.3, vec![egui::Event::PointerMoved(clip_pt)]);
+    }
 
     ui_st.stop_playback();
 }

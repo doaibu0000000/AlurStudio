@@ -110,6 +110,11 @@ pub enum TrackHeightMode {
 impl TrackHeightMode {
     pub const ALL: [Self; 3] = [Self::Short, Self::Default, Self::Tall];
 
+    /// CapCut 9.9 `MainTimeLineSegmentVideoViewModel` (`VECreator.dll` `0x18280125d`):
+    /// `track_height <= 34.0` enters `minimalMode` (title bar only; hides filmstrip, waveform,
+    /// volume line, and fade anchors). With `kSegmentVerticalGap = 1.0`, `clip_h = track_h - 2.0`.
+    pub const MINIMAL_MODE_MAX_CLIP_H: f32 = 32.0;
+
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -119,14 +124,36 @@ impl TrackHeightMode {
         }
     }
 
-    /// Clip height in logical pixels matching CapCut 9.9 (`Short` = 50, `Default` = 74, `Tall` = 102).
+    /// Track lane height in logical pixels matching CapCut 9.9 `VECreator.dll`:
+    /// - `Short` (`0x18272c417`): `24.0`
+    /// - `Default` (`0x1811c7f27`): `76.0`
+    /// - `Tall` (`0x18272c67a`): `default * 1.5 - padding` = `76.0 * 1.5 - 1.0` = `113.0`
+    #[must_use]
+    pub const fn track_height_px(self) -> f32 {
+        match self {
+            Self::Short => 24.0,
+            Self::Default => 76.0,
+            Self::Tall => 113.0,
+        }
+    }
+
+    /// Clip height in logical pixels (`track_height - 2 * kSegmentVerticalGap`, `VECreator.dll`
+    /// `0x182736a8b` + `0x1811c8283` `padding = 1.0`): `Short` = `22`, `Default` = `74`, `Tall` = `111`.
     #[must_use]
     pub const fn clip_height_px(self) -> f32 {
-        match self {
-            Self::Short => 50.0,
-            Self::Default => 74.0,
-            Self::Tall => 102.0,
-        }
+        self.track_height_px() - 2.0
+    }
+
+    /// Returns `true` when this preset renders in CapCut `minimalMode` (title bar only).
+    #[must_use]
+    pub const fn is_minimal_mode(self) -> bool {
+        matches!(self, Self::Short)
+    }
+
+    /// Returns `true` when `clip_h` falls within CapCut `minimalMode` (`track_h <= 34.0` -> `clip_h <= 32.0`).
+    #[must_use]
+    pub fn is_minimal_clip_height(clip_h: f32) -> bool {
+        clip_h <= Self::MINIMAL_MODE_MAX_CLIP_H
     }
 }
 
@@ -151,16 +178,53 @@ impl AudioWaveformSize {
         }
     }
 
-    /// Computes waveform band height inside the clip body below the `17px` title header
-    /// (`MainTimeLineSegmentVideo.qml` L1463: `16px` at `Default` 74px height + `30%` preset).
+    /// Exact CapCut 9.9 `MainTimeLineSegmentVideoViewModel::updateHeightLayout`
+    /// (`VECreator.dll` `0x18280125d..0x1828013a3`):
+    /// - In `minimalMode` (`clip_h <= 32.0`, i.e., `Short` `22px`), hides waveform (`0.0`).
+    /// - Main track (`is_main_track = true`): filmstrip takes `38/54` (`30%`), `18/54` (`60%`),
+    ///   or `0` (`100%`) of `body = clip_h - header_h`; waveform fills the remainder (`body - film`).
+    /// - Overlay track (`is_main_track = false`): filmstrip takes `24/40` (`30%`), `14/40` (`60%`),
+    ///   or `0` (`100%`) of `body`; waveform fills the remainder.
+    #[must_use]
+    pub fn waveform_height_for_track_px(
+        self,
+        clip_h: f32,
+        header_h: f32,
+        is_main_track: bool,
+    ) -> f32 {
+        if TrackHeightMode::is_minimal_clip_height(clip_h) {
+            return 0.0;
+        }
+        let body = (clip_h - header_h).max(0.0);
+        if body <= 0.0 {
+            return 0.0;
+        }
+        let film_ratio = if is_main_track {
+            match self {
+                Self::Pct30 => 38.0 / 54.0,
+                Self::Pct60 => 18.0 / 54.0,
+                Self::Pct100 => 0.0,
+            }
+        } else {
+            match self {
+                Self::Pct30 => 24.0 / 40.0,
+                Self::Pct60 => 14.0 / 40.0,
+                Self::Pct100 => 0.0,
+            }
+        };
+        if film_ratio <= 0.0 {
+            body
+        } else {
+            let film = (body * film_ratio).ceil().min(body);
+            (body - film).max(0.0)
+        }
+    }
+
+    /// Computes main-track waveform band height inside the clip body below the `18px` title header
+    /// (`Default` 74px -> `16` / `37` / `56px`; `Tall` 111px -> `27` / `62` / `93px`; `Short` 22px -> `0px`).
     #[must_use]
     pub fn waveform_height_px(self, clip_h: f32, header_h: f32) -> f32 {
-        let body = (clip_h - header_h).max(8.0);
-        match self {
-            Self::Pct30 => (body * 0.28).round().clamp(10.0, body),
-            Self::Pct60 => (body * 0.60).round().clamp(14.0, body),
-            Self::Pct100 => body,
-        }
+        self.waveform_height_for_track_px(clip_h, header_h, true)
     }
 }
 
