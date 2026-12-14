@@ -5922,3 +5922,376 @@ fn media_drag_follow_item_single_multi_icon_modes_and_cancel_e2e_rea() {
 
     ui_st.stop_playback();
 }
+
+#[test]
+fn empty_timeline_video_photo_audio_drop_dedicated_tracks_and_inspectors_e2e_rea() {
+    use capcut_core::editor::AudioInspectorTab;
+
+    let ctx = egui::Context::default();
+    let mut ed_icons = EditorIconTextures::load(&ctx);
+    let sb_icons = crate::svg_icons::SidebarIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1214", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    let a_id = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        53.6,
+        0,
+        0,
+        30.0,
+        "19:09:41".to_owned(),
+    );
+    let p_id = st.add_imported_media(
+        "C:/Media/274813927.jpg".to_owned(),
+        "274813927.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "19:09:28".to_owned(),
+    );
+    let v_id = st.add_imported_media(
+        "C:/Media/ClipDown.mp4".to_owned(),
+        "ClipDown.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.5,
+        1080,
+        1920,
+        30.0,
+        "19:09:05".to_owned(),
+    );
+    ui_st.media_waveforms.insert(a_id, vec![0.45, 0.78, 0.92, 0.65, 0.84, 0.55]);
+    ui_st.media_waveforms.insert(v_id, vec![0.30, 0.60, 0.85, 0.50, 0.72, 0.40]);
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let m = EditorLayoutMetrics::OUTER_MARGIN;
+    let grid = Rect::from_min_max(
+        Pos2::new(full.min.x + m, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+        Pos2::new(full.max.x - m, full.max.y - m),
+    );
+    let rects = compute_panel_rects(grid, &st);
+    let tl_drop_pt = Pos2::new(
+        rects.timeline.min.x + 280.0,
+        rects.timeline.min.y + 130.0,
+    );
+
+    let mut now = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        now += 0.05;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(now),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = show_editor_workspace(
+                ui,
+                st,
+                ui_st,
+                None,
+                &sb_icons,
+                &mut ed_icons,
+                &mut ct,
+                false,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    // Prime 1 layout frame so populated timeline viewport metrics are recorded.
+    let _ = step(&mut st, &mut ui_st, vec![]);
+    let (vp_w, left_m) = ui_st.timeline_viewport_metrics();
+    assert!(vp_w > 600.0 && (left_m - 50.0).abs() < 1.0);
+
+    // --- Flow 1: Drag Audio (`1214.MP3`) over empty Timeline (`f_122`, `f_195`) ---
+    ui_st.dragging_media_id = Some(a_id);
+    ui_st.dragging_media_ids = vec![a_id];
+    let audio_drag_shapes = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pt),
+            egui::Event::PointerButton {
+                pos: tl_drop_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    match ui_st.pending_timeline_drop {
+        Some(TimelineDragTarget::InsertAudioTrack {
+            insert_track_index,
+            start_secs,
+            ..
+        }) => {
+            assert_eq!(insert_track_index, audio_track_index(0));
+            assert!(start_secs.abs() < 1e-4);
+        }
+        other => panic!("Dragging Audio over empty Timeline must target InsertAudioTrack(0), got {other:?}"),
+    }
+    let has_steel_ghost = audio_drag_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgba_unmultiplied(0x0E, 0x30, 0x58, 242)
+                    && (rs.rect.height() - TIMELINE_DRAG_GHOST_H).abs() < 0.5
+        )
+    });
+    let has_audio_insert_line = audio_drag_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgb(0x00, 0x4D, 0x52)
+                    && (rs.rect.height() - 1.5).abs() < 0.1
+                    && rs.rect.width() > 200.0
+        )
+    });
+    let has_main_gray_placeholder = audio_drag_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgb(0x3A, 0x3A, 0x3A)
+                    && rs.rect.height() >= 40.0
+        )
+    });
+    assert!(has_steel_ghost, "Audio drag over empty Timeline must paint #0E3058 50px ghost bar");
+    assert!(has_audio_insert_line, "Audio drag over empty Timeline must paint 1.5px #004D52 insert line below Main Track");
+    assert!(!has_main_gray_placeholder, "Audio drag over empty Timeline must NOT paint a gray placeholder on Main Track");
+
+    // Release to drop Audio into empty Timeline (`f_126`, `f_130`, `f_202`).
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pt),
+            egui::Event::PointerButton {
+                pos: tl_drop_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, audio_track_index(0));
+    assert!(!st.has_main_track_clips());
+    assert_eq!(st.audio_track_count(), 1);
+    assert_eq!(st.audio_inspector_tab, AudioInspectorTab::Basic);
+    let expected_audio_zoom = TimelineToolState::compute_empty_project_zoom_level(53.6, vp_w, left_m);
+    assert!(
+        (st.timeline.zoom_level - expected_audio_zoom).abs() < 0.01,
+        "First Audio drop must auto-zoom to 0.33 empty-project width ratio"
+    );
+    let audio_pps = timeline_px_per_sec(st.timeline.zoom_level);
+    assert_eq!(
+        select_ruler_accuracy(audio_pps, 30.0).major_secs,
+        60.0,
+        "53.6s Audio initial zoom must display 00:00 | 01:00 | 02:00 ruler intervals"
+    );
+
+    // Render 1 settled frame on Audio-only Timeline: verify empty Main Track `#2D2D2D` placeholder,
+    // `#0E3058` 48px Audio clip below Main Track, `#0E81B3` waveform bars, fade anchor Y (`+21px`),
+    // and Audio Track Header Lock & Mute toggles (NO Eye/Hide!).
+    let settled_audio_shapes = step(&mut st, &mut ui_st, vec![]);
+    let has_empty_main_placeholder = settled_audio_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgb(0x2D, 0x2D, 0x2D)
+                    && (rs.rect.height() - 74.0).abs() < 1.0
+                    && rs.rect.width() > 200.0
+        )
+    });
+    let has_audio_clip_bg = settled_audio_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == WAVE_STRIP_AUDIO_BG
+                    && rs.rect.min.y > rects.timeline.min.y + 120.0
+                    && rs.rect.width() > 150.0
+        )
+    });
+    assert!(has_empty_main_placeholder, "Audio-only Timeline must paint #2D2D2D empty Main Track trackPlaceHolder");
+    assert!(has_audio_clip_bg, "Dedicated Audio clip must render in #0E3058 below Main Track");
+
+    let tb_rect = Rect::from_min_size(
+        rects.timeline.min,
+        Vec2::new(rects.timeline.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let tl_canvas = compute_timeline_canvas_layout_ex(rects.timeline, tb_rect, 0.0, false, true);
+    let stack = compute_timeline_track_stack_with_audio(
+        rects.timeline,
+        &tl_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        0,
+        1,
+        0.0,
+        0.0,
+    );
+    assert_eq!(stack.audio_tracks.len(), 1);
+    assert!(stack.audio_tracks[0].lane.min.y > stack.main.lane.max.y);
+    assert_eq!(stack.audio_tracks[0].clip_h, TIMELINE_AUDIO_CLIP_H);
+    let audio_clip_rect = Rect::from_min_size(
+        Pos2::new(tl_canvas.playhead_min_x, stack.audio_tracks[0].clip_min_y),
+        Vec2::new(222.0, TIMELINE_AUDIO_CLIP_H),
+    );
+    assert_eq!(
+        compute_fade_anchor_y_for_clip(audio_clip_rect, true),
+        audio_clip_rect.min.y + 21.0,
+        "Audio fade anchors must sit at clip_top + 21px matching MainTimeLineSegmentAudio.qml L958"
+    );
+
+    // Click Mute (`header_icons[3]`) on dedicated Audio track -> toggles mute while hidden stays false.
+    let au_mute_pt = stack.audio_tracks[0].header_icons[3].center();
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(au_mute_pt),
+            egui::Event::PointerButton {
+                pos: au_mute_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerButton {
+            pos: au_mute_pt,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(st.is_track_muted(audio_track_index(0)));
+    assert!(!st.is_track_hidden(audio_track_index(0)));
+
+    // Delete Audio clip -> returns to empty Timeline & Details!
+    assert!(st.delete_selected_timeline_clip());
+    assert!(st.timeline_clips.is_empty());
+    assert_eq!(st.audio_track_count(), 0);
+    let _ = step(&mut st, &mut ui_st, vec![]);
+
+    // --- Flow 2: Drop 5s Photo into empty Timeline (`f_073`, `f_078`, `f_082`) ---
+    ui_st.dragging_media_id = Some(p_id);
+    ui_st.dragging_media_ids = vec![p_id];
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pt),
+            egui::Event::PointerButton {
+                pos: tl_drop_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pt),
+            egui::Event::PointerButton {
+                pos: tl_drop_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 0);
+    let photo_pps = timeline_px_per_sec(st.timeline.zoom_level);
+    assert_eq!(
+        select_ruler_accuracy(photo_pps, 30.0).major_secs,
+        5.0,
+        "5.0s Photo initial zoom must display 00:00 | 00:05 | 00:10 ruler intervals"
+    );
+    assert_eq!(
+        video_inspector::visible_video_inspector_tabs_for_kind(false, true),
+        &[
+            VideoInspectorTab::Video,
+            VideoInspectorTab::Animation,
+            VideoInspectorTab::Adjust,
+            VideoInspectorTab::Ai,
+        ],
+        "Photo clip Inspector must show 4 tabs (hiding Audio & Speed)"
+    );
+    let photo_shapes = step(&mut st, &mut ui_st, vec![]);
+    let has_photo_bottom_band = photo_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == WAVE_STRIP_BG
+                    && (rs.rect.height() - 16.0).abs() < 1.0
+                    && rs.rect.width() > 150.0
+        )
+    });
+    assert!(
+        has_photo_bottom_band,
+        "Photo clip on Main Track must render 16px solid #004D52 bottom band (f_078)"
+    );
+
+    // Delete Photo clip -> Flow 3: Drop 53.5s Video into empty Timeline (`f_030`, `f_032`).
+    assert!(st.delete_selected_timeline_clip());
+    assert!(st.timeline_clips.is_empty());
+    ui_st.dragging_media_id = Some(v_id);
+    ui_st.dragging_media_ids = vec![v_id];
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pt),
+            egui::Event::PointerButton {
+                pos: tl_drop_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(tl_drop_pt),
+            egui::Event::PointerButton {
+                pos: tl_drop_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 0);
+    let video_pps = timeline_px_per_sec(st.timeline.zoom_level);
+    assert_eq!(
+        select_ruler_accuracy(video_pps, 30.0).major_secs,
+        60.0,
+        "53.5s Video initial zoom must display 00:00 | 01:00 | 02:00 ruler intervals"
+    );
+    assert_eq!(
+        video_inspector::visible_video_inspector_tabs_for_kind(false, false).len(),
+        6,
+        "Video clip Inspector must show all 6 tabs"
+    );
+
+    ui_st.stop_playback();
+}

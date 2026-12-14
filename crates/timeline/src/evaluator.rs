@@ -1,6 +1,7 @@
 use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
 
 use crate::clip::TimelineClip;
+use crate::track::{audio_track_slot, is_audio_track_index, is_overlay_track_index};
 use crate::workspace::EditorWorkspaceState;
 
 /// Trait boundary (`crates/timeline/README.md`) decoupling time-based timeline evaluation from UI & renderers.
@@ -44,22 +45,43 @@ impl EditorWorkspaceState {
             .fold(0.0_f64, f64::max)
     }
 
+    /// Returns `true` when at least one clip resides on the Main Video Track (`track_index == 0`).
+    #[must_use]
+    pub fn has_main_track_clips(&self) -> bool {
+        self.timeline_clips.iter().any(|c| c.track_index == 0)
+    }
+
     /// Number of overlay video tracks currently present above the main track (`0` when only main exists).
     #[must_use]
     pub fn overlay_track_count(&self) -> usize {
         let max_clip_track = self
             .timeline_clips
             .iter()
+            .filter(|c| is_overlay_track_index(c.track_index))
             .map(|c| c.track_index)
             .max()
             .unwrap_or(0);
         max_clip_track.max(self.overlay_tracks.len())
     }
 
+    /// Number of dedicated Audio tracks currently present below the main track (`0` when none exist).
+    #[must_use]
+    pub fn audio_track_count(&self) -> usize {
+        let max_audio_slots = self
+            .timeline_clips
+            .iter()
+            .filter_map(|c| audio_track_slot(c.track_index).map(|slot| slot + 1))
+            .max()
+            .unwrap_or(0);
+        max_audio_slots.max(self.audio_tracks.len())
+    }
+
     #[must_use]
     pub fn is_track_locked(&self, track_index: usize) -> bool {
         if track_index == 0 {
             self.main_track.locked
+        } else if let Some(slot) = audio_track_slot(track_index) {
+            self.audio_tracks.get(slot).is_some_and(|t| t.locked)
         } else {
             self.overlay_tracks
                 .get(track_index - 1)
@@ -71,6 +93,9 @@ impl EditorWorkspaceState {
     pub fn is_track_hidden(&self, track_index: usize) -> bool {
         if track_index == 0 {
             self.main_track.hidden
+        } else if is_audio_track_index(track_index) {
+            // Audio tracks have no Hide/Eye toggle in CapCut (`TimeLineTrackHeader.qml`: `hideEnable = false`).
+            false
         } else {
             self.overlay_tracks
                 .get(track_index - 1)
@@ -82,6 +107,8 @@ impl EditorWorkspaceState {
     pub fn is_track_muted(&self, track_index: usize) -> bool {
         if track_index == 0 {
             self.main_track.muted
+        } else if let Some(slot) = audio_track_slot(track_index) {
+            self.audio_tracks.get(slot).is_some_and(|t| t.muted)
         } else {
             self.overlay_tracks
                 .get(track_index - 1)
@@ -117,6 +144,13 @@ impl EditorWorkspaceState {
         let now_locked = if track_index == 0 {
             self.main_track.locked = !self.main_track.locked;
             self.main_track.locked
+        } else if let Some(slot) = audio_track_slot(track_index) {
+            if let Some(t) = self.audio_tracks.get_mut(slot) {
+                t.locked = !t.locked;
+                t.locked
+            } else {
+                false
+            }
         } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
             t.locked = !t.locked;
             t.locked
@@ -131,6 +165,8 @@ impl EditorWorkspaceState {
     pub fn toggle_track_hidden(&mut self, track_index: usize) {
         if track_index == 0 {
             self.main_track.hidden = !self.main_track.hidden;
+        } else if is_audio_track_index(track_index) {
+            // Audio tracks cannot be hidden.
         } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
             t.hidden = !t.hidden;
         }
@@ -139,6 +175,10 @@ impl EditorWorkspaceState {
     pub fn toggle_track_muted(&mut self, track_index: usize) {
         if track_index == 0 {
             self.main_track.muted = !self.main_track.muted;
+        } else if let Some(slot) = audio_track_slot(track_index) {
+            if let Some(t) = self.audio_tracks.get_mut(slot) {
+                t.muted = !t.muted;
+            }
         } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
             t.muted = !t.muted;
         }
@@ -294,25 +334,26 @@ impl EditorWorkspaceState {
         &self,
         time_secs: f64,
     ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
+        let priority = |c: &&TimelineClip| (!is_audio_track_index(c.track_index), c.track_index, c.id);
         let clip = self
             .timeline_clips
             .iter()
             .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
             .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
-            .max_by_key(|c| (c.track_index, c.id))
+            .max_by_key(priority)
             .or_else(|| {
                 self.timeline_clips
                     .iter()
                     .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
                     .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
-                    .max_by_key(|c| (c.track_index, c.id))
+                    .max_by_key(priority)
             })
             .or_else(|| {
                 self.timeline_clips
                     .iter()
                     .filter(|c| !c.disabled)
                     .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
-                    .max_by_key(|c| (c.track_index, c.id))
+                    .max_by_key(priority)
             })?;
         let asset = self.media_by_id(clip.media_id)?;
         Some((clip, asset))
@@ -420,10 +461,14 @@ impl EditorWorkspaceState {
     }
 
     /// Returns the primary composition canvas dimensions `(width, height)` anchored to the first
-    /// visual clip on Main Track (falling back to the first visual clip on any track), overridden
-    /// when `details.aspect_ratio` selects an explicit CapCut `RatioSelectMenu.qml` preset.
+    /// visual clip on Main Track (falling back to the first visual clip on any track, or CapCut's
+    /// default `1920×1080` `16:9` black canvas when the Timeline contains only Audio clips),
+    /// overridden when `details.aspect_ratio` selects an explicit CapCut `RatioSelectMenu.qml` preset.
     #[must_use]
     pub fn timeline_canvas_dimensions(&self) -> Option<(u32, u32)> {
+        if self.timeline_clips.is_empty() {
+            return None;
+        }
         let pick_dim = |track_filter: Option<usize>| -> Option<(u32, u32)> {
             self.timeline_clips
                 .iter()
@@ -438,9 +483,9 @@ impl EditorWorkspaceState {
         };
         let orig = pick_dim(Some(0)).or_else(|| pick_dim(None));
         if let Some(override_dims) = self.details.aspect_ratio_dimensions() {
-            return orig.map(|_| override_dims);
+            return Some(override_dims);
         }
-        orig
+        orig.or(Some((1920, 1080)))
     }
 
     /// Collects all sorted, deduplicated Timeline cut boundaries (`0.0`, clip starts/ends).

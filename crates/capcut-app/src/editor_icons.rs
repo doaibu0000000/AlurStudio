@@ -224,6 +224,7 @@ pub struct EditorIconTextures {
     pub editpilot_logo: TextureHandle,
     pub tl_placeholder_film: TextureHandle,
     pub th_video: TextureHandle,
+    pub th_audio: TextureHandle,
     pub th_lock_off: TextureHandle,
     pub th_lock_on: TextureHandle,
     pub th_hide_off: TextureHandle,
@@ -505,6 +506,7 @@ impl EditorIconTextures {
             editpilot_logo: upload("ed_editpilot_logo", 20.0, 20.0, 20, 20, OPS_EDITPILOT_LOGO),
             tl_placeholder_film: upload("ed_tl_placeholder_film", 32.0, 32.0, 32, 32, OPS_TL_PLACEHOLDER_FILM),
             th_video: upload("ed_th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
+            th_audio: upload("ed_th_audio", 16.0, 16.0, 16, 16, OPS_TH_AUDIO),
             th_lock_off: upload("ed_th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
             th_lock_on: upload("ed_th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),
             th_hide_off: upload("ed_th_hide_off", 16.0, 16.0, 16, 16, OPS_TH_HIDE_OFF),
@@ -2135,6 +2137,14 @@ const OPS_TH_VIDEO: &[DrawOp] = &[
     },
 ];
 
+// CapCut 10.0 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/audio.svg` (`16×16`, `#808080`)
+const OPS_TH_AUDIO: &[DrawOp] = &[
+    DrawOp::FillEvenOdd {
+        path: "M7.36777 2.99307C4.89194 3.30355 2.97634 5.4172 2.97634 7.97735C2.97634 10.7518 5.22544 13.001 7.99995 13.001C10.7744 13.001 13.0236 10.7518 13.0236 7.97735C13.0236 7.075 12.7861 6.22981 12.3708 5.49905L13.3941 4.91743C13.9075 5.8208 14.2006 6.86577 14.2006 7.97735C14.2006 11.4019 11.4245 14.178 7.99995 14.178C4.57538 14.178 1.79932 11.4019 1.79932 7.97735C1.79932 4.81637 4.16405 2.20859 7.22132 1.8252L7.36777 2.99307ZM8.64941 2.49995L9.36597 1.92554C10.5724 2.19445 11.6453 2.81427 12.4725 3.67104L11.6258 4.48859C11.1238 3.96866 10.5112 3.55717 9.82644 3.29175V8.62155H9.82587C9.82621 8.63668 9.82638 8.65185 9.82638 8.66706C9.82638 9.7715 8.93106 10.6669 7.82658 10.6669C6.7221 10.6669 5.82678 9.7715 5.82678 8.66706C5.82678 7.56258 6.72214 6.6673 7.82658 6.6673C8.11989 6.6673 8.39845 6.73044 8.64941 6.84388V2.49995ZM7.00381 8.66706C7.00381 8.21267 7.37215 7.84433 7.82658 7.84433C8.28101 7.84433 8.64935 8.21267 8.64935 8.66706C8.64935 9.12149 8.28097 9.48987 7.82658 9.48987C7.37219 9.48987 7.00381 9.12149 7.00381 8.66706Z",
+        color: Color32::from_rgb(0x80, 0x80, 0x80),
+    },
+];
+
 // CapCut 9.9 REA SVG: `/TimeLine/resources/Canvas/TrackHeader/lockOff.svg` (`16×16`)
 const OPS_TH_LOCK_OFF: &[DrawOp] = &[
     DrawOp::Stroke {
@@ -2942,6 +2952,7 @@ mod tests {
             ("drag_type_audio_32", 24.0, 24.0, 32, 32, OPS_DRAG_TYPE_AUDIO),
             ("drag_type_folder", 16.0, 14.0, 12, 10, OPS_DRAG_TYPE_FOLDER),
             ("th_video", 16.0, 16.0, 16, 16, OPS_TH_VIDEO),
+            ("th_audio", 16.0, 16.0, 16, 16, OPS_TH_AUDIO),
             ("th_lock_off", 16.0, 16.0, 16, 16, OPS_TH_LOCK_OFF),
             ("th_lock_on", 16.0, 16.0, 16, 16, OPS_TH_LOCK_ON),
             ("th_hide_off", 16.0, 16.0, 16, 16, OPS_TH_HIDE_OFF),

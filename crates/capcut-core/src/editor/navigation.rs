@@ -468,3 +468,26 @@ impl VideoBasicSubTab {
         }
     }
 }
+
+/// Top-level tabs in the standalone Audio Clip Inspector (`DraftInspectorAudio.qml`:
+/// `Basic | Voice changer | Speed`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AudioInspectorTab {
+    #[default]
+    Basic,
+    VoiceChanger,
+    Speed,
+}
+
+impl AudioInspectorTab {
+    pub const ALL: [Self; 3] = [Self::Basic, Self::VoiceChanger, Self::Speed];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::VoiceChanger => "Voice changer",
+            Self::Speed => "Speed",
+        }
+    }
+}

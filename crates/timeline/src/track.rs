@@ -96,6 +96,27 @@ impl TimelineToolState {
         let target_pps = avail_w / (duration_secs as f32).max(0.1);
         (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(0.0, 1.0)
     }
+
+    /// CapCut 10.0 `VECConstKeys::kWidthRatioForEmptyProject` (`VECreator.dll` `0x1811ddd10` = `0.33`):
+    /// computes the initial zoom level (`0.0..=1.0`) when dragging over or placing the first clip(s)
+    /// into an empty Timeline so the clip spans `33%` of the scrollable canvas width (`~224px` at
+    /// `1268×650`, automatically scaling 5s Photos to `00:00 | 00:05 | 00:10` and 54s Video/Audio
+    /// to `00:00 | 01:00 | 02:00`).
+    #[must_use]
+    pub fn compute_empty_project_zoom_level(
+        duration_secs: f64,
+        viewport_w: f32,
+        time_left_margin: f32,
+    ) -> f32 {
+        if duration_secs <= 1e-4 {
+            return 0.35;
+        }
+        const EMPTY_PROJECT_WIDTH_RATIO: f32 = 0.33;
+        let canvas_w = (viewport_w - time_left_margin.max(0.0)).max(60.0);
+        let target_w = (canvas_w * EMPTY_PROJECT_WIDTH_RATIO).max(48.0);
+        let target_pps = target_w / (duration_secs as f32).max(0.1);
+        (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(0.0, 1.0)
+    }
 }
 
 /// Vertical height preset for the main Timeline track (`Track height`: Short / Default / Tall).
@@ -238,10 +259,54 @@ pub struct MainTrackHeaderState {
     pub waveform_size: AudioWaveformSize,
 }
 
-/// Toggle states for an overlay video track (`track_index >= 1`, `MainTimeLineVideoTrack.qml`).
+/// Toggle states for an overlay video track (`track_index` in `1..AUDIO_TRACK_INDEX_BASE`,
+/// `MainTimeLineVideoTrack.qml`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OverlayTrackHeaderState {
     pub locked: bool,
     pub hidden: bool,
+    pub muted: bool,
+}
+
+/// First `track_index` reserved for dedicated Audio tracks stacked downward below the Main Track
+/// (`MainTimeLineSegmentAudio.qml`, `kAudioTrackHeight = 50.0`).
+/// - `0`: Main video track
+/// - `1..AUDIO_TRACK_INDEX_BASE`: Overlay video tracks stacked upward above Main Track
+/// - `AUDIO_TRACK_INDEX_BASE + slot`: Dedicated Audio tracks stacked downward below Main Track (`slot = 0, 1, ...`).
+pub const AUDIO_TRACK_INDEX_BASE: usize = 10_000;
+
+/// Returns `true` when `track_index` identifies a dedicated Audio track below Main Track.
+#[must_use]
+pub const fn is_audio_track_index(track_index: usize) -> bool {
+    track_index >= AUDIO_TRACK_INDEX_BASE
+}
+
+/// Returns `true` when `track_index` identifies a visual overlay track above Main Track.
+#[must_use]
+pub const fn is_overlay_track_index(track_index: usize) -> bool {
+    track_index >= 1 && track_index < AUDIO_TRACK_INDEX_BASE
+}
+
+/// Returns the 0-based audio track slot below Main Track (`0` = directly under Main Track).
+#[must_use]
+pub const fn audio_track_slot(track_index: usize) -> Option<usize> {
+    if track_index >= AUDIO_TRACK_INDEX_BASE {
+        Some(track_index - AUDIO_TRACK_INDEX_BASE)
+    } else {
+        None
+    }
+}
+
+/// Builds the `track_index` for a 0-based dedicated Audio track slot below Main Track.
+#[must_use]
+pub const fn audio_track_index(slot: usize) -> usize {
+    AUDIO_TRACK_INDEX_BASE + slot
+}
+
+/// Toggle states for a dedicated Audio track below Main Track (`TimeLineTrackHeader.qml`:
+/// `[audio.svg] [Lock] [empty gap — no Hide/Eye] [Mute] [...]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioTrackHeaderState {
+    pub locked: bool,
     pub muted: bool,
 }

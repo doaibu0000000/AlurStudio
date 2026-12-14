@@ -13,7 +13,8 @@ use capcut_core::editor::{
 };
 use ::timeline::{
     AudioWaveformSize, EditorWorkspaceState, MainTrackLinkageSettings, TimelineClip,
-    TimelineSelectTool, TrackHeightMode, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    TimelineSelectTool, TimelineToolState, TrackHeightMode, VOLUME_DB_MAX, VOLUME_DB_MIN,
+    audio_track_index, audio_track_slot, is_audio_track_index, is_overlay_track_index,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{
@@ -532,7 +533,10 @@ pub struct EditorUiState {
     pub timeline_still_key: Option<(u64, u32, u32, i64)>,
     pub video_inspector_scroll_y: f32,
     pub video_inspector_tab_scroll_x: f32,
+    pub audio_inspector_scroll_y: f32,
     pub project_inspector_scroll_y: f32,
+    /// Last populated Timeline `(viewport_w, time_left_margin)` for CapCut `kWidthRatioForEmptyProject = 0.33` auto-zoom.
+    pub(super) last_timeline_viewport_metrics: (f32, f32),
     pub track_more_menu_open: bool,
     pub track_more_submenu: Option<usize>,
     pub track_more_anchor: Pos2,
@@ -804,6 +808,15 @@ impl EditorUiState {
 
     fn show_toast(&mut self, msg: impl Into<String>, now: f64) {
         self.status_toast = Some((msg.into(), now));
+    }
+
+    pub(super) fn timeline_viewport_metrics(&self) -> (f32, f32) {
+        let (vp_w, left_m) = self.last_timeline_viewport_metrics;
+        if vp_w >= 60.0 {
+            (vp_w, left_m)
+        } else {
+            (722.0, 50.0)
+        }
     }
 
     fn show_timeline_toast(&mut self, msg: impl Into<String>, now: f64) {
@@ -1224,29 +1237,54 @@ pub fn show_editor_workspace(
     show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
     let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
     if state.selected_timeline_clip().is_some() && !marquee_dragging {
-        // `DraftInspectorVideo.qml` replaces `Details` while a Timeline video clip is selected
-        // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
-        let fb = video_inspector::show_video_inspector_panel(
-            ui,
-            rects.details,
-            state,
-            &mut ui_state.video_inspector_scroll_y,
-            &mut ui_state.video_inspector_tab_scroll_x,
-            editor_icons,
-            cleartype_text,
-        );
-        if fb.pause_playback && state.is_playing {
-            state.is_playing = false;
-            ui_state.timeline_follow_suppressed = false;
-            ui_state.stop_playback();
-            ui_state.scrub_cache.set_playback_active(false);
-        }
-        if fb.seeked_playhead {
-            ui_state.timeline_still_key = None;
-            ui_state.timeline_seek_dirty = true;
-        }
-        if let Some(msg) = fb.toast {
-            ui_state.show_toast(msg, ui.input(|i| i.time));
+        let is_selected_audio = state
+            .selected_timeline_clip()
+            .and_then(|c| state.effective_clip_kind(c))
+            == Some(MediaAssetKind::Audio);
+        if is_selected_audio {
+            // Standalone CapCut 10.0 `DraftInspectorAudio.qml` (`Basic | Voice changer | Speed`,
+            // verified `f_126`, `f_130`, `f_202`) replaces `Details` when an Audio clip is selected.
+            let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
+            crate::inspector_audio::show_audio_inspector_panel(
+                ui,
+                rects.details,
+                state,
+                &mut ui_state.audio_inspector_scroll_y,
+                editor_icons,
+                cleartype_text,
+            );
+            if state.selected_timeline_clip().map(|c| c.volume_db) != vol_before {
+                sync_track_live_audio(state, ui_state);
+            }
+        } else {
+            // `DraftInspectorVideo.qml` replaces `Details` while a Timeline Video/Photo clip is selected
+            // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
+            let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
+            let fb = video_inspector::show_video_inspector_panel(
+                ui,
+                rects.details,
+                state,
+                &mut ui_state.video_inspector_scroll_y,
+                &mut ui_state.video_inspector_tab_scroll_x,
+                editor_icons,
+                cleartype_text,
+            );
+            if state.selected_timeline_clip().map(|c| c.volume_db) != vol_before {
+                sync_track_live_audio(state, ui_state);
+            }
+            if fb.pause_playback && state.is_playing {
+                state.is_playing = false;
+                ui_state.timeline_follow_suppressed = false;
+                ui_state.stop_playback();
+                ui_state.scrub_cache.set_playback_active(false);
+            }
+            if fb.seeked_playhead {
+                ui_state.timeline_still_key = None;
+                ui_state.timeline_seek_dirty = true;
+            }
+            if let Some(msg) = fb.toast {
+                ui_state.show_toast(msg, ui.input(|i| i.time));
+            }
         }
     } else if !state.timeline_clips.is_empty() {
         // `FunctionAssistantIndependentView.qml`: `Project | Details` tabs once Timeline has clips.
@@ -1324,10 +1362,16 @@ pub fn show_editor_workspace(
                         (id, in_r, out_r)
                     })
                     .collect();
+                let was_empty = state.timeline_clips.is_empty();
                 let saved_hms = media_import::local_time_hms();
                 let prev_overlay_count = state.overlay_track_count();
                 let added = match drop_target {
                     Some(TimelineDragTarget::InsertOverlayTrack {
+                        insert_track_index,
+                        start_secs,
+                        ..
+                    })
+                    | Some(TimelineDragTarget::InsertAudioTrack {
                         insert_track_index,
                         start_secs,
                         ..
@@ -1352,6 +1396,11 @@ pub fn show_editor_workspace(
                     None => state.add_media_batch_to_timeline(&batch, saved_hms),
                 };
                 if !added.is_empty() {
+                    if was_empty {
+                        let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                        state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                        ui_state.timeline_scroll_x = 0.0;
+                    }
                     if matches!(
                         drop_target,
                         Some(TimelineDragTarget::InsertOverlayTrack {
@@ -1469,6 +1518,7 @@ pub fn show_editor_workspace(
             vo_dt,
         );
         if let Some(rec) = vo_outcome.recorded {
+            let was_empty = state.timeline_clips.is_empty();
             let ts = media_import::local_time_hms();
             if let Some((vo_mid, _)) = state.add_recorded_voiceover(
                 rec.path,
@@ -1477,6 +1527,11 @@ pub fn show_editor_workspace(
                 rec.start_secs,
                 ts,
             ) {
+                if was_empty {
+                    let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                    state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                    ui_state.timeline_scroll_x = 0.0;
+                }
                 if !rec.waveform_peaks.is_empty() {
                     ui_state.media_waveforms.insert(vo_mid, rec.waveform_peaks);
                 }

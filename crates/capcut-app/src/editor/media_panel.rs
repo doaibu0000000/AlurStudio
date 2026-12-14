@@ -3878,10 +3878,16 @@ pub(super) fn show_media_panel(
             } else {
                 vec![(id, in_r, out_r)]
             };
+            let was_empty = state.timeline_clips.is_empty();
             if !state
                 .add_media_batch_to_timeline(&batch, media_import::local_time_hms())
                 .is_empty()
             {
+                if was_empty {
+                    let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                    state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                    ui_state.timeline_scroll_x = 0.0;
+                }
                 ui_state.reset_player_cache();
                 for &(mid, _, _) in &batch {
                     if let Some(asset) = state.media_by_id(mid) {

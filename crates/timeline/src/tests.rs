@@ -946,10 +946,11 @@ fn right_toolbar_magnet_lock_gap_close_trim_linkage_zoom_fit_and_voiceover_work(
     let vo_asset = state.media_by_id(vo_mid).unwrap();
     assert_eq!(vo_asset.kind, MediaAssetKind::Audio);
     let vo_clip = state.timeline_clips.iter().find(|c| c.id == vo_cid).unwrap();
-    assert!(vo_clip.track_index >= 1);
+    assert!(is_audio_track_index(vo_clip.track_index));
     assert!((vo_clip.start_secs - 5.0).abs() < 1e-4);
-    // Should avoid overlapping ov2 on track 1 at `5.0..8.0` -> placed on track 2!
-    assert_eq!(vo_clip.track_index, 2);
+    // Dedicated Audio track below Main Track (`AUDIO_TRACK_INDEX_BASE + 0`), independent of video overlays!
+    assert_eq!(vo_clip.track_index, audio_track_index(0));
+    assert_eq!(state.audio_track_count(), 1);
 }
 
 #[test]
@@ -996,7 +997,7 @@ fn left_toolbar_quick_actions_and_marker_toggle_match_capcut_10_rea() {
     assert!(state.toggle_reverse_selected_timeline_clip());
     assert!(state.selected_timeline_clip().unwrap().quick_tools.reversed);
 
-    // 4. Extract audio detaches audio onto overlay track, silences source video audio, and classifies detached clip as Audio.
+    // 4. Extract audio detaches audio onto dedicated Audio track below Main Track, silences source video audio, and classifies detached clip as Audio.
     assert_eq!(state.extract_or_restore_audio_selected_clip(), Some(true));
     let src_clip = state.timeline_clips.iter().find(|c| c.id == c1).unwrap().clone();
     assert!(src_clip.quick_tools.audio_extracted);
@@ -1006,7 +1007,7 @@ fn left_toolbar_quick_actions_and_marker_toggle_match_capcut_10_rea() {
         .expect("detached audio clip id");
     let audio_clip = state.timeline_clips.iter().find(|c| c.id == audio_id).unwrap();
     assert_eq!(state.effective_clip_kind(audio_clip), Some(MediaAssetKind::Audio));
-    assert_eq!(audio_clip.track_index, 1);
+    assert_eq!(audio_clip.track_index, audio_track_index(0));
     // Active audio at t=1.0 should come ONLY from the extracted audio clip (not doubled with source video).
     let audible = state.active_audio_clips_at(1.0);
     assert_eq!(audible.len(), 1);
@@ -1605,4 +1606,115 @@ fn media_filter_switch_prunes_selection_matching_capcut_rea() {
     assert_eq!(st.selected_media_count(), 0);
     assert!(!st.is_playing);
     assert_eq!(st.preview_time_secs, 0.0);
+}
+
+#[test]
+fn dedicated_audio_tracks_empty_project_auto_zoom_and_domain_isolation_match_capcut_10_rea() {
+    let mut st = EditorWorkspaceState::new_project("1214", "C:/Drafts");
+    let a_id = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        53.6,
+        0,
+        0,
+        30.0,
+        "19:09:41".to_owned(),
+    );
+    let p_id = st.add_imported_media(
+        "C:/Media/274813927.jpg".to_owned(),
+        "274813927.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "19:09:28".to_owned(),
+    );
+    let v_id = st.add_imported_media(
+        "C:/Media/ClipDown.mp4".to_owned(),
+        "ClipDown.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.5,
+        1080,
+        1920,
+        30.0,
+        "19:09:05".to_owned(),
+    );
+
+    // 1. Adding Audio into an empty Timeline lands on dedicated Audio track `audio_track_index(0)`
+    //    below Main Track, keeping Main Track empty (`has_main_track_clips() == false`) and providing
+    //    CapCut's default `16:9` (`1920×1080`) black canvas with Audio Inspector defaulting to `Basic`.
+    let a_clip = st
+        .add_media_to_timeline(a_id, 0.0, 1.0, "19:09:42".to_owned())
+        .expect("Audio asset must add to dedicated audio track");
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, audio_track_index(0));
+    assert!(is_audio_track_index(st.timeline_clips[0].track_index));
+    assert!(!st.has_main_track_clips());
+    assert_eq!(st.overlay_track_count(), 0);
+    assert_eq!(st.audio_track_count(), 1);
+    assert_eq!(st.timeline_canvas_dimensions(), Some((1920, 1080)));
+    assert!(st.active_visible_video_clip_at(10.0).is_none());
+    assert_eq!(st.active_audio_clips_at(10.0).len(), 1);
+    assert_eq!(st.selected_timeline_clip_kind(), Some(MediaAssetKind::Audio));
+    assert_eq!(st.audio_inspector_tab, AudioInspectorTab::Basic);
+
+    // 2. Empty-project initial auto-zoom (`VECreator.dll` `kWidthRatioForEmptyProject = 0.33`):
+    //    at `1268×650` (`vp_w = 722`, `left_margin = 50` -> scrollable `672px`), 33% = `221.76px`
+    //    for both 53.6s Audio/Video (`~4.14 px/s` -> 1m ruler) and 5.0s Photo (`~44.35 px/s` -> 5s ruler).
+    st.zoom_for_first_clip_in_empty_timeline(722.0, 50.0);
+    let audio_pps = 16.0 * 2.0_f32.powf((st.timeline.zoom_level - 0.35) * 10.0);
+    let audio_w_px = audio_pps * 53.6;
+    assert!(
+        (audio_w_px - 221.76).abs() < 1.5,
+        "Expected ~222px initial Audio clip width at 0.33 ratio, got {audio_w_px}"
+    );
+    let photo_zoom = TimelineToolState::compute_empty_project_zoom_level(5.0, 722.0, 50.0);
+    let photo_pps = 16.0 * 2.0_f32.powf((photo_zoom - 0.35) * 10.0);
+    let photo_w_px = photo_pps * 5.0;
+    assert!(
+        (photo_w_px - 221.76).abs() < 1.5,
+        "Expected ~222px initial Photo clip width at 0.33 ratio, got {photo_w_px}"
+    );
+
+    // 3. Domain isolation: attempting to move an Audio clip onto Main Track `0` keeps it on an Audio track.
+    let _ = st.move_timeline_clip(a_clip, 0, 4.0, false);
+    let moved_a = st.timeline_clips.iter().find(|c| c.id == a_clip).unwrap();
+    assert!(
+        is_audio_track_index(moved_a.track_index),
+        "Audio clip must never move onto Main Video Track 0"
+    );
+
+    // 4. Deleting the sole Audio clip returns Timeline cleanly to empty.
+    st.select_single_timeline_clip(a_clip);
+    assert!(st.delete_selected_timeline_clip());
+    assert!(st.timeline_clips.is_empty());
+    assert_eq!(st.audio_track_count(), 0);
+    assert_eq!(st.timeline_canvas_dimensions(), None);
+
+    // 5. Mixed batch (`[Audio, Photo, Video]`) splits cleanly: Photo+Video on Main Track `0`, Audio on `10_000`.
+    let added = st.add_media_batch_to_timeline(
+        &[(a_id, 0.0, 1.0), (p_id, 0.0, 1.0), (v_id, 0.0, 1.0)],
+        "19:10:00".to_owned(),
+    );
+    assert_eq!(added.len(), 3);
+    assert!(st.has_main_track_clips());
+    assert_eq!(st.audio_track_count(), 1);
+    let main_clips: Vec<&TimelineClip> = st.timeline_clips.iter().filter(|c| c.track_index == 0).collect();
+    let audio_clips: Vec<&TimelineClip> = st
+        .timeline_clips
+        .iter()
+        .filter(|c| is_audio_track_index(c.track_index))
+        .collect();
+    assert_eq!(main_clips.len(), 2);
+    assert_eq!(audio_clips.len(), 1);
+
+    // 6. Visual tracks ALWAYS outrank Audio tracks (`10_000+`) in `active_timeline_clip_at`.
+    let (_, active_asset) = st.active_timeline_clip_at(1.0).unwrap();
+    assert_eq!(
+        active_asset.kind,
+        MediaAssetKind::Photo,
+        "Visual track clip at t=1.0s must outrank overlapping dedicated Audio track clip"
+    );
 }

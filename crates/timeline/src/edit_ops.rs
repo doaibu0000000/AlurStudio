@@ -1,9 +1,13 @@
 use capcut_core::editor::{
-    MediaAssetKind, TransformKeyframes, VideoBasicSubTab, VideoInspectorTab, VideoTransform,
+    AudioInspectorTab, MediaAssetKind, TransformKeyframes, VideoBasicSubTab, VideoInspectorTab,
+    VideoTransform,
 };
 
 use crate::clip::{ClipQuickTools, TimelineClip, VOLUME_DB_MAX, VOLUME_DB_MIN};
-use crate::track::{OverlayTrackHeaderState, TimelineToolState};
+use crate::track::{
+    audio_track_index, audio_track_slot, is_audio_track_index, is_overlay_track_index,
+    AudioTrackHeaderState, OverlayTrackHeaderState, TimelineToolState,
+};
 use crate::workspace::EditorWorkspaceState;
 
 /// Trait boundary (`crates/timeline/README.md`) representing undoable non-destructive timeline edits.
@@ -13,34 +17,49 @@ pub trait EditCommand {
 
 impl EditorWorkspaceState {
     fn sync_overlay_tracks(&mut self) {
-        let max_track = self
+        let max_ov = self
             .timeline_clips
             .iter()
+            .filter(|c| is_overlay_track_index(c.track_index))
             .map(|c| c.track_index)
             .max()
             .unwrap_or(0);
-        if self.overlay_tracks.len() < max_track {
+        if self.overlay_tracks.len() < max_ov {
             self.overlay_tracks
-                .resize(max_track, OverlayTrackHeaderState::default());
+                .resize(max_ov, OverlayTrackHeaderState::default());
         } else {
-            self.overlay_tracks.truncate(max_track);
+            self.overlay_tracks.truncate(max_ov);
+        }
+
+        let max_audio = self
+            .timeline_clips
+            .iter()
+            .filter_map(|c| audio_track_slot(c.track_index).map(|s| s + 1))
+            .max()
+            .unwrap_or(0);
+        if self.audio_tracks.len() < max_audio {
+            self.audio_tracks
+                .resize(max_audio, AudioTrackHeaderState::default());
+        } else {
+            self.audio_tracks.truncate(max_audio);
         }
     }
 
     fn compact_empty_overlay_tracks(&mut self) {
-        let max_track = self
+        let max_ov = self
             .timeline_clips
             .iter()
+            .filter(|c| is_overlay_track_index(c.track_index))
             .map(|c| c.track_index)
             .max()
             .unwrap_or(0);
         let mut t = 1;
-        let mut limit = max_track;
+        let mut limit = max_ov;
         while t <= limit {
             let has_any = self.timeline_clips.iter().any(|c| c.track_index == t);
             if !has_any {
                 for c in &mut self.timeline_clips {
-                    if c.track_index > t {
+                    if is_overlay_track_index(c.track_index) && c.track_index > t {
                         c.track_index -= 1;
                     }
                 }
@@ -52,7 +71,48 @@ impl EditorWorkspaceState {
                 t += 1;
             }
         }
+
+        let max_audio_slots = self
+            .timeline_clips
+            .iter()
+            .filter_map(|c| audio_track_slot(c.track_index).map(|s| s + 1))
+            .max()
+            .unwrap_or(0);
+        let mut slot = 0usize;
+        let mut audio_limit = max_audio_slots;
+        while slot < audio_limit {
+            let ti = audio_track_index(slot);
+            let has_any = self.timeline_clips.iter().any(|c| c.track_index == ti);
+            if !has_any {
+                for c in &mut self.timeline_clips {
+                    if is_audio_track_index(c.track_index) && c.track_index > ti {
+                        c.track_index -= 1;
+                    }
+                }
+                if slot < self.audio_tracks.len() {
+                    self.audio_tracks.remove(slot);
+                }
+                audio_limit -= 1;
+            } else {
+                slot += 1;
+            }
+        }
         self.sync_overlay_tracks();
+    }
+
+    /// Finds the topmost unlocked dedicated Audio track (`AUDIO_TRACK_INDEX_BASE + slot`) without
+    /// overlap across `[start_secs, start_secs + dur)`.
+    fn find_free_audio_track(&self, start_secs: f64, dur: f64) -> usize {
+        let mut slot = 0usize;
+        loop {
+            let track_idx = audio_track_index(slot);
+            if !self.is_track_locked(track_idx)
+                && !self.has_overlap_on_track(track_idx, start_secs, dur, None)
+            {
+                return track_idx;
+            }
+            slot += 1;
+        }
     }
 
     /// Adds an imported media asset onto the Timeline via the Media card `+` (`Add to track`)
@@ -76,6 +136,7 @@ impl EditorWorkspaceState {
         saved_hms: String,
     ) -> Option<u64> {
         let asset = self.media_by_id(media_id)?;
+        let asset_kind = asset.kind;
         let dur = asset.duration_secs.max(0.1);
         let in_r = in_ratio.clamp(0.0, 0.99) as f64;
         let out_r = out_ratio.clamp((in_r + 0.01) as f32, 1.0) as f64;
@@ -87,6 +148,21 @@ impl EditorWorkspaceState {
         } else {
             self.timeline_playhead_secs.max(0.0)
         };
+
+        // CapCut 10.0 (`f_126`, `f_160`, `f_202`): Audio assets ALWAYS land on a dedicated Audio
+        // track below Main Track (`AUDIO_TRACK_INDEX_BASE + slot`), NEVER on Main Video Track `0`.
+        if asset_kind == MediaAssetKind::Audio {
+            let audio_track = self.find_free_audio_track(target_start, clip_dur);
+            return self.add_media_to_timeline_on_track(
+                media_id,
+                in_ratio,
+                out_ratio,
+                audio_track,
+                target_start,
+                false,
+                saved_hms,
+            );
+        }
 
         if was_empty || (self.timeline.main_track_magnet && !self.is_track_locked(0)) {
             return self.add_media_to_timeline_on_track(
@@ -154,12 +230,42 @@ impl EditorWorkspaceState {
         self.timeline_redo_stack.clear();
 
         let was_empty = self.timeline_clips.is_empty();
-        let effective_track = if was_empty { 0 } else { track_index };
+        let is_audio = asset.kind == MediaAssetKind::Audio;
+        let placed_start_hint = if was_empty { 0.0 } else { start_secs.max(0.0) };
+        let effective_track = if is_audio {
+            if is_audio_track_index(track_index) {
+                track_index
+            } else {
+                self.find_free_audio_track(placed_start_hint, (trim_out_secs - trim_in_secs).max(0.1))
+            }
+        } else if was_empty || is_audio_track_index(track_index) {
+            0
+        } else {
+            track_index
+        };
 
-        if effective_track > 0 {
+        if let Some(slot) = audio_track_slot(effective_track) {
             if insert_new_track {
                 for c in &mut self.timeline_clips {
-                    if c.track_index >= effective_track {
+                    if is_audio_track_index(c.track_index) && c.track_index >= effective_track {
+                        c.track_index += 1;
+                    }
+                }
+                if slot <= self.audio_tracks.len() {
+                    self.audio_tracks
+                        .insert(slot, AudioTrackHeaderState::default());
+                } else {
+                    self.audio_tracks
+                        .resize(slot + 1, AudioTrackHeaderState::default());
+                }
+            } else if self.audio_tracks.len() <= slot {
+                self.audio_tracks
+                    .resize(slot + 1, AudioTrackHeaderState::default());
+            }
+        } else if effective_track > 0 {
+            if insert_new_track {
+                for c in &mut self.timeline_clips {
+                    if is_overlay_track_index(c.track_index) && c.track_index >= effective_track {
                         c.track_index += 1;
                     }
                 }
@@ -256,8 +362,12 @@ impl EditorWorkspaceState {
         if was_empty {
             self.timeline_playhead_secs = 0.0;
         }
-        self.video_inspector_tab = VideoInspectorTab::Video;
-        self.video_sub_tab = VideoBasicSubTab::Basic;
+        if is_audio {
+            self.audio_inspector_tab = AudioInspectorTab::Basic;
+        } else {
+            self.video_inspector_tab = VideoInspectorTab::Video;
+            self.video_sub_tab = VideoBasicSubTab::Basic;
+        }
         self.auto_saved_time = Some(saved_hms);
         Some(clip_id)
     }
@@ -297,6 +407,21 @@ impl EditorWorkspaceState {
         } else {
             self.timeline_playhead_secs.max(0.0)
         };
+
+        let all_audio = items.iter().all(|&(id, _, _)| {
+            self.media_by_id(id)
+                .is_some_and(|a| a.kind == MediaAssetKind::Audio)
+        });
+        if all_audio {
+            let audio_track = self.find_free_audio_track(target_start, total_dur.max(0.1));
+            return self.add_media_batch_to_timeline_on_track(
+                items,
+                audio_track,
+                target_start,
+                false,
+                saved_hms,
+            );
+        }
 
         if was_empty || (self.timeline.main_track_magnet && !self.is_track_locked(0)) {
             return self.add_media_batch_to_timeline_on_track(
@@ -343,7 +468,7 @@ impl EditorWorkspaceState {
         insert_new_track: bool,
         saved_hms: String,
     ) -> Vec<u64> {
-        let mut resolved: Vec<(u64, f64, f64)> = Vec::new();
+        let mut resolved: Vec<(u64, MediaAssetKind, f64, f64)> = Vec::new();
         for &(media_id, in_ratio, out_ratio) in items {
             let Some(asset) = self.media_by_id(media_id) else {
                 continue;
@@ -353,7 +478,7 @@ impl EditorWorkspaceState {
             let out_r = out_ratio.clamp((in_r + 0.01) as f32, 1.0) as f64;
             let trim_in_secs = in_r * dur;
             let trim_out_secs = (out_r * dur).max(trim_in_secs + 0.1);
-            resolved.push((media_id, trim_in_secs, trim_out_secs));
+            resolved.push((media_id, asset.kind, trim_in_secs, trim_out_secs));
         }
         if resolved.is_empty() {
             return Vec::new();
@@ -363,87 +488,164 @@ impl EditorWorkspaceState {
         self.timeline_redo_stack.clear();
 
         let was_empty = self.timeline_clips.is_empty();
-        let effective_track = if was_empty { 0 } else { track_index };
+        let base_start = if was_empty { 0.0 } else { start_secs.max(0.0) };
 
-        if effective_track > 0 {
-            if insert_new_track {
-                for c in &mut self.timeline_clips {
-                    if c.track_index >= effective_track {
-                        c.track_index += 1;
+        let visual_items: Vec<(u64, f64, f64)> = resolved
+            .iter()
+            .filter(|(_, k, _, _)| *k != MediaAssetKind::Audio)
+            .map(|&(id, _, a, b)| (id, a, b))
+            .collect();
+        let audio_items: Vec<(u64, f64, f64)> = resolved
+            .iter()
+            .filter(|(_, k, _, _)| *k == MediaAssetKind::Audio)
+            .map(|&(id, _, a, b)| (id, a, b))
+            .collect();
+
+        let mut created_ids = Vec::with_capacity(resolved.len());
+
+        // 1. Visual clips (`Video` / `Photo`) -> Main Track (`0`) or Overlay Track (`1..AUDIO_TRACK_INDEX_BASE`).
+        if !visual_items.is_empty() {
+            let effective_track = if was_empty || is_audio_track_index(track_index) {
+                0
+            } else {
+                track_index
+            };
+            if effective_track > 0 {
+                if insert_new_track {
+                    for c in &mut self.timeline_clips {
+                        if is_overlay_track_index(c.track_index) && c.track_index >= effective_track {
+                            c.track_index += 1;
+                        }
                     }
-                }
-                let idx = effective_track - 1;
-                if idx <= self.overlay_tracks.len() {
-                    self.overlay_tracks
-                        .insert(idx, OverlayTrackHeaderState::default());
-                } else {
+                    let idx = effective_track - 1;
+                    if idx <= self.overlay_tracks.len() {
+                        self.overlay_tracks
+                            .insert(idx, OverlayTrackHeaderState::default());
+                    } else {
+                        self.overlay_tracks
+                            .resize(effective_track, OverlayTrackHeaderState::default());
+                    }
+                } else if self.overlay_tracks.len() < effective_track {
                     self.overlay_tracks
                         .resize(effective_track, OverlayTrackHeaderState::default());
                 }
-            } else if self.overlay_tracks.len() < effective_track {
-                self.overlay_tracks
-                    .resize(effective_track, OverlayTrackHeaderState::default());
             }
-        }
 
-        let mut created_ids = Vec::with_capacity(resolved.len());
-        let mut new_clips = Vec::with_capacity(resolved.len());
-        let mut cursor = if was_empty { 0.0 } else { start_secs.max(0.0) };
-        for (media_id, trim_in_secs, trim_out_secs) in resolved {
-            let clip_id = self.next_timeline_clip_id;
-            self.next_timeline_clip_id += 1;
-            created_ids.push(clip_id);
-            let clip_dur = (trim_out_secs - trim_in_secs).max(0.1);
-            new_clips.push(TimelineClip {
-                id: clip_id,
-                media_id,
-                track_index: effective_track,
-                start_secs: cursor,
-                trim_in_secs,
-                trim_out_secs,
-                transform: VideoTransform::default(),
-                transform_keyframes: TransformKeyframes::default(),
-                volume_db: 0.0,
-                disabled: false,
-                quick_tools: ClipQuickTools::default(),
-            });
-            cursor += clip_dur;
-        }
-
-        if effective_track == 0 && self.timeline.main_track_magnet && !was_empty {
-            let target_start = start_secs.max(0.0);
-            let mut main_clips: Vec<TimelineClip> = Vec::new();
-            let mut other_clips: Vec<TimelineClip> = Vec::new();
-            for c in self.timeline_clips.drain(..) {
-                if c.track_index == 0 {
-                    main_clips.push(c);
-                } else {
-                    other_clips.push(c);
-                }
+            let mut new_clips = Vec::with_capacity(visual_items.len());
+            let mut cursor = base_start;
+            for (media_id, trim_in_secs, trim_out_secs) in visual_items {
+                let clip_id = self.next_timeline_clip_id;
+                self.next_timeline_clip_id += 1;
+                created_ids.push(clip_id);
+                let clip_dur = (trim_out_secs - trim_in_secs).max(0.1);
+                new_clips.push(TimelineClip {
+                    id: clip_id,
+                    media_id,
+                    track_index: effective_track,
+                    start_secs: cursor,
+                    trim_in_secs,
+                    trim_out_secs,
+                    transform: VideoTransform::default(),
+                    transform_keyframes: TransformKeyframes::default(),
+                    volume_db: 0.0,
+                    disabled: false,
+                    quick_tools: ClipQuickTools::default(),
+                });
+                cursor += clip_dur;
             }
-            main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
-            let insert_pos = if let Some(last) = main_clips.last() {
-                if target_start >= last.end_secs() - 1e-4 {
-                    main_clips.len()
-                } else {
-                    main_clips
-                        .iter()
-                        .position(|c| target_start <= c.start_secs + c.duration_secs() * 0.5 + 1e-4)
-                        .unwrap_or(main_clips.len())
+
+            if effective_track == 0 && self.timeline.main_track_magnet && !was_empty {
+                let target_start = start_secs.max(0.0);
+                let mut main_clips: Vec<TimelineClip> = Vec::new();
+                let mut other_clips: Vec<TimelineClip> = Vec::new();
+                for c in self.timeline_clips.drain(..) {
+                    if c.track_index == 0 {
+                        main_clips.push(c);
+                    } else {
+                        other_clips.push(c);
+                    }
                 }
+                main_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs));
+                let insert_pos = if let Some(last) = main_clips.last() {
+                    if target_start >= last.end_secs() - 1e-4 {
+                        main_clips.len()
+                    } else {
+                        main_clips
+                            .iter()
+                            .position(|c| {
+                                target_start <= c.start_secs + c.duration_secs() * 0.5 + 1e-4
+                            })
+                            .unwrap_or(main_clips.len())
+                    }
+                } else {
+                    0
+                };
+                main_clips.splice(insert_pos..insert_pos, new_clips);
+                let mut ripple_cursor = 0.0;
+                for c in &mut main_clips {
+                    c.start_secs = ripple_cursor;
+                    ripple_cursor = c.end_secs();
+                }
+                self.timeline_clips = main_clips;
+                self.timeline_clips.extend(other_clips);
             } else {
-                0
-            };
-            main_clips.splice(insert_pos..insert_pos, new_clips);
-            let mut ripple_cursor = 0.0;
-            for c in &mut main_clips {
-                c.start_secs = ripple_cursor;
-                ripple_cursor = c.end_secs();
+                self.timeline_clips.extend(new_clips);
             }
-            self.timeline_clips = main_clips;
-            self.timeline_clips.extend(other_clips);
-        } else {
-            self.timeline_clips.extend(new_clips);
+        }
+
+        // 2. Audio clips -> Dedicated Audio Track below Main Track (`AUDIO_TRACK_INDEX_BASE + slot`).
+        if !audio_items.is_empty() {
+            let audio_total_dur: f64 = audio_items
+                .iter()
+                .map(|&(_, a, b)| (b - a).max(0.1))
+                .sum();
+            let effective_audio_track = if is_audio_track_index(track_index) {
+                track_index
+            } else {
+                self.find_free_audio_track(base_start, audio_total_dur.max(0.1))
+            };
+            if let Some(slot) = audio_track_slot(effective_audio_track) {
+                if insert_new_track && is_audio_track_index(track_index) {
+                    for c in &mut self.timeline_clips {
+                        if is_audio_track_index(c.track_index)
+                            && c.track_index >= effective_audio_track
+                        {
+                            c.track_index += 1;
+                        }
+                    }
+                    if slot <= self.audio_tracks.len() {
+                        self.audio_tracks
+                            .insert(slot, AudioTrackHeaderState::default());
+                    } else {
+                        self.audio_tracks
+                            .resize(slot + 1, AudioTrackHeaderState::default());
+                    }
+                } else if self.audio_tracks.len() <= slot {
+                    self.audio_tracks
+                        .resize(slot + 1, AudioTrackHeaderState::default());
+                }
+            }
+            let mut cursor = base_start;
+            for (media_id, trim_in_secs, trim_out_secs) in audio_items {
+                let clip_id = self.next_timeline_clip_id;
+                self.next_timeline_clip_id += 1;
+                created_ids.push(clip_id);
+                let clip_dur = (trim_out_secs - trim_in_secs).max(0.1);
+                self.timeline_clips.push(TimelineClip {
+                    id: clip_id,
+                    media_id,
+                    track_index: effective_audio_track,
+                    start_secs: cursor,
+                    trim_in_secs,
+                    trim_out_secs,
+                    transform: VideoTransform::default(),
+                    transform_keyframes: TransformKeyframes::default(),
+                    volume_db: 0.0,
+                    disabled: false,
+                    quick_tools: ClipQuickTools::default(),
+                });
+                cursor += clip_dur;
+            }
         }
 
         self.sync_overlay_tracks();
@@ -453,8 +655,12 @@ impl EditorWorkspaceState {
         if was_empty {
             self.timeline_playhead_secs = 0.0;
         }
-        self.video_inspector_tab = VideoInspectorTab::Video;
-        self.video_sub_tab = VideoBasicSubTab::Basic;
+        if self.selected_timeline_clip_kind() == Some(MediaAssetKind::Audio) {
+            self.audio_inspector_tab = AudioInspectorTab::Basic;
+        } else {
+            self.video_inspector_tab = VideoInspectorTab::Video;
+            self.video_sub_tab = VideoBasicSubTab::Basic;
+        }
         self.auto_saved_time = Some(saved_hms);
         created_ids
     }
@@ -492,7 +698,7 @@ impl EditorWorkspaceState {
             let linked_ov: Vec<u64> = self
                 .timeline_clips
                 .iter()
-                .filter(|c| c.track_index > 0 && !self.is_track_locked(c.track_index))
+                .filter(|c| is_overlay_track_index(c.track_index) && !self.is_track_locked(c.track_index))
                 .filter(|c| {
                     deleted_main_spans
                         .iter()
@@ -876,9 +1082,10 @@ impl EditorWorkspaceState {
                 }
             }
         }
-        // Overlay tracks (`track_index >= 1`)
-        let max_track = self.timeline_clips.iter().map(|c| c.track_index).max().unwrap_or(0);
-        for ti in 1..=max_track {
+        // Overlay tracks (`1..AUDIO_TRACK_INDEX_BASE`) and Audio tracks (`>= AUDIO_TRACK_INDEX_BASE`)
+        let max_ov = self.overlay_track_count();
+        let audio_count = self.audio_track_count();
+        for ti in (1..=max_ov).chain((0..audio_count).map(audio_track_index)) {
             if self.is_track_locked(ti) {
                 continue;
             }
@@ -994,9 +1201,10 @@ impl EditorWorkspaceState {
                 }
             }
         }
-        // 2. Overlay tracks
-        let max_track = self.timeline_clips.iter().map(|c| c.track_index).max().unwrap_or(0);
-        for ti in 1..=max_track {
+        // 2. Overlay tracks & dedicated Audio tracks
+        let max_ov = self.overlay_track_count();
+        let audio_count = self.audio_track_count();
+        for ti in (1..=max_ov).chain((0..audio_count).map(audio_track_index)) {
             if self.is_track_locked(ti) {
                 continue;
             }
@@ -1291,6 +1499,18 @@ impl EditorWorkspaceState {
                 }
                 self.timeline_clips = main_clips;
                 self.timeline_clips.extend(other_clips);
+            } else if is_audio_track_index(src.track_index) {
+                let mut chosen_track = src.track_index;
+                if self.is_track_locked(chosen_track)
+                    || self.has_overlap_on_track(chosen_track, target_start, clip_dur, None)
+                {
+                    chosen_track = self.find_free_audio_track(target_start, clip_dur);
+                }
+                let mut pasted = src;
+                pasted.id = clip_id;
+                pasted.track_index = chosen_track;
+                pasted.start_secs = target_start;
+                self.timeline_clips.push(pasted);
             } else {
                 let mut chosen_track = src.track_index;
                 if self.is_track_locked(chosen_track)
@@ -1558,12 +1778,7 @@ impl EditorWorkspaceState {
 
         if !clip.quick_tools.audio_extracted {
             let dur = clip.duration_secs();
-            let mut target_track = 1usize;
-            while self.is_track_locked(target_track)
-                || self.has_overlap_on_track(target_track, clip.start_secs, dur, None)
-            {
-                target_track += 1;
-            }
+            let target_track = self.find_free_audio_track(clip.start_secs, dur);
             let audio_id = self.next_timeline_clip_id;
             self.next_timeline_clip_id += 1;
             let mut audio_tools = ClipQuickTools::default();
@@ -1801,8 +2016,53 @@ impl EditorWorkspaceState {
         if self.is_track_locked(old_track) || (!insert_new_track && self.is_track_locked(new_track_index)) {
             return false;
         }
+        // Keep Audio clips strictly inside dedicated Audio tracks (`>= AUDIO_TRACK_INDEX_BASE`)
+        // and Visual clips strictly inside Main/Overlay video tracks (`0..AUDIO_TRACK_INDEX_BASE`).
+        if is_audio_track_index(old_track) != is_audio_track_index(new_track_index) {
+            return false;
+        }
         let dur = self.timeline_clips[idx].duration_secs();
         let target_start = new_start_secs.max(0.0);
+
+        if let Some(slot) = audio_track_slot(new_track_index) {
+            if insert_new_track {
+                for c in &mut self.timeline_clips {
+                    if c.id != clip_id
+                        && is_audio_track_index(c.track_index)
+                        && c.track_index >= new_track_index
+                    {
+                        c.track_index += 1;
+                    }
+                }
+                if slot <= self.audio_tracks.len() {
+                    self.audio_tracks
+                        .insert(slot, AudioTrackHeaderState::default());
+                } else {
+                    self.audio_tracks
+                        .resize(slot + 1, AudioTrackHeaderState::default());
+                }
+                if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
+                    c.track_index = new_track_index;
+                    c.start_secs = target_start;
+                }
+                self.sync_overlay_tracks();
+                return true;
+            }
+            if self.has_overlap_on_track(new_track_index, target_start, dur, Some(clip_id)) {
+                return false;
+            }
+            if self.audio_tracks.len() <= slot {
+                self.audio_tracks
+                    .resize(slot + 1, AudioTrackHeaderState::default());
+            }
+            if let Some(c) = self.timeline_clips.iter_mut().find(|c| c.id == clip_id) {
+                c.track_index = new_track_index;
+                c.start_secs = target_start;
+            }
+            self.sync_overlay_tracks();
+            return true;
+        }
+
         let link_overlays =
             old_track == 0 && self.timeline.linkage && self.timeline.linkage_settings.overlay;
         let overlay_parents: Vec<(u64, u64, f64)> = if link_overlays {
@@ -1819,7 +2079,10 @@ impl EditorWorkspaceState {
 
         if insert_new_track && new_track_index > 0 {
             for c in &mut self.timeline_clips {
-                if c.id != clip_id && c.track_index >= new_track_index {
+                if c.id != clip_id
+                    && is_overlay_track_index(c.track_index)
+                    && c.track_index >= new_track_index
+                {
                     c.track_index += 1;
                 }
             }
@@ -1967,14 +2230,21 @@ impl EditorWorkspaceState {
         let same_source_track = movable.iter().all(|c| c.track_index == anchor_old_track);
         let any_left_main = movable.iter().any(|c| c.track_index == 0);
 
-        if insert_new_track && target_anchor_track > 0 {
-            let mut distinct_tracks: Vec<usize> = movable.iter().map(|c| c.track_index).collect();
+        if insert_new_track && is_overlay_track_index(target_anchor_track) {
+            let mut distinct_tracks: Vec<usize> = movable
+                .iter()
+                .filter(|c| !is_audio_track_index(c.track_index))
+                .map(|c| c.track_index)
+                .collect();
             distinct_tracks.sort_unstable();
             distinct_tracks.dedup();
             let inserted_count = distinct_tracks.len().max(1);
 
             for c in &mut self.timeline_clips {
-                if !movable_ids.contains(&c.id) && c.track_index >= target_anchor_track {
+                if !movable_ids.contains(&c.id)
+                    && is_overlay_track_index(c.track_index)
+                    && c.track_index >= target_anchor_track
+                {
                     c.track_index += inserted_count;
                 }
             }
@@ -2069,13 +2339,9 @@ impl EditorWorkspaceState {
                         }
                     }
                 }
-                let max_track = self
-                    .timeline_clips
-                    .iter()
-                    .map(|c| c.track_index)
-                    .max()
-                    .unwrap_or(0);
-                for ti in 1..=max_track {
+                let max_ov = self.overlay_track_count();
+                let audio_count = self.audio_track_count();
+                for ti in (1..=max_ov).chain((0..audio_count).map(audio_track_index)) {
                     if self.is_track_locked(ti) {
                         continue;
                     }
@@ -2143,7 +2409,92 @@ impl EditorWorkspaceState {
             return true;
         }
 
-        // Moving onto existing overlay track(s) (`target_anchor_track >= 1`).
+        if let Some(target_slot) = audio_track_slot(target_anchor_track) {
+            if insert_new_track {
+                let mut distinct_slots: Vec<usize> = movable
+                    .iter()
+                    .filter_map(|c| audio_track_slot(c.track_index))
+                    .collect();
+                distinct_slots.sort_unstable();
+                distinct_slots.dedup();
+                let inserted_count = distinct_slots.len().max(1);
+                for c in &mut self.timeline_clips {
+                    if !movable_ids.contains(&c.id)
+                        && is_audio_track_index(c.track_index)
+                        && c.track_index >= target_anchor_track
+                    {
+                        c.track_index += inserted_count;
+                    }
+                }
+                for offset in 0..inserted_count {
+                    let pos = target_slot + offset;
+                    if pos <= self.audio_tracks.len() {
+                        self.audio_tracks
+                            .insert(pos, AudioTrackHeaderState::default());
+                    } else {
+                        self.audio_tracks
+                            .resize(pos + 1, AudioTrackHeaderState::default());
+                    }
+                }
+                for c in &mut self.timeline_clips {
+                    if movable_ids.contains(&c.id) {
+                        if let Some(old_slot) = audio_track_slot(c.track_index) {
+                            let rank = distinct_slots
+                                .iter()
+                                .position(|&s| s == old_slot)
+                                .unwrap_or(0);
+                            c.track_index = audio_track_index(target_slot + rank);
+                            c.start_secs = (c.start_secs + eff_delta).max(0.0);
+                        }
+                    }
+                }
+                self.sync_overlay_tracks();
+                return true;
+            }
+            let anchor_slot = audio_track_slot(anchor_old_track).unwrap_or(0) as isize;
+            let slot_delta = target_slot as isize - anchor_slot;
+            let mut max_slot = target_slot;
+            for c in &movable {
+                let Some(old_slot) = audio_track_slot(c.track_index) else {
+                    continue;
+                };
+                let dst_slot = if same_source_track {
+                    target_slot
+                } else {
+                    (old_slot as isize + slot_delta).max(0) as usize
+                };
+                max_slot = max_slot.max(dst_slot);
+                let dst_track = audio_track_index(dst_slot);
+                if self.is_track_locked(dst_track) {
+                    return false;
+                }
+                let s = (c.start_secs + eff_delta).max(0.0);
+                if self.has_overlap_on_track_excluding(dst_track, s, c.duration_secs(), &movable_ids) {
+                    return false;
+                }
+            }
+            if self.audio_tracks.len() <= max_slot {
+                self.audio_tracks
+                    .resize(max_slot + 1, AudioTrackHeaderState::default());
+            }
+            for c in &mut self.timeline_clips {
+                if movable_ids.contains(&c.id) {
+                    if let Some(old_slot) = audio_track_slot(c.track_index) {
+                        let dst_slot = if same_source_track {
+                            target_slot
+                        } else {
+                            (old_slot as isize + slot_delta).max(0) as usize
+                        };
+                        c.track_index = audio_track_index(dst_slot);
+                        c.start_secs = (c.start_secs + eff_delta).max(0.0);
+                    }
+                }
+            }
+            self.sync_overlay_tracks();
+            return true;
+        }
+
+        // Moving onto existing overlay track(s) (`1..AUDIO_TRACK_INDEX_BASE`).
         let track_delta = target_anchor_track as isize - anchor_old_track as isize;
         let mut max_dst_track = target_anchor_track;
         for c in &movable {
@@ -2189,7 +2540,7 @@ impl EditorWorkspaceState {
     ) -> Vec<(u64, u64, f64)> {
         self.timeline_clips
             .iter()
-            .filter(|c| c.track_index > 0 && !self.is_track_locked(c.track_index))
+            .filter(|c| is_overlay_track_index(c.track_index) && !self.is_track_locked(c.track_index))
             .filter_map(|ov| {
                 main_before
                     .iter()
@@ -2291,8 +2642,17 @@ impl EditorWorkspaceState {
             TimelineToolState::compute_zoom_fit_level(total, viewport_w, time_left_margin);
     }
 
-    /// Imports a freshly recorded Voiceover `.wav` file and places it onto the lowest free
-    /// non-overlapping track above the Main Track starting at `start_secs`.
+    /// Sets CapCut 10.0's initial empty-project zoom (`VECConstKeys::kWidthRatioForEmptyProject = 0.33`)
+    /// when the first clip(s) enter an empty Timeline so the initial clip occupies `33%` of the
+    /// scrollable canvas width (`~224px` at `1268×650`).
+    pub fn zoom_for_first_clip_in_empty_timeline(&mut self, viewport_w: f32, time_left_margin: f32) {
+        let total = self.timeline_duration_secs();
+        self.timeline.zoom_level =
+            TimelineToolState::compute_empty_project_zoom_level(total, viewport_w, time_left_margin);
+    }
+
+    /// Imports a freshly recorded Voiceover `.wav` file and places it onto the topmost free
+    /// non-overlapping dedicated Audio track below Main Track starting at `start_secs`.
     pub fn add_recorded_voiceover(
         &mut self,
         path: String,
@@ -2313,12 +2673,7 @@ impl EditorWorkspaceState {
             timestamp_label.clone(),
         );
         let start = start_secs.max(0.0);
-        let mut track_idx = 1usize;
-        while self.is_track_locked(track_idx)
-            || self.has_overlap_on_track(track_idx, start, dur, None)
-        {
-            track_idx += 1;
-        }
+        let track_idx = self.find_free_audio_track(start, dur);
         let clip_id = self.add_media_to_timeline_on_track(
             media_id,
             0.0,

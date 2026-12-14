@@ -2367,13 +2367,20 @@ pub(super) fn format_capcut_player_rotation(deg: f32) -> String {
     }
 }
 
-/// Collects visible Timeline clips spanning the current playhead, ordered topmost-track first.
+/// Collects visible visual (`Video`/`Photo`) Timeline clips spanning the current playhead, ordered
+/// topmost-track first (Audio clips are excluded so they never draw a transform box on the black canvas).
 pub(super) fn active_visible_clips_at_playhead(state: &EditorWorkspaceState) -> Vec<u64> {
     let total = state.timeline_duration_secs();
     let mut clips: Vec<(usize, u64)> = state
         .timeline_clips
         .iter()
-        .filter(|c| !state.is_track_hidden(c.track_index))
+        .filter(|c| !c.disabled && !state.is_track_hidden(c.track_index))
+        .filter(|c| {
+            matches!(
+                state.effective_clip_kind(c),
+                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
+            )
+        })
         .filter(|c| {
             (state.timeline_playhead_secs >= c.start_secs
                 && state.timeline_playhead_secs < c.end_secs())
