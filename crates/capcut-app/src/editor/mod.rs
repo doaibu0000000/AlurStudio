@@ -1,0 +1,1924 @@
+//! CapCut Desktop 9.9-matched Editor workspace UI (`MainWindow.qml`, `MainWindowStyleTitleBar.qml`,
+//! `NewTabPanel.qml`, `LocalMediaImport2.qml`, `ProjectConfigView.qml`, `MainTimeLine.qml`,
+//! `Player.qml`, and `CommonAgentCollapsedBubble.qml`).
+
+use std::collections::HashMap;
+use std::sync::mpsc;
+
+use capcut_core::APP_NAME;
+use capcut_core::editor::{
+    AudioWaveformSize, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState,
+    ImportedMediaAsset, MainTrackLinkageSettings, MediaAssetKind, MediaMainTab, MediaTreeChild,
+    MediaTreeGroup, ProjectInspectorTab, TextTreeChild, TextTreeGroup, TextTreeSelection,
+    TimelineClip, TimelineSelectTool, TrackHeightMode, VideoInspectorTab, VideoTransform,
+};
+use capcut_core::header::WindowControlAction;
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, Vec2, ViewportCommand,
+};
+
+use crate::app::{BRAND_FONT_FAMILY, rgb};
+use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+use crate::editor_icons::EditorIconTextures;
+use crate::icons;
+use crate::media_import::{self, MediaImportEvent};
+use crate::media_playback::{
+    self, ScrubCacheManager, SeekFrameWorker, SeekMode, TimelineAudioClipSpec,
+    TimelinePlaybackEngine, TimelineVideoClipSpec, VideoPlaybackEngine,
+};
+use crate::project_inspector;
+use crate::svg_icons::SidebarIconTextures;
+use crate::video_inspector;
+
+
+mod media_panel;
+mod playback;
+mod player;
+mod timeline;
+mod timeline_layout;
+mod timeline_toolbar;
+mod titlebar;
+#[cfg(test)]
+mod tests;
+
+use media_panel::*;
+use playback::*;
+use player::*;
+use timeline::*;
+use timeline_layout::*;
+use timeline_toolbar::*;
+use titlebar::*;
+/// Actions returned from the Editor workspace back to `AlurStudioApp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorCommand {
+    BackToHome,
+    NewProject,
+}
+
+/// Ephemeral UI interaction state owned by the Editor shell (popups, scroll offsets, dialogs).
+#[derive(Debug, Clone)]
+pub struct ModifyDialogDraft {
+    pub tab: usize,
+    pub name: String,
+    pub copy_media: bool,
+    pub color_space: String,
+    pub arrange_layers: bool,
+    pub aspect_ratio: String,
+    pub resolution: String,
+    pub frame_rate: String,
+    pub proxy_enabled: bool,
+    pub proxy_resolution: String,
+    pub open_combo: Option<&'static str>,
+}
+
+/// Active CapCut 10.0 `PlayerSafeAreaViewModel` social media safe-area preview mode
+/// (`PlayerSafeArea.qml` + `VECreator.dll` `0x242ab61`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerSocialSafeArea {
+    #[default]
+    None,
+    TikTok,
+    YouTubeShorts,
+    InstagramReels,
+}
+
+/// Active CapCut 10.0 `VEPlayerViewModel` playback preview quality mode
+/// (`ControlItem.qml:279-316` + `VECreator.dll` `0x22da4b2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerPlaybackQuality {
+    #[default]
+    Full,
+    High,
+    Medium,
+    Low,
+}
+
+impl PlayerPlaybackQuality {
+    const ALL: [Self; 4] = [Self::Full, Self::High, Self::Medium, Self::Low];
+
+    const fn badge_label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
+        }
+    }
+
+    const fn menu_title(self) -> &'static str {
+        match self {
+            Self::Full => "Full quality",
+            Self::High => "High quality",
+            Self::Medium => "Medium quality",
+            Self::Low => "Low quality",
+        }
+    }
+
+    const fn menu_subtext(self) -> &'static str {
+        match self {
+            Self::Full => "Original video resolution",
+            Self::High => "Smooth playback, no impact on exported video",
+            Self::Medium => "Smoother playback, no impact on exported video",
+            Self::Low => "Smoothest playback, no impact on exported video",
+        }
+    }
+
+    const fn scale_factor(self) -> f32 {
+        match self {
+            Self::Full => 1.0,
+            Self::High => 0.75,
+            Self::Medium => 0.5,
+            Self::Low => 0.25,
+        }
+    }
+}
+
+/// CapCut 10.0 `ControlItem.qml:371-375` Player zoom percentage (`50%..=400%`, default `100%`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerZoomPct(f32);
+
+impl Default for PlayerZoomPct {
+    fn default() -> Self {
+        Self(100.0)
+    }
+}
+
+impl PlayerZoomPct {
+    pub const MIN: f32 = 50.0;
+    pub const BASE: f32 = 100.0;
+    pub const MAX: f32 = 400.0;
+    pub const BUTTON_STEP: f32 = 10.0;
+    pub const SNAP_RANGE: f32 = 5.0;
+
+    #[must_use]
+    pub fn get(self) -> f32 {
+        self.0.clamp(Self::MIN, Self::MAX)
+    }
+
+    #[must_use]
+    pub fn factor(self) -> f32 {
+        self.get() / 100.0
+    }
+
+    pub fn set(&mut self, pct: f32) {
+        self.0 = pct.clamp(Self::MIN, Self::MAX);
+    }
+
+    /// CapCut `ControlItem.qml:424-427, 500-503` button/shortcut step (`±10%`, snapping to `100%`
+    /// when within `±5%` of `100%`).
+    pub fn step(&mut self, delta: f32) {
+        let mut next = self.get() + delta;
+        if (next - Self::BASE).abs() <= Self::SNAP_RANGE {
+            next = Self::BASE;
+        }
+        self.set(next);
+    }
+
+    pub fn reset(&mut self) {
+        self.0 = Self::BASE;
+    }
+}
+
+/// Which Player bottom control bar popup is currently open (mutually exclusive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerBarPopup {
+    SafeArea,
+    PlaybackQuality,
+    ZoomSlider,
+    AspectRatio,
+}
+
+/// CapCut Desktop 10.0 Timeline left-toolbar command & separator items (`MainTimeLineToolBar.qml` +
+/// `MainTimeLineToolBarViewModel::updateLeftButtonList`, `VECreator.dll` `0x1829b5791..0x1829b6f9e`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimelineLeftItem {
+    Undo,
+    Redo,
+    Split,
+    DeleteLeft,
+    DeleteRight,
+    Delete,
+    Marker,
+    Crop,
+    MoreActions,
+    Mirror,
+    Rotate,
+    Separator,
+    AiExtend,
+    AiEdit,
+    SplitScenes,
+    RemoveBackground,
+    AutoAdjust,
+    EnhanceVisuals,
+    ExtractAudio,
+    EnhanceAudio,
+    EnhanceQuality,
+    AutoMarkBeats,
+    NormalizeLoudness,
+    EnhanceVoice,
+    ReduceNoise,
+    VocalIsolation,
+}
+
+impl TimelineLeftItem {
+    /// Logical width inside `leftToolbarContent` (`MainTimeLineToolBar.qml:350`: `1px` divider, `24px` button).
+    #[must_use]
+    pub const fn width_px(self) -> f32 {
+        match self {
+            Self::Separator => 1.0,
+            _ => 24.0,
+        }
+    }
+
+    /// Whether hovering/clicking this command opens a CapCut 10.0 `MainTimelineToolbarPopup`.
+    #[must_use]
+    pub const fn has_rich_popup(self) -> bool {
+        matches!(
+            self,
+            Self::MoreActions
+                | Self::AiExtend
+                | Self::AiEdit
+                | Self::SplitScenes
+                | Self::RemoveBackground
+                | Self::AutoAdjust
+                | Self::EnhanceVisuals
+                | Self::ExtractAudio
+                | Self::EnhanceAudio
+                | Self::EnhanceQuality
+                | Self::AutoMarkBeats
+                | Self::NormalizeLoudness
+                | Self::EnhanceVoice
+                | Self::ReduceNoise
+                | Self::VocalIsolation
+        )
+    }
+
+    /// Stable egui interaction ID suffix.
+    #[must_use]
+    pub const fn widget_id(self) -> &'static str {
+        match self {
+            Self::Undo => "tl_undo",
+            Self::Redo => "tl_redo",
+            Self::Split => "tl_split",
+            Self::DeleteLeft => "tl_del_l",
+            Self::DeleteRight => "tl_del_r",
+            Self::Delete => "tl_delete",
+            Self::Marker => "tl_marker",
+            Self::Crop => "tl_crop",
+            Self::MoreActions => "tl_more_actions",
+            Self::Mirror => "tl_mirror",
+            Self::Rotate => "tl_rotate",
+            Self::Separator => "tl_left_sep",
+            Self::AiExtend => "tl_video_expand",
+            Self::AiEdit => "tl_ai_smart_edit",
+            Self::SplitScenes => "tl_split_scenes",
+            Self::RemoveBackground => "tl_auto_removal",
+            Self::AutoAdjust => "tl_auto_adjust",
+            Self::EnhanceVisuals => "tl_enhance_visuals",
+            Self::ExtractAudio => "tl_extract_audio",
+            Self::EnhanceAudio => "tl_enhance_audio",
+            Self::EnhanceQuality => "tl_enhance_quality",
+            Self::AutoMarkBeats => "tl_ai_beat",
+            Self::NormalizeLoudness => "tl_normalize_loudness",
+            Self::EnhanceVoice => "tl_enhance_voice",
+            Self::ReduceNoise => "tl_reduce_noise",
+            Self::VocalIsolation => "tl_vocal_isolation",
+        }
+    }
+}
+
+/// Returns the exact CapCut Desktop 10.0.0.4298 `MainTimeLineToolBarViewModel::updateLeftButtonList`
+/// (`VECreator.dll` `0x1829b5791..0x1829b6f9e`, `isNewToolbar == true`) item order for the active
+/// Timeline selection kind:
+/// - `None` (no clip selected / empty timeline): 9 buttons (`312px`)
+/// - `Video`: 17 buttons + 1 separator (`613px`)
+/// - `Photo`: 15 buttons + 1 separator (`541px`)
+/// - `Audio`: 12 buttons (`420px`)
+fn build_timeline_left_items(selected_kind: Option<MediaAssetKind>) -> Vec<TimelineLeftItem> {
+    use TimelineLeftItem as I;
+    match selected_kind {
+        None => vec![
+            I::Undo,
+            I::Redo,
+            I::Split,
+            I::DeleteLeft,
+            I::DeleteRight,
+            I::Delete,
+            I::Marker,
+            I::AiExtend,
+            I::AiEdit,
+        ],
+        Some(MediaAssetKind::Video) => vec![
+            I::Undo,
+            I::Redo,
+            I::Split,
+            I::DeleteLeft,
+            I::DeleteRight,
+            I::Delete,
+            I::Marker,
+            I::Crop,
+            I::MoreActions,
+            I::Separator,
+            I::AiExtend,
+            I::AiEdit,
+            I::SplitScenes,
+            I::RemoveBackground,
+            I::AutoAdjust,
+            I::EnhanceVisuals,
+            I::ExtractAudio,
+            I::EnhanceAudio,
+        ],
+        Some(MediaAssetKind::Photo) => vec![
+            I::Undo,
+            I::Redo,
+            I::Split,
+            I::DeleteLeft,
+            I::DeleteRight,
+            I::Delete,
+            I::Marker,
+            I::Crop,
+            I::Mirror,
+            I::Rotate,
+            I::Separator,
+            I::AiExtend,
+            I::AiEdit,
+            I::EnhanceQuality,
+            I::AutoAdjust,
+            I::RemoveBackground,
+        ],
+        Some(MediaAssetKind::Audio) => vec![
+            I::Undo,
+            I::Redo,
+            I::Split,
+            I::DeleteLeft,
+            I::DeleteRight,
+            I::Delete,
+            I::Marker,
+            I::AutoMarkBeats,
+            I::NormalizeLoudness,
+            I::EnhanceVoice,
+            I::ReduceNoise,
+            I::VocalIsolation,
+        ],
+    }
+}
+
+#[derive(Default)]
+pub struct EditorUiState {
+    pub menu_open: bool,
+    pub main_menu_submenu: Option<usize>,
+    pub main_menu_import_open: bool,
+    pub layout_menu_open: bool,
+    pub credits_popup_open: bool,
+    pub credits_popup_close_at: Option<f64>,
+    pub select_tool_menu_open: bool,
+    pub select_tool_highlight_idx: usize,
+    /// Horizontal scroll offset (`contentX`, in logical px) of CapCut 10.0 `leftTabBar`.
+    pub timeline_left_scroll_x: f32,
+    /// Currently visible CapCut 10.0 `MainTimelineToolbarPopup` left-toolbar item & anchor rect.
+    pub left_tb_popup_item: Option<TimelineLeftItem>,
+    pub left_tb_popup_anchor: Option<Rect>,
+    pub left_tb_popup_hover_item: Option<TimelineLeftItem>,
+    pub left_tb_popup_hover_since: f64,
+    pub left_tb_popup_last_open_at: f64,
+    pub left_tb_popup_leave_since: Option<f64>,
+    pub timeline_header_folded: bool,
+    pub fold_line_drag_start_x: Option<f32>,
+    pub linkage_menu_open: bool,
+    pub preview_axis_menu_open: bool,
+    pub preview_video_and_audio: bool,
+    pub player_menu_open: bool,
+    pub modify_dialog_open: bool,
+    pub modify_draft: Option<ModifyDialogDraft>,
+    pub shortcuts_dialog_open: bool,
+    pub shortcuts_state: crate::shortcuts_dialog::ShortcutsState,
+    pub shortcuts_draft: Option<crate::shortcuts_dialog::ShortcutsDialogDraft>,
+    pub share_dialog_open: bool,
+    pub share_name_draft: String,
+    pub share_space_menu_open: bool,
+    /// CapCut 10.0 `GlobalLinkageSettingDialog.qml` modal visibility, staged draft toggles, and
+    /// cached `36×28` Overlay preview filmstrip tile (`frame_image.png`).
+    pub linkage_dialog_open: bool,
+    pub linkage_dialog_draft: Option<MainTrackLinkageSettings>,
+    pub linkage_overlay_frame_tex: Option<egui::TextureHandle>,
+    /// CapCut 10.0 `RecordDialog.qml` floating Voiceover recorder state.
+    pub voiceover_dialog: crate::voiceover_dialog::VoiceoverDialogState,
+    pub editing_title: bool,
+    pub title_draft: String,
+    pub media_tab_scroll_x: f32,
+    pub media_tree_scroll_y: f32,
+    pub text_tree_scroll_y: f32,
+    pub default_text_card_selected: bool,
+    pub media_grid_scroll_y: f32,
+    pub media_import_menu_open: bool,
+    pub media_list_mode: bool,
+    pub media_sort_field: usize,
+    pub media_sort_latest_first: bool,
+    pub media_sort_menu_open: bool,
+    pub media_filter_kind: usize,
+    pub media_filter_menu_open: bool,
+    pub media_search_open: bool,
+    pub media_search_focus_req: bool,
+    pub media_search_query: String,
+    pub media_click_deselect_requested: bool,
+    pub media_click_over_popup: bool,
+    pub media_textures: HashMap<u64, egui::TextureHandle>,
+    pub media_filmstrips: HashMap<u64, egui::TextureHandle>,
+    pub media_trim_ranges: HashMap<u64, (f32, f32)>,
+    pub player_live_texture: Option<(u64, egui::TextureHandle)>,
+    pub player_target_phys_size: (u32, u32),
+    /// Physical pixel bounds of the Player canvas (`canvas_rect * ppp`), updated every frame even when empty.
+    pub player_canvas_phys_size: (u32, u32),
+    pub player_still_req_key: Option<(u64, u32, u32)>,
+    pub media_import_tx: Option<mpsc::Sender<MediaImportEvent>>,
+    pub media_import_rx: Option<mpsc::Receiver<MediaImportEvent>>,
+    /// Maps background `media_import` job IDs to registered `ImportedMediaAsset.id`s.
+    pub media_import_jobs: HashMap<u64, u64>,
+    /// Tracks `(batch_id, batch_total, asset_ids)` for CapCut 10.0 single-vs-batch post-import selection.
+    pub active_import_batch: Option<(u64, usize, Vec<u64>)>,
+    /// Streaming per-video scrub frame cache (`0ms` realtime playhead scrubbing).
+    pub scrub_cache: ScrubCacheManager,
+    /// Single persistent latest-wins seek worker (CapCut `SeekTime` + `FlushSeekCmd`).
+    pub seek_worker: SeekFrameWorker,
+    /// Last scrub-cache `(asset_id, cache_gen, frame_idx)` uploaded to `player_live_texture`.
+    pub last_scrub_frame_key: Option<(u64, u64, usize)>,
+    /// Last `FastScrub` `(asset_id, frame_bucket)` submitted while cache is still warming.
+    pub last_fast_scrub_key: Option<(u64, i64)>,
+    /// Marks a direct Timeline jump so paused render swaps in the cached frame immediately.
+    pub timeline_seek_dirty: bool,
+    pub playback: Option<VideoPlaybackEngine>,
+    /// Multi-track Timeline playback engine (master clock + mixed audio bus + pre-warmed video).
+    pub timeline_playback: Option<TimelinePlaybackEngine>,
+    pub audio_levels: [f32; 2],
+    pub last_preview_tick: Option<f64>,
+    pub favorites_filter_open: bool,
+    pub favorites_filter_commercial: bool,
+    pub details_scroll_y: f32,
+    pub editpilot_offset: Vec2,
+    pub status_toast: Option<(String, f64)>,
+    /// CapCut 10.0 `VEToast.qml` white capsule toast pill centered over the Timeline panel (`3.0s`).
+    pub timeline_toast: Option<(String, f64)>,
+    pub tl_tip_text: Option<String>,
+    pub tl_tip_since: f64,
+    /// Real extracted PCM peak buckets per imported media (Timeline clip audio waveform strip).
+    pub media_waveforms: HashMap<u64, Vec<f32>>,
+    /// Pending Media card press that may become a drag-out (`VEDataItem.qml` drag threshold).
+    pub media_drag_candidate: Option<MediaDragCandidate>,
+    /// Lead media asset currently dragged out of the Media bin (`DragEffect.qml` floating cover).
+    pub dragging_media_id: Option<u64>,
+    /// Ordered batch of media IDs currently dragged out of the Media bin (`>= 1` items;
+    /// when `len() > 1`, `DragEffect.qml` shows the `20×20` `#00C1CD` count badge and Timeline
+    /// renders side-by-side ghost bars + drop placeholders).
+    pub dragging_media_ids: Vec<u64>,
+    /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
+    media_marquee: Option<MediaMarqueeState>,
+    /// Computed CapCut timeline drop target (main-track placeholder vs above-track cyan insert line).
+    pending_timeline_drop: Option<TimelineDragTarget>,
+    /// Timeline clip id driving the active `VideoPlaybackEngine` (`None` = Media bin preview).
+    pub playback_clip_id: Option<u64>,
+    /// Last requested paused Timeline still decode `(clip_id, phys_w, phys_h, src_ms)`.
+    pub timeline_still_key: Option<(u64, u32, u32, i64)>,
+    pub video_inspector_scroll_y: f32,
+    pub video_inspector_tab_scroll_x: f32,
+    pub project_inspector_scroll_y: f32,
+    pub track_more_menu_open: bool,
+    pub track_more_submenu: Option<usize>,
+    pub track_more_anchor: Pos2,
+    pub track_fold_menu_open: bool,
+    pub track_fold_anchor: Pos2,
+    pub timeline_scroll_x: f32,
+    pub timeline_scroll_y: f32,
+    pub timeline_max_scroll_y: f32,
+    /// Start timestamp of continuous CapCut edge auto-scroll (`MainTimeLine.qml:48` `scrollStartTimestamp`).
+    pub timeline_auto_scroll_start: Option<f64>,
+    /// CapCut 9.9 `MainTimeLineCanvasModelImpl` `0xaa3` (inverted so `Default` enables follow):
+    /// set `true` while the user manually scrolls during playback (`0x591`), cleared when the
+    /// playhead re-enters the viewport (`0x1826a7461`) or playback stops/restarts (`0x1826a740d`).
+    pub timeline_follow_suppressed: bool,
+    /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
+    pub trimming_clip: Option<(u64, bool)>,
+    /// Active cyan vertical snap guide X during a Timeline clip edge trim (`Auto snapping`).
+    pub trim_snap_line_x: Option<f32>,
+    /// Live CapCut 10.0 `MainTimeLineAxis` hover timestamp when `Preview axis (S)` is ON
+    /// (previews frame & timecode in Player without moving `state.timeline_playhead_secs`).
+    pub preview_axis_hover_secs: Option<f64>,
+    pub preview_axis_last_audio_secs: Option<f64>,
+    pub preview_axis_last_audio_at: f64,
+    pub audio_scrub_worker: media_playback::AudioScrubWorker,
+    /// True while the Timeline playhead is actively snapped (`header_adsorb.svg` cyan cap).
+    pub playhead_adsorbed: bool,
+    /// Active Timeline clip whose horizontal audio volume line (`SegmentKeyFrameAudioLine`) is being dragged.
+    pub dragging_volume_clip_id: Option<u64>,
+    /// Active intra-timeline clip body drag (horizontal slide + vertical track switch / overlay insert).
+    dragging_timeline_clip: Option<TimelineClipDragState>,
+    /// Active CapCut `MainTimeLine.qml` L604-768 marquee rubber-band multi-selection (`selectedBox`).
+    timeline_marquee: Option<TimelineMarqueeState>,
+    /// Active CapCut 10.0 `Select leftward ([)` / `Select rightward (])` group horizontal drag (`MainTimeLine.qml:892-996`).
+    directional_group_drag: Option<DirectionalGroupDragState>,
+    /// Persistent CapCut `cursor.pressed` state while holding/dragging the Timeline playhead cap, stem, or ruler.
+    pub playhead_scrubbing: bool,
+    pub playhead_scrub_last_x: Option<f32>,
+    /// Tracks whether the playhead `<|>` hover cursor (`MainTimeLine.qml` `setHoverCursor`) is active.
+    pub playhead_hover_cursor_active: bool,
+    pub playhead_hover_last_pointer: Option<Pos2>,
+    /// Copied Timeline clip(s) held in memory for `Copy` / `Cut` / `Paste` shortcuts (`Ctrl+C/X/V`).
+    pub clipboard_clips: Vec<TimelineClip>,
+    /// J/K/L shuttle speed multiplier (`0.0` = idle/normal, `-1/-2/-4` = reverse, `+2/+4` = fast forward).
+    pub shuttle_speed: f32,
+    /// Tracks Editor window fullscreen toggle state for `Ctrl+Shift+F` / `Ctrl+F` / `Esc`.
+    pub fullscreen_active: bool,
+    /// Active CapCut 10.0 Social Media Preview safe-area overlay (`PlayerSafeAreaViewModel`).
+    pub player_safe_area: PlayerSocialSafeArea,
+    /// Operator 5% / 10% title/action safe-area white guide frame (`PlayerSafeArea.qml:40-63`).
+    pub player_operator_safe_area: bool,
+    /// Active CapCut 10.0 Player playback quality (`previewQualityInfo`: Full / High / Medium / Low).
+    pub player_quality: PlayerPlaybackQuality,
+    /// Active CapCut 10.0 Player zoom percentage (`50%..=400%`, default `100%`).
+    pub player_zoom: PlayerZoomPct,
+    /// Currently open popup attached to the Player bottom control bar (mutually exclusive).
+    pub player_bar_popup: Option<PlayerBarPopup>,
+    /// Lazily rasterized CapCut 10.0 `144×256` portrait social safe-area masks
+    /// (`[TikTok, YouTube Shorts, Instagram Reels]`, `360×640` RGBA + `#60000000` DropShadow).
+    pub safe_area_mask_textures: [Option<egui::TextureHandle>; 3],
+    /// Normalized viewport pan offset (`x, y in [-1.0..=1.0]`) driven by CapCut's `MiniMapView`
+    /// when `player_zoom > 100%`; automatically resets to `(0, 0)` when `zoom <= 100%`.
+    pub player_pan_norm: Vec2,
+    /// Active CapCut 10.0 Player Fullscreen Preview mode (`Player.qml:938` `videoEntity.showFullScreen(true)`
+    /// + floating `FullScreenToolBar.qml` over a pure `#000000` full-screen stage).
+    pub player_fullscreen_active: bool,
+    /// Saved OS window fullscreen state (`ba_full_screen`) before entering Player Fullscreen.
+    pub player_fullscreen_prev_window_fs: bool,
+    /// Timestamp (`ui.input().time`) of the latest pointer/key activity in Player Fullscreen for
+    /// CapCut's `1000ms` (`VECreator.dll:0x1823ce92e`) `FullScreenToolBar` auto-hide timer.
+    pub player_fullscreen_last_activity: f64,
+    /// True while dragging the `FullScreenToolBar` seekbar (`FullScreenToolBar.qml:610`).
+    pub player_fullscreen_seeking: bool,
+    /// Active CapCut 10.0 `EditControl.qml` interactive transform drag (move / corner scale / rotate)
+    /// and live cyan alignment snap guides (`EditPanel.qml:570-712`).
+    player_edit_drag: Option<PlayerEditDragState>,
+}
+
+/// Active scale corner dot in CapCut 10.0 `EditControl.qml` (`dotRT`, `dotLB`, `dotRB`; `dotLT` is delete `×`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlayerEditCorner {
+    Rt,
+    Lb,
+    Rb,
+}
+
+impl PlayerEditCorner {
+    /// True for NW-SE diagonal (`dotRB` -> `+45° + clip_rot`), false for NE-SW (`dotRT`/`dotLB` -> `-45° + clip_rot`).
+    /// Exact match to `EditControl.qml:1439-1446` (`_diagNWSE`) & `:1542`.
+    #[must_use]
+    const fn is_diag_nwse(self) -> bool {
+        matches!(self, Self::Rb)
+    }
+}
+
+/// Active cyan (`#00C1CD`) `1px` magnetic snap guide lines (`EditPanel.qml:579-711`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PlayerEditSnapGuides {
+    line_l: bool,
+    line_r: bool,
+    line_t: bool,
+    line_b: bool,
+    line_v: bool,
+    line_h: bool,
+}
+
+/// Active interaction mode inside CapCut 10.0 `EditControl.qml`.
+#[derive(Debug, Clone)]
+enum PlayerEditDragMode {
+    Move {
+        grab_offset: Vec2,
+        press_pos: Pos2,
+        moved: bool,
+    },
+    Scale {
+        corner: PlayerEditCorner,
+        start_pos: Pos2,
+        center_pos: Pos2,
+        offset_pos: Vec2,
+        overturn: Vec2,
+        start_scale_x: f32,
+        start_scale_y: f32,
+        moved: bool,
+    },
+    Rotate {
+        center_pos: Pos2,
+        last_vec: Vec2,
+        base_deg: f32,
+        unwrapped_delta_deg: f32,
+        moved: bool,
+    },
+}
+
+/// Persistent drag state for CapCut 10.0 Player canvas transform manipulation (`EditControl.qml`).
+#[derive(Debug, Clone)]
+struct PlayerEditDragState {
+    clip_id: u64,
+    undo_snapshot: Vec<TimelineClip>,
+    mode: PlayerEditDragMode,
+    guides: PlayerEditSnapGuides,
+}
+
+/// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer
+/// moves `>= 6px` (unselected card / right button) or leaves the card (selected card scrubbing).
+#[derive(Debug, Clone, Copy)]
+pub struct MediaDragCandidate {
+    pub media_id: u64,
+    pub press_pos: Pos2,
+}
+
+/// Active intra-timeline 2D clip drag state (`MainTimeLineSegment.qml:888-911` +
+/// `MainTimeLineCanvasModelImpl::dragSegmentPositionInCanvasChanged`): supports BOTH single-clip
+/// and multi-selected 2D free-float drag in `Select (A)` mode (`6px` threshold, left-of-`00:00`
+/// visual float with `0.0` commit clamp, all-edge multi-clip snapping, Main Track gray placeholders
+/// vs Overlay Track `#2E2E2E` highlight vs `1.5px #004D52` horizontal track-insertion line).
+#[derive(Debug, Clone)]
+struct TimelineClipDragState {
+    clip_id: u64,
+    clip_ids: Vec<u64>,
+    grab_offset_x: f32,
+    grab_offset_y: f32,
+    orig_clip_h: f32,
+    press_pos: Pos2,
+    active: bool,
+    float_dx_px: f32,
+    float_dy_px: f32,
+    commit_delta_secs: f64,
+    float_rect: Rect,
+    target: Option<TimelineDragTarget>,
+}
+
+/// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`,
+/// `4px` move threshold, `LVColor.White0A` fill / `LVColor.White1A` border, `r=2`, `Ctrl` additive).
+#[derive(Debug, Clone)]
+struct MediaMarqueeState {
+    start_pos: Pos2,
+    start_scroll_y: f32,
+    current_pos: Pos2,
+    active: bool,
+    additive: bool,
+    base_selection: Vec<u64>,
+}
+
+/// Active CapCut `MainTimeLine.qml` L604-768 marquee box multi-selection (`selectedBox`, `4px` move
+/// threshold, live `boxSelectMouseDrag`, `Ctrl` additive mode, `bottomAdsorb` auto-scroll guard).
+#[derive(Debug, Clone)]
+struct TimelineMarqueeState {
+    start_time_x: f32,
+    start_screen_y: f32,
+    start_scroll_y: f32,
+    started_in_bottom_adsorb: bool,
+    additive: bool,
+    base_selection: Vec<u64>,
+    active: bool,
+    current_rect: Rect,
+}
+
+/// Active CapCut 10.0 horizontal multi-clip group drag (`Select leftward ([)`, `Select rightward (])` —
+/// `MainTimeLine.qml:892-996`, `6px` threshold, `Y` locked to `lastInNull.y`).
+/// Keeps `state.timeline_clips` intact mid-drag while floating all dragged clips horizontally above
+/// Main Track dark gray rounded placeholders (`MainTimeLineHighlightTipsSegment.qml`) with snapping,
+/// committing cleanly ONCE on release.
+#[derive(Debug, Clone)]
+struct DirectionalGroupDragState {
+    press_pos: Pos2,
+    drag_dx_px: f32,
+    commit_delta_secs: f64,
+    snap_line_x: Option<f32>,
+    clip_ids: Vec<u64>,
+    active: bool,
+}
+
+impl EditorUiState {
+    /// Creates a fresh `EditorUiState` initialized with persisted or preserved keyboard shortcuts.
+    #[must_use]
+    pub fn with_shortcuts(shortcuts_state: crate::shortcuts_dialog::ShortcutsState) -> Self {
+        Self {
+            shortcuts_state,
+            ..Self::default()
+        }
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>, now: f64) {
+        self.status_toast = Some((msg.into(), now));
+    }
+
+    fn show_timeline_toast(&mut self, msg: impl Into<String>, now: f64) {
+        self.timeline_toast = Some((msg.into(), now));
+    }
+
+    /// Immediately stops any running playback engine (killing `ffmpeg` pipes in `< 0.1ms`).
+    fn stop_playback(&mut self) {
+        if let Some(mut pb) = self.playback.take() {
+            pb.stop_nonblocking();
+        }
+        if let Some(mut tpb) = self.timeline_playback.take() {
+            tpb.stop_nonblocking();
+        }
+        self.playback_clip_id = None;
+    }
+
+    /// Uploads a decoded frame into `player_live_texture`, reusing the GPU texture handle for the same asset.
+    fn upload_player_frame(&mut self, ctx: &egui::Context, asset_id: u64, frame_img: egui::ColorImage) {
+        match self.player_live_texture {
+            Some((id, ref mut tex)) if id == asset_id => {
+                tex.set(frame_img, egui::TextureOptions::LINEAR);
+            }
+            _ => {
+                let tex = ctx.load_texture(
+                    format!("ed_player_live_{asset_id}"),
+                    frame_img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.player_live_texture = Some((asset_id, tex));
+            }
+        }
+    }
+
+    /// Ensures `asset` has a 1:1 physical-pixel Lanczos-3 scrub cache matching the Player canvas.
+    fn ensure_asset_scrub_cache(&mut self, asset: &ImportedMediaAsset, ctx: egui::Context) {
+        let target_phys = if self.player_canvas_phys_size.0 >= 2 && self.player_canvas_phys_size.1 >= 2 {
+            media_playback::compute_viewport_playback_dimensions(
+                asset.width,
+                asset.height,
+                self.player_canvas_phys_size.0,
+                self.player_canvas_phys_size.1,
+            )
+        } else {
+            self.player_target_phys_size
+        };
+        self.scrub_cache.ensure_cached(asset, target_phys, ctx);
+    }
+
+    /// Synchronously swaps in the nearest cached scrub frame for `asset_id` at `target_secs`.
+    /// Returns `true` when covered by `ScrubCacheManager` (avoiding redundant GPU uploads for the same frame).
+    fn apply_cached_scrub_frame(
+        &mut self,
+        ctx: &egui::Context,
+        asset_id: u64,
+        target_secs: f64,
+        max_delta_secs: f64,
+    ) -> bool {
+        let Some((cache_gen, frame_idx)) = self
+            .scrub_cache
+            .lookup_nearest_key(asset_id, target_secs, max_delta_secs)
+        else {
+            return false;
+        };
+        let same_frame_loaded = self.last_scrub_frame_key == Some((asset_id, cache_gen, frame_idx))
+            && self
+                .player_live_texture
+                .as_ref()
+                .is_some_and(|(id, _)| *id == asset_id);
+        if same_frame_loaded {
+            return true;
+        }
+        if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
+            self.upload_player_frame(ctx, asset_id, img);
+            self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
+            return true;
+        }
+        false
+    }
+
+    /// Drops any running playback engine and cached Player frames so the Player re-decodes cleanly.
+    fn reset_player_cache(&mut self) {
+        self.stop_playback();
+        self.seek_worker.flush_and_cancel();
+        self.scrub_cache.set_playback_active(false);
+        self.player_live_texture = None;
+        self.player_still_req_key = None;
+        self.timeline_still_key = None;
+        self.last_scrub_frame_key = None;
+        self.last_fast_scrub_key = None;
+        self.timeline_seek_dirty = false;
+        self.audio_levels = [0.0, 0.0];
+    }
+
+    /// Returns a sender into the persistent realtime media-import event channel.
+    fn media_import_sender(&mut self) -> mpsc::Sender<MediaImportEvent> {
+        if let Some(ref tx) = self.media_import_tx {
+            return tx.clone();
+        }
+        let (tx, rx) = mpsc::channel();
+        self.media_import_tx = Some(tx.clone());
+        self.media_import_rx = Some(rx);
+        tx
+    }
+
+    /// Lazily rasterizes and caches CapCut 10.0's exact `144×256` portrait social safe-area SVG
+    /// mask (`mask_tiktok.svg`, `mask_youtube.svg`, `mask_instagram.svg`) at `360×640` RGBA.
+    fn social_safe_area_texture(
+        &mut self,
+        ctx: &egui::Context,
+        social: PlayerSocialSafeArea,
+    ) -> Option<egui::TextureId> {
+        let idx = match social {
+            PlayerSocialSafeArea::TikTok => 0,
+            PlayerSocialSafeArea::YouTubeShorts => 1,
+            PlayerSocialSafeArea::InstagramReels => 2,
+            PlayerSocialSafeArea::None => return None,
+        };
+        let handle = self.safe_area_mask_textures[idx].get_or_insert_with(|| {
+            let img = crate::safe_area_masks::rasterize_social_mask(idx, 360, 640);
+            ctx.load_texture(
+                format!("ed_player_safe_mask_{idx}"),
+                img,
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        Some(handle.id())
+    }
+}
+
+/// Computed rectangles for the 4 docked editor panels inside `grid_rect`.
+#[derive(Debug, Clone, Copy)]
+pub struct EditorPanelRects {
+    pub media: Rect,
+    pub details: Rect,
+    pub timeline: Rect,
+    pub player: Rect,
+    /// Interactive splitter gutters: `(horizontal_media_details, vertical_top_timeline, vertical_left_player)`.
+    pub split_media_details: Rect,
+    pub split_top_timeline: Rect,
+    pub split_left_player: Rect,
+}
+
+/// Computes pixel-aligned docked panel rects matching CapCut `EditorLayout.qml`
+/// (`layout_vertical.svg`, `layout_default.svg`, `layout_media.svg`, `layout_adjustment.svg`).
+#[must_use]
+pub fn compute_panel_rects(grid: Rect, state: &EditorWorkspaceState) -> EditorPanelRects {
+    let gap = EditorLayoutMetrics::PANEL_GAP;
+    let avail_h = (grid.height() - gap).max(240.0);
+    let top_h = (avail_h * state.top_timeline_ratio.clamp(0.32, 0.72))
+        .round()
+        .clamp(220.0, (avail_h - 150.0).max(220.0));
+    let top_max_y = grid.min.y + top_h;
+    let timeline_min_y = top_max_y + gap;
+
+    match state.layout_mode {
+        EditorLayoutMode::Vertical => {
+            let avail_w = (grid.width() - gap).max(300.0);
+            let left_w = (avail_w * state.left_column_ratio.clamp(0.48, 0.78))
+                .round()
+                .clamp(420.0, (avail_w - 220.0).max(420.0));
+            let left_max_x = grid.min.x + left_w;
+            let player_min_x = left_max_x + gap;
+
+            let top_avail_w = (left_w - gap).max(200.0);
+            let media_w = (top_avail_w * state.media_details_ratio.clamp(0.32, 0.68))
+                .round()
+                .clamp(220.0, (top_avail_w - 200.0).max(220.0));
+            let media_max_x = grid.min.x + media_w;
+            let details_min_x = media_max_x + gap;
+
+            EditorPanelRects {
+                media: Rect::from_min_max(grid.min, Pos2::new(media_max_x, top_max_y)),
+                details: Rect::from_min_max(
+                    Pos2::new(details_min_x, grid.min.y),
+                    Pos2::new(left_max_x, top_max_y),
+                ),
+                timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, timeline_min_y),
+                    Pos2::new(left_max_x, grid.max.y),
+                ),
+                player: Rect::from_min_max(
+                    Pos2::new(player_min_x, grid.min.y),
+                    grid.max,
+                ),
+                split_media_details: Rect::from_min_max(
+                    Pos2::new(media_max_x, grid.min.y),
+                    Pos2::new(details_min_x, top_max_y),
+                ),
+                split_top_timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, top_max_y),
+                    Pos2::new(left_max_x, timeline_min_y),
+                ),
+                split_left_player: Rect::from_min_max(
+                    Pos2::new(left_max_x, grid.min.y),
+                    Pos2::new(player_min_x, grid.max.y),
+                ),
+            }
+        }
+        EditorLayoutMode::Default | EditorLayoutMode::Generative => {
+            let avail_w = (grid.width() - 2.0 * gap).max(360.0);
+            let media_frac = if state.layout_mode == EditorLayoutMode::Generative {
+                0.42
+            } else {
+                0.32
+            };
+            let details_frac = if state.layout_mode == EditorLayoutMode::Generative {
+                0.24
+            } else {
+                0.28
+            };
+            let media_w = (avail_w * media_frac).round().max(220.0);
+            let details_w = (avail_w * details_frac).round().max(210.0);
+            let media_max_x = grid.min.x + media_w;
+            let player_min_x = media_max_x + gap;
+            let details_min_x = (grid.max.x - details_w).max(player_min_x + 180.0);
+            let player_max_x = details_min_x - gap;
+
+            EditorPanelRects {
+                media: Rect::from_min_max(grid.min, Pos2::new(media_max_x, top_max_y)),
+                player: Rect::from_min_max(
+                    Pos2::new(player_min_x, grid.min.y),
+                    Pos2::new(player_max_x, top_max_y),
+                ),
+                details: Rect::from_min_max(
+                    Pos2::new(details_min_x, grid.min.y),
+                    Pos2::new(grid.max.x, top_max_y),
+                ),
+                timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, timeline_min_y),
+                    grid.max,
+                ),
+                split_media_details: Rect::from_min_max(
+                    Pos2::new(media_max_x, grid.min.y),
+                    Pos2::new(player_min_x, top_max_y),
+                ),
+                split_top_timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, top_max_y),
+                    Pos2::new(grid.max.x, timeline_min_y),
+                ),
+                split_left_player: Rect::from_min_max(
+                    Pos2::new(player_max_x, grid.min.y),
+                    Pos2::new(details_min_x, top_max_y),
+                ),
+            }
+        }
+        EditorLayoutMode::Media => {
+            // `layout_media.svg`: full-height Left Media; Top-Right Player | Details; Bottom-Right Timeline.
+            let avail_w = (grid.width() - gap).max(300.0);
+            let media_w = (avail_w * 0.34).round().clamp(260.0, (avail_w - 420.0).max(260.0));
+            let media_max_x = grid.min.x + media_w;
+            let right_min_x = media_max_x + gap;
+            let right_w = (grid.max.x - right_min_x - gap).max(200.0);
+            let player_w = (right_w * 0.52).round().max(180.0);
+            let player_max_x = right_min_x + player_w;
+            let details_min_x = player_max_x + gap;
+
+            EditorPanelRects {
+                media: Rect::from_min_max(grid.min, Pos2::new(media_max_x, grid.max.y)),
+                player: Rect::from_min_max(
+                    Pos2::new(right_min_x, grid.min.y),
+                    Pos2::new(player_max_x, top_max_y),
+                ),
+                details: Rect::from_min_max(
+                    Pos2::new(details_min_x, grid.min.y),
+                    Pos2::new(grid.max.x, top_max_y),
+                ),
+                timeline: Rect::from_min_max(
+                    Pos2::new(right_min_x, timeline_min_y),
+                    grid.max,
+                ),
+                split_media_details: Rect::from_min_max(
+                    Pos2::new(media_max_x, grid.min.y),
+                    Pos2::new(right_min_x, grid.max.y),
+                ),
+                split_top_timeline: Rect::from_min_max(
+                    Pos2::new(right_min_x, top_max_y),
+                    Pos2::new(grid.max.x, timeline_min_y),
+                ),
+                split_left_player: Rect::from_min_max(
+                    Pos2::new(player_max_x, grid.min.y),
+                    Pos2::new(details_min_x, top_max_y),
+                ),
+            }
+        }
+        EditorLayoutMode::Attributes => {
+            // `layout_adjustment.svg`: full-height Right Details; Top-Left Media | Player; Bottom-Left Timeline.
+            let avail_w = (grid.width() - gap).max(300.0);
+            let left_w = (avail_w * state.left_column_ratio.clamp(0.48, 0.78))
+                .round()
+                .clamp(420.0, (avail_w - 240.0).max(420.0));
+            let left_max_x = grid.min.x + left_w;
+            let details_min_x = left_max_x + gap;
+
+            let top_avail_w = (left_w - gap).max(200.0);
+            let media_w = (top_avail_w * state.media_details_ratio.clamp(0.32, 0.68))
+                .round()
+                .clamp(220.0, (top_avail_w - 200.0).max(220.0));
+            let media_max_x = grid.min.x + media_w;
+            let player_min_x = media_max_x + gap;
+
+            EditorPanelRects {
+                media: Rect::from_min_max(grid.min, Pos2::new(media_max_x, top_max_y)),
+                player: Rect::from_min_max(
+                    Pos2::new(player_min_x, grid.min.y),
+                    Pos2::new(left_max_x, top_max_y),
+                ),
+                timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, timeline_min_y),
+                    Pos2::new(left_max_x, grid.max.y),
+                ),
+                details: Rect::from_min_max(
+                    Pos2::new(details_min_x, grid.min.y),
+                    grid.max,
+                ),
+                split_media_details: Rect::from_min_max(
+                    Pos2::new(media_max_x, grid.min.y),
+                    Pos2::new(player_min_x, top_max_y),
+                ),
+                split_top_timeline: Rect::from_min_max(
+                    Pos2::new(grid.min.x, top_max_y),
+                    Pos2::new(left_max_x, timeline_min_y),
+                ),
+                split_left_player: Rect::from_min_max(
+                    Pos2::new(left_max_x, grid.min.y),
+                    Pos2::new(details_min_x, grid.max.y),
+                ),
+            }
+        }
+    }
+}
+
+
+/// Renders the full CapCut 9.9-matched Editor workspace inside `ui` and returns any navigation command.
+#[allow(clippy::too_many_arguments)]
+pub fn show_editor_workspace(
+    ui: &mut egui::Ui,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    brand_mark: Option<&egui::TextureHandle>,
+    sidebar_icons: &SidebarIconTextures,
+    editor_icons: &mut EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    is_maximized: bool,
+) -> Option<EditorCommand> {
+    editor_icons.ensure_scale(ui.ctx());
+    ui.ctx().set_cursor_image(None);
+    poll_media_imports_and_playback(ui, state, ui_state);
+    let full = ui.max_rect();
+    if ui_state.player_fullscreen_active {
+        show_player_fullscreen_overlay(ui, full, state, ui_state, editor_icons, cleartype_text);
+        return None;
+    }
+    ui.painter().rect_filled(full, CornerRadius::ZERO, rgb(EditorPalette::WINDOW_BG));
+
+    // Reset per-frame CapCut REA deselection tracking before rendering titlebar/popups/panels.
+    ui_state.media_click_deselect_requested = false;
+    let pointer_over_voiceover = ui
+        .input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
+        .is_some_and(|p| ui_state.voiceover_dialog.contains_point(p));
+    ui_state.media_click_over_popup = ui_state.modify_dialog_open
+        || ui_state.shortcuts_dialog_open
+        || ui_state.linkage_dialog_open
+        || pointer_over_voiceover;
+
+    let mut command: Option<EditorCommand> = None;
+
+    // 1. Custom 36px Editor Title Bar (`MainWindowStyleTitleBar.qml`).
+    let titlebar_rect = Rect::from_min_size(
+        full.min,
+        Vec2::new(full.width(), EditorLayoutMetrics::TITLEBAR_HEIGHT),
+    );
+    show_title_bar(
+        ui,
+        titlebar_rect,
+        state,
+        ui_state,
+        brand_mark,
+        sidebar_icons,
+        editor_icons,
+        cleartype_text,
+        is_maximized,
+        &mut command,
+    );
+
+    // 2. Docked Panel Grid (`MainWindow.qml`: margins 8 left/right/bottom, top = 36).
+    let m = EditorLayoutMetrics::OUTER_MARGIN;
+    let grid = Rect::from_min_max(
+        Pos2::new(full.min.x + m, titlebar_rect.max.y),
+        Pos2::new((full.max.x - m).max(full.min.x + 320.0), (full.max.y - m).max(titlebar_rect.max.y + 200.0)),
+    );
+    let rects = compute_panel_rects(grid, state);
+
+    // Interactive resize splitters in the 6px dark gaps.
+    handle_panel_splitters(ui, grid, &rects, state);
+
+    // CapCut `VEDataItem.qml` drag-out: promote a pending Media card press into a single or
+    // multi-item drag once the pointer moves `>= 6px` (preserving multi-selection when dragging a selected card).
+    update_media_drag_state(ui, state, ui_state);
+
+    // 3. Render the 4 docked panels.
+    show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
+    let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
+    if state.selected_timeline_clip().is_some() && !marquee_dragging {
+        // `DraftInspectorVideo.qml` replaces `Details` while a Timeline video clip is selected
+        // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
+        video_inspector::show_video_inspector_panel(
+            ui,
+            rects.details,
+            state,
+            &mut ui_state.video_inspector_scroll_y,
+            &mut ui_state.video_inspector_tab_scroll_x,
+            editor_icons,
+            cleartype_text,
+        );
+    } else if !state.timeline_clips.is_empty() {
+        // `FunctionAssistantIndependentView.qml`: `Project | Details` tabs once Timeline has clips.
+        let mut proj_toast = None;
+        if let Some(body_rect) = project_inspector::show_project_inspector_panel(
+            ui,
+            rects.details,
+            state,
+            &mut ui_state.project_inspector_scroll_y,
+            editor_icons,
+            cleartype_text,
+            &mut proj_toast,
+        ) {
+            show_details_body(ui, body_rect, state, ui_state, editor_icons, cleartype_text);
+        }
+        if let Some(msg) = proj_toast {
+            ui_state.show_toast(msg, ui.input(|i| i.time));
+        }
+    } else {
+        show_details_panel(ui, rects.details, state, ui_state, editor_icons, cleartype_text);
+    }
+    show_timeline_panel(ui, rects.timeline, state, ui_state, editor_icons, cleartype_text);
+    show_player_panel(ui, rects.player, state, ui_state, editor_icons, cleartype_text);
+
+    // 4. Floating bottom-right `EditPilot` capsule (`CommonAgentCollapsedBubble.qml`):
+    // temporarily hidden until needed so it never overlaps the Player transport controls.
+    const SHOW_EDITPILOT_PILL: bool = false;
+    if SHOW_EDITPILOT_PILL {
+        show_editpilot_pill(ui, full, ui_state, editor_icons, cleartype_text);
+    }
+
+    // Media drag-out feedback + drop onto the Timeline (`VEDataItem.qml` `Qt.CopyAction`,
+    // `DragEffect.qml` `72×72` cover + `20×20` `#00C1CD` count badge, and `MainTimeLineFollowSegments.qml`).
+    // Placed after all panels/overlays so nothing overrides the native `DragCopyCursor` (`arrow + 9×9 [+]`)
+    // or paints above the floating drag cover.
+    if let Some(drag_id) = ui_state.dragging_media_id {
+        let drag_ids: Vec<u64> = if ui_state.dragging_media_ids.is_empty() {
+            vec![drag_id]
+        } else {
+            ui_state.dragging_media_ids.clone()
+        };
+        let timeline_drop = Rect::from_min_max(
+            Pos2::new(
+                rects.timeline.min.x,
+                rects.timeline.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
+            ),
+            rects.timeline.max,
+        );
+        let (pointer, released, cancel) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                !i.pointer.any_down(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
+        let over_media = pointer.is_some_and(|p| rects.media.contains(p));
+        if cancel {
+            ui_state.dragging_media_id = None;
+            ui_state.dragging_media_ids.clear();
+            ui_state.pending_timeline_drop = None;
+        } else if released {
+            ui_state.dragging_media_id = None;
+            ui_state.dragging_media_ids.clear();
+            let drop_target = ui_state.pending_timeline_drop.take();
+            if over_timeline {
+                let batch: Vec<(u64, f32, f32)> = drag_ids
+                    .iter()
+                    .map(|&id| {
+                        let (in_r, out_r) = ui_state
+                            .media_trim_ranges
+                            .get(&id)
+                            .copied()
+                            .unwrap_or((0.0, 1.0));
+                        (id, in_r, out_r)
+                    })
+                    .collect();
+                let saved_hms = media_import::local_time_hms();
+                let prev_overlay_count = state.overlay_track_count();
+                let added = match drop_target {
+                    Some(TimelineDragTarget::InsertOverlayTrack {
+                        insert_track_index,
+                        start_secs,
+                        ..
+                    }) => state.add_media_batch_to_timeline_on_track(
+                        &batch,
+                        insert_track_index,
+                        start_secs,
+                        true,
+                        saved_hms,
+                    ),
+                    Some(TimelineDragTarget::ExistingTrack {
+                        track_index,
+                        start_secs,
+                        ..
+                    }) => state.add_media_batch_to_timeline_on_track(
+                        &batch,
+                        track_index,
+                        start_secs,
+                        false,
+                        saved_hms,
+                    ),
+                    None => state.add_media_batch_to_timeline(&batch, saved_hms),
+                };
+                if !added.is_empty() {
+                    if matches!(
+                        drop_target,
+                        Some(TimelineDragTarget::InsertOverlayTrack {
+                            insert_track_index,
+                            ..
+                        }) if insert_track_index > prev_overlay_count
+                    ) {
+                        ui_state.timeline_scroll_y = 0.0;
+                    }
+                    ui_state.reset_player_cache();
+                    for &(id, _, _) in &batch {
+                        if let Some(asset) = state.media_by_id(id) {
+                            ui_state.ensure_asset_scrub_cache(asset, ui.ctx().clone());
+                        }
+                    }
+                }
+            }
+        } else {
+            if over_timeline || over_media {
+                ui.ctx()
+                    .set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
+            } else {
+                ui.ctx().set_cursor_image(None);
+                ui.ctx().set_cursor_icon(CursorIcon::NoDrop);
+            }
+            if let Some(p) = pointer {
+                if !over_timeline {
+                    paint_media_drag_preview(ui, p, drag_id, drag_ids.len(), ui_state, cleartype_text);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // 5. Optional Modify Project Settings & Shortcuts modal dialogs.
+    if ui_state.modify_dialog_open {
+        show_modify_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+    }
+    show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
+    if ui_state.shortcuts_dialog_open {
+        let sc_now = ui.input(|i| i.time);
+        crate::shortcuts_dialog::show_shortcuts_dialog(
+            ui,
+            full,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            sc_now,
+        );
+    }
+    if ui_state.linkage_dialog_open {
+        let draft = ui_state
+            .linkage_dialog_draft
+            .get_or_insert(state.timeline.linkage_settings);
+        match crate::linkage_dialog::show_linkage_settings_dialog(
+            ui,
+            full,
+            draft,
+            &mut ui_state.linkage_overlay_frame_tex,
+            editor_icons,
+            cleartype_text,
+        ) {
+            crate::linkage_dialog::LinkageDialogOutcome::Open => {}
+            crate::linkage_dialog::LinkageDialogOutcome::Confirmed => {
+                if let Some(committed) = ui_state.linkage_dialog_draft.take() {
+                    state.timeline.linkage_settings = committed;
+                }
+                ui_state.linkage_dialog_open = false;
+            }
+            crate::linkage_dialog::LinkageDialogOutcome::Canceled => {
+                ui_state.linkage_dialog_draft = None;
+                ui_state.linkage_dialog_open = false;
+            }
+        }
+    }
+    if ui_state.voiceover_dialog.open {
+        let (vo_now, vo_dt) = ui.input(|i| (i.time, i.stable_dt.clamp(0.0, 0.25)));
+        let vo_outcome = crate::voiceover_dialog::show_voiceover_dialog(
+            ui,
+            full,
+            &mut ui_state.voiceover_dialog,
+            state.timeline_playhead_secs,
+            Some(state.details.projects_root.as_str()),
+            editor_icons,
+            cleartype_text,
+            vo_now,
+            vo_dt,
+        );
+        if let Some(rec) = vo_outcome.recorded {
+            let ts = media_import::local_time_hms();
+            if let Some((vo_mid, _)) = state.add_recorded_voiceover(
+                rec.path,
+                rec.file_name,
+                rec.duration_secs,
+                rec.start_secs,
+                ts,
+            ) {
+                if !rec.waveform_peaks.is_empty() {
+                    ui_state.media_waveforms.insert(vo_mid, rec.waveform_peaks);
+                }
+                ui_state.reset_player_cache();
+            }
+        }
+        if let Some(msg) = vo_outcome.toast {
+            ui_state.show_toast(&msg, vo_now);
+        }
+        sync_track_live_audio(state, ui_state);
+    }
+
+    // CapCut 9.9 REA deselection rules (`VECreator.dll` `ResourceGlobalSelect::unselectResources`
+    // + `VECollectionView.qml:217` + `LocalMediaImport2.qml:871,1843,3214` + `MainTimeLine.qml:690`):
+    // - Clicking inside Timeline (`MainTimeLineCanvasModelImpl` / `MainTimeLineToolBarModelImpl`),
+    // - Clicking blank Media grid or the empty gap between `[Record]` and `[Search]`,
+    // - Or switching away from `Media > Import > Media` (`onVisibleChanged`)
+    // clears selection and restores `"Player-Timeline 01"`.
+    // Clicking `Details`, `Player`, Title Bar, Media toolbar buttons, `AI clipper`, or any popup
+    // preserves selection exactly like CapCut.
+    if ui.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| rects.timeline.contains(p))
+    }) {
+        ui_state.media_click_deselect_requested = true;
+    }
+    let media_grid_visible = state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Media
+        && !state.imported_media.is_empty();
+    let media_marquee_active = ui_state.media_marquee.as_ref().is_some_and(|m| m.active);
+    if state.has_media_selection()
+        && !media_marquee_active
+        && (!media_grid_visible
+            || (ui_state.media_click_deselect_requested && !ui_state.media_click_over_popup))
+    {
+        let was_previewing = state.selected_media_id.is_some();
+        state.clear_media_selection();
+        if was_previewing {
+            state.is_playing = false;
+            state.preview_time_secs = 0.0;
+            ui_state.reset_player_cache();
+        }
+    }
+
+    // 6. Subtle non-blocking status toast (auto-fades after 2.4s).
+    show_status_toast(ui, full, ui_state, cleartype_text);
+
+    command
+}
+
+/// Middle-elides long media filenames (e.g. `"bahasa_pe...1080p.mp4"`) to fit within `max_w`.
+fn elide_middle_filename(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    name: &str,
+    font_size: f32,
+    max_w: f32,
+    fg: Color32,
+    bg: Color32,
+) -> String {
+    if cleartype_text.measure_width(ui, name, font_size, CtWeight::Regular, fg, bg) <= max_w {
+        return name.to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= 8 {
+        return name.to_owned();
+    }
+    let mut keep_tail = 9.min(chars.len() / 2);
+    let mut keep_head = 9.min(chars.len().saturating_sub(keep_tail));
+    loop {
+        let candidate = format!(
+            "{}...{}",
+            chars[..keep_head].iter().collect::<String>(),
+            chars[chars.len() - keep_tail..].iter().collect::<String>()
+        );
+        if cleartype_text.measure_width(ui, &candidate, font_size, CtWeight::Regular, fg, bg)
+            <= max_w
+            || (keep_head <= 3 && keep_tail <= 4)
+        {
+            return candidate;
+        }
+        if keep_head > keep_tail {
+            keep_head -= 1;
+        } else {
+            keep_tail -= 1;
+        }
+    }
+}
+
+/// Paints CapCut 10.0's `LVMenu.qml:157-190` popup chrome: deep soft `DropShadow`
+/// (`verticalOffset: 30, radius: 50, Alpha50B = #80000000`), `#303030` (`Fill_Background_Level4`),
+/// `0.5px` `#000000` outer border (`Line_Level0`), and `0.5px` `#1FFFFFFF` inner rim (`Line_Level3`).
+pub(crate) fn paint_lv_menu_surface(painter: &egui::Painter, rect: Rect, radius: u8) {
+    let corner = CornerRadius::same(radius);
+    let shadow = egui::Shadow {
+        offset: [0, 12],
+        blur: 36,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+    };
+    painter.add(shadow.as_shape(rect, corner));
+    painter.rect_filled(rect, corner, Color32::from_rgb(0x30, 0x30, 0x30));
+    painter.rect_stroke(
+        rect,
+        corner,
+        Stroke::new(0.5, Color32::BLACK),
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        CornerRadius::same(radius.saturating_sub(1)),
+        Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 31)),
+        StrokeKind::Inside,
+    );
+}
+
+fn handle_panel_splitters(
+    ui: &egui::Ui,
+    grid: Rect,
+    rects: &EditorPanelRects,
+    state: &mut EditorWorkspaceState,
+) {
+    let gap = EditorLayoutMetrics::PANEL_GAP;
+    // 1. Vertical dividers for right-column full-height layouts (`Vertical` and `Attributes`).
+    if matches!(state.layout_mode, EditorLayoutMode::Vertical | EditorLayoutMode::Attributes) {
+        let r1 = ui.interact(
+            rects.split_media_details,
+            egui::Id::NULL.with("ed_split_md"),
+            Sense::drag(),
+        );
+        if r1.hovered() || r1.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if r1.dragged() {
+            let left_total = (rects.timeline.width() - gap).max(200.0);
+            state.media_details_ratio =
+                (state.media_details_ratio + r1.drag_delta().x / left_total).clamp(0.32, 0.68);
+        }
+
+        // 2. Vertical divider between Left Column and Player.
+        let r3 = ui.interact(
+            rects.split_left_player,
+            egui::Id::NULL.with("ed_split_lp"),
+            Sense::drag(),
+        );
+        if r3.hovered() || r3.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if r3.dragged() {
+            let total_w = (grid.width() - gap).max(300.0);
+            state.left_column_ratio =
+                (state.left_column_ratio + r3.drag_delta().x / total_w).clamp(0.48, 0.78);
+        }
+    }
+
+    // 3. Horizontal divider between Top panels and Timeline.
+    let r2 = ui.interact(
+        rects.split_top_timeline,
+        egui::Id::NULL.with("ed_split_tt"),
+        Sense::drag(),
+    );
+    if r2.hovered() || r2.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    if r2.dragged() {
+        let total_h = (grid.height() - gap).max(240.0);
+        state.top_timeline_ratio =
+            (state.top_timeline_ratio + r2.drag_delta().y / total_h).clamp(0.32, 0.72);
+    }
+}
+
+/// Paints a panel container with 8px rounded corners and a 42px `#303030` rounded top header bar.
+fn paint_panel_shell(
+    painter: &egui::Painter,
+    rect: Rect,
+    header_height: f32,
+) -> (Rect, Rect) {
+    let r = EditorLayoutMetrics::PANEL_RADIUS;
+    painter.rect_filled(rect, CornerRadius::same(r), rgb(EditorPalette::PANEL_BG));
+    let header_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_height));
+    painter.rect_filled(
+        header_rect,
+        CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
+        rgb(EditorPalette::PANEL_HEADER_BG),
+    );
+    painter.rect_filled(
+        Rect::from_min_size(
+            Pos2::new(rect.min.x, (header_rect.max.y - 1.0).round()),
+            Vec2::new(rect.width(), 1.0),
+        ),
+        CornerRadius::ZERO,
+        rgb(EditorPalette::HAIRLINE_DARK),
+    );
+    let body_rect = Rect::from_min_max(
+        Pos2::new(rect.min.x, header_rect.max.y),
+        rect.max,
+    );
+    (header_rect, body_rect)
+}
+
+/// Renders CapCut 9.9's `QUITabControlPageBtn.qml`: `8px` horizontal alpha-fade gradient adjacent to
+/// a solid `header_bg` `24px` backing (`radius: 8` on the outer corner) with a centered `24×24` pill icon.
+fn paint_tab_scroll_page_btn(
+    ui: &mut egui::Ui,
+    btn_rect: Rect,
+    is_right: bool,
+    header_bg: Color32,
+    tex: &egui::TextureHandle,
+    uv: Rect,
+    id_seed: &str,
+) -> bool {
+    let transparent = Color32::from_rgba_unmultiplied(header_bg.r(), header_bg.g(), header_bg.b(), 0);
+    let grad_rect = if is_right {
+        Rect::from_min_max(Pos2::new(btn_rect.min.x - 8.0, btn_rect.min.y), Pos2::new(btn_rect.min.x, btn_rect.max.y))
+    } else {
+        Rect::from_min_max(Pos2::new(btn_rect.max.x, btn_rect.min.y), Pos2::new(btn_rect.max.x + 8.0, btn_rect.max.y))
+    };
+    let (left_c, right_c) = if is_right {
+        (transparent, header_bg)
+    } else {
+        (header_bg, transparent)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(grad_rect.left_top(), left_c);
+    mesh.colored_vertex(grad_rect.right_top(), right_c);
+    mesh.colored_vertex(grad_rect.right_bottom(), right_c);
+    mesh.colored_vertex(grad_rect.left_bottom(), left_c);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+
+    let corner = CornerRadius {
+        nw: if is_right { 0 } else { 8 },
+        ne: if is_right { 8 } else { 0 },
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(btn_rect, corner, header_bg);
+
+    let resp = ui.interact(btn_rect, egui::Id::NULL.with(id_seed), Sense::click());
+    let tint = if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xEE, 0xEE, 0xF0)
+    };
+    ui.painter().image(
+        tex.id(),
+        Rect::from_center_size(btn_rect.center().round(), Vec2::splat(24.0)),
+        uv,
+        tint,
+    );
+    resp.clicked()
+}
+
+
+/// Renders CapCut 9.9's instant `LVToolTipWindow.qml` (`#141414`, `radius: 4`, `4px` horizontal / `2px` vertical
+/// padding, `#C5C5C5` `11px` Regular) directly at the hovered control point with zero delay.
+fn paint_rich_feature_tooltip(
+    ui: &egui::Ui,
+    anchor: Pos2,
+    bounds: Rect,
+    title: &str,
+    body: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let card_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+    let title_fg = rgb(EditorPalette::TEXT_PRIMARY);
+    let body_fg = Color32::from_rgb(0x9C, 0x9C, 0xA4);
+    let lines: Vec<&str> = body.lines().collect();
+    let max_body_w = lines
+        .iter()
+        .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, body_fg, card_bg))
+        .fold(0.0_f32, f32::max);
+    let title_w = cleartype_text.measure_width(ui, title, 12.5, CtWeight::SemiBold, title_fg, card_bg);
+    let card_w = (max_body_w.max(title_w) + 26.0).ceil();
+    let card_h = 32.0 + (lines.len() as f32) * 15.0;
+    let tip_x = anchor
+        .x
+        .clamp(bounds.min.x + 4.0, (bounds.max.x - card_w - 4.0).max(bounds.min.x + 4.0))
+        .round();
+    let tip_y = (anchor.y + 11.0)
+        .clamp(bounds.min.y + 4.0, (bounds.max.y - card_h - 4.0).max(bounds.min.y + 4.0))
+        .round();
+    let tip_pos = Pos2::new(tip_x, tip_y);
+
+    egui::Area::new(egui::Id::NULL.with("ed_lv_rich_tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(tip_pos)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::hover());
+            let corner = CornerRadius::same(3);
+            ui.painter().rect_filled(rect, corner, card_bg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((rect.min.x + 10.0).round(), (rect.min.y + 15.0).round()),
+                title,
+                12.5,
+                CtWeight::SemiBold,
+                title_fg,
+                card_bg,
+            );
+            for (idx, line) in lines.iter().enumerate() {
+                let ly = (rect.min.y + 33.0 + (idx as f32) * 15.0).round();
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((rect.min.x + 10.0).round(), ly),
+                    line,
+                    11.0,
+                    CtWeight::Regular,
+                    body_fg,
+                    card_bg,
+                );
+            }
+        });
+}
+
+pub(crate) fn paint_instant_lv_tooltip(
+    ui: &egui::Ui,
+    anchor: Pos2,
+    bounds: Rect,
+    text: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let tip_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+    let tip_fg = Color32::from_rgb(0xC5, 0xC5, 0xC5);
+    let lines: Vec<&str> = text.lines().collect();
+    let max_w = lines
+        .iter()
+        .map(|l| cleartype_text.measure_width(ui, l, 11.0, CtWeight::Regular, tip_fg, tip_bg))
+        .fold(0.0_f32, f32::max);
+    let tip_w = (max_w + 10.0).ceil().max(48.0);
+    let line_h = 15.0;
+    let tip_h = if lines.len() <= 1 {
+        18.0
+    } else {
+        (lines.len() as f32) * line_h + 6.0
+    };
+    let tip_x = (anchor.x - tip_w * 0.5)
+        .clamp(bounds.min.x - 1.0, (bounds.max.x - tip_w - 2.0).max(bounds.min.x))
+        .round();
+    let tip_y = (anchor.y + 11.0)
+        .clamp(bounds.min.y + 4.0, (bounds.max.y - tip_h - 4.0).max(bounds.min.y + 4.0))
+        .round();
+    let tip_pos = Pos2::new(tip_x, tip_y);
+
+    egui::Area::new(egui::Id::NULL.with("ed_lv_instant_tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(tip_pos)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(tip_w, tip_h), Sense::hover());
+            let corner = CornerRadius::same(4);
+            let shadow = egui::Shadow {
+                offset: [0, 2],
+                blur: 8,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 85),
+            };
+            ui.painter().add(shadow.as_shape(rect, corner));
+            ui.painter().rect(
+                rect,
+                corner,
+                tip_bg,
+                Stroke::new(0.5, Color32::from_rgba_unmultiplied(0x2A, 0x2A, 0x2E, 180)),
+                StrokeKind::Inside,
+            );
+            if lines.len() <= 1 {
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(rect.center().x.round(), rect.center().y.round()),
+                    lines.first().copied().unwrap_or(""),
+                    11.0,
+                    CtWeight::Regular,
+                    tip_fg,
+                    tip_bg,
+                );
+            } else {
+                for (idx, line) in lines.iter().enumerate() {
+                    let ly = (rect.min.y + 3.0 + (idx as f32) * line_h + line_h * 0.5).round();
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new((rect.min.x + 6.0).round(), ly),
+                        line,
+                        11.0,
+                        CtWeight::Regular,
+                        tip_fg,
+                        tip_bg,
+                    );
+                }
+            }
+        });
+}
+
+fn show_status_toast(
+    ui: &egui::Ui,
+    window_rect: Rect,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let now = ui.input(|i| i.time);
+    let Some((ref msg, started)) = ui_state.status_toast else {
+        return;
+    };
+    let elapsed = (now - started).max(0.0);
+    if elapsed >= 2.4 {
+        ui_state.status_toast = None;
+        return;
+    }
+    ui.ctx().request_repaint();
+    let toast_bg = Color32::from_rgb(0x32, 0x32, 0x37);
+    let tw = cleartype_text.measure_width(ui, msg, 11.5, CtWeight::Medium, Color32::WHITE, toast_bg);
+    let rect = Rect::from_center_size(
+        Pos2::new(window_rect.center().x.round(), (window_rect.min.y + 56.0).round()),
+        Vec2::new((tw + 26.0).round(), 28.0),
+    );
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        toast_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4E)),
+        StrokeKind::Inside,
+    );
+    cleartype_text.paint_center_w(
+        ui,
+        rect.center().round(),
+        msg,
+        11.5,
+        CtWeight::Medium,
+        Color32::WHITE,
+        toast_bg,
+    );
+}
+
+/// Paints a crisp 7×4 upward (`expanded = true`) or downward (`expanded = false`) chevron.
+fn paint_small_chevron(painter: &egui::Painter, center: Pos2, expanded: bool, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    let pts = if expanded {
+        vec![
+            Pos2::new(center.x - 3.2, center.y + 1.5),
+            Pos2::new(center.x, center.y - 1.7),
+            Pos2::new(center.x + 3.2, center.y + 1.5),
+        ]
+    } else {
+        vec![
+            Pos2::new(center.x - 3.2, center.y - 1.5),
+            Pos2::new(center.x, center.y + 1.7),
+            Pos2::new(center.x + 3.2, center.y - 1.5),
+        ]
+    };
+    painter.add(Shape::line(pts, stroke));
+}
+
+/// Computes unfeathered axis-aligned quads and diagonal arc segments for a dashed rounded rectangle
+/// (`QUIShapeRectangle` `ShapePath.DashLine`).
+fn collect_dashed_rounded_rect_primitives(
+    rect: Rect,
+    radius: f32,
+    stroke_w: f32,
+    dash_len: f32,
+    gap_len: f32,
+) -> (Vec<Rect>, Vec<[Pos2; 2]>) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let mut poly: Vec<Pos2> = Vec::with_capacity(48);
+    let corners = [
+        (Pos2::new(rect.max.x - r, rect.min.y + r), -std::f32::consts::FRAC_PI_2, 0.0),
+        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0, std::f32::consts::FRAC_PI_2),
+        (Pos2::new(rect.min.x + r, rect.max.y - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (Pos2::new(rect.min.x + r, rect.min.y + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+    ];
+    for (center, a0, a1) in corners {
+        for s in 0..=4 {
+            let a = a0 + (a1 - a0) * (s as f32 / 4.0);
+            poly.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
+        }
+    }
+    if let Some(&first) = poly.first() {
+        poly.push(first);
+    }
+
+    let pattern = dash_len + gap_len;
+    let half_w = stroke_w * 0.5;
+    let crisp_axis_quads = stroke_w <= 1.25;
+    let mut quads = Vec::new();
+    let mut segments = Vec::new();
+    let mut dist = 0.0_f32;
+    for seg in poly.windows(2) {
+        let a = seg[0];
+        let b = seg[1];
+        let seg_len = a.distance(b);
+        if seg_len < 0.01 {
+            continue;
+        }
+        let is_horiz = (a.y - b.y).abs() < 0.01;
+        let is_vert = (a.x - b.x).abs() < 0.01;
+        let dir = (b - a) / seg_len;
+        let mut cursor = 0.0_f32;
+        while cursor < seg_len {
+            let phase = dist % pattern;
+            let in_dash = phase < dash_len;
+            let rem_phase = if in_dash { dash_len - phase } else { pattern - phase };
+            let step = rem_phase.min(seg_len - cursor);
+            if in_dash && step > 0.2 {
+                let p0 = a + dir * cursor;
+                let p1 = a + dir * (cursor + step);
+                if crisp_axis_quads && (is_horiz || is_vert) {
+                    let q = if is_horiz {
+                        Rect::from_min_max(
+                            Pos2::new(p0.x.min(p1.x), p0.y - half_w),
+                            Pos2::new(p0.x.max(p1.x), p0.y + half_w),
+                        )
+                    } else {
+                        Rect::from_min_max(
+                            Pos2::new(p0.x - half_w, p0.y.min(p1.y)),
+                            Pos2::new(p0.x + half_w, p0.y.max(p1.y)),
+                        )
+                    };
+                    quads.push(q);
+                } else {
+                    segments.push([p0, p1]);
+                }
+            }
+            cursor += step;
+            dist += step;
+        }
+    }
+    (quads, segments)
+}
+
+/// Paints a clean dashed rounded rectangle matching Qt `QUIShapeRectangle` `ShapePath.DashLine`.
+fn paint_dashed_rounded_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    stroke_w: f32,
+    color: Color32,
+    dash_len: f32,
+    gap_len: f32,
+) {
+    let (quads, segments) =
+        collect_dashed_rounded_rect_primitives(rect, radius, stroke_w, dash_len, gap_len);
+    if !quads.is_empty() {
+        let mut mesh = egui::Mesh::default();
+        for q in quads {
+            push_crisp_quad(&mut mesh, q, color);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    if !segments.is_empty() {
+        let stroke = Stroke::new(stroke_w, color);
+        for seg in segments {
+            painter.line_segment(seg, stroke);
+        }
+    }
+}
+
+/// Greedy path/word wrapper so long Windows paths cleanly wrap across 2+ lines inside `Details`.
+fn wrap_text_lines(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    text: &str,
+    pixel_size: f32,
+    max_width: f32,
+    fg: Color32,
+    bg: Color32,
+) -> Vec<String> {
+    if cleartype_text.measure_width(ui, text, pixel_size, CtWeight::Regular, fg, bg) <= max_width {
+        return vec![text.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        let mut candidate = cur.clone();
+        candidate.push(ch);
+        if !cur.is_empty()
+            && cleartype_text.measure_width(ui, &candidate, pixel_size, CtWeight::Regular, fg, bg)
+                > max_width
+        {
+            // Prefer breaking right after `/` when possible for clean path wrapping.
+            if let Some(slash_idx) = cur.rfind('/') {
+                if slash_idx > 4 && slash_idx + 1 < cur.len() {
+                    let head = cur[..=slash_idx].to_owned();
+                    let tail = cur[slash_idx + 1..].to_owned();
+                    lines.push(head);
+                    cur = tail;
+                    cur.push(ch);
+                    continue;
+                }
+            }
+            lines.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}

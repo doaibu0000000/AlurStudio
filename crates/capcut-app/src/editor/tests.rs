@@ -1,0 +1,3040 @@
+use super::*;
+
+#[test]
+fn portrait_preview_layout_matches_capcut_panel_topology() {
+    let grid = Rect::from_min_size(Pos2::new(8.0, 36.0), Vec2::new(1252.0, 606.0));
+    let state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+    let rects = compute_panel_rects(grid, &state);
+
+    // Player spans full grid height on the right.
+    assert!((rects.player.min.y - grid.min.y).abs() < 1.0);
+    assert!((rects.player.max.y - grid.max.y).abs() < 1.0);
+    assert!((rects.player.max.x - grid.max.x).abs() < 1.0);
+
+    // Media & Details sit side-by-side in the top-left row with exact 6px gap.
+    assert!((rects.media.min.y - rects.details.min.y).abs() < 1.0);
+    assert!((rects.media.max.y - rects.details.max.y).abs() < 1.0);
+    assert!((rects.details.min.x - rects.media.max.x - EditorLayoutMetrics::PANEL_GAP).abs() < 1.0);
+
+    // Timeline spans full width under Media + Details and stops left of Player.
+    assert!((rects.timeline.min.x - rects.media.min.x).abs() < 1.0);
+    assert!((rects.timeline.max.x - rects.details.max.x).abs() < 1.0);
+    assert!((rects.timeline.min.y - rects.media.max.y - EditorLayoutMetrics::PANEL_GAP).abs() < 1.0);
+    assert!((rects.timeline.max.y - grid.max.y).abs() < 1.0);
+
+    // Exact CapCut 10.0 1268x650 initial proportions (`DockWidgetFrame.qml` 7px gap):
+    // Media 470px (shows 9 tabs through Adjustm + >), Details 368px, Player 400px,
+    // top panel row 325px, Timeline 845×274px.
+    assert_eq!(EditorLayoutMetrics::PANEL_GAP, 7.0);
+    assert_eq!(rects.media.width(), 470.0);
+    assert_eq!(rects.details.width(), 368.0);
+    assert_eq!(rects.player.width(), 400.0);
+    assert_eq!(rects.media.height(), 325.0);
+    assert_eq!(rects.timeline.width(), 845.0);
+    assert_eq!(rects.timeline.height(), 274.0);
+}
+
+#[test]
+fn default_media_and_attributes_layouts_match_capcut_schematics() {
+    let grid = Rect::from_min_size(Pos2::new(8.0, 36.0), Vec2::new(1252.0, 606.0));
+    let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+
+    // Default (`layout_default.svg`): Media | Player | Details over full-width Timeline.
+    state.layout_mode = EditorLayoutMode::Default;
+    let r_def = compute_panel_rects(grid, &state);
+    assert!(r_def.media.max.x < r_def.player.min.x);
+    assert!(r_def.player.max.x < r_def.details.min.x);
+    assert!((r_def.timeline.min.x - grid.min.x).abs() < 1.0);
+    assert!((r_def.timeline.max.x - grid.max.x).abs() < 1.0);
+
+    // Media (`layout_media.svg`): full-height Left Media; Player | Details top-right; Timeline bottom-right.
+    state.layout_mode = EditorLayoutMode::Media;
+    let r_med = compute_panel_rects(grid, &state);
+    assert!((r_med.media.min.y - grid.min.y).abs() < 1.0);
+    assert!((r_med.media.max.y - grid.max.y).abs() < 1.0);
+    assert!(r_med.media.max.x < r_med.timeline.min.x);
+
+    // Attributes (`layout_adjustment.svg`): full-height Right Details; Media | Player top-left; Timeline bottom-left.
+    state.layout_mode = EditorLayoutMode::Attributes;
+    let r_att = compute_panel_rects(grid, &state);
+    assert!((r_att.details.min.y - grid.min.y).abs() < 1.0);
+    assert!((r_att.details.max.y - grid.max.y).abs() < 1.0);
+    assert!(r_att.timeline.max.x < r_att.details.min.x);
+
+    // Reset restores defaults cleanly.
+    state.left_column_ratio = 0.55;
+    state.reset_current_layout();
+    assert!((state.left_column_ratio - 0.6787).abs() < 1e-5);
+    assert!((state.media_details_ratio - 0.5609).abs() < 1e-5);
+    assert!((state.top_timeline_ratio - 0.5426).abs() < 1e-5);
+}
+
+#[test]
+fn timeline_right_toolbar_layout_matches_capcut_qml_metrics() {
+    // Default 1268×650 Vertical layout Timeline toolbar (~848×32): slider hidden, total 330px, rightMargin 4px.
+    let narrow_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+    let layout = compute_timeline_right_toolbar_layout(narrow_tb);
+    assert!(layout.zoom_slider.is_none());
+    assert_eq!(layout.zoom_in.max.x - layout.voiceover.min.x, 330.0);
+    assert_eq!(layout.zoom_in.max.x, narrow_tb.max.x - 4.0);
+
+    // Exact 12px uniform spacing (`MainTimeLineToolBar.qml` `toolRightButtons.spacing: 12`).
+    assert_eq!(layout.sep_left.min.x - layout.voiceover.max.x, 12.0);
+    assert_eq!(layout.magnet.min.x - layout.sep_left.max.x, 12.0);
+    assert_eq!(layout.snapping.min.x - layout.magnet.max.x, 12.0);
+    assert_eq!(layout.linkage_main.min.x - layout.snapping.max.x, 12.0);
+    assert_eq!(layout.linkage_arrow.min.x - layout.linkage_main.max.x, 1.0);
+    assert_eq!(layout.linkage_arrow.width(), 13.0);
+    assert_eq!(layout.preview_main.min.x - layout.linkage_arrow.max.x, 12.0);
+    assert_eq!(layout.preview_arrow.min.x - layout.preview_main.max.x, 1.0);
+    assert_eq!(layout.sep_right.min.x - layout.preview_arrow.max.x, 12.0);
+    assert_eq!(layout.zoom_fit.min.x - layout.sep_right.max.x, 12.0);
+    assert_eq!(layout.zoom_out.min.x - layout.zoom_fit.max.x, 12.0);
+    assert_eq!(layout.zoom_in.min.x - layout.zoom_out.max.x, 12.0);
+
+    // Both vertical dividers are top-anchored (`y = tb.min.y`, `1×16`).
+    assert_eq!(layout.sep_left.min.y, narrow_tb.min.y);
+    assert_eq!(layout.sep_left.height(), 16.0);
+    assert_eq!(layout.sep_right.min.y, narrow_tb.min.y);
+    assert_eq!(layout.sep_right.height(), 16.0);
+
+    // Wide Timeline toolbar (>= 944px, e.g. Default layout): 96px `VESlider` appears cleanly.
+    let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
+    let wide = compute_timeline_right_toolbar_layout(wide_tb);
+    let slider = wide.zoom_slider.expect("zoom slider visible on wide timeline");
+    assert_eq!(wide.zoom_in.max.x - wide.voiceover.min.x, 438.0);
+    assert_eq!(slider.width(), 96.0);
+    assert_eq!(slider.min.x - wide.zoom_out.max.x, 12.0);
+    assert_eq!(wide.zoom_in.min.x - slider.max.x, 12.0);
+}
+
+#[test]
+fn timeline_left_toolbar_layout_and_scroll_match_capcut_qml() {
+    // Default 1268×650 Vertical layout Timeline toolbar (`848×32`):
+    // header spacing 4/8/44/8, scrollable 9 unselected items at 12px spacing (`312px`), `<`/`>` switch pill visible.
+    let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+    let right_tb = compute_timeline_right_toolbar_layout(tb);
+    let empty_items = build_timeline_left_items(None);
+    assert_eq!(empty_items.len(), 9);
+    let left_0 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &empty_items, 0.0);
+
+    assert_eq!(left_0.content_width, 312.0);
+    assert_eq!(left_0.add_btn.min.x, tb.min.x + 4.0);
+    assert_eq!(left_0.sep_1.min.x - left_0.add_btn.max.x, 8.0);
+    assert_eq!(left_0.select_combo.min.x - left_0.sep_1.max.x, 8.0);
+    assert_eq!(left_0.select_combo.width(), 44.0);
+    assert_eq!(left_0.sep_2.min.x - left_0.select_combo.max.x, 8.0);
+    assert_eq!(left_0.viewport.min.x - left_0.sep_2.max.x, 8.0);
+    assert_eq!(left_0.item_rects[0].min.x - left_0.viewport.min.x, 8.0);
+    for i in 0..8 {
+        assert_eq!(left_0.item_rects[i + 1].min.x - left_0.item_rects[i].max.x, 12.0);
+    }
+    let sw = left_0.switch_btn.expect("overflow switch pill visible at 848px width");
+    assert_eq!(sw.width(), 32.0);
+    // First 7 items (Undo..Add marker) sit inside viewport; items 8-9 (AI extend, AI edit) overflow.
+    assert!(left_0.item_rects[6].max.x <= left_0.viewport.max.x);
+    assert!(left_0.item_rects[8].max.x > left_0.viewport.max.x);
+
+    // After clicking `<`, `contentX` jumps to `max_scroll` (`contentWidth - viewport.width`).
+    let left_1 = compute_timeline_left_toolbar_layout(
+        tb,
+        right_tb.voiceover.min.x,
+        &empty_items,
+        left_0.max_scroll,
+    );
+    assert!(left_1.item_rects[0].max.x <= left_1.viewport.min.x);
+    assert!(left_1.item_rects[8].min.x >= left_1.viewport.min.x);
+
+    // Wide Timeline (`Default` layout `1252px`): all 9 unselected tools fit with no `<` switch pill needed.
+    let wide_tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(1252.0, 32.0));
+    let wide_right = compute_timeline_right_toolbar_layout(wide_tb);
+    let wide_left = compute_timeline_left_toolbar_layout(wide_tb, wide_right.voiceover.min.x, &empty_items, 0.0);
+    assert!(wide_left.switch_btn.is_none());
+    assert!(wide_left.item_rects[8].max.x <= wide_left.viewport.max.x);
+}
+
+#[test]
+fn timeline_left_toolbar_capcut_10_selection_modes_scroll_and_popups_match_rea() {
+    use TimelineLeftItem as I;
+    // Exact 4 CapCut 10.0.0.4298 `MainTimeLineToolBarViewModel::updateLeftButtonList` lists.
+    let none_list = build_timeline_left_items(None);
+    let video_list = build_timeline_left_items(Some(MediaAssetKind::Video));
+    let photo_list = build_timeline_left_items(Some(MediaAssetKind::Photo));
+    let audio_list = build_timeline_left_items(Some(MediaAssetKind::Audio));
+    assert_eq!(none_list.len(), 9);
+    assert_eq!(video_list.len(), 18);
+    assert_eq!(photo_list.len(), 16);
+    assert_eq!(audio_list.len(), 12);
+    assert_eq!(video_list[7], I::Crop);
+    assert_eq!(video_list[8], I::MoreActions);
+    assert_eq!(video_list[9], I::Separator);
+    assert_eq!(video_list[10], I::AiExtend);
+    assert_eq!(video_list[17], I::EnhanceAudio);
+    assert_eq!(photo_list[8], I::Mirror);
+    assert_eq!(photo_list[9], I::Rotate);
+    assert_eq!(photo_list[13], I::EnhanceQuality);
+    assert_eq!(audio_list[7], I::AutoMarkBeats);
+    assert_eq!(audio_list[11], I::VocalIsolation);
+
+    // Exact pixel verification at 1268×650 (`tb = 848×32`, `viewport.width = 256px`) for Video selected:
+    let tb = Rect::from_min_size(Pos2::new(8.0, 380.0), Vec2::new(848.0, 32.0));
+    let right_tb = compute_timeline_right_toolbar_layout(tb);
+    let v0 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, 0.0);
+    assert_eq!(v0.content_width, 613.0);
+    assert_eq!(v0.viewport.width(), 256.0);
+    assert_eq!(v0.max_scroll, 357.0);
+    // Page 1 (`scroll_x = 0`): `Undo..Marker` (`0..=6`) fully visible, `Crop` (`7`) cleanly outside viewport!
+    assert!(v0.item_rects[6].max.x <= v0.viewport.max.x);
+    assert!(v0.item_rects[7].min.x >= v0.viewport.max.x);
+
+    // Page 2 (`scroll_x = 357` after clicking `<`): matches CapCut 10.0 screenshot (`shot2`):
+    // `AiExtend` (`10`) partially clipped on the left, `AiEdit..ExtractAudio` (`11..=16`) fully visible,
+    // and `EnhanceAudio` (`17`) right-edge clipped by exact 8px (`leftMargin` offset)!
+    let v1 = compute_timeline_left_toolbar_layout(tb, right_tb.voiceover.min.x, &video_list, v0.max_scroll);
+    assert!(v1.item_rects[10].min.x < v1.viewport.min.x && v1.item_rects[10].max.x > v1.viewport.min.x);
+    for idx in 11..=16 {
+        assert!(v1.item_rects[idx].min.x >= v1.viewport.min.x);
+        assert!(v1.item_rects[idx].max.x <= v1.viewport.max.x);
+    }
+    assert!(v1.item_rects[17].min.x < v1.viewport.max.x);
+    assert_eq!(v1.item_rects[17].max.x - v1.viewport.max.x, 8.0);
+
+    // Rich popups match `MainTimelineToolbarPopup.qml`.
+    assert!(I::MoreActions.has_rich_popup());
+    assert!(I::EnhanceVisuals.has_rich_popup());
+    assert!(I::ExtractAudio.has_rich_popup());
+    assert!(I::EnhanceAudio.has_rich_popup());
+    assert!(I::AutoMarkBeats.has_rich_popup());
+    assert!(!I::Undo.has_rich_popup());
+    assert!(!I::Split.has_rich_popup());
+    assert!(!I::Marker.has_rich_popup());
+}
+
+#[test]
+fn timeline_canvas_layout_matches_capcut_qml_and_rea() {
+    let panel = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(848.0, 274.0));
+    let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
+    let c = compute_timeline_canvas_layout(panel, tb, 0.0, false);
+
+    // `timeLineHeader` (`foldWidth = 28px`) 1px divider starts below 27px ruler band and reaches panel bottom.
+    assert_eq!(c.header_divider.min.x, panel.min.x + 27.0);
+    assert_eq!(c.header_divider.width(), 1.0);
+    assert_eq!(c.header_divider.min.y, tb.max.y + 27.0);
+    assert_eq!(c.header_divider.max.y, panel.max.y);
+
+    // Empty dropzone (`timeLinePlaceHolder`): `left = +78px`, `height = 70px`, `32×32` icon at `leftMargin: 16`.
+    assert_eq!(c.drop_rect.min.x, panel.min.x + 78.0);
+    assert_eq!(c.drop_rect.height(), 70.0);
+    assert_eq!(c.placeholder_icon.width(), 32.0);
+    assert_eq!(c.placeholder_icon.min.x, c.drop_rect.min.x + 16.0);
+
+    // Playhead handle (`14×14`) flush under toolbar hairline; 2px stem sits on dropzone left edge and stops above scrollbar.
+    assert_eq!(c.playhead_head.min.y, tb.max.y);
+    assert_eq!(c.playhead_head.width(), 14.0);
+    assert_eq!(c.playhead_stem.width(), 2.0);
+    assert_eq!(c.playhead_stem.center().x, c.drop_rect.min.x);
+    assert_eq!(c.playhead_stem.min.y, c.playhead_head.max.y);
+    assert!(c.playhead_stem.max.y < c.scrollbar_rect.min.y);
+
+    // Bottom horizontal scrollbar (`6px` tall pill) begins right after `header_divider` (`+3px`).
+    assert_eq!(c.scrollbar_rect.min.x, c.header_divider.min.x + 3.0);
+    assert_eq!(c.scrollbar_rect.height(), 6.0);
+    assert_eq!(c.scrollbar_rect.max.y, panel.max.y - 2.0);
+
+    // Folded `timeLineHeader` collapses to 6px slim edge and shifts dropzone & scrollbar left cleanly.
+    let folded = compute_timeline_canvas_layout(panel, tb, 0.0, true);
+    assert_eq!(folded.header_divider.min.x, panel.min.x + 5.0);
+    assert_eq!(folded.drop_rect.min.x, panel.min.x + 56.0);
+    assert_eq!(folded.scrollbar_rect.min.x, folded.header_divider.min.x + 3.0);
+}
+
+#[test]
+fn media_deselect_zones_match_capcut_rea_rules() {
+    let state = EditorWorkspaceState::new_project("1211", "C:/Projects");
+    let grid = Rect::from_min_max(Pos2::new(8.0, 36.0), Pos2::new(1260.0, 642.0));
+    let rects = compute_panel_rects(grid, &state);
+    let media_grid = Rect::from_min_max(
+        Pos2::new(rects.media.min.x + 120.0, rects.media.min.y + 92.0),
+        Pos2::new(rects.media.max.x, rects.media.max.y - 41.0),
+    );
+    let toolbar_gap = Rect::from_min_max(
+        Pos2::new(rects.media.min.x + 278.0, rects.media.min.y + 42.0),
+        Pos2::new(rects.media.min.x + 332.0, rects.media.min.y + 70.0),
+    );
+
+    // Zones that MUST deselect in CapCut 9.9 REA:
+    // 1. Empty Media grid space (left or right click).
+    let blank_media_pt = Pos2::new(media_grid.max.x - 40.0, media_grid.center().y);
+    assert!(classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+    assert!(classify_media_deselect_click(blank_media_pt, false, true, media_grid, toolbar_gap, rects.timeline, false, false));
+    // 2. Empty Media toolbar gap between [Record] and [Search].
+    assert!(classify_media_deselect_click(toolbar_gap.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+    // 3. Clicking Timeline panel (toolbar or canvas).
+    assert!(classify_media_deselect_click(rects.timeline.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+
+    // Zones that MUST KEEP selection in CapCut 9.9 REA:
+    // 1. Details panel (Project Config / Modify / blank area).
+    assert!(!classify_media_deselect_click(rects.details.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+    // 2. Player panel (preview video / Play button / transport bar).
+    assert!(!classify_media_deselect_click(rects.player.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+    // 3. Top Title Bar.
+    assert!(!classify_media_deselect_click(Pos2::new(600.0, 18.0), true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+    // 4. AI clipper footer bar below Media grid.
+    let clipper_pt = Pos2::new(media_grid.center().x, rects.media.max.y - 20.0);
+    assert!(!classify_media_deselect_click(clipper_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, false));
+    // 5. Clicking on a Media card or its outside trim handles.
+    assert!(!classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, true, false));
+    // 6. Clicking an open floating popup overlapping the Media grid or Timeline.
+    assert!(!classify_media_deselect_click(blank_media_pt, true, false, media_grid, toolbar_gap, rects.timeline, false, true));
+    assert!(!classify_media_deselect_click(rects.timeline.center(), true, false, media_grid, toolbar_gap, rects.timeline, false, true));
+}
+
+#[test]
+fn player_frame_rect_snaps_to_exact_physical_pixels() {
+    let canvas = Rect::from_min_size(Pos2::new(867.0, 79.0), Vec2::new(385.0, 520.0));
+    for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+        let (rect, (w_px, h_px)) = compute_player_frame_rect(canvas, 576.0, 1080.0, ppp);
+        assert_eq!(w_px % 2, 0);
+        assert_eq!(h_px % 2, 0);
+        assert!(((rect.min.x * ppp) - (rect.min.x * ppp).round()).abs() < 1e-3);
+        assert!(((rect.min.y * ppp) - (rect.min.y * ppp).round()).abs() < 1e-3);
+        assert!(((rect.width() * ppp) - (w_px as f32)).abs() < 1e-3);
+        assert!(((rect.height() * ppp) - (h_px as f32)).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn media_card_click_autoplay_and_seek_match_capcut_rea() {
+    let thumb = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(120.0, 80.0));
+    let click_mid = Some(Pos2::new(160.0, 140.0)); // 50% across thumbnail
+
+    // 1. Clicking an UNSELECTED video card anywhere (even at 50% X) MUST start from 0.0 and auto-play
+    //    (`MediaInfoViewModel::checkPreviewClicked` early-returns when !isSelected; `clicked` -> `vtable[0x288]`).
+    assert_eq!(
+        resolve_media_card_interaction(false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 0.0, auto_play: true })
+    );
+    // With rough-cut trim [0.25, 0.75], clicking unselected starts from in_secs (3.5s) and auto-plays.
+    assert_eq!(
+        resolve_media_card_interaction(false, false, false, 14.0, 0.25, 0.75, thumb, click_mid, true, false, false),
+        Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 3.5, auto_play: true })
+    );
+    // Clicking an unselected photo selects at 0.0 without auto-play.
+    assert_eq!(
+        resolve_media_card_interaction(false, false, true, 0.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        Some(MediaCardClickOutcome::SelectAndAutoPlay { target_secs: 0.0, auto_play: false })
+    );
+    // Dragging an unselected card does NOT trigger seek-scrub.
+    assert_eq!(
+        resolve_media_card_interaction(false, false, false, 14.0, 0.0, 1.0, thumb, click_mid, false, true, false),
+        None
+    );
+
+    // 2. Clicking an ALREADY-SELECTED video card inside thumbnail seeks to clicked X and preserves playing state.
+    assert_eq!(
+        resolve_media_card_interaction(true, true, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        Some(MediaCardClickOutcome::SeekSelected { target_secs: 7.0, reset_trim: false, keep_playing: true })
+    );
+    assert_eq!(
+        resolve_media_card_interaction(true, false, false, 14.0, 0.0, 1.0, thumb, click_mid, true, false, false),
+        Some(MediaCardClickOutcome::SeekSelected { target_secs: 7.0, reset_trim: false, keep_playing: false })
+    );
+    // Clicking outside rough-cut range on an already-selected card resets trim (`checkInRoughCut` `0x182040cb0`).
+    let click_outside_trim = Some(Pos2::new(115.0, 140.0)); // 12.5% < 25% in_ratio -> exact 1.75s
+    assert_eq!(
+        resolve_media_card_interaction(true, true, false, 14.0, 0.25, 0.75, thumb, click_outside_trim, true, false, false),
+        Some(MediaCardClickOutcome::SeekSelected { target_secs: 1.75, reset_trim: true, keep_playing: true })
+    );
+    // Clicking filename below thumbnail on already-selected card does not jump playhead.
+    let click_label = Some(Pos2::new(140.0, 190.0));
+    assert_eq!(
+        resolve_media_card_interaction(true, true, false, 14.0, 0.0, 1.0, thumb, click_label, true, false, false),
+        None
+    );
+
+    // 3. `playLine` visibility: hidden when paused at 0.0, immediately visible at left edge when auto-playing at 0.0,
+    //    and hidden during rough-cut handle dragging (`ResourceInfoView.qml` L62).
+    assert_eq!(compute_media_playline_x(thumb, 0.0, false, false), None);
+    assert_eq!(compute_media_playline_x(thumb, 0.0, true, false), Some(thumb.min.x + 2.0));
+    assert_eq!(compute_media_playline_x(thumb, 0.5, false, false), Some(thumb.min.x + 60.0));
+    assert_eq!(compute_media_playline_x(thumb, 0.5, true, true), None);
+
+    // 4. Hover `+` (`importBtn`, `ResourceInfoView.qml` L552-574): `18×18` anchored `rightMargin: 4, bottomMargin: 4`.
+    let btn = compute_media_add_btn_rect(thumb, thumb, true);
+    assert_eq!(btn.size(), Vec2::splat(18.0));
+    assert_eq!(btn.max.x, thumb.max.x - 4.0);
+    assert_eq!(btn.max.y, thumb.max.y - 4.0);
+}
+
+#[test]
+fn populated_timeline_drag_layout_and_transform_match_capcut_rea() {
+    // 1. Default zoom (`0.35`) is exact `16.0 px/s` (`00:10` every 160px; `13.77s` clip = 220px).
+    let px_per_sec = timeline_px_per_sec(0.35);
+    assert!((px_per_sec - 16.0).abs() < 1e-4);
+    assert_eq!((13.77_f32 * px_per_sec).round(), 220.0);
+
+    // 2. Populated/drag-over `timeLineHeader` expands to `124px` (`header_divider` at `panel.min.x + 123`),
+    //    folds cleanly to `28px` (`panel.min.x + 27`, `MainTimeLine.qml` `foldWidth`), `Cover` is `38×38`
+    //    at `rightMargin: 8` left of `00:00`, and track height modes produce `50` / `74` / `102px` lanes.
+    let panel = Rect::from_min_size(Pos2::new(8.0, 368.0), Vec2::new(848.0, 274.0));
+    let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
+    let exp = compute_timeline_canvas_layout_ex(panel, tb, 0.0, false, true);
+    assert_eq!(exp.header_divider.min.x, panel.min.x + 123.0);
+    assert_eq!(exp.playhead_min_x, panel.min.x + 174.0);
+    let folded_pop = compute_timeline_canvas_layout_ex(panel, tb, 0.0, true, true);
+    assert_eq!(folded_pop.header_divider.min.x, panel.min.x + 27.0);
+    assert_eq!(folded_pop.playhead_min_x, panel.min.x + 78.0);
+    let main = compute_main_track_layout(panel, &exp, TrackHeightMode::Default.clip_height_px(), 0.0);
+    assert_eq!(main.lane.height(), 74.0);
+    assert_eq!(main.cover.size(), Vec2::splat(38.0));
+    assert_eq!(main.cover.min.x - exp.header_divider.max.x, 4.0);
+    assert_eq!(exp.playhead_min_x - main.cover.max.x, 8.0);
+    assert_eq!(main.cover.min.y - main.lane.min.y, TIMELINE_CLIP_HEAD_H);
+    assert_eq!(main.lane.max.y - main.cover.max.y, TIMELINE_CLIP_HEAD_H);
+    let main_folded = compute_main_track_layout(panel, &folded_pop, TrackHeightMode::Default.clip_height_px(), 0.0);
+    assert_eq!(main_folded.cover.size(), Vec2::splat(38.0));
+    assert_eq!(main_folded.cover.min.x - folded_pop.header_divider.max.x, 4.0);
+    assert_eq!(folded_pop.playhead_min_x - main_folded.cover.max.x, 8.0);
+    assert_eq!(
+        compute_main_track_layout(panel, &exp, TrackHeightMode::Short.clip_height_px(), 0.0).lane.height(),
+        50.0
+    );
+    assert_eq!(
+        compute_main_track_layout(panel, &exp, TrackHeightMode::Tall.clip_height_px(), 0.0).lane.height(),
+        102.0
+    );
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 16.0);
+    assert_eq!(AudioWaveformSize::Pct60.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 34.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, TIMELINE_CLIP_HEAD_H), 56.0);
+
+    // 3. Drag-out threshold (`VEDataItem.qml` `LongPressMouseArea` + Qt DnD) starts after `6px`
+    //    movement for both unselected and already-selected cards (even inside card bounds),
+    //    and places the `70×70` floating cover so the `[+]` badge clears the bottom cyan edge by 1px.
+    let candidate = MediaDragCandidate {
+        media_id: 1,
+        press_pos: Pos2::new(150.0, 140.0),
+    };
+    assert!(!should_start_media_drag(&candidate, Pos2::new(153.0, 140.0)));
+    assert!(should_start_media_drag(&candidate, Pos2::new(157.0, 140.0)));
+    let preview = compute_media_drag_preview_rect(Pos2::new(64.0, 119.0));
+    assert_eq!(preview, Rect::from_min_size(Pos2::new(49.0, 68.0), Vec2::splat(70.0)));
+
+    // 4. `apply_video_transform_rect` maps scale & position accurately around viewport center.
+    let base = Rect::from_min_size(Pos2::new(900.0, 100.0), Vec2::new(288.0, 540.0));
+    let mut tf = VideoTransform::default();
+    assert_eq!(apply_video_transform_rect(base, 576.0, &tf), base);
+    tf.scale_x = 50.0;
+    tf.pos_x = 100.0;
+    tf.pos_y = 40.0;
+    let out = apply_video_transform_rect(base, 576.0, &tf);
+    assert!((out.width() - 144.0).abs() < 1e-3);
+    assert!((out.height() - 270.0).abs() < 1e-3);
+    assert!((out.center().x - (base.center().x + 50.0)).abs() < 1e-3);
+    assert!((out.center().y - (base.center().y - 20.0)).abs() < 1e-3);
+
+    // 5. `VECTimelineCursor::paint` (`0x1829ca774–0x1829ca8cb`) stem spans exact 2 physical pixels
+    //    at `alpha = 120`, and `resolve_playhead_scrub_step` toggles solid-white pressed state cleanly
+    //    on cap, stem, or ruler press (both primary and secondary buttons) without dropping across clips.
+    for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+        let stem = compute_playhead_stem_rect(200.0, 414.0, 628.0, ppp);
+        assert!(((stem.width() * ppp) - 2.0).abs() < 1e-3);
+        assert!((stem.center().x - 200.0).abs() < 1e-3);
+    }
+    assert_eq!(PLAYHEAD_STEM_COLOR, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 120));
+
+    // Pressing on cap (stationary) turns solid-white immediately without jittering X.
+    let s1 = resolve_playhead_scrub_step(false, None, true, true, Some(200.0), true, false, true, false);
+    assert_eq!(s1, PlayheadScrubStep { scrubbing: true, last_x: Some(200.0), seek_to_x: None });
+    // Dragging horizontally while held continues scrubbing even when pointer leaves cap/stem (e.g. over clip).
+    let s2 = resolve_playhead_scrub_step(s1.scrubbing, s1.last_x, false, true, Some(240.0), false, false, false, false);
+    assert_eq!(s2, PlayheadScrubStep { scrubbing: true, last_x: Some(240.0), seek_to_x: Some(240.0) });
+    // Releasing mouse immediately returns cap to hollow white.
+    let s3 = resolve_playhead_scrub_step(s2.scrubbing, s2.last_x, false, false, Some(240.0), false, false, false, false);
+    assert_eq!(s3, PlayheadScrubStep { scrubbing: false, last_x: None, seek_to_x: None });
+    // Pressing on ruler away from cap immediately jumps playhead AND enters solid-white pressed state.
+    let s4 = resolve_playhead_scrub_step(false, None, true, true, Some(310.0), false, false, true, false);
+    assert_eq!(s4, PlayheadScrubStep { scrubbing: true, last_x: Some(310.0), seek_to_x: Some(310.0) });
+}
+
+#[test]
+fn rapid_scrub_then_immediate_play_transitions_cleanly_without_stall() {
+    let mut state = EditorWorkspaceState::new_project("Scrub Test", "");
+    let mid = state.add_imported_media(
+        "nonexistent_test_clip.mp4".into(),
+        "test.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".into(),
+    );
+    let clip_id = state
+        .add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".into())
+        .expect("clip added");
+    state.selected_media_id = None;
+
+    let mut ui_state = EditorUiState::default();
+    ui_state.player_target_phys_size = (304, 540);
+    let ctx = egui::Context::default();
+
+    // Simulate rapid back-and-forth playhead scrubbing (like CapCut reference recording).
+    let origin_x = 180.0_f32;
+    let px_per_sec = 16.0_f32;
+    for target_secs in [0.5_f32, 7.1, 3.7, 5.8, 6.0, 5.1, 3.8, 4.4, 4.6] {
+        ui_state.playhead_scrubbing = true;
+        scrub_timeline_playhead(
+            &mut state,
+            &mut ui_state,
+            origin_x,
+            px_per_sec,
+            origin_x + target_secs * px_per_sec,
+            &ctx,
+        );
+        assert!(!state.is_playing);
+        assert!(ui_state.playback.is_none());
+        assert!(ui_state.timeline_seek_dirty);
+        assert!((state.timeline_playhead_secs - f64::from(target_secs)).abs() < 1e-3);
+    }
+
+    // Immediately pressing Play clears scrubbing, flushes seek queue, and starts multi-track playback at exact scrubbed time.
+    toggle_timeline_playback(&mut state, &mut ui_state, &ctx);
+    assert!(state.is_playing);
+    assert!(!ui_state.playhead_scrubbing);
+    assert!(!ui_state.timeline_seek_dirty);
+    assert_eq!(ui_state.playback_clip_id, Some(clip_id));
+    assert!(ui_state.timeline_playback.is_some());
+    assert!((state.timeline_playhead_secs - 4.6).abs() < 1e-3);
+
+    // Immediately scrubbing again mid-playback halts playback cleanly with zero stuck state.
+    scrub_timeline_playhead(
+        &mut state,
+        &mut ui_state,
+        origin_x,
+        px_per_sec,
+        origin_x + 2.0 * px_per_sec,
+        &ctx,
+    );
+    assert!(!state.is_playing);
+    assert!(ui_state.playback.is_none());
+    assert!(ui_state.timeline_playback.is_none());
+    assert_eq!(ui_state.playback_clip_id, None);
+    assert!((state.timeline_playhead_secs - 2.0).abs() < 1e-3);
+}
+
+#[test]
+fn timeline_ruler_ticks_colors_and_accuracy_match_capcut_rea() {
+    // Exact CapCut 9.9 `VECTimelineRuler::paint` (`0x18294A180`) & `MainTimeLine.qml` L1413-1432 tokens.
+    assert_eq!(RULER_TOP_MARGIN, 3.0);
+    assert_eq!(RULER_HEIGHT_EXPANDED, 24.0);
+    assert_eq!(RULER_LONG_TICK_H, 11.0);
+    assert_eq!(RULER_SHORT_TICK_H, 6.0);
+    assert_eq!(RULER_TEXT_OFFSET_X, 4.0);
+    assert_eq!(RULER_TEXT_SIZE, 10.0);
+    assert_eq!(RULER_PIXEL_SIZE_1S, 300.0);
+    assert_eq!(RULER_LONG_TICK_COLOR, Color32::from_rgb(0x6D, 0x6D, 0x6D));
+    assert_eq!(RULER_SHORT_TICK_COLOR, Color32::from_rgb(0x40, 0x40, 0x40));
+    assert_eq!(RULER_TEXT_COLOR, Color32::from_rgb(0x6C, 0x6C, 0x6C));
+
+    // Exact CapCut `VECConstKeys::kRulerPixelSize*` (`VECreator.dll` `0x1811c7c90`–`0x1811c80e0`):
+    assert_eq!(select_ruler_accuracy(10.8, 30.0), RulerAccuracy { major_secs: 10.0, subdivisions: 10 });
+    assert_eq!(select_ruler_accuracy(16.0, 30.0), RulerAccuracy { major_secs: 10.0, subdivisions: 10 });
+    assert_eq!(select_ruler_accuracy(45.0, 30.0), RulerAccuracy { major_secs: 5.0, subdivisions: 10 });
+    assert_eq!(select_ruler_accuracy(80.0, 30.0), RulerAccuracy { major_secs: 3.0, subdivisions: 6 });
+    assert_eq!(select_ruler_accuracy(250.0, 30.0), RulerAccuracy { major_secs: 1.0, subdivisions: 10 });
+    assert_eq!(select_ruler_accuracy(450.0, 30.0), RulerAccuracy { major_secs: 0.5, subdivisions: 5 });
+    assert_eq!(select_ruler_accuracy(700.0, 30.0), RulerAccuracy { major_secs: 10.0 / 30.0, subdivisions: 10 });
+    // `840 px/s` (28px/frame @ 30fps, exact screenshot `media_1797070355940_5f34c175.png`): `5f`, 5 subdivisions.
+    let acc_5f = select_ruler_accuracy(840.0, 30.0);
+    assert!((acc_5f.major_secs - 5.0 / 30.0).abs() < 1e-6);
+    assert_eq!(acc_5f.subdivisions, 5);
+    assert_eq!(select_ruler_accuracy(1100.0, 30.0), RulerAccuracy { major_secs: 3.0 / 30.0, subdivisions: 3 });
+    assert_eq!(select_ruler_accuracy(1448.0, 30.0), RulerAccuracy { major_secs: 2.0 / 30.0, subdivisions: 2 });
+
+    // Label formatting matches `0x18265a820` (`MM:SS`, `H:MM:SS`, and unpadded `5f`/`10f`/`15f`/`20f`).
+    assert_eq!(format_ruler_label(0.0, 10.0, 30.0), "00:00");
+    assert_eq!(format_ruler_label(10.0, 10.0, 30.0), "00:10");
+    assert_eq!(format_ruler_label(60.0, 10.0, 30.0), "01:00");
+    assert_eq!(format_ruler_label(3665.0, 60.0, 30.0), "1:01:05");
+    assert_eq!(format_ruler_label(5.0 / 30.0, 5.0 / 30.0, 30.0), "5f");
+    assert_eq!(format_ruler_label(10.0 / 30.0, 5.0 / 30.0, 30.0), "10f");
+    assert_eq!(format_ruler_label(15.0 / 30.0, 5.0 / 30.0, 30.0), "15f");
+    assert_eq!(format_ruler_label(20.0 / 30.0, 5.0 / 30.0, 30.0), "20f");
+    assert_eq!(format_ruler_label(1.0, 5.0 / 30.0, 30.0), "00:01");
+
+    // CapCut `MainTimeLine.qml` L1788–1795 single-frame highlight box:
+    // hidden at `<= 300 px/s`, `28px × 24px` right of playhead at `840 px/s @ 30fps`.
+    let clip = Rect::from_min_max(Pos2::new(124.0, 30.0), Pos2::new(800.0, 54.0));
+    assert_eq!(compute_playhead_frame_highlight_rect(200.0, 30.0, 300.0, 30.0, clip), None);
+    let box_rect = compute_playhead_frame_highlight_rect(200.0, 30.0, 840.0, 30.0, clip)
+        .expect("frame highlight visible above kRulerPixelSize1s");
+    assert_eq!(box_rect, Rect::from_min_size(Pos2::new(200.0, 30.0), Vec2::new(28.0, 24.0)));
+
+    // Frame-snapping when scrubbing above `kRulerPixelSize1s`: pointer at `2.3f` snaps cleanly to `2f`.
+    let mut st = EditorWorkspaceState::new_project("Frame Snap", "");
+    let mid = st.add_imported_media(
+        "clip.mp4".into(),
+        "clip.mp4".into(),
+        MediaAssetKind::Video,
+        20.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".into(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".into());
+    let mut ui_st = EditorUiState::default();
+    let ctx = egui::Context::default();
+    scrub_timeline_playhead(&mut st, &mut ui_st, 180.0, 840.0, 180.0 + 2.3 * 28.0, &ctx);
+    assert!((st.timeline_playhead_secs - 2.0 / 30.0).abs() < 1e-6);
+}
+
+#[test]
+fn timeline_zoom_anchors_to_playhead_matching_capcut_rea() {
+    // Exact CapCut 9.9 `MainTimeLineCanvasModelImpl::setPixelSize` (`0x182706f6f`, `[0x18a6d5048] = 0.3`)
+    // + `onPixelSizeChanged` (`0x1826a7576–0x1826a761a`) scroll bounds & playhead screen-X lock.
+    let viewport_w = 880.0_f32;
+    let time_left_margin = 50.0_f32;
+    let header_div_x = 124.0_f32;
+    let playhead_min_x = header_div_x + time_left_margin;
+    let duration_secs = 20.2_f64;
+
+    // 1. Scroll bounds include `viewport_w * 0.3` trailing slack and `time_left_margin`.
+    let (content_w, max_scroll) =
+        compute_timeline_scroll_bounds(duration_secs, 100.0, viewport_w, time_left_margin, true);
+    let expected_content_w = time_left_margin + (duration_secs as f32) * 100.0 + viewport_w * 0.3;
+    assert!((content_w - expected_content_w).abs() < 1e-3);
+    assert!((max_scroll - (expected_content_w - viewport_w)).abs() < 1e-3);
+
+    // 2. Playhead at `00:07` (`media_1797072079115_d05f0d6e.png`): zooming IN from 64 -> 1448 px/s
+    //    and back OUT to 64 px/s keeps the playhead locked at the exact same screen X (`0.0px` drift).
+    let playhead_secs = 7.0_f64;
+    let mut pps = 64.0_f32;
+    let mut scroll_x = 200.0_f32;
+    let initial_screen_x = playhead_min_x + (playhead_secs as f32) * pps - scroll_x;
+    for &next_pps in &[96.0_f32, 160.0, 320.0, 640.0, 1200.0, 1448.0, 500.0, 128.0, 64.0] {
+        scroll_x = compute_playhead_anchored_scroll_x(
+            playhead_secs,
+            duration_secs,
+            pps,
+            next_pps,
+            scroll_x,
+            viewport_w,
+            time_left_margin,
+        );
+        pps = next_pps;
+        let screen_x = playhead_min_x + (playhead_secs as f32) * pps - scroll_x;
+        assert!(
+            (screen_x - initial_screen_x).abs() < 1e-2,
+            "playhead drifted at pps={next_pps}: got {screen_x}, expected {initial_screen_x}"
+        );
+        assert!(screen_x >= header_div_x && screen_x <= header_div_x + viewport_w);
+    }
+
+    // 3. Playhead at `00:00`: zooming IN repeatedly keeps `scroll_x == 0` and playhead glued at `playhead_min_x`.
+    let mut scroll_zero = 0.0_f32;
+    let mut pps_zero = 16.0_f32;
+    for &next_pps in &[32.0_f32, 80.0, 300.0, 840.0, 1448.0] {
+        scroll_zero = compute_playhead_anchored_scroll_x(
+            0.0,
+            duration_secs,
+            pps_zero,
+            next_pps,
+            scroll_zero,
+            viewport_w,
+            time_left_margin,
+        );
+        pps_zero = next_pps;
+        assert_eq!(scroll_zero, 0.0);
+    }
+
+    // 4. Playhead inside the `50px` Cover left-margin gutter (`old_screen_offset = -20px`, visible at
+    //    `header_div_x + 30px`) stays locked right in place when zooming IN.
+    let gutter_scroll = compute_playhead_anchored_scroll_x(
+        2.0,
+        duration_secs,
+        50.0,
+        200.0,
+        120.0, // `2.0 * 50 - 120 = -20` -> `playhead_x = playhead_min_x - 20 = header_div_x + 30`
+        viewport_w,
+        time_left_margin,
+    );
+    let gutter_screen_x = playhead_min_x + 2.0 * 200.0 - gutter_scroll;
+    assert!((gutter_screen_x - (header_div_x + 30.0)).abs() < 1e-2);
+
+    // 5. Playhead near clip end (`00:19.5` of `20.2s`): stays visible inside viewport through full zoom sweep.
+    let mut end_scroll = 0.0_f32;
+    let mut end_pps = 16.0_f32;
+    for &next_pps in &[32.0_f32, 64.0, 160.0, 480.0, 1200.0, 300.0, 40.0, 16.0] {
+        end_scroll = compute_playhead_anchored_scroll_x(
+            19.5,
+            duration_secs,
+            end_pps,
+            next_pps,
+            end_scroll,
+            viewport_w,
+            time_left_margin,
+        );
+        end_pps = next_pps;
+        let screen_x = playhead_min_x + 19.5 * end_pps - end_scroll;
+        assert!(
+            screen_x >= header_div_x && screen_x <= header_div_x + viewport_w,
+            "end playhead went off-screen at pps={next_pps}: screen_x={screen_x}"
+        );
+    }
+}
+
+#[test]
+fn timeline_playback_auto_pages_playhead_matching_capcut_rea() {
+    // Exact CapCut 9.9 `VECreator.dll` `0x1826a73ec–0x1826a747c` + `vtable+0x170` (`0x1826ee840`,
+    // `[0x18a6d53d8] = 10.0`): while zoomed in and playing, crossing the viewport edge turns the
+    // page so the playhead reappears at `viewport_w / 10.0` (`10%` from the left edge).
+    let viewport_w = 800.0_f32;
+    let time_left_margin = 50.0_f32;
+    let header_div_x = 124.0_f32;
+    let playhead_min_x = header_div_x + time_left_margin;
+    let duration_secs = 20.2_f64;
+    let pps = 840.0_f32; // deep frame-level zoom (`media_1797073852667_2c8aec3e.png`)
+    let (_, max_scroll) =
+        compute_timeline_scroll_bounds(duration_secs, pps, viewport_w, time_left_margin, true);
+
+    // 1. Continuous playback sweep from `00:00` to `00:15` at `840 px/s`: playhead NEVER leaves
+    //    the viewport and every page turn lands exactly at `header_div_x + viewport_w / 10.0`.
+    let mut scroll_x = 0.0_f32;
+    let mut suppressed = false;
+    let mut page_turns = 0usize;
+    for step in 0..=450 {
+        let t = f64::from(step) / 30.0;
+        let prev_scroll = scroll_x;
+        let (next_scroll, next_sup) = compute_playback_playhead_follow_scroll(
+            true,
+            false,
+            t,
+            pps,
+            scroll_x,
+            viewport_w,
+            time_left_margin,
+            max_scroll,
+            suppressed,
+        );
+        scroll_x = next_scroll;
+        suppressed = next_sup;
+        let screen_x = playhead_min_x + (t as f32) * pps - scroll_x;
+        assert!(
+            screen_x >= header_div_x - 0.5 && screen_x <= header_div_x + viewport_w + 0.5,
+            "playhead disappeared at t={t:.2}s: screen_x={screen_x}"
+        );
+        if (scroll_x - prev_scroll).abs() > 1.0 {
+            page_turns += 1;
+            assert!(
+                (screen_x - (header_div_x + viewport_w / 10.0)).abs() < 1e-2,
+                "page turn at t={t:.2}s landed at {screen_x}, expected {}",
+                header_div_x + viewport_w / 10.0
+            );
+        }
+    }
+    assert!(page_turns >= 10, "expected multiple CapCut page turns across 15s at 840 px/s");
+
+    // 2. Playback looping back to `00:00` when scrolled near `00:15` immediately jumps back to `0.0`.
+    let (rewound_scroll, rewound_sup) = compute_playback_playhead_follow_scroll(
+        true,
+        false,
+        0.0,
+        pps,
+        scroll_x,
+        viewport_w,
+        time_left_margin,
+        max_scroll,
+        false,
+    );
+    assert_eq!(rewound_scroll, 0.0);
+    assert!(!rewound_sup);
+
+    // 3. Manual horizontal scroll during playback suppresses follow (`0x591 -> 0xaa3 = 0`)
+    //    until playhead re-enters view (`0x1826a7461`) or playback stops (`0x1826a740d`).
+    let (manual_scroll, manual_sup) = compute_playback_playhead_follow_scroll(
+        true,
+        true,
+        10.0,
+        pps,
+        2000.0,
+        viewport_w,
+        time_left_margin,
+        max_scroll,
+        false,
+    );
+    assert_eq!(manual_scroll, 2000.0);
+    assert!(manual_sup);
+    // Next frame still off-screen while suppressed: does not fight the user's manual scroll.
+    let (held_scroll, held_sup) = compute_playback_playhead_follow_scroll(
+        true,
+        false,
+        10.1,
+        pps,
+        manual_scroll,
+        viewport_w,
+        time_left_margin,
+        max_scroll,
+        manual_sup,
+    );
+    assert_eq!(held_scroll, 2000.0);
+    assert!(held_sup);
+    // Pausing clears suppression so resuming playback immediately re-follows the playhead.
+    let (_, cleared_sup) = compute_playback_playhead_follow_scroll(
+        false,
+        false,
+        10.1,
+        pps,
+        held_scroll,
+        viewport_w,
+        time_left_margin,
+        max_scroll,
+        held_sup,
+    );
+    assert!(!cleared_sup);
+}
+
+#[test]
+fn timeline_volume_line_log_curve_and_tips_match_capcut_rea() {
+    // Exact CapCut 9.9 `SegmentKeyFrameAudioLine::volumeToYPosition` (`0x182a0b460`) and
+    // `yPositionToVolume` (`0x182a0b530`) on a `16px` waveform strip (`MainTimeLineSegmentVideo.qml:1463`).
+    let h = 16.0_f32;
+    assert!((volume_db_to_y(20.0, h) - 0.0).abs() < 1e-4);
+    assert!((volume_db_to_y(-60.0, h) - 16.0).abs() < 1e-4);
+    // `0.0dB` (`t = 0.75`): `17 - 17^0.75 ≈ 8.6256px` (just below vertical center).
+    let y0 = volume_db_to_y(0.0, h);
+    assert!((y0 - (17.0 - 17.0_f32.powf(0.75))).abs() < 1e-4);
+
+    // Round-trip across CapCut recording values (`-60`, `-23.1`, `-11.2`, `-2.9`, `0.0`, `3.1`, `6.3`, `11.0`, `20.0`).
+    for &db in &[-60.0_f32, -23.1, -11.2, -2.9, 0.0, 3.1, 6.3, 11.0, 20.0] {
+        let y = volume_db_to_y(db, h);
+        let back = y_to_volume_db(y, h);
+        assert!(
+            (back - db).abs() < 1e-3,
+            "volume round-trip mismatch for {db}dB: y={y}, back={back}"
+        );
+    }
+
+    // Exact tooltip strings (`MainTimeLineSegmentVideo.qml:1683`).
+    assert_eq!(format_volume_db_tip(-60.0), "-∞dB");
+    assert_eq!(format_volume_db_tip(-23.1), "-23.1dB");
+    assert_eq!(format_volume_db_tip(-0.02), "0.0dB");
+    assert_eq!(format_volume_db_tip(0.0), "0.0dB");
+    assert_eq!(format_volume_db_tip(6.3), "6.3dB");
+    assert_eq!(format_volume_db_tip(20.0), "20.0dB");
+
+    // Linear amplitude gain sanity (`-60dB` = true silence `0.0`, `0dB` = `1.0`, `+20dB` = `10.0`).
+    let mut st = EditorWorkspaceState::new_project("Vol Test", "");
+    let mid = st.add_imported_media(
+        "clip.mp4".into(),
+        "clip.mp4".into(),
+        MediaAssetKind::Video,
+        20.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".into(),
+    );
+    let cid = st.add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".into()).unwrap();
+    let clip = st.timeline_clips.iter_mut().find(|c| c.id == cid).unwrap();
+    assert_eq!(clip.volume_db, 0.0);
+    assert!((clip.volume_linear_gain() - 1.0).abs() < 1e-5);
+    clip.volume_db = -60.0;
+    assert_eq!(clip.volume_linear_gain(), 0.0);
+    clip.volume_db = 20.0;
+    assert!((clip.volume_linear_gain() - 10.0).abs() < 1e-4);
+
+    // CapCut `SoundWaveRenderer` (`VECreator.dll` `0x181eba29f–0x181eba39a`, `0x18f57fde0..0x18f57fdf4`)
+    // exact stacked bar colors (`#00777E` teal / `#F08A34` amber-orange / `#EA3223` red) on `16px` strip:
+    assert_eq!(WAVE_STRIP_BG, Color32::from_rgb(0x00, 0x4D, 0x52));
+    assert_eq!(WAVE_BAR_TEAL, Color32::from_rgb(0x00, 0x77, 0x7E));
+    assert_eq!(WAVE_BAR_WARN_ORANGE, Color32::from_rgb(0xF0, 0x8A, 0x34));
+    assert_eq!(WAVE_BAR_CLIP_RED, Color32::from_rgb(0xEA, 0x32, 0x23));
+    // Silence -> (0, 0, 0)
+    assert_eq!(compute_waveform_bar_zones(0.0, 16.0), (0.0, 0.0, 0.0));
+    // `-6 dBFS` (`0.50`) -> all teal (`14px`, zero orange/red)
+    assert_eq!(compute_waveform_bar_zones(0.50, 16.0), (14.0, 0.0, 0.0));
+    // `-3 dBFS` (`0.71`) -> `14px` teal + `1px` orange warning tip (zero red)
+    assert_eq!(compute_waveform_bar_zones(0.71, 16.0), (14.0, 1.0, 0.0));
+    // Overdriven `+20 dB` (`amp >= 1.0`) -> `14px` teal + `1px` orange + `1px` red clip cap!
+    assert_eq!(compute_waveform_bar_zones(2.5, 16.0), (14.0, 1.0, 1.0));
+    // Taller strip (`57px`, `100%` preset) preserves exact `44 : 4 : 4` dB zone ratio:
+    assert_eq!(compute_waveform_bar_zones(2.5, 57.0), (48.0, 5.0, 4.0));
+    // Unfeathered crisp mesh quads preserve exact `1×1` orange/red caps with full area (never collapsed).
+    let mut mesh = egui::Mesh::default();
+    push_crisp_quad(&mut mesh, Rect::from_min_max(Pos2::new(10.0, 1.0), Pos2::new(11.0, 2.0)), WAVE_BAR_WARN_ORANGE);
+    push_crisp_quad(&mut mesh, Rect::from_min_max(Pos2::new(10.0, 0.0), Pos2::new(11.0, 1.0)), WAVE_BAR_CLIP_RED);
+    assert_eq!(mesh.vertices.len(), 8);
+    assert_eq!(mesh.indices.len(), 12);
+    assert_eq!(mesh.vertices[0].color, WAVE_BAR_WARN_ORANGE);
+    assert_eq!(mesh.vertices[4].color, WAVE_BAR_CLIP_RED);
+}
+
+#[test]
+fn timeline_cover_metrics_and_spacing_match_capcut_rea() {
+    // Exact CapCut 10.0/9.9 `MainTimeLine.qml` + `MainTimeLineMainTrackInnerHeader.qml` +
+    // `VECContext.timelineOffset = 50.0` (`!ai_rough_cut_abtest`) geometry, even under fractional panel origins.
+    for x_off in [8.0_f32, 8.4, 8.6] {
+        let panel = Rect::from_min_size(Pos2::new(x_off, 368.0), Vec2::new(848.0, 274.0));
+        let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), 32.0));
+        for folded in [false, true] {
+            let canvas = compute_timeline_canvas_layout_ex(panel, tb, 0.0, folded, true);
+            let main = compute_main_track_layout(
+                panel,
+                &canvas,
+                TrackHeightMode::Default.clip_height_px(),
+                0.0,
+            );
+            assert_eq!(main.cover.size(), Vec2::splat(38.0));
+            assert_eq!(main.cover.min.x - canvas.header_divider.max.x, 4.0);
+            assert_eq!(canvas.playhead_min_x - main.cover.max.x, 8.0);
+            assert_eq!(canvas.playhead_min_x - canvas.header_divider.max.x, 50.0);
+            assert_eq!(main.cover.min.y - main.lane.min.y, TIMELINE_CLIP_HEAD_H);
+            assert_eq!(main.lane.max.y - main.cover.max.y, TIMELINE_CLIP_HEAD_H);
+        }
+    }
+
+    // Inside `38×38` `Cover` tile (`y=37..75` matching CapCut crop `y=37..74`):
+    // - `14×14` edit icon sits at `topMargin: 5` (`y=42..56`)
+    // - `"Cover"` (`OverlineRegular10`) sits at `bottomMargin: 5` (`center.y = 63`, DirectWrite baseline `y=67` / ink `y=60..66`).
+    let cover = Rect::from_min_size(Pos2::new(17.0, 37.0), Vec2::splat(38.0));
+    let inner = compute_cover_inner_layout(cover);
+    assert_eq!(inner.icon_rect, Rect::from_min_size(Pos2::new(29.0, 42.0), Vec2::splat(14.0)));
+    assert_eq!(inner.label_center, Pos2::new(36.0, 63.0));
+
+    // Border `dashPattern: [1, 3]` emits crisp `1×1` axis-aligned quads spaced at `4px` stride (`1px` dash, `3px` gap).
+    let (quads, _) = collect_dashed_rounded_rect_primitives(cover.shrink(0.5), 3.5, 1.0, 1.0, 3.0);
+    let top_row: Vec<Rect> = quads
+        .into_iter()
+        .filter(|q| (q.min.y - 37.0).abs() < 0.01 && (q.max.y - 38.0).abs() < 0.01)
+        .collect();
+    assert!(top_row.len() >= 6, "expected dotted [1,3] dashes on top edge, got {}", top_row.len());
+    for q in &top_row {
+        assert!((q.width() - 1.0).abs() < 1e-3 && (q.height() - 1.0).abs() < 1e-3);
+    }
+    // Adjacent dashes along top edge are spaced 4px apart (1px dash + 3px gap).
+    let mut xs: Vec<f32> = top_row.iter().map(|q| q.min.x).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    for pair in xs.windows(2) {
+        assert!((pair[1] - pair[0] - 4.0).abs() < 0.05, "unexpected dash spacing: {pair:?}");
+    }
+}
+
+#[test]
+fn media_toolbar_layout_matches_capcut_rea() {
+    // Default Vertical layout Media content area (`x=130..470`, `width=340px`, right below `y=44`).
+    let wide_content = Rect::from_min_size(Pos2::new(130.0, 44.0), Vec2::new(340.0, 260.0));
+    let l = compute_media_toolbar_layout(wide_content);
+
+    assert_eq!(l.top_y, 56.0);
+    assert_eq!(l.left_x, 142.0);
+    assert_eq!(l.import_btn, Rect::from_min_size(Pos2::new(142.0, 56.0), Vec2::new(72.0, 24.0)));
+    assert_eq!(l.record_btn.min.x - l.import_btn.max.x, 8.0);
+    assert_eq!(l.record_btn, Rect::from_min_size(Pos2::new(222.0, 56.0), Vec2::new(64.0, 24.0)));
+
+    // CapCut `LocalMediaImport.qml` `rightFunctionBar` (`width: 130, rightMargin: 12`) + `sep` + `searchBtn`.
+    let srch = l.search_btn.expect("search icon visible at 340px content width");
+    let sep_s = l.sep_search.expect("search sep visible at 340px content width");
+    let sep_ai = l.sep_ai_leading.expect("leading rightFunctionBar sep visible at 340px width");
+    let view = l.view_btn.expect("grid/list icon visible at 340px width");
+    let sep_vs = l.sep_view_sort.expect("view/sort sep visible");
+    let sort = l.sort_btn.expect("sort button visible at 340px width");
+
+    assert_eq!(srch.size(), Vec2::new(24.0, 24.0));
+    assert_eq!(view.size(), Vec2::new(24.0, 24.0));
+    assert_eq!(sort.size(), Vec2::new(32.0, 24.0));
+    assert_eq!(l.filter_btn.size(), Vec2::new(32.0, 24.0));
+    assert_eq!(wide_content.max.x - l.filter_btn.max.x, 27.0); // 12px margin + 15px in 130px row
+    assert_eq!(l.filter_btn.min.x - sort.max.x, 9.0);
+    assert_eq!(sort.min.x - view.max.x, 9.0);
+    assert_eq!(sep_vs.size(), Vec2::new(1.0, 8.0));
+    assert_eq!(l.sep_sort_filter.size(), Vec2::new(1.0, 8.0));
+    assert_eq!(sep_ai.size(), Vec2::new(1.0, 8.0));
+    assert_eq!(sep_s.size(), Vec2::new(1.0, 8.0));
+    assert_eq!(sep_s.min.x - srch.max.x, 2.0);
+    assert!(srch.min.x > l.record_btn.max.x);
+    assert!(l.blank_gap.width() >= 9.0);
+
+    // Compact Default layout (`276px` content width): drops trailing 15px pad & search to prevent overlap.
+    let narrow_content = Rect::from_min_size(Pos2::new(128.0, 44.0), Vec2::new(276.0, 260.0));
+    let nl = compute_media_toolbar_layout(narrow_content);
+    assert_eq!(narrow_content.max.x - nl.filter_btn.max.x, 12.0);
+    let nview = nl.view_btn.expect("grid/list fits cleanly at 276px");
+    assert!(nl.search_btn.is_none());
+    assert!(nview.min.x >= nl.record_btn.max.x + 2.0);
+
+    // `+ Import` dashed border `[2, 1]` emits crisp `2×1` interior quads at `3px` stride along top edge.
+    let (quads, _) = collect_dashed_rounded_rect_primitives(l.import_btn.shrink(0.5), 3.5, 1.0, 2.0, 1.0);
+    let top_row: Vec<Rect> = quads
+        .into_iter()
+        .filter(|q| (q.min.y - 56.0).abs() < 0.01 && (q.max.y - 57.0).abs() < 0.01)
+        .collect();
+    let mut interior_xs: Vec<f32> = top_row
+        .iter()
+        .filter(|q| (q.width() - 2.0).abs() < 1e-3 && (q.height() - 1.0).abs() < 1e-3)
+        .map(|q| q.min.x)
+        .collect();
+    assert!(interior_xs.len() >= 18, "expected [2,1] dashes along +Import top edge, got {}", interior_xs.len());
+    interior_xs.sort_by(|a, b| a.total_cmp(b));
+    for pair in interior_xs.windows(2) {
+        assert!((pair[1] - pair[0] - 3.0).abs() < 0.05, "unexpected +Import dash stride: {pair:?}");
+    }
+}
+
+#[test]
+fn timeline_drag_placeholder_cyan_insert_line_and_overlay_stack_match_capcut_rea() {
+    let mut st = EditorWorkspaceState::new_project("1212", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Downloads/1212_jernih_hd_1080p.mp4".into(),
+        "1212_jernih_hd_1080p.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1920,
+        1080,
+        30.0,
+        "21:40:00".into(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 1.0, "21:40:01".into());
+
+    let panel = Rect::from_min_size(Pos2::new(0.0, 480.0), Vec2::new(980.0, 320.0));
+    let tb = Rect::from_min_size(panel.min, Vec2::new(panel.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT));
+    let canvas = compute_timeline_canvas_layout_ex(panel, tb, 0.0, false, true);
+    let origin_x = canvas.playhead_min_x;
+    let pps = 10.0_f32;
+
+    // 0. Empty timeline (1st drag): `50px` main lane (`48px` gray placeholder at `00:00`).
+    let empty_st = EditorWorkspaceState::new_project("empty", "C:/Drafts");
+    let stack_empty = compute_timeline_track_stack(panel, &canvas, TIMELINE_EMPTY_MAIN_CLIP_H, 0, 0.0, 0.0);
+    assert_eq!(stack_empty.main.lane.height(), 50.0);
+    assert_eq!(stack_empty.main_clip_h, 48.0);
+    assert!(stack_empty.bottom_adsorb_rect.is_none());
+    match compute_timeline_drag_target(
+        Pos2::new(origin_x + 40.0, stack_empty.main.lane.min.y - 30.0),
+        origin_x,
+        pps,
+        20.2,
+        &stack_empty,
+        &empty_st,
+    ) {
+        TimelineDragTarget::ExistingTrack { track_index, start_secs, placeholder_rect, .. } => {
+            assert_eq!(track_index, 0);
+            assert!((start_secs - 0.0).abs() < 1e-6);
+            assert_eq!(placeholder_rect.height(), 48.0);
+            assert_eq!(placeholder_rect.min.x, origin_x.round());
+        }
+        other => panic!("expected empty main-track 48px placeholder, got {other:?}"),
+    }
+
+    // 1. Populated main track (2nd drag): full `74px` gray placeholder aligned top-to-bottom with clip 1 (`2px` seam).
+    let stack0 = compute_timeline_track_stack(panel, &canvas, TrackHeightMode::Default.clip_height_px(), 0, 0.0, 0.0);
+    assert_eq!(stack0.main.lane.height(), 76.0);
+    assert_eq!(stack0.main_clip_h, 74.0);
+    assert!(stack0.bottom_adsorb_rect.is_none());
+    let main_ptr = Pos2::new(origin_x + 260.0, stack0.main.lane.center().y);
+    match compute_timeline_drag_target(main_ptr, origin_x, pps, 20.2, &stack0, &st) {
+        TimelineDragTarget::ExistingTrack { track_index, start_secs, placeholder_rect, .. } => {
+            assert_eq!(track_index, 0);
+            assert!((start_secs - 20.2).abs() < 1e-4);
+            assert_eq!(placeholder_rect.height(), 74.0);
+            assert_eq!(placeholder_rect.min.y, stack0.main_clip_min_y);
+            assert_eq!(placeholder_rect.min.x, (origin_x + 202.0 + 2.0).round());
+        }
+        other => panic!("expected main-track ExistingTrack placeholder, got {other:?}"),
+    }
+
+    // 2. Dragging ABOVE main track near `00:00`: switches to `InsertOverlayTrack` cyan line (`track 1`),
+    //    snapped cleanly to `0.0s`, with NO main-track placeholder.
+    let above_ptr = Pos2::new(origin_x + 4.0, stack0.main.lane.min.y - 30.0);
+    match compute_timeline_drag_target(above_ptr, origin_x, pps, 20.2, &stack0, &st) {
+        TimelineDragTarget::InsertOverlayTrack { insert_track_index, start_secs, insert_line_y, .. } => {
+            assert_eq!(insert_track_index, 1);
+            assert!((start_secs - 0.0).abs() < 1e-6);
+            assert_eq!(insert_line_y, (stack0.main.lane.min.y - TIMELINE_TRACK_GAP).round());
+        }
+        other => panic!("expected InsertOverlayTrack above main track, got {other:?}"),
+    }
+
+    // 3. After dropping above main track: overlay track 1 (`52px` lane, `50px` clip, 5 header icons)
+    //    stacks `2px` above main.
+    st.add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 0.0, true, "21:40:02".into());
+    let stack1 = compute_timeline_track_stack(panel, &canvas, TrackHeightMode::Default.clip_height_px(), 1, 0.0, 0.0);
+    assert_eq!(stack1.overlays.len(), 1);
+    let ov1 = stack1.overlays[0];
+    assert_eq!(ov1.lane.height(), 52.0);
+    assert_eq!(ov1.clip_h, 50.0);
+    assert_eq!(ov1.header_icons.len(), 5);
+    assert_eq!(ov1.lane.max.y + TIMELINE_TRACK_GAP, stack1.main.lane.min.y);
+
+    // Dragging over existing clip on overlay track 1 inserts overlay track 2 above it, while
+    // dragging into free space after 20.2s on overlay track 1 targets ExistingTrack(1) (`50px`).
+    let overlap_ptr = Pos2::new(origin_x + 50.0, ov1.lane.center().y);
+    assert!(matches!(
+        compute_timeline_drag_target(overlap_ptr, origin_x, pps, 20.2, &stack1, &st),
+        TimelineDragTarget::InsertOverlayTrack { insert_track_index: 2, .. }
+    ));
+    let free_ov_ptr = Pos2::new(origin_x + 260.0, ov1.lane.center().y);
+    match compute_timeline_drag_target(free_ov_ptr, origin_x, pps, 10.0, &stack1, &st) {
+        TimelineDragTarget::ExistingTrack { track_index, placeholder_rect, .. } => {
+            assert_eq!(track_index, 1);
+            assert_eq!(placeholder_rect.height(), 50.0);
+        }
+        other => panic!("expected ExistingTrack(1) in free overlay space, got {other:?}"),
+    }
+
+    // 4. CapCut 10.0 `bottomAdsorbRect` (`MainTimeLine.qml:1172-1193`, pixel-verified `frame_038/052/058`):
+    //    at CapCut's ~272px timeline height (`vp_h ≈ 205px`), adding Overlay Track 2 pushes the natural
+    //    Main Track bottom past `vp_bot`, pinning Main Track to the bottom with an `8px` top apron
+    //    and clipping Track 1 behind `bottomAdsorbRect`; scrolling down (`scroll_y = 55`) seamlessly
+    //    releases `bottomAdsorbRect` so all 3 tracks glide up together.
+    let capcut_panel = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 274.0));
+    let capcut_tb = Rect::from_min_size(
+        capcut_panel.min,
+        Vec2::new(capcut_panel.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let capcut_canvas = compute_timeline_canvas_layout_ex(capcut_panel, capcut_tb, 0.0, false, true);
+    let adsorbed = compute_timeline_track_stack(
+        capcut_panel,
+        &capcut_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        2,
+        0.0,
+        0.0,
+    );
+    let adsorb_rect = adsorbed
+        .bottom_adsorb_rect
+        .expect("2 overlay tracks in ~205px viewport must activate bottomAdsorbRect");
+    assert_eq!(adsorb_rect.min.y, adsorbed.main.lane.min.y - TIMELINE_BOTTOM_ADSORB_APRON);
+    assert_eq!(adsorbed.overlay_clip_max_y, adsorb_rect.min.y);
+    assert!(adsorbed.max_scroll_y > 60.0);
+    // Track 1 peeks above `bottomAdsorbRect` while its bottom is clipped behind the dock.
+    assert!(adsorbed.overlays[0].lane.min.y < adsorb_rect.min.y);
+    assert!(adsorbed.overlays[0].lane.max.y > adsorb_rect.min.y);
+
+    let scrolled = compute_timeline_track_stack(
+        capcut_panel,
+        &capcut_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        2,
+        0.0,
+        55.0,
+    );
+    assert!(
+        scrolled.bottom_adsorb_rect.is_none(),
+        "scrolling down past natural Main Track bottom releases bottomAdsorbRect"
+    );
+    assert_eq!(
+        scrolled.overlays[0].lane.max.y + TIMELINE_TRACK_GAP,
+        scrolled.main.lane.min.y
+    );
+}
+
+#[test]
+fn intra_timeline_free_float_clip_drag_matches_capcut_rea() {
+    let mut st = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Downloads/1212_jernih_hd_1080p.mp4".into(),
+        "1212_jernih_hd_1080p.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1920,
+        1080,
+        30.0,
+        "06:02:44".into(),
+    );
+    let _main1 = st.add_media_to_timeline(mid, 0.0, 1.0, "06:02:44".into()).unwrap();
+    let ov1_id = st
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 0.0, true, "06:02:44".into())
+        .unwrap();
+
+    let capcut_panel = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 274.0));
+    let capcut_tb = Rect::from_min_size(
+        capcut_panel.min,
+        Vec2::new(capcut_panel.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let capcut_canvas = compute_timeline_canvas_layout_ex(capcut_panel, capcut_tb, 0.0, false, true);
+    let origin_x = capcut_canvas.playhead_min_x;
+    let pps = 10.0_f32;
+    let stack1 = compute_timeline_track_stack(
+        capcut_panel,
+        &capcut_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        1,
+        0.0,
+        0.0,
+    );
+    let ov1_lane = stack1.overlays[0].lane;
+
+    // 1. Dragging Track 1 clip UP above Track 1 (`frame_006`): `50px` float + horizontal cyan line.
+    let (f_up, t_up) = compute_clip_drag_target_and_float(
+        Pos2::new(origin_x + 120.0, ov1_lane.min.y - 12.0),
+        60.0,
+        25.0,
+        50.0,
+        ov1_id,
+        20.2,
+        origin_x,
+        pps,
+        &stack1,
+        &st,
+    );
+    assert_eq!(f_up.height(), 50.0);
+    assert!(matches!(
+        t_up,
+        TimelineDragTarget::InsertOverlayTrack { insert_track_index: 2, insert_line_y, .. }
+            if (insert_line_y - (ov1_lane.min.y - TIMELINE_TRACK_GAP).round()).abs() < 0.5
+    ));
+
+    // 2. Dragging Track 1 clip horizontally inside Track 1 (`frame_011`): `50px` gray placeholder.
+    let (_, t_ov) = compute_clip_drag_target_and_float(
+        Pos2::new(origin_x + 300.0, ov1_lane.center().y),
+        60.0,
+        25.0,
+        50.0,
+        ov1_id,
+        20.2,
+        origin_x,
+        pps,
+        &stack1,
+        &st,
+    );
+    match t_ov {
+        TimelineDragTarget::ExistingTrack { track_index, placeholder_rect, .. } => {
+            assert_eq!(track_index, 1);
+            assert_eq!(placeholder_rect.height(), 50.0);
+        }
+        other => panic!("expected ExistingTrack(1) 50px placeholder, got {other:?}"),
+    }
+
+    // 3. Dragging Track 1 clip DOWN onto Main Track (`frame_012` / `frame_062`): `50px` float
+    //    over full `74px` Main Track gray placeholder appended at `20.2s` (`2px` seam).
+    let (f_main, t_main) = compute_clip_drag_target_and_float(
+        Pos2::new(origin_x + 280.0, stack1.main.lane.center().y),
+        60.0,
+        25.0,
+        50.0,
+        ov1_id,
+        20.2,
+        origin_x,
+        pps,
+        &stack1,
+        &st,
+    );
+    assert_eq!(f_main.height(), 50.0);
+    match t_main {
+        TimelineDragTarget::ExistingTrack { track_index, start_secs, placeholder_rect, .. } => {
+            assert_eq!(track_index, 0);
+            assert!((start_secs - 20.2).abs() < 1e-4);
+            assert_eq!(placeholder_rect.height(), 74.0);
+            assert_eq!(placeholder_rect.min.y, stack1.main_clip_min_y);
+        }
+        other => panic!("expected ExistingTrack(0) 74px placeholder, got {other:?}"),
+    }
+
+    // 4. With 2 overlays + `bottomAdsorbRect` active (`frame_054` / `frame_055`):
+    //    dragging Track 2 clip to `20.2s` snaps (`snap_line_x.is_some()`), shows `50px` placeholder
+    //    on Track 2 while `center.y` is in Track 2, and targets peeking Track 1 when lowered.
+    let ov2_id = st
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 2, 0.0, true, "06:03:10".into())
+        .unwrap();
+    let stack2 = compute_timeline_track_stack(
+        capcut_panel,
+        &capcut_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        2,
+        0.0,
+        0.0,
+    );
+    assert!(stack2.bottom_adsorb_rect.is_some());
+    let ov2_lane = stack2.overlays[1].lane;
+    let ov1_peek_y = (stack2.overlays[0].lane.min.y + stack2.overlay_clip_max_y) * 0.5;
+    let (f_snap, t_t2) = compute_clip_drag_target_and_float(
+        Pos2::new(origin_x + 202.0 + 3.0 + 60.0, ov2_lane.center().y),
+        60.0,
+        25.0,
+        50.0,
+        ov2_id,
+        20.2,
+        origin_x,
+        pps,
+        &stack2,
+        &st,
+    );
+    assert_eq!(f_snap.min.x, (origin_x + 202.0).round());
+    assert!(t_t2.snap_line_x().is_some());
+    assert!(matches!(t_t2, TimelineDragTarget::ExistingTrack { track_index: 2, .. }));
+
+    let (_, t_t1_peek) = compute_clip_drag_target_and_float(
+        Pos2::new(origin_x + 202.0 + 60.0, ov1_peek_y),
+        60.0,
+        25.0,
+        50.0,
+        ov2_id,
+        20.2,
+        origin_x,
+        pps,
+        &stack2,
+        &st,
+    );
+    assert!(matches!(t_t1_peek, TimelineDragTarget::ExistingTrack { track_index: 1, .. }));
+
+    // 5. CapCut 10.0 2D multi-clip overlay group drag (`media_1797166246972_188006fc.mp4`
+    //    `seg1_15`, `seg2_06`, `seg3_09/10`, `seg3_15/16` + `VECreator.dll` `0x1826fec25` / `0x1826ee180`):
+    let mut st_m = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let mid_m = st_m.add_imported_media(
+        "C:/Downloads/1212_jernih_hd_1080p.mp4".into(),
+        "1212_jernih_hd_1080p.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1920,
+        1080,
+        30.0,
+        "19:49:00".into(),
+    );
+    let m0 = st_m.add_media_to_timeline(mid_m, 0.0, 1.0, "19:49:01".into()).unwrap();
+    assert!(st_m.split_timeline_clip_at_time(m0, 16.0));
+    let ov_a = st_m
+        .add_media_to_timeline_on_track(mid_m, 0.0, 1.0, 1, 0.0, true, "19:49:02".into())
+        .unwrap();
+    assert!(st_m.split_timeline_clip_at_time(ov_a, 8.0));
+    let ov_b = st_m.selected_timeline_clip_id.unwrap();
+    assert!(st_m.split_timeline_clip_at_time(ov_b, 12.0));
+    let ov_c = st_m.selected_timeline_clip_id.unwrap();
+    let group3 = vec![ov_a, ov_b, ov_c];
+    let stack_m = compute_timeline_track_stack(
+        capcut_panel,
+        &capcut_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        1,
+        0.0,
+        0.0,
+    );
+    let ov_lane = stack_m.overlays[0].lane;
+
+    // 5a. Cursor tip above `ov_lane.min.y` immediately shows `InsertOverlayTrack(2)` (`seg1_15` / `seg3_15`),
+    //     and shifting right by ~4.0s snaps internal seam `ov_b | ov_c` (12.0s + 4.0s = 16.0s) to Main seam `16.0s` (`seg3_16`)!
+    let press_p = Pos2::new(origin_x + 150.0, ov_lane.min.y + 12.0);
+    let (_, dx_snap, _, commit_snap, t_snap) = compute_clip_group_drag_target_and_float(
+        Pos2::new(origin_x + 150.0 + 40.0 + 2.5, ov_lane.min.y - 3.0),
+        press_p,
+        150.0 - 120.0,
+        12.0,
+        50.0,
+        ov_c,
+        &group3,
+        origin_x,
+        pps,
+        &stack_m,
+        &st_m,
+    );
+    assert!((dx_snap - 40.0).abs() < 0.5);
+    assert!((commit_snap - 4.0).abs() < 1e-4);
+    assert!(matches!(
+        t_snap,
+        TimelineDragTarget::InsertOverlayTrack {
+            insert_track_index: 2,
+            snap_line_x: Some(sx),
+            ..
+        } if (sx - (origin_x + 160.0).round()).abs() < 0.5
+    ));
+
+    // 5b. Dragging all 3 clips LEFT past `00:00` (`seg3_09`/`seg3_10`) lets visual `float_dx_px` go
+    //     negative past `origin_x` while clamping `commit_delta_secs` cleanly to `0.0` (`left_seg3`).
+    let (_, dx_left, _, commit_left, _) = compute_clip_group_drag_target_and_float(
+        Pos2::new(origin_x + 150.0 - 30.0, ov_lane.min.y - 8.0),
+        press_p,
+        30.0,
+        12.0,
+        50.0,
+        ov_c,
+        &group3,
+        origin_x,
+        pps,
+        &stack_m,
+        &st_m,
+    );
+    assert!(dx_left < -20.0, "visual float must extend left past 00:00, got {dx_left}");
+    assert!(commit_left.abs() < 1e-4, "commit delta must clamp leftmost clip to 0.0, got {commit_left}");
+}
+
+#[test]
+fn dragged_narrow_timeline_clip_clips_caption_inside_shadow_bkg_matching_capcut_10_rea() {
+    let mut st = EditorWorkspaceState::new_project("1213", "C:/tmp");
+    let mid = st.add_imported_media(
+        "1212_jernih_hd_1080p.mp4".into(),
+        "C:/tmp/1212_jernih_hd_1080p.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "13:04:00".into(),
+    );
+    let clip_id = st
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "13:04:01".into())
+        .unwrap();
+    let panel = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(854.0, 274.0));
+    let tb = Rect::from_min_size(
+        panel.min,
+        Vec2::new(panel.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let canvas = compute_timeline_canvas_layout_ex(panel, tb, 0.0, false, true);
+    let origin_x = canvas.playhead_min_x;
+    // Zoomed out so a 20.2s clip renders at ~36px wide (far narrower than its ~140px filename pill).
+    let pps = 1.8_f32;
+    let stack = compute_timeline_track_stack(
+        panel,
+        &canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        0,
+        0.0,
+        0.0,
+    );
+    let stationary = compute_timeline_clip_rect(
+        origin_x,
+        0.0,
+        20.2,
+        pps,
+        stack.main_clip_min_y,
+        stack.main_clip_h,
+    );
+    let (float_rect, _) = compute_clip_drag_target_and_float(
+        Pos2::new(origin_x + 40.0, stack.main.lane.min.y - 30.0),
+        18.0,
+        25.0,
+        TIMELINE_OVERLAY_CLIP_H,
+        clip_id,
+        20.2,
+        origin_x,
+        pps,
+        &stack,
+        &st,
+    );
+    // `MainTimeLineSegment.qml` L451 (`shadowBkg` `rightMargin: 1`): dragged clip width matches stationary width.
+    assert_eq!(float_rect.width(), stationary.width());
+
+    // Even when parent clip is the full timeline canvas (`canvas_clip`), `compute_timeline_clip_head_clip_rect`
+    // strictly confines title pills inside `float_rect`'s `18px` header (`MainTimeLineSegmentVideo.qml` L1366).
+    let canvas_clip = Rect::from_min_max(
+        Pos2::new(canvas.header_divider.max.x, canvas.header_divider.min.y),
+        Pos2::new(panel.max.x - 6.0, canvas.scrollbar_rect.min.y - 2.0),
+    );
+    let float_head = Rect::from_min_size(
+        float_rect.min,
+        Vec2::new(float_rect.width(), TIMELINE_CLIP_HEAD_H),
+    );
+    let vis_head = compute_timeline_clip_head_clip_rect(float_head, canvas_clip);
+    assert_eq!(vis_head.min.x, float_rect.min.x);
+    assert_eq!(vis_head.max.x, float_rect.max.x);
+    assert_eq!(vis_head.height(), TIMELINE_CLIP_HEAD_H);
+
+    // Selection handles (`rangeSliderLeft`/`Right`, `MainTimeLineSegment.qml` L1350/L1562) stay outside `float_rect`.
+    let border = compute_timeline_selection_border_rects(float_rect);
+    assert_eq!(border.left_handle.max.x, float_rect.min.x);
+    assert_eq!(border.right_handle.min.x, float_rect.max.x);
+}
+
+#[test]
+fn timeline_edge_auto_scroll_matches_capcut_qml_and_vecreator_constants() {
+    let vp = Rect::from_min_max(Pos2::new(135.0, 427.0), Pos2::new(848.0, 632.0));
+
+    // Inside safe interior `[155 .. 828]`: zero auto-scroll, timer resets.
+    let (sx, sy, st, moved) = step_timeline_edge_auto_scroll(
+        Pos2::new(400.0, 500.0),
+        vp,
+        1000.0,
+        5000.0,
+        20.0,
+        80.0,
+        true,
+        Some(10.0),
+        10.5,
+        0.020,
+    );
+    assert_eq!(sx, 1000.0);
+    assert_eq!(sy, 20.0);
+    assert!(st.is_none());
+    assert!(!moved);
+
+    // Within `20px` right margin (`x = 835`) on first tick (`elapsed = 0`): CapCut `initialHorizontalStep = 12px/20ms`.
+    let (sx_r1, _, st_r1, moved_r1) = step_timeline_edge_auto_scroll(
+        Pos2::new(835.0, 500.0),
+        vp,
+        1000.0,
+        5000.0,
+        0.0,
+        0.0,
+        false,
+        None,
+        10.0,
+        0.020,
+    );
+    assert!(moved_r1);
+    assert_eq!(st_r1, Some(10.0));
+    assert!((sx_r1 - 1012.0).abs() < 1e-3);
+
+    // After `4.0s` continuous hold at right margin: ramps smoothly to `scrolHorizontalStep = 60px/20ms`.
+    let (sx_r_max, _, _, moved_r_max) = step_timeline_edge_auto_scroll(
+        Pos2::new(835.0, 500.0),
+        vp,
+        1000.0,
+        5000.0,
+        0.0,
+        0.0,
+        false,
+        Some(10.0),
+        14.5,
+        0.020,
+    );
+    assert!(moved_r_max);
+    assert!((sx_r_max - 1060.0).abs() < 1e-3);
+
+    // Dragging past left edge into track header (`x = 24`, overshoot `111px`): accelerates smoothly left.
+    let (sx_l_over, _, _, moved_l_over) = step_timeline_edge_auto_scroll(
+        Pos2::new(24.0, 500.0),
+        vp,
+        2000.0,
+        5000.0,
+        0.0,
+        0.0,
+        false,
+        Some(10.0),
+        10.1,
+        0.020,
+    );
+    assert!(moved_l_over);
+    let expected_step = 12.0 + 111.0 * TIMELINE_AUTO_SCROLL_OVERSHOOT_FACTOR;
+    assert!((sx_l_over - (2000.0 - expected_step)).abs() < 1e-2);
+
+    // At `scroll_x == 0.0` dragging left stops cleanly without going negative.
+    let (sx_zero, _, st_zero, moved_zero) = step_timeline_edge_auto_scroll(
+        Pos2::new(24.0, 500.0),
+        vp,
+        0.0,
+        5000.0,
+        0.0,
+        0.0,
+        false,
+        Some(10.0),
+        11.0,
+        0.020,
+    );
+    assert_eq!(sx_zero, 0.0);
+    assert!(st_zero.is_none());
+    assert!(!moved_zero);
+}
+
+#[test]
+fn multitrack_timeline_audio_specs_and_live_gains_mix_main_and_overlay() {
+    let mut state = EditorWorkspaceState::new_project("MultiTrackMix", "C:/Projects");
+    let mid = state.add_imported_media(
+        "C:/Downloads/1212_jernih_hd_1080p.mp4".into(),
+        "1212_jernih_hd_1080p.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "06:33:18".into(),
+    );
+    let main_id = state
+        .add_media_to_timeline(mid, 0.0, 1.0, "06:33:20".into())
+        .expect("main clip added");
+    let over_id = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 1.4, true, "06:33:40".into())
+        .expect("overlay clip added");
+
+    // Both Main Track (0.0..20.2s) and Overlay Track 1 (1.4..21.6s) enter the audio mixer bus.
+    let specs = build_timeline_audio_specs(&state);
+    assert_eq!(specs.len(), 2);
+    assert_eq!(specs[0].clip_id, main_id);
+    assert!((specs[0].start_secs - 0.0).abs() < 1e-6);
+    assert_eq!(specs[1].clip_id, over_id);
+    assert!((specs[1].start_secs - 1.4).abs() < 1e-6);
+    assert!((specs[0].gain - 1.0).abs() < 1e-4);
+    assert!((specs[1].gain - 1.0).abs() < 1e-4);
+
+    // Muting Overlay Track 1 silences ONLY Overlay Track 1 while Main Track keeps unity gain.
+    state.toggle_track_muted(1);
+    let gains = build_timeline_live_gains(&state);
+    let main_gain = gains.iter().find(|&&(id, _)| id == main_id).unwrap().1;
+    let over_gain = gains.iter().find(|&&(id, _)| id == over_id).unwrap().1;
+    assert!((main_gain - 1.0).abs() < 1e-4);
+    assert_eq!(over_gain, 0.0);
+
+    // Hiding Overlay Track 1 (eye icon) silences its audio too (`videoeditor.dll` `0x181718625`),
+    // while keeping Main Track audible and preserving Overlay Track 1's independent Mute flag.
+    state.toggle_track_muted(1);
+    state.toggle_track_hidden(1);
+    assert!(!state.is_track_muted(1));
+    let specs_hidden = build_timeline_audio_specs(&state);
+    assert_eq!(specs_hidden.iter().find(|s| s.clip_id == over_id).unwrap().gain, 0.0);
+    assert!((specs_hidden.iter().find(|s| s.clip_id == main_id).unwrap().gain - 1.0).abs() < 1e-4);
+    let gains_hidden = build_timeline_live_gains(&state);
+    let over_gain_hidden = gains_hidden.iter().find(|&&(id, _)| id == over_id).unwrap().1;
+    let main_gain_hidden = gains_hidden.iter().find(|&&(id, _)| id == main_id).unwrap().1;
+    assert_eq!(over_gain_hidden, 0.0);
+    assert!((main_gain_hidden - 1.0).abs() < 1e-4);
+
+    // Unhiding Overlay Track 1 immediately restores its audio gain to 1.0 (since Mute was off).
+    state.toggle_track_hidden(1);
+    let gains_restored = build_timeline_live_gains(&state);
+    assert!((gains_restored.iter().find(|&&(id, _)| id == over_id).unwrap().1 - 1.0).abs() < 1e-4);
+
+    // Hiding Main Track silences Main Track audio too (both specs and live gains = 0.0).
+    state.toggle_track_hidden(0);
+    assert_eq!(build_timeline_audio_specs(&state).iter().find(|s| s.clip_id == main_id).unwrap().gain, 0.0);
+    assert_eq!(build_timeline_live_gains(&state).iter().find(|&&(id, _)| id == main_id).unwrap().1, 0.0);
+}
+
+#[test]
+fn timeline_selection_range_sliders_match_capcut_qml_and_svg_rea() {
+    // Exact CapCut 10.0 `MainTimeLineSegment.qml` (L99, L1352, L1537, L1548, L1563) &
+    // `VECreator.dll` `L-L.svg` (`0x958af90`), `R-L.svg` (`0x9591367`), `L-S.svg` (`0x958cd1b`).
+    assert_eq!(TIMELINE_RANGE_SLIDER_W, 3.0);
+    assert_eq!(TIMELINE_RANGE_SLIDER_BAR_H, 1.0);
+    assert_eq!(TIMELINE_RANGE_SLIDER_RADIUS, 3);
+    assert_eq!(TIMELINE_RANGE_SLIDER_DOT_COLOR, Color32::from_rgb(0xB2, 0xB2, 0xB2));
+
+    // Main Track (`74px` height): 3px outer left/right caps + 1px top/bottom bars + 2px dot pitch.
+    let main_clip = Rect::from_min_size(Pos2::new(180.0, 520.0), Vec2::new(220.0, 74.0));
+    let mb = compute_timeline_selection_border_rects(main_clip);
+    assert_eq!(mb.left_handle, Rect::from_min_size(Pos2::new(177.0, 520.0), Vec2::new(3.0, 74.0)));
+    assert_eq!(mb.right_handle, Rect::from_min_size(Pos2::new(400.0, 520.0), Vec2::new(3.0, 74.0)));
+    assert_eq!(mb.top_bar, Rect::from_min_size(Pos2::new(180.0, 520.0), Vec2::new(220.0, 1.0)));
+    assert_eq!(mb.bottom_bar, Rect::from_min_size(Pos2::new(180.0, 593.0), Vec2::new(220.0, 1.0)));
+    assert_eq!(mb.dot_step, 2.0);
+
+    // Overlay Track (`50px` height): identical 3px outer left/right caps + 1px top/bottom bars + 2px dot pitch.
+    let ov_clip = Rect::from_min_size(Pos2::new(210.0, 462.0), Vec2::new(220.0, 50.0));
+    let ob = compute_timeline_selection_border_rects(ov_clip);
+    assert_eq!(ob.left_handle, Rect::from_min_size(Pos2::new(207.0, 462.0), Vec2::new(3.0, 50.0)));
+    assert_eq!(ob.right_handle, Rect::from_min_size(Pos2::new(430.0, 462.0), Vec2::new(3.0, 50.0)));
+    assert_eq!(ob.top_bar.height(), 1.0);
+    assert_eq!(ob.bottom_bar.height(), 1.0);
+    assert_eq!(ob.dot_step, 2.0);
+
+    // Compact track (`18px`, matching `L-XS.svg` `0x958a253`): tighter 1.5px dot pitch.
+    let xs_clip = Rect::from_min_size(Pos2::new(180.0, 440.0), Vec2::new(100.0, 18.0));
+    assert_eq!(compute_timeline_selection_border_rects(xs_clip).dot_step, 1.5);
+}
+
+#[test]
+fn timeline_clip_seam_right_margin_matches_capcut_shadow_bkg_rea() {
+    // Exact CapCut 10.0 `MainTimeLineSegment.qml` L451 (`shadowBkg.anchors.rightMargin: 1`)
+    // + `MainTimeLineSegmentVideo.qml` L1453-1454 (`frameContent.anchors.{left,right}Margin: 1`).
+    assert_eq!(TIMELINE_CLIP_SEAM_RIGHT_MARGIN, 1.0);
+    assert_eq!(TIMELINE_CLIP_FRAME_SIDE_MARGIN, 1.0);
+
+    // Two contiguous clips at `t = 20.2s` across standard AND deep frame-zoom (`1500 px/s`):
+    // must always leave an exact `1.0px` seam with zero rounding drift between Clip 1 & Clip 2.
+    for pps in [10.89_f32, 48.0, 300.0, 1500.0] {
+        let c1 = compute_timeline_clip_rect(180.0, 0.0, 20.2, pps, 520.0, 74.0);
+        let c2 = compute_timeline_clip_rect(180.0, 20.2, 40.4, pps, 520.0, 74.0);
+        assert!(
+            ((c2.min.x - c1.max.x) - 1.0).abs() < 1e-4,
+            "expected exact 1.0px seam at pps={pps}, got {}",
+            c2.min.x - c1.max.x
+        );
+    }
+}
+
+#[test]
+fn timeline_playhead_auto_snapping_matches_capcut_adsorb_rea() {
+    // Exact CapCut 10.0 `MainTimeLineCursorModelImpl::xToAdsorbedTime` (`0x182a09d40`) ->
+    // `MainTimeLineAdsorbModelImpl::adsorbSegment` (`0x182b2e8e0`, `[0x18b0064f0] = 6.0` px).
+    assert_eq!(TIMELINE_ADSORB_RADIUS_PX, 6.0);
+
+    let mut st = EditorWorkspaceState::new_project("Snap Test", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "clip.mp4".into(),
+        "clip.mp4".into(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "07:19:00".into(),
+    );
+    let c1_id = st.add_media_to_timeline(mid, 0.0, 1.0, "07:19:01".into()).unwrap();
+    // Move playhead to end of Clip 1 (`20.2s`) so clicking `+` appends Clip 2 at `20.2..40.4`.
+    st.timeline_playhead_secs = 20.2;
+    let c2_id = st.add_media_to_timeline(mid, 0.0, 1.0, "07:19:02".into()).unwrap();
+    let ov_id = st
+        .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 8.0, true, "07:19:03".into())
+        .unwrap();
+    assert_ne!(c1_id, c2_id);
+    assert_ne!(c2_id, ov_id);
+
+    let mut ui_st = EditorUiState::default();
+    let ctx = egui::Context::default();
+    let origin_x = 180.0_f32;
+    let pps = 38.0_f32; // Matches CapCut recording zoom (~47.6 phys px/s @ 125% DPI)
+    let seam_x = origin_x + 20.2 * pps;
+
+    // 1. Approaching seam from left: `6.5px` away does NOT snap; `6.0px..0px..+6.0px` locks
+    //    dead-on `20.2s` and shows Clip 2 frame #0 (`src_time == 0.0`), then breaks at `+6.5px`.
+    scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x - 6.5, &ctx);
+    assert!((st.timeline_playhead_secs - 20.2).abs() > 0.1);
+    assert_eq!(st.active_visible_video_clip_at(st.timeline_playhead_secs).unwrap().0.id, c1_id);
+
+    for offset_px in [-6.0_f32, -3.0, -0.5, 0.0, 2.5, 6.0] {
+        scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x + offset_px, &ctx);
+        assert!(
+            (st.timeline_playhead_secs - 20.2).abs() < 1e-9,
+            "expected snap to 20.2 at offset {offset_px}px, got {}",
+            st.timeline_playhead_secs
+        );
+        let (active, _) = st.active_visible_video_clip_at(st.timeline_playhead_secs).unwrap();
+        assert_eq!(active.id, c2_id, "seam snap must display incoming Clip 2 frame #0");
+        assert_eq!(
+            timeline_clip_source_secs(
+                active.start_secs,
+                active.trim_in_secs,
+                active.trim_out_secs,
+                st.timeline_playhead_secs,
+            ),
+            0.0
+        );
+    }
+
+    scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x + 6.5, &ctx);
+    assert!(st.timeline_playhead_secs > 20.3);
+
+    // 2. Also snaps to overlay clip start (`8.0s`) and end (`18.1s`) edges across tracks.
+    let ov_start_x = origin_x + 8.0 * pps;
+    scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, ov_start_x - 4.0, &ctx);
+    assert!((st.timeline_playhead_secs - 8.0).abs() < 1e-9);
+    let ov_end_x = origin_x + 18.1 * pps;
+    scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, ov_end_x + 4.0, &ctx);
+    assert!((st.timeline_playhead_secs - 18.1).abs() < 1e-9);
+
+    // 3. High-zoom frame mode (`840 px/s`): seam snap still locks dead-on `20.2s` within `6px`.
+    let zoom_seam_x = origin_x + 20.2 * 840.0;
+    scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, 840.0, zoom_seam_x - 5.0, &ctx);
+    assert!((st.timeline_playhead_secs - 20.2).abs() < 1e-9);
+
+    // 4. Turning `Auto snapping (N)` OFF disables playhead snapping completely.
+    st.timeline.auto_snapping = false;
+    scrub_timeline_playhead(&mut st, &mut ui_st, origin_x, pps, seam_x - 3.0, &ctx);
+    let expected_free = 20.2 - f64::from(3.0 / pps);
+    assert!((st.timeline_playhead_secs - expected_free).abs() < 1e-4);
+}
+
+#[test]
+fn timeline_playhead_hover_cursor_ignores_stationary_pass_matching_capcut_qml() {
+    // Exact CapCut 10.0 `MainTimeLine.qml` (`cursorMouseArea` L1948-1972 `setHoverCursor`):
+    // 1. Stationary mouse parked ahead of moving playhead during playback: stays Arrow (`false`)
+    //    even while the playhead stem sweeps straight underneath it.
+    let mut active = false;
+    active = resolve_playhead_hover_cursor(active, false, false, true, false, false);
+    assert!(!active);
+    active = resolve_playhead_hover_cursor(active, true, false, true, false, false);
+    assert!(!active, "stationary arrow must stay Arrow when playhead glides underneath");
+
+    // 2. Actively moving mouse onto the playhead immediately activates `<|>`, stays active
+    //    while resting on the stem, and reverts cleanly once mouse/playhead separates.
+    active = resolve_playhead_hover_cursor(active, true, false, true, false, true);
+    assert!(active);
+    active = resolve_playhead_hover_cursor(active, true, false, true, false, false);
+    assert!(active, "resting mouse on stem keeps <|> without flicker");
+    active = resolve_playhead_hover_cursor(active, false, false, true, false, false);
+    assert!(!active, "separating from stem reverts to Arrow");
+
+    // 3. Pressing/dragging playhead locks `<|>` inside canvas X and retains `<|>` right after
+    //    release while pointer remains on the stem, suppressed immediately by fold-line hover.
+    active = resolve_playhead_hover_cursor(false, false, true, true, false, false);
+    assert!(active);
+    active = resolve_playhead_hover_cursor(active, true, false, true, false, false);
+    assert!(active);
+    assert!(!resolve_playhead_hover_cursor(active, true, true, true, true, true));
+}
+
+#[test]
+fn timeline_marquee_box_and_multiselect_match_capcut_qml_rea() {
+    // Exact CapCut 10.0 `MainTimeLine.qml` L606 (`multiSelectMoveThreshold: 4`), `ScalableSelectBox`
+    // (`Transparency_White_008` fill + `1px` `Transparency_White_012` border), and `boxSelectMouseDrag`.
+    assert_eq!(TIMELINE_MARQUEE_THRESHOLD_PX, 4.0);
+    assert_eq!(TIMELINE_MARQUEE_FILL_COLOR, Color32::from_rgba_unmultiplied(255, 255, 255, 21));
+    assert_eq!(TIMELINE_MARQUEE_BORDER_COLOR, Color32::from_rgba_unmultiplied(255, 255, 255, 31));
+
+    let anchor = Pos2::new(205.0, 451.0);
+    // Sub-threshold drag (`< 4px` on either axis) stays inactive so a click still seeks playhead.
+    assert_eq!(resolve_timeline_marquee_rect(anchor, Pos2::new(208.5, 456.0), false), None);
+    assert_eq!(resolve_timeline_marquee_rect(anchor, Pos2::new(220.0, 454.5), false), None);
+
+    // Once `>= 4px` on both axes, activates in any drag direction (top-left -> bottom-right OR bottom -> top).
+    let box_dr = resolve_timeline_marquee_rect(anchor, Pos2::new(370.0, 555.0), false)
+        .expect("marquee activates once |dx|>=4 && |dy|>=4");
+    assert_eq!(box_dr, Rect::from_min_max(Pos2::new(205.0, 451.0), Pos2::new(370.0, 555.0)));
+
+    let box_ul = resolve_timeline_marquee_rect(Pos2::new(350.0, 620.0), Pos2::new(260.0, 510.0), false)
+        .expect("marquee supports upward/leftward drags");
+    assert_eq!(box_ul, Rect::from_min_max(Pos2::new(260.0, 510.0), Pos2::new(350.0, 620.0)));
+
+    // Hit-test selects ONLY clips whose visible clipped rect intersects the marquee box.
+    let clips = [
+        (1_u64, Rect::from_min_size(Pos2::new(182.0, 560.0), Vec2::new(180.0, 74.0))), // Main Track
+        (2_u64, Rect::from_min_size(Pos2::new(280.0, 500.0), Vec2::new(180.0, 50.0))), // Track 1
+        (3_u64, Rect::from_min_size(Pos2::new(305.0, 444.0), Vec2::new(180.0, 50.0))), // Track 2
+    ];
+    // Dragging over Track 2 + Track 1 selects `[2, 3]` and leaves Main Track `1` unselected.
+    assert_eq!(collect_marquee_hit_clip_ids(box_dr, &clips, false, &[]), vec![2, 3]);
+    // Upward drag from below Main Track across Main Track + Track 1 selects `[1, 2]`.
+    assert_eq!(collect_marquee_hit_clip_ids(box_ul, &clips, false, &[]), vec![1, 2]);
+    // Additive (`Ctrl`) preserves existing selection `[1]` while adding newly intersected `[2, 3]`.
+    assert_eq!(collect_marquee_hit_clip_ids(box_dr, &clips, true, &[1]), vec![1, 2, 3]);
+}
+
+#[test]
+fn ai_clipper_footer_bar_matches_capcut_10_qml_and_rea() {
+    // Exact CapCut 10.0 `LocalMediaImport2.qml:964-1054` (`roughCutEnter`) +
+    // `AIClipperStatusBar.qml` + `AIClipperGradientButton.qml` + pixel verification (`336×40` bar).
+    let content_rect = Rect::from_min_max(Pos2::new(7.0, 100.0), Pos2::new(344.0, 351.0));
+    let layout = compute_ai_clipper_bar_layout(content_rect, 150.0, 51.0, 75.0, 29.0);
+
+    // Starts 1px right of vertical sidebar divider (`x=8..344`, width=336), total container 41px.
+    assert_eq!(layout.container_rect.min.x, 8.0);
+    assert_eq!(layout.container_rect.width(), 336.0);
+    assert_eq!(layout.container_rect.height(), 41.0);
+    // Combined 2px `#1C1C1C` top separator (`1px` `aicutSeperator` + `1px` `AIClipperStatusBar` border).
+    assert_eq!(layout.top_divider_rect.height(), 2.0);
+    assert_eq!(layout.bar_rect.height(), 40.0);
+    assert_eq!(layout.fill_rect.height(), 39.0);
+    assert_eq!(AI_CLIPPER_DIVIDER_COLOR, Color32::from_rgb(0x1C, 0x1C, 0x1C));
+    assert_eq!(AI_CLIPPER_BG, Color32::from_rgb(0x30, 0x30, 0x30));
+
+    // Left group: `12px` leftMargin, `20×20` icon, `4px` spacing -> title at `relX = 36`.
+    assert_eq!(layout.icon_rect.min.x - layout.bar_rect.min.x, 12.0);
+    assert_eq!(layout.icon_rect.size(), Vec2::splat(20.0));
+    assert_eq!(layout.title_pos.x - layout.bar_rect.min.x, 36.0);
+
+    // Right CTA button (`AIClipperGradientButton`): `h=22`, `r=4`, `rightMargin=12`, `relY=9`.
+    assert_eq!(layout.start_btn_rect.size(), Vec2::new(87.0, 22.0));
+    assert_eq!(layout.bar_rect.max.x - layout.start_btn_rect.max.x, 12.0);
+    assert_eq!(layout.start_btn_rect.min.y - layout.bar_rect.min.y, 9.0);
+
+    // `"Try free"` pill badge: `topMargin=5`, `rightMargin=12` (flush with button right edge!), `35×11`, `r=3`.
+    assert_eq!(layout.free_badge_rect.size(), Vec2::new(35.0, 11.0));
+    assert_eq!(layout.free_badge_rect.max.x, layout.start_btn_rect.max.x);
+    assert_eq!(layout.free_badge_rect.min.y - layout.bar_rect.min.y, 5.0);
+
+    // Middle description box sits with exact `16px` spacing on both sides (`relX=103..221`).
+    assert_eq!(layout.desc_bounds.min.x - layout.bar_rect.min.x, 103.0);
+    assert_eq!(layout.start_btn_rect.min.x - layout.desc_bounds.max.x, 16.0);
+
+    // Exact 5-stop button gradient & 2-stop `"Try free"` gradient endpoints + hover/press overlays.
+    assert_eq!(sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, 0.0), Color32::from_rgb(0x57, 0xD5, 0xFF));
+    assert_eq!(sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, 0.5), Color32::from_rgb(0x00, 0xE1, 0xEC));
+    assert_eq!(sample_vertical_gradient(&AI_CLIPPER_BUTTON_GRADIENT, 1.0), Color32::from_rgb(0x18, 0xE9, 0xC7));
+    assert_eq!(sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, 0.0), Color32::from_rgb(0xA8, 0x75, 0xFF));
+    assert_eq!(sample_vertical_gradient(&AI_CLIPPER_FREE_BADGE_GRADIENT, 1.0), Color32::from_rgb(0x6D, 0x8C, 0xFF));
+    assert_eq!(composite_white_overlay(Color32::from_rgb(0x00, 0xE1, 0xEC), 0x33), Color32::from_rgb(0x33, 0xE7, 0xF0));
+}
+
+#[test]
+fn player_timecode_layout_and_colors_match_capcut_10_qml_and_rea() {
+    // Exact CapCut 10.0 `Player.qml:622` + `ControlItem.qml:124-188` + `FusionUI.dll` REA:
+    // - `leftMargin = 8`, `spacing = 4` on both sides of `/`, `AudioIndicatorIcon leftMargin = 8` (+4 spacing = 12)
+    // - `progressText` (`11px` tabular) `#00C1CD`, `sepLine` (`12px` taller default font) `#404040` (`#1FFFFFFF` over `#262626`),
+    //   `totalTextEntity` (`11px` tabular) `#E0E0E0`; disabled uses `#343435` while `/` stays `#404040`.
+    let ctrl_rect = Rect::from_min_max(Pos2::new(400.0, 360.0), Pos2::new(860.0, 396.0));
+    let layout = compute_player_timecode_layout(ctrl_rect, 64.7, 4.3);
+
+    assert_eq!(layout.cur_pos, Pos2::new(408.0, 378.0));
+    assert_eq!(layout.sep_pos, Pos2::new(477.0, 378.0)); // relX = 77 matching CapCut screenshot
+    assert_eq!(layout.tot_pos, Pos2::new(485.0, 378.0)); // relX = 85 matching CapCut screenshot
+    assert_eq!(layout.meter_x, 562.0); // tot_x(485) + slot_w(64.7) + 12.0 -> 562
+
+    let (cur_en, sep_en, tot_en) = resolve_player_timecode_colors(true);
+    assert_eq!(cur_en, Color32::from_rgb(0x00, 0xC1, 0xCD));
+    assert_eq!(sep_en, Color32::from_rgb(0x40, 0x40, 0x40));
+    assert_eq!(tot_en, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+
+    let (cur_dis, sep_dis, tot_dis) = resolve_player_timecode_colors(false);
+    assert_eq!(cur_dis, Color32::from_rgb(0x34, 0x34, 0x35));
+    assert_eq!(sep_dis, Color32::from_rgb(0x40, 0x40, 0x40));
+    assert_eq!(tot_dis, Color32::from_rgb(0x34, 0x34, 0x35));
+
+    assert_eq!(PLAYER_TIMECODE_FONT_PX, 11.0);
+    assert_eq!(PLAYER_TIMECODE_SEP_FONT_PX, 12.0);
+}
+
+#[test]
+fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
+    // Exact CapCut 10.0 `Player.qml:623` + `ControlItem.qml:199-617` + screenshot pixel check:
+    // Inside `174px` strip ending at `x=174`, `rightMargin=8` -> `fullscreen` `152..166`,
+    // `vLine` `143..144`, `[Ratio]` `108..135` (`w=27, h=12`), `scale` `72..100` (`28×28`),
+    // `[Full]` `45..64` (`w=19, h=12`), `safeArea` `13..37` (`24×24`).
+    let ctrl_rect = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(174.0, 36.0));
+    let layout = compute_player_right_controls_layout(ctrl_rect, true, 15.0, 23.0);
+
+    assert_eq!(layout.fullscreen_rect.min.x, 152.0);
+    assert_eq!(layout.fullscreen_rect.width(), 14.0);
+    assert_eq!(layout.fullscreen_rect.height(), 14.0);
+    assert_eq!(layout.vline_rect.min.x, 143.0);
+    assert_eq!(layout.vline_rect.size(), Vec2::new(1.0, 8.0));
+    assert_eq!(PLAYER_VLINE_COLOR, Color32::from_rgb(0x29, 0x29, 0x2D));
+    assert_eq!(layout.ratio_rect.min.x, 108.0);
+    assert_eq!(layout.ratio_rect.size(), Vec2::new(27.0, 12.0));
+    assert_eq!(layout.zoom_rect.min.x, 72.0);
+    assert_eq!(layout.zoom_rect.size(), Vec2::new(28.0, 28.0));
+    assert_eq!(layout.quality_rect.min.x, 45.0);
+    assert_eq!(layout.quality_rect.size(), Vec2::new(19.0, 12.0));
+    let safe = layout.safe_area_rect.expect("portrait timeline shows safe-area button");
+    assert_eq!(safe.min.x, 13.0);
+    assert_eq!(safe.size(), Vec2::new(24.0, 24.0));
+    // Exact 8px spacing between every pair of right-side controls.
+    assert_eq!(layout.fullscreen_rect.min.x - layout.vline_rect.max.x, 8.0);
+    assert_eq!(layout.vline_rect.min.x - layout.ratio_rect.max.x, 8.0);
+    assert_eq!(layout.ratio_rect.min.x - layout.zoom_rect.max.x, 8.0);
+    assert_eq!(layout.zoom_rect.min.x - layout.quality_rect.max.x, 8.0);
+    assert_eq!(layout.quality_rect.min.x - safe.max.x, 8.0);
+
+    // Landscape/empty hides `safeAreaBtn` cleanly without shifting the other 4 controls.
+    let landscape_layout = compute_player_right_controls_layout(ctrl_rect, false, 15.0, 23.0);
+    assert!(landscape_layout.safe_area_rect.is_none());
+    assert_eq!(landscape_layout.quality_rect, layout.quality_rect);
+    assert_eq!(landscape_layout.leftmost_x(), 45.0);
+
+    // `VECreator.dll` `0x22d11b5` exact `canvasInfoLabel` mapping.
+    assert_eq!(player_canvas_ratio_badge_label("Original"), "Ratio");
+    assert_eq!(player_canvas_ratio_badge_label("Custom"), "Custom");
+    assert_eq!(player_canvas_ratio_badge_label("16:9"), "16:9");
+    assert_eq!(player_canvas_ratio_badge_label("2.35:1"), "2.35");
+    assert_eq!(player_canvas_ratio_badge_label("1.85:1"), "1.85");
+    assert_eq!(player_canvas_ratio_badge_label("5.8-inch"), "5.8\"");
+    assert_eq!(player_canvas_ratio_badge_label("9:16"), "9:16");
+    assert_eq!(player_canvas_ratio_badge_label("1:1"), "1:1");
+
+    // `ControlItem.qml:371-375, 424-427, 500-503` Player zoom bounds (`50..=400`) & `±5%` snap to `100%`.
+    let mut zoom = PlayerZoomPct::default();
+    assert_eq!(zoom.get(), 100.0);
+    zoom.set(94.0);
+    zoom.step(PlayerZoomPct::BUTTON_STEP); // 94 + 10 = 104 -> within ±5 of 100 -> snaps to 100!
+    assert_eq!(zoom.get(), 100.0);
+    zoom.step(PlayerZoomPct::BUTTON_STEP);
+    assert_eq!(zoom.get(), 110.0);
+    zoom.set(450.0);
+    assert_eq!(zoom.get(), 400.0);
+    zoom.set(10.0);
+    assert_eq!(zoom.get(), 50.0);
+    zoom.reset();
+    assert_eq!(zoom.get(), 100.0);
+
+    // Playback quality resolution scaling (`Full=100%, High=75%, Medium=50%, Low=25%`).
+    assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::Full), (800, 600));
+    assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::High), (600, 450));
+    assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::Medium), (400, 300));
+    assert_eq!(apply_playback_quality_dims((800, 600), PlayerPlaybackQuality::Low), (200, 150));
+
+    // Zoomed frame rect scales around canvas center; mismatched aspect media fits without stretching.
+    let canvas = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(400.0, 400.0));
+    let (r100, _) = compute_player_frame_rect_zoomed(canvas, 9.0, 16.0, 1.0, 1.0);
+    let (r200, _) = compute_player_frame_rect_zoomed(canvas, 9.0, 16.0, 2.0, 1.0);
+    assert!((r200.width() - r100.width() * 2.0).abs() <= 2.0);
+    assert!((r200.center().x - canvas.center().x).abs() <= 1.0);
+    let wide_canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 180.0));
+    let fit_9_16 = fit_media_rect_in_canvas(wide_canvas, 1080.0, 1920.0);
+    assert!((fit_9_16.height() - 180.0).abs() < 1e-3);
+    assert!((fit_9_16.width() - 101.25).abs() < 1e-2);
+
+    // Exact CapCut 10.0 `LVMenuWithTitle` + `LVCheckMenuItem` Social Media Preview popup layout:
+    // `262×201`, `titleHeight=44`, 3×`36px` platform rows (icon `+14`, text `+42`),
+    // single divider at `+158` ONLY before `None` (`+161`, text `+14`), cyan `✓` on right (`+242`).
+    let pop = compute_player_safe_area_popup_layout(Pos2::new(100.0, 200.0));
+    assert_eq!(pop.size, Vec2::new(262.0, 201.0));
+    assert_eq!(pop.title_pos, Pos2::new(114.0, 216.5));
+    assert_eq!(pop.subtitle_pos, Pos2::new(114.0, 233.0));
+    assert_eq!(pop.subtitle_max_w, 234.0);
+    assert_eq!(pop.platform_rows[0].min.y, 248.0);
+    assert_eq!(pop.platform_rows[0].height(), 36.0);
+    assert_eq!(pop.platform_rows[1].min.y, 284.0);
+    assert_eq!(pop.platform_rows[2].min.y, 320.0);
+    assert_eq!(pop.divider_y, 358.0);
+    assert_eq!(pop.none_row.min.y, 361.0);
+    assert_eq!(pop.none_row.height(), 36.0);
+    assert_eq!(pop.icon_x, 114.0);
+    assert_eq!(pop.platform_text_x, 142.0);
+    assert_eq!(pop.none_text_x, 114.0);
+    assert_eq!(pop.check_center_x, 342.0);
+
+    // Tooltip sits cleanly below in top-docked layout and cleanly above near window bottom.
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let top_btn = Rect::from_min_size(Pos2::new(600.0, 380.0), Vec2::splat(24.0));
+    let bot_btn = Rect::from_min_size(Pos2::new(1100.0, 690.0), Vec2::splat(24.0));
+    assert_eq!(player_bar_tooltip_anchor(top_btn, win).y + 11.0, top_btn.max.y + 6.0);
+    assert_eq!(player_bar_tooltip_anchor(bot_btn, win).y + 11.0 + 18.0, bot_btn.min.y - 6.0);
+
+    // Exact CapCut 10.0 `LVMenu` + `VEShortcutMenuItem` Playback quality popup (`334×192`, `row_h=46`,
+    // left centered cyan check `+23`, two-line text `+42` with `14.5`/`32.0` offsets).
+    let qpop = compute_player_quality_popup_layout(Pos2::new(100.0, 200.0));
+    assert_eq!(qpop.size, Vec2::new(334.0, 192.0));
+    assert_eq!(qpop.rows[0].min.y, 204.0);
+    assert_eq!(qpop.rows[0].height(), 46.0);
+    assert_eq!(qpop.rows[1].min.y, 250.0);
+    assert_eq!(qpop.rows[2].min.y, 296.0);
+    assert_eq!(qpop.rows[3].min.y, 342.0);
+    assert_eq!(qpop.check_center_x, 123.0);
+    assert_eq!(qpop.text_x, 142.0);
+    assert_eq!(qpop.title_offset_y, 14.5);
+    assert_eq!(qpop.subtext_offset_y, 32.0);
+
+    // Exact CapCut 10.0 `MiniMapView` (`EditPanel.qml:115-145` + `VECreator.dll` `0x1823c0680`/
+    // `0x1823c0750`): hidden at <=100%, `36×64` for `9:16` video (`64×36` for `16:9`) at
+    // `rightMargin=8, bottomMargin=8`, inner teal scope matches visible viewport ratio (`26×34`
+    // for a `320×420` panel viewing a `9:16` frame at `1.88x` zoom).
+    let pcanvas = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(320.0, 420.0));
+    let (frame_1x, _) = compute_player_frame_rect_zoomed(pcanvas, 1080.0, 1920.0, 1.0, 1.0);
+    assert!(compute_player_minimap_layout(pcanvas, frame_1x, 1.0, Vec2::ZERO).is_none());
+    let (frame_188x, _) = compute_player_frame_rect_zoomed(pcanvas, 1080.0, 1920.0, 1.88, 1.0);
+    let mm = compute_player_minimap_layout(pcanvas, frame_188x, 1.88, Vec2::ZERO)
+        .expect("minimap must be visible when zoom > 100%");
+    assert_eq!(mm.global_rect.size(), Vec2::new(36.0, 64.0));
+    assert_eq!(mm.global_rect.max.x, pcanvas.max.x - 8.0);
+    assert_eq!(mm.global_rect.max.y, pcanvas.max.y - 8.0);
+    assert_eq!(mm.scope_rect.size(), Vec2::new(26.0, 34.0));
+    assert!((mm.scope_rect.center().x - mm.global_rect.center().x).abs() <= 1.0);
+    let mm_br =
+        compute_player_minimap_layout(pcanvas, frame_188x, 1.88, Vec2::new(1.0, 1.0)).unwrap();
+    assert_eq!(mm_br.scope_rect.max, mm_br.global_rect.max);
+    let (land_frame, _) = compute_player_frame_rect_zoomed(pcanvas, 1920.0, 1080.0, 2.0, 1.0);
+    let mm_land = compute_player_minimap_layout(pcanvas, land_frame, 2.0, Vec2::ZERO).unwrap();
+    assert_eq!(mm_land.global_rect.size(), Vec2::new(64.0, 36.0));
+
+    // Zoom popup opens BELOW button by default (`ControlItem.qml:343-349`) and flips ABOVE near bottom.
+    let z_top = compute_player_zoom_popup_pos(top_btn, win);
+    assert_eq!(z_top.y, top_btn.max.y);
+    let z_bot = compute_player_zoom_popup_pos(bot_btn, win);
+    assert_eq!(z_bot.y, bot_btn.min.y - 37.0);
+
+    // Exact CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` + `LVMenu.qml` (`180×320`,
+    // `11 × 28px` rows, `1px` dividers at `+61` & `+202`, `check_x=+12`, `text_x=+34`, `preview_cx=-26`).
+    let rpop = compute_player_ratio_popup_layout(bot_btn, win);
+    assert_eq!(rpop.popup_rect.size(), Vec2::new(180.0, 320.0));
+    assert_eq!(rpop.divider_ys[0] - rpop.popup_rect.min.y, 61.0);
+    assert_eq!(rpop.divider_ys[1] - rpop.popup_rect.min.y, 202.0);
+    assert_eq!(rpop.check_x - rpop.popup_rect.min.x, 12.0);
+    assert_eq!(rpop.text_x - rpop.popup_rect.min.x, 34.0);
+    assert_eq!(rpop.popup_rect.max.x - rpop.preview_cx, 26.0);
+    assert_eq!(rpop.row_rects[0].height(), 28.0);
+    assert_eq!(rpop.row_rects[10].max.y, rpop.popup_rect.max.y - 5.0);
+    assert_eq!(PLAYER_RATIO_MENU_ITEMS.len(), 11);
+    assert_eq!(PLAYER_RATIO_MENU_ITEMS[10], ("1:1", Some((16.0, 16.0))));
+
+    // Exact CapCut 10.0 `FullScreenToolBar.qml` + `VECreator.dll` (`0x1823ce924`: `66px`
+    // bottom margin, `577×44` centered floating bar, `28×28` play & quit buttons, `#E6070709`).
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let fs = compute_fullscreen_toolbar_layout(screen, 62.0, 5.0, 62.0);
+    assert_eq!(fs.bar_rect.size(), Vec2::new(577.0, 44.0));
+    assert_eq!(screen.max.y - fs.bar_rect.max.y, 66.0);
+    assert!((fs.bar_rect.center().x - screen.center().x).abs() <= 0.5);
+    assert_eq!(fs.play_rect.min.x - fs.bar_rect.min.x, 8.0);
+    assert_eq!(fs.play_rect.size(), Vec2::splat(28.0));
+    assert_eq!(fs.bar_rect.max.x - fs.quit_rect.max.x, 8.0);
+    assert_eq!(fs.quit_rect.size(), Vec2::splat(28.0));
+    assert_eq!(fs.quit_rect.min.x - (fs.sep2_x + 1.0), 8.0);
+    assert_eq!(fs.track_rect.height(), 2.0);
+    assert!(fs.track_rect.width() > 250.0);
+    assert_eq!(FULLSCREEN_TOOLBAR_BG_RGBA, [0x07, 0x07, 0x09, 0xE6]);
+    assert_eq!(FULLSCREEN_TOOLBAR_HIDE_TIMEOUT_SECS, 1.0);
+}
+
+#[test]
+fn empty_media_import_and_genai_cards_match_capcut_10_qml_and_rea() {
+    // Exact CapCut 10.0 `LocalMediaImport2.qml:2933-3453` + `SubtitlesImportItem.qml` + `GenAiButton.qml`
+    // inside `470×325` Media panel (`body 283px`, `12px` inset -> `inner 325×259px`).
+    let inner = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 259.0));
+    let layout = compute_empty_media_import_layout(inner);
+
+    // `barImportViewBtn2`: `325×138px`, `41px` divider band (`12 + 14 + 15`), `80px` 3 bottom cards.
+    assert_eq!(layout.import_rect.width(), 325.0);
+    assert_eq!(layout.import_rect.height(), 138.0);
+    assert_eq!(layout.card_rects[0].min.y - layout.import_rect.max.y, 41.0);
+    assert_eq!(layout.card_rects[0].height(), 80.0);
+    assert_eq!(layout.divider_cy - layout.import_rect.max.y, 19.0);
+    assert_eq!(layout.card_rects[0].min.y - layout.divider_cy, 22.0);
+
+    // 3 equal-width cards flush with `import_rect` left & right edges, exact `7px` gaps.
+    assert_eq!(layout.card_rects[0].min.x, inner.min.x);
+    assert_eq!(layout.card_rects[1].min.x - layout.card_rects[0].max.x, 7.0);
+    assert_eq!(layout.card_rects[2].min.x - layout.card_rects[1].max.x, 7.0);
+    assert_eq!(layout.card_rects[2].max.x, inner.max.x);
+
+    // Exact QML & `FusionUI.dll` tokens (`CutLine height: 2`, `Record buttonTextTopMargin: 3` vs `6`).
+    assert_eq!(EMPTY_MEDIA_CUTLINE_HEIGHT, 2.0);
+    assert_eq!(EMPTY_MEDIA_CUTLINE_COLOR, Color32::from_rgb(0x37, 0x37, 0x37));
+    assert_eq!(EMPTY_MEDIA_IMPORT_TITLE_FG, Color32::from_rgb(0xE0, 0xE0, 0xE0));
+    assert_eq!(EMPTY_MEDIA_IMPORT_SUB_FG, Color32::from_rgb(0x94, 0x94, 0x94));
+    assert_eq!(EMPTY_MEDIA_DIVIDER_TEXT_FG, Color32::from_rgb(0x7A, 0x7A, 0x7A));
+    assert_eq!(GENAI_CARD_HOVER_BG, Color32::from_rgb(0x33, 0x33, 0x37));
+    assert_eq!(GENAI_CARD_LABEL_FG, Color32::from_rgb(0xCC, 0xCC, 0xCC));
+    assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_DEFAULT, 6.0);
+    assert_eq!(GENAI_CARD_TEXT_TOP_MARGIN_RECORD, 3.0);
+}
+
+#[test]
+fn media_import_popup_matches_capcut_10_add_asset_source_menu_rea() {
+    // Exact CapCut 10.0 `AddAssetSourceMenu.qml` + `LVPopupMenu.qml` + `LVMenu.qml`
+    // + `LVMenuItem.qml` + `VEShortcutMenuItem.qml` + `LocalMediaImport2.qml`.
+    let dropzone = Rect::from_min_size(Pos2::new(133.0, 62.0), Vec2::new(325.0, 138.0));
+    let pop_pos = compute_media_import_popup_pos_for_dropzone(dropzone);
+    // `point = (width/2, height/2)`, `x = point.x - 182/2`, `y = point.y + 5`.
+    assert_eq!(pop_pos, Pos2::new(205.0, 136.0));
+
+    let layout = compute_media_import_popup_layout(pop_pos);
+    assert_eq!(layout.pop_rect.width(), 182.0);
+    assert_eq!(layout.pop_rect.height(), 64.0);
+    assert_eq!(MEDIA_IMPORT_POPUP_RADIUS, 8);
+
+    // 2 rows: `6px` side padding (`170px` wide), `4px` top/bottom padding (`28px` each),
+    // `24px` hover pills with `4px` vertical spacing (`menuSpacing: 4`).
+    assert_eq!(layout.rows[0].hit_rect.width(), 170.0);
+    assert_eq!(layout.rows[0].hit_rect.height(), 28.0);
+    assert_eq!(layout.rows[0].hit_rect.min.y - layout.pop_rect.min.y, 4.0);
+    assert_eq!(layout.rows[1].hit_rect.min.y - layout.rows[0].hit_rect.max.y, 0.0);
+    assert_eq!(layout.rows[0].hover_rect.height(), 24.0);
+    assert_eq!(layout.rows[1].hover_rect.min.y - layout.rows[0].hover_rect.max.y, 4.0);
+
+    // `18×18` icon at `contentPadding (6) + itemPadding (8) = +14px`, text at `+14 + 18 + 8 = +40px`.
+    assert_eq!(layout.rows[0].icon_rect.width(), 18.0);
+    assert_eq!(layout.rows[0].icon_rect.height(), 18.0);
+    assert_eq!(layout.rows[0].icon_rect.min.x - layout.pop_rect.min.x, 14.0);
+    assert_eq!(layout.rows[0].text_pos.x - layout.pop_rect.min.x, 40.0);
+    assert_eq!(layout.rows[1].icon_rect.min.x - layout.pop_rect.min.x, 14.0);
+    assert_eq!(layout.rows[1].text_pos.x - layout.pop_rect.min.x, 40.0);
+
+    // Compact toolbar `+ Import` anchor (`LocalMediaImport2.qml:2603-2605`: `point.x, point.y + 10`).
+    let tb_btn = Rect::from_min_size(Pos2::new(133.0, 56.0), Vec2::new(66.0, 24.0));
+    assert_eq!(
+        compute_media_import_popup_pos_for_toolbar(tb_btn),
+        Pos2::new(133.0, 90.0)
+    );
+}
+
+#[test]
+fn media_marquee_and_multi_drag_badge_and_ghosts_match_capcut_10_rea() {
+    // 1. Marquee box selection (`VECollectionView` `selectedBox`: `4px` move threshold,
+    //    `LVColor.White0A` fill / `LVColor.White1A` border, visible-order intersection, `Ctrl` additive).
+    let card1 = Rect::from_min_size(Pos2::new(133.0, 146.0), Vec2::new(120.0, 98.0));
+    let card2 = Rect::from_min_size(Pos2::new(269.0, 146.0), Vec2::new(120.0, 98.0));
+    let entries = [(1_u64, card1), (2_u64, card2)];
+    let box_one = Rect::from_min_max(Pos2::new(191.0, 220.0), Pos2::new(255.0, 280.0));
+    assert_eq!(
+        compute_media_marquee_selected_ids(box_one, &entries, false, &[]),
+        vec![1]
+    );
+    let box_two = Rect::from_min_max(Pos2::new(191.0, 181.0), Pos2::new(374.0, 280.0));
+    assert_eq!(
+        compute_media_marquee_selected_ids(box_two, &entries, false, &[]),
+        vec![1, 2]
+    );
+    assert_eq!(
+        compute_media_marquee_selected_ids(box_one, &entries, true, &[2]),
+        vec![2, 1]
+    );
+
+    // 2. Floating multi-drag cover count badge (`DragEffect.qml:83-99`: `20×20` `#00C1CD` circle
+    //    overlapping cover top-right corner at `(cover.max.x - 2, cover.min.y + 2)`).
+    let cover = compute_media_drag_preview_rect(Pos2::new(180.0, 312.0));
+    let badge = compute_media_drag_badge_rect(cover);
+    assert_eq!(badge.width(), 20.0);
+    assert_eq!(badge.height(), 20.0);
+    assert_eq!(badge.center(), Pos2::new(cover.max.x - 2.0, cover.min.y + 2.0));
+
+    // 3. Side-by-side Timeline multi-drag ghost bars (`1px` gap) & main-track placeholders (`0px` seam).
+    let ghosts = compute_multi_drag_segment_rects(147.0, 428.0, 50.0, &[20.2, 20.2], 6.188, 1.0);
+    assert_eq!(ghosts.len(), 2);
+    assert_eq!(ghosts[0].height(), 50.0);
+    assert_eq!(ghosts[1].min.x - ghosts[0].max.x, 1.0);
+    let slots = compute_multi_drag_segment_rects(184.0, 492.0, 48.0, &[20.2, 20.2], 6.188, 0.0);
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[0].height(), 48.0);
+    assert_eq!(slots[1].min.x, slots[0].max.x);
+}
+
+#[test]
+fn track_lock_hide_mute_overlays_hover_and_tooltips_match_capcut_10_rea() {
+    let canvas_clip = Rect::from_min_max(Pos2::new(124.0, 420.0), Pos2::new(920.0, 680.0));
+    let lane = Rect::from_min_size(Pos2::new(124.0, 500.0), Vec2::new(796.0, 76.0));
+    let origin_x = 184.0; // `Cover` ends at `176.0` (`rightMargin: 8`)
+
+    // 1. Hide overlay (`MainTimeLineTrack.qml` L50-60): `LVColor.Black1` `#1B1B1C @ 0.8`,
+    //    `anchors.leftMargin: -4` -> starts at `180.0` (leaving `Cover` untouched!) across full lane.
+    let hide_rect = compute_track_hide_overlay_rect(lane, origin_x, canvas_clip).expect("hide rect");
+    assert_eq!(hide_rect.min.x, 180.0);
+    assert_eq!(hide_rect.max.x, canvas_clip.max.x);
+    assert_eq!(hide_rect.min.y, lane.min.y);
+    assert_eq!(hide_rect.max.y, lane.max.y);
+    assert_eq!(track_hide_overlay_color().a(), 204);
+
+    // 2. Lock diagonal stripe overlay (`MainTimeLineTrack.qml` L62-78): starts at `origin_x` (`00:00`),
+    //    stops `12px` inside right edge, `height = lane.height() - 4` (`72px`) centered in lane.
+    let lock_rect = compute_track_lock_stripe_rect(lane, origin_x, canvas_clip).expect("lock rect");
+    assert_eq!(lock_rect.min.x, origin_x);
+    assert_eq!(lock_rect.max.x, canvas_clip.max.x - 12.0);
+    assert_eq!(lock_rect.height(), 72.0);
+    assert_eq!(lock_rect.center().y, lane.center().y);
+
+    // 3. Track Header `QUIButton` circular hover mask (`radius: 8` = `16×16`) & exact tooltips
+    //    (`TimeLineTrackHeader.qml` L155-338: Mute tooltip suppressed when Hidden).
+    assert_eq!(TRACK_HEADER_HOVER_CIRCLE_RADIUS, 8.0);
+    assert_eq!(TRACK_HEADER_TIP_ANCHOR_Y_OFFSET + 11.0, 14.0);
+    assert_eq!(track_header_hover_mask_color().a(), 0x14);
+    assert_eq!(resolve_track_header_button_tooltip(1, false, false, false, false), Some("Lock track"));
+    assert_eq!(resolve_track_header_button_tooltip(1, true, false, false, false), Some("Unlock track"));
+    assert_eq!(resolve_track_header_button_tooltip(2, false, false, false, false), Some("Hide track"));
+    assert_eq!(resolve_track_header_button_tooltip(2, false, true, false, false), Some("Show track"));
+    assert_eq!(resolve_track_header_button_tooltip(3, false, false, false, false), Some("Mute track"));
+    assert_eq!(resolve_track_header_button_tooltip(3, false, false, true, false), Some("Unmute track"));
+    assert_eq!(resolve_track_header_button_tooltip(3, false, true, false, false), None);
+    assert_eq!(resolve_track_header_button_tooltip(4, false, false, false, false), Some("Track settings"));
+    assert_eq!(resolve_track_header_button_tooltip(4, false, false, false, true), None);
+
+    // 4. Dragging media over a locked Main Track refuses `ExistingTrack(0)` and inserts overlay track 1.
+    let mut st = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let m1 = st.add_imported_media(
+        "C:/Videos/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    st.add_media_to_timeline_on_track(m1, 0.0, 1.0, 0, 0.0, false, "12:00:01".to_owned());
+    st.toggle_track_locked(0);
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 400.0), Vec2::new(926.0, 300.0));
+    let tb_rect = Rect::from_min_size(Pos2::new(0.0, 400.0), Vec2::new(926.0, 34.0));
+    let canvas = compute_timeline_canvas_layout(panel_rect, tb_rect, 0.0, false);
+    let stack = compute_timeline_track_stack(panel_rect, &canvas, 74.0, 0, 0.0, 0.0);
+    let target = compute_timeline_drag_target(
+        Pos2::new(260.0, stack.main.lane.center().y),
+        origin_x,
+        10.0,
+        5.0,
+        &stack,
+        &st,
+    );
+    assert!(
+        matches!(target, TimelineDragTarget::InsertOverlayTrack { insert_track_index: 1, .. }),
+        "locked main track must not accept drops: got {target:?}"
+    );
+}
+
+#[test]
+fn live_editor_shortcuts_dispatch_and_respect_custom_rebindings() {
+    let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let mid = state.add_imported_media(
+        "C:/Videos/test.mp4".to_owned(),
+        "test.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1080,
+        1920,
+        30.0,
+        "13:30:00".to_owned(),
+    );
+    let clip_id = state
+        .add_media_to_timeline(mid, 0.0, 1.0, "13:30:01".to_owned())
+        .unwrap();
+    state.timeline_playhead_secs = 8.0;
+
+    let mut ui_state = EditorUiState::default();
+    let ctx = egui::Context::default();
+
+    // 1. Default `C` triggers `Split` at 8.0s -> 2 clips.
+    let press_c = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut o1 = ctx.run_ui(press_c.clone(), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    o1.textures_delta.clear();
+    assert_eq!(state.timeline_clips.len(), 2);
+
+    // 2. Rebind `tl_split` to `Ctrl+K` in active preset: plain `C` no longer splits, `Ctrl+K` does!
+    ui_state.shortcuts_state.saved_presets[0]
+        .set("tl_split", vec!["Ctrl".to_owned(), "K".to_owned()]);
+    state.timeline_playhead_secs = 14.0;
+    let mut o2 = ctx.run_ui(press_c, |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    o2.textures_delta.clear();
+    assert_eq!(state.timeline_clips.len(), 2);
+
+    let press_ctrl_k = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }],
+        ..Default::default()
+    };
+    let mut o3 = ctx.run_ui(press_ctrl_k, |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    o3.textures_delta.clear();
+    assert_eq!(state.timeline_clips.len(), 3);
+
+    // 3. `V` toggles clip deactivation and sets audio spec gain to 0.0 cleanly.
+    state.select_single_timeline_clip(clip_id);
+    let press_v = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut o4 = ctx.run_ui(press_v, |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    o4.textures_delta.clear();
+    assert!(state.timeline_clips.iter().find(|c| c.id == clip_id).unwrap().disabled);
+    let spec_gain = build_timeline_audio_specs(&state)
+        .into_iter()
+        .find(|s| s.clip_id == clip_id)
+        .unwrap()
+        .gain;
+    assert_eq!(spec_gain, 0.0);
+}
+
+#[test]
+fn player_edit_control_geometry_and_snapping_match_capcut_rea() {
+    let base_rect = Rect::from_min_size(Pos2::new(100.0, 40.0), Vec2::new(288.0, 512.0));
+
+    // 1. Exact `EditControl.qml` handle geometry (unrotated & rotated -15.76°).
+    let g0 = compute_player_edit_geometry(base_rect, 0.0);
+    assert_eq!(g0.lt, base_rect.left_top());
+    assert_eq!(g0.rt, base_rect.right_top());
+    assert_eq!(g0.rb, base_rect.right_bottom());
+    assert_eq!(g0.lb, base_rect.left_bottom());
+    // `rotationBtn` center sits `dotWidth/2 (4.5) + rotationTopMargin (11) + 8 = 23.5px` below bottom edge.
+    assert!((g0.rot_btn_center.x - base_rect.center().x).abs() < 1e-4);
+    assert!((g0.rot_btn_center.y - (base_rect.max.y + 23.5)).abs() < 1e-4);
+    assert!(g0.dots_visible);
+    assert!(point_in_rotated_box(base_rect.center(), g0.center, g0.size, 0.0));
+    assert!(!point_in_rotated_box(
+        Pos2::new(base_rect.min.x - 5.0, base_rect.center().y),
+        g0.center,
+        g0.size,
+        0.0,
+    ));
+
+    // Negative rotation (`-15.76°`, matching CapCut recording frame `p_16`) tilts CCW:
+    // top-right rises (smaller Y), top-left drops (larger Y), bottom rotate handle swings right (+X).
+    let g_ccw = compute_player_edit_geometry(base_rect, -15.76);
+    assert!(g_ccw.rt.y < base_rect.min.y);
+    assert!(g_ccw.lt.y > base_rect.min.y);
+    assert!(g_ccw.rot_btn_center.x > base_rect.center().x);
+    assert!(point_in_rotated_box(g_ccw.center, g_ccw.center, g_ccw.size, -15.76));
+
+    // Tiny clips (`< 20px`) hide corner scale dots (`EditControl.qml:147`).
+    let tiny = compute_player_edit_geometry(
+        Rect::from_center_size(base_rect.center(), Vec2::new(18.0, 18.0)),
+        0.0,
+    );
+    assert!(!tiny.dots_visible);
+
+    // 2. Move snapping (`absorDistance: 5px`, center `lineV`/`lineH`, edges `lineL`/`lineR`/`lineT`/`lineB`, `Ctrl` bypass).
+    let small_size = Vec2::new(144.0, 256.0);
+    let near_center = base_rect.center() + Vec2::new(3.5, -4.0);
+    let (snapped_c, guides_c) =
+        apply_player_edit_move_snap(near_center, small_size, 0.0, base_rect, false, false);
+    assert!((snapped_c.x - base_rect.center().x).abs() < 1e-4);
+    assert!((snapped_c.y - base_rect.center().y).abs() < 1e-4);
+    assert!(guides_c.line_v && guides_c.line_h);
+
+    let (free_c, guides_free) =
+        apply_player_edit_move_snap(near_center, small_size, 0.0, base_rect, false, true);
+    assert_eq!(free_c, near_center);
+    assert_eq!(guides_free, PlayerEditSnapGuides::default());
+
+    let near_left_top = Pos2::new(
+        base_rect.min.x + small_size.x * 0.5 + 3.0,
+        base_rect.min.y + small_size.y * 0.5 + 4.0,
+    );
+    let (snapped_lt, guides_lt) =
+        apply_player_edit_move_snap(near_left_top, small_size, 0.0, base_rect, false, false);
+    assert!((snapped_lt.x - (base_rect.min.x + small_size.x * 0.5)).abs() < 1e-4);
+    assert!((snapped_lt.y - (base_rect.min.y + small_size.y * 0.5)).abs() < 1e-4);
+    assert!(guides_lt.line_l && guides_lt.line_t);
+
+    // 3. Scale snapping (`99..101 -> 100`, canvas edge snap + `lineL`/`lineR`/`lineT`/`lineB`, `Ctrl` bypass).
+    let (sx_100, sy_100, guides_100) = apply_player_edit_scale_snap(
+        100.6,
+        100.6,
+        true,
+        base_rect.center(),
+        base_rect.size(),
+        0.0,
+        base_rect,
+        false,
+        false,
+    );
+    assert_eq!(sx_100, 100.0);
+    assert_eq!(sy_100, 100.0);
+    assert!(guides_100.line_l && guides_100.line_r && guides_100.line_t && guides_100.line_b);
+
+    let (sx_ctrl, sy_ctrl, guides_ctrl) = apply_player_edit_scale_snap(
+        100.6,
+        100.6,
+        true,
+        base_rect.center(),
+        base_rect.size(),
+        0.0,
+        base_rect,
+        false,
+        true,
+    );
+    assert!((sx_ctrl - 100.6).abs() < 1e-4);
+    assert!((sy_ctrl - 100.6).abs() < 1e-4);
+    assert_eq!(guides_ctrl, PlayerEditSnapGuides::default());
+
+    // 4. Rotation snapping (`absorAngle: 4°` to multiples of `90°`, `Ctrl` bypass) & pill label formatting.
+    assert_eq!(apply_player_edit_rotate_snap(-3.2, false), 0.0);
+    assert_eq!(apply_player_edit_rotate_snap(87.0, false), 90.0);
+    assert_eq!(apply_player_edit_rotate_snap(-92.8, false), -90.0);
+    assert!((apply_player_edit_rotate_snap(-15.76, false) - (-15.76)).abs() < 1e-4);
+    assert!((apply_player_edit_rotate_snap(-2.5, true) - (-2.5)).abs() < 1e-4);
+
+    assert_eq!(format_capcut_player_rotation(0.0), "0.00°");
+    assert_eq!(format_capcut_player_rotation(-0.001), "0.00°");
+    assert_eq!(format_capcut_player_rotation(-15.76), "-15.76°");
+    assert_eq!(format_capcut_player_rotation(-6.16), "-6.16°");
+    assert_eq!(format_capcut_player_rotation(372.5), "1 | 12.50°");
+    assert_eq!(format_capcut_player_rotation(-372.5), "-1 | 12.50°");
+}
+
+#[test]
+fn right_toolbar_audit_preview_axis_split_guard_trim_and_marker_snap_match_capcut_10_rea() {
+    let mut st = EditorWorkspaceState::new_project("RightTbUiAudit", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let mid = st.add_imported_media(
+        "C:/Videos/clip.mp4".into(),
+        "clip.mp4".into(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "18:15:00".into(),
+    );
+    let c1 = st.add_media_to_timeline(mid, 0.0, 1.0, "18:15:01".into()).unwrap();
+    let c2 = st.add_media_to_timeline(mid, 0.0, 1.0, "18:15:02".into()).unwrap();
+
+    // 1. Entering Split mode (`B`) keeps Preview axis OFF (so `MainTimeLineCuttingAxis` is active);
+    //    when Preview axis IS turned ON while in Split mode, turning it off emits CapCut's exact
+    //    `pc_in_mouse_split_mode` toast and keeps Preview axis ON.
+    assert!(!st.timeline.preview_axis);
+    set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
+    assert!(!st.timeline.preview_axis);
+    handle_toggle_preview_axis(&mut st, &mut ui_st, 0.5);
+    assert!(st.timeline.preview_axis);
+    handle_toggle_preview_axis(&mut st, &mut ui_st, 1.0);
+    assert!(st.timeline.preview_axis);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Couldn't turn off preview axis in mouse split mode")
+    );
+    // Switching back to Select (`A`) allows turning Preview axis OFF cleanly.
+    set_timeline_select_tool(&mut st, TimelineSelectTool::Select);
+    ui_st.preview_axis_hover_secs = Some(4.2);
+    handle_toggle_preview_axis(&mut st, &mut ui_st, 2.0);
+    assert!(!st.timeline.preview_axis);
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+
+    // 2. Main track magnet locked-track guard emits exact CapCut 10.0 toast.
+    st.toggle_track_locked(0);
+    handle_toggle_main_track_magnet(&mut st, &mut ui_st, 3.0);
+    assert!(st.timeline.main_track_magnet);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Main track is locked. Couldn't turn off main track magnet.")
+    );
+    st.toggle_track_locked(0);
+
+    // 3. Auto snapping includes timeline markers in playhead snap, clip drag snap, AND clip trim snap!
+    st.timeline_playhead_secs = 6.0;
+    st.add_timeline_marker(false);
+    let pps = 16.0_f32;
+    let origin_x = 150.0_f32;
+    assert_eq!(snap_playhead_secs(6.2, pps, &st), Some(6.0));
+    let (drag_s, drag_line) = snap_drag_start_secs(origin_x + 6.2 * pps, origin_x, pps, 2.0, Some(c2), &st);
+    assert!((drag_s - 6.0).abs() < 1e-4);
+    assert!(drag_line.is_some());
+
+    // Trimming c1's right edge near marker `6.0s` (within 6px = 0.375s) snaps exactly to `6.0s`!
+    let (trim_s, trim_line) = snap_trim_edge_secs(c1, 6.25, origin_x, pps, &st);
+    assert!((trim_s - 6.0).abs() < 1e-4);
+    assert_eq!(trim_line, Some((origin_x + 6.0 * pps).round()));
+
+    // Turning Auto snapping OFF disables trim snap cleanly.
+    st.timeline.auto_snapping = false;
+    let (free_s, free_line) = snap_trim_edge_secs(c1, 6.25, origin_x, pps, &st);
+    assert!((free_s - 6.25).abs() < 1e-4);
+    assert!(free_line.is_none());
+}
+
+#[test]
+fn capcut_10_select_split_modes_cutting_axis_and_white_toast_match_rea() {
+    let mut st = EditorWorkspaceState::new_project("SelectSplitUiRea", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    let mid = st.add_imported_media(
+        "C:/Videos/clip.mp4".into(),
+        "clip.mp4".into(),
+        MediaAssetKind::Video,
+        20.0,
+        1920,
+        1080,
+        30.0,
+        "19:15:00".into(),
+    );
+    let c1 = st.add_media_to_timeline(mid, 0.0, 1.0, "19:15:01".into()).unwrap();
+    st.clear_timeline_selection();
+    st.timeline_playhead_secs = 1.2;
+
+    // 1. `MainTimeLineCuttingAxis` 3-segment geometry & exact FusionUI.dll colors:
+    //    `Alpha20CY2` `#3300C1CD` above/below clip + `State_Warning_Default` `#D4A500` dashed inside `[top+3 .. bot-1]`.
+    assert_eq!(cutting_axis_align_color(), Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 0x33));
+    assert_eq!(CUTTING_AXIS_CUT_COLOR, Color32::from_rgb(0xD4, 0xA5, 0x00));
+    let (above, inside, below) = compute_cutting_axis_segments(404.0, 628.0, 490.0, 564.0);
+    assert_eq!(above, Some((404.0, 490.0)));
+    assert_eq!(inside, Some((493.0, 563.0)));
+    assert_eq!(below, Some((564.0, 628.0)));
+
+    // 2. Clicking clip in Split mode while PLAYING does NOT split and emits CapCut 10.0 white `VEToast` (`3.0s`).
+    set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
+    assert!(!st.timeline.preview_axis);
+    st.is_playing = true;
+    let origin_x = 180.0_f32;
+    let pps = 20.0_f32;
+    assert!(!handle_split_mode_clip_click(&mut st, &mut ui_st, c1, origin_x + 4.0 * pps, origin_x, pps, 10.0));
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Video is being played. Couldn't click to split video.")
+    );
+    assert!((TIMELINE_WHITE_TOAST_DURATION_SECS - 3.0).abs() < 1e-6);
+
+    // 3. Pausing & clicking clip in Split mode splits at cursor X (4.0s), preserving playhead (1.2s) & empty selection!
+    st.is_playing = false;
+    assert!(handle_split_mode_clip_click(&mut st, &mut ui_st, c1, origin_x + 4.0 * pps, origin_x, pps, 11.0));
+    assert_eq!(st.timeline_clips.len(), 2);
+    assert!((st.timeline_playhead_secs - 1.2).abs() < 1e-6);
+    assert!(st.selected_timeline_clip_ids_effective().is_empty());
+
+    // 4. Clicking too close to clip edge rejects split and emits CapCut edge warning toast.
+    assert!(!handle_split_mode_clip_click(&mut st, &mut ui_st, c1, origin_x + 0.02 * pps, origin_x, pps, 12.0));
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Couldn't split video at current position")
+    );
+
+    // 5. Preview axis uses exact `FusionUI.dll` `State_Warning_Default` `#D4A500` (solid outside Split mode).
+    assert_eq!(PREVIEW_AXIS_COLOR, Color32::from_rgb(0xD4, 0xA5, 0x00));
+}
+
+#[test]
+fn capcut_10_timeline_reselection_marquee_ruler_keep_and_deselect_zones_e2e_rea() {
+    // Real headless `egui::Context` multi-frame replay of CapCut 10.0 recording
+    // `media_1797168365030_6dfc5f9d.mp4` (`f_001..f_136`) + `MainTimeLine.qml` + `VECreator.dll`:
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+
+    let mut st = EditorWorkspaceState::new_project("ReselectRea", "C:/Projects");
+    let mid_main = st.add_imported_media(
+        "C:/Videos/main.mp4".into(),
+        "main.mp4".into(),
+        MediaAssetKind::Video,
+        30.6,
+        1920,
+        1080,
+        30.0,
+        "20:25:00".into(),
+    );
+    let mid_ov = st.add_imported_media(
+        "C:/Videos/ov.mp4".into(),
+        "ov.mp4".into(),
+        MediaAssetKind::Video,
+        21.0,
+        1080,
+        1920,
+        30.0,
+        "20:25:01".into(),
+    );
+    let _main_id = st.add_media_to_timeline(mid_main, 0.0, 1.0, "20:25:02".into()).unwrap();
+    let c1 = st
+        .add_media_to_timeline_on_track(mid_ov, 0.0, 1.0, 1, 0.0, true, "20:25:03".into())
+        .unwrap();
+    // Split Track 1 into 5 contiguous clips (`c1..c5`) matching the CapCut recording.
+    assert!(st.split_timeline_clip_at_time(c1, 7.6));
+    let c2 = st.selected_timeline_clip_id.unwrap();
+    assert!(st.split_timeline_clip_at_time(c2, 10.6));
+    let c3 = st.selected_timeline_clip_id.unwrap();
+    assert!(st.split_timeline_clip_at_time(c3, 13.8));
+    let c4 = st.selected_timeline_clip_id.unwrap();
+    assert!(st.split_timeline_clip_at_time(c4, 17.2));
+    let c5 = st.selected_timeline_clip_id.unwrap();
+    st.clear_timeline_selection();
+    st.timeline_playhead_secs = 7.0;
+    st.timeline.zoom_level = 0.28;
+
+    let mut ui_st = EditorUiState::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let panel_rect = Rect::from_min_max(Pos2::new(8.0, 366.0), Pos2::new(848.0, 642.0));
+    let tb_rect = Rect::from_min_size(
+        panel_rect.min,
+        Vec2::new(panel_rect.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let pps = timeline_px_per_sec(st.timeline.zoom_level);
+    let canvas = compute_timeline_canvas_layout_ex(panel_rect, tb_rect, 0.0, false, true);
+    let origin_x = canvas.playhead_min_x.round();
+    let mut sim_time = 1.0_f64;
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    let press_ev = |p: Pos2| {
+        vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let move_ev = |p: Pos2| vec![egui::Event::PointerMoved(p)];
+    let release_ev = |p: Pos2| {
+        vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    // Prime initial frame so egui widget rects exist.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(300.0, 440.0)));
+    sim_time += 0.05;
+
+    // 1. Marquee-select `c2..c5` on Track 1 starting in empty upper band above Track 1 (`f_004..f_008`).
+    let stack1 = compute_timeline_track_stack(panel_rect, &canvas, st.main_track.height_mode.clip_height_px(), 1, 0.0, 0.0);
+    let t1_mid_y = stack1.overlays[0].lane.center().y;
+    let m1_start = Pos2::new(origin_x + 8.0 * pps, canvas.header_divider.min.y + 12.0);
+    let m1_end = Pos2::new(origin_x + 20.5 * pps, t1_mid_y + 10.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m1_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m1_end));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m1_end));
+    sim_time += 0.05;
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c2, c3, c4, c5]);
+
+    // 2. Drag `c2..c5` UP above Track 1 to create Track 2 (`f_010..f_016`).
+    let drag1_start = Pos2::new(origin_x + 18.5 * pps, t1_mid_y);
+    let drag1_end = Pos2::new(origin_x + 18.5 * pps, stack1.overlays[0].lane.min.y - 16.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(drag1_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(drag1_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(drag1_end));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(drag1_end));
+    sim_time += 0.05;
+    assert_eq!(st.overlay_track_count(), 2);
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c2, c3, c4, c5]);
+
+    // 3. Click empty canvas above Track 2 -> DESELECTS all 4 clips & jumps playhead (`f_018..f_020`).
+    let desel1 = Pos2::new(origin_x + 15.0 * pps, canvas.header_divider.min.y + 12.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(desel1));
+    sim_time += 0.05;
+    assert!(st.selected_timeline_clip_ids_effective().is_empty(), "empty canvas press must immediately deselect");
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(desel1));
+    sim_time += 0.05;
+    assert!((st.timeline_playhead_secs - 15.0).abs() < 0.5);
+
+    // 4. Re-select `c4 & c5` via marquee (outside playhead stem `±7px`), then verify clicking RULER
+    //    (including `y = tb_rect.max.y + 25.0` inside the previously broken 24..27 band!)
+    //    moves playhead AND KEEPS `c4 & c5` SELECTED (`f_047`, `f_052`)!
+    let stack2 = compute_timeline_track_stack(panel_rect, &canvas, st.main_track.height_mode.clip_height_px(), 2, 0.0, ui_st.timeline_scroll_y);
+    let t2_mid_y = stack2.overlays.iter().find(|o| o.track_index == 2).unwrap().lane.center().y;
+    let m2_start = Pos2::new(origin_x + 13.9 * pps, canvas.header_divider.min.y + 10.0);
+    let m2_end = Pos2::new(origin_x + 20.5 * pps, t2_mid_y + 10.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m2_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m2_end));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m2_end));
+    sim_time += 0.05;
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+
+    // Click Ruler at `y = tb_rect.max.y + 25.0` (2px above `header_divider.min.y = tb + 27.0`, matching `f_047`!):
+    let ruler_click = Pos2::new(origin_x + 4.0 * pps, tb_rect.max.y + 25.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(ruler_click));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(ruler_click));
+    sim_time += 0.05;
+    assert_eq!(
+        st.selected_timeline_clip_ids_effective(),
+        vec![c4, c5],
+        "clicking timeline ruler must KEEP clip selection (CapCut f_047/f_052)"
+    );
+    assert!(
+        (st.timeline_playhead_secs - 4.0).abs() < 0.5,
+        "clicking ruler at y=tb+25 must jump playhead cleanly, got {}",
+        st.timeline_playhead_secs
+    );
+
+    // 5. While `c4 & c5` are ALREADY selected, start a NEW marquee immediately on empty canvas ->
+    //    MUST clear `c4 & c5` and select `c2 & c3` cleanly ("select lagi" works every time!).
+    let m3_start = Pos2::new(origin_x + 8.0 * pps, canvas.header_divider.min.y + 10.0);
+    let m3_end = Pos2::new(origin_x + 12.5 * pps, t2_mid_y + 10.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m3_start));
+    sim_time += 0.05;
+    assert!(st.selected_timeline_clip_ids_effective().is_empty());
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m3_end));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m3_end));
+    sim_time += 0.05;
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c2, c3]);
+
+    // 6. Slow click (`1.2s` hold) with `(4.5, 4.5)` diagonal jitter on `c3` (`hypot=6.36 > 6px`
+    //    while Chebyshev `<= 6px`): MUST select ONLY `c3` (`MainTimeLineSegment.qml:906-919`)!
+    let c3_pt = Pos2::new(origin_x + 12.0 * pps, t2_mid_y);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(c3_pt));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(c3_pt));
+    sim_time += 1.20;
+    let c3_jitter = Pos2::new(c3_pt.x + 4.5, c3_pt.y + 4.5);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(c3_jitter));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(c3_jitter));
+    sim_time += 0.05;
+    assert_eq!(
+        st.selected_timeline_clip_ids_effective(),
+        vec![c3],
+        "slow/jittered click on clip must select only that clip"
+    );
+
+    // 7. Clicking empty space in left Track Header (`timeLineHeader` outside buttons & `foldLine`)
+    //    DESELECTS `c3` WITHOUT moving playhead (`MainTimeLine.qml:2072` `trackHeaderEmptyClicked`)!
+    let ph_before_hdr = st.timeline_playhead_secs;
+    let hdr_empty = Pos2::new(panel_rect.min.x + 20.0, canvas.header_divider.min.y + 12.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(hdr_empty));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(hdr_empty));
+    sim_time += 0.05;
+    assert!(st.selected_timeline_clip_ids_effective().is_empty());
+    assert!((st.timeline_playhead_secs - ph_before_hdr).abs() < 1e-6);
+
+    // 8. Trim-handle release deadlock regression: even if `trimming_clip` was set and mouse is
+    //    released elsewhere (e.g. over fade anchor), it MUST auto-clear on `!primary_down` so
+    //    subsequent marquee selection & empty-canvas deselect NEVER lock up!
+    st.select_single_timeline_clip(c4);
+    ui_st.trimming_clip = Some((c4, false));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(origin_x + 17.0 * pps, t2_mid_y)));
+    sim_time += 0.05;
+    assert!(ui_st.trimming_clip.is_none(), "trimming_clip must auto-clear when !primary_down");
+    // Now fast single-frame click+release tap on empty canvas MUST immediately deselect & seek!
+    let fast_tap = Pos2::new(origin_x + 2.0 * pps, canvas.header_divider.min.y + 12.0);
+    let mut tap_events = press_ev(fast_tap);
+    tap_events.extend(release_ev(fast_tap));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, tap_events);
+    assert!(st.selected_timeline_clip_ids_effective().is_empty());
+    assert!(ui_st.timeline_marquee.is_none());
+    assert!((st.timeline_playhead_secs - 2.0).abs() < 0.5);
+    sim_time += 0.05;
+
+    // 9. Clicking Track Header Mute icon (`code = 3`) KEEPS selection, while clicking neutral
+    //    ruler-strip gap left of `00:00` (above `Cover`) ALSO keeps selection without jumping playhead!
+    st.set_timeline_clip_selection(vec![c4, c5]);
+    let stack2_now = compute_timeline_track_stack(
+        panel_rect,
+        &canvas,
+        st.main_track.height_mode.clip_height_px(),
+        2,
+        0.0,
+        ui_st.timeline_scroll_y,
+    );
+    let mute_icon_pt = stack2_now
+        .overlays
+        .iter()
+        .find(|o| o.track_index == 2)
+        .unwrap()
+        .header_icons[3]
+        .center();
+    let ph_keep = st.timeline_playhead_secs;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(mute_icon_pt));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(mute_icon_pt));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(mute_icon_pt));
+    sim_time += 0.05;
+    assert!(st.is_track_muted(2));
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+    assert!((st.timeline_playhead_secs - ph_keep).abs() < 1e-6);
+
+    let left_of_zero_ruler = Pos2::new(canvas.header_divider.max.x + 12.0, tb_rect.max.y + 14.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(left_of_zero_ruler));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(left_of_zero_ruler));
+    sim_time += 0.05;
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+    assert!((st.timeline_playhead_secs - ph_keep).abs() < 1e-6);
+
+    // 10. Drag `c4 & c5` UP to create Track 3 while scrolled (`scroll_y = 46`), then verify:
+    //     - `timeline_scroll_y <= TIMELINE_UPPER_RESERVED_AREA - 4.0` (`43.0`) so Track 3 stays visible;
+    //     - clicking the vertical scrollbar KEEPS `c4 & c5` selected;
+    //     - after scrolling to top (`scroll_y = 0`), marquee above Track 3 re-selects `c4 & c5`!
+    ui_st.timeline_scroll_y = 46.0;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(origin_x + 18.0 * pps, canvas.header_divider.min.y + 20.0)));
+    sim_time += 0.05;
+    let stack2_sc = compute_timeline_track_stack(
+        panel_rect,
+        &canvas,
+        st.main_track.height_mode.clip_height_px(),
+        2,
+        0.0,
+        ui_st.timeline_scroll_y,
+    );
+    let t2_sc_lane = stack2_sc.overlays.iter().find(|o| o.track_index == 2).unwrap().lane;
+    let d3_start = Pos2::new(origin_x + 18.5 * pps, t2_sc_lane.center().y);
+    let d3_end = Pos2::new(origin_x + 18.5 * pps, t2_sc_lane.min.y - 8.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(d3_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(d3_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(d3_end));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(d3_end));
+    sim_time += 0.05;
+    assert_eq!(st.overlay_track_count(), 3);
+    assert!(ui_st.timeline_scroll_y <= TIMELINE_UPPER_RESERVED_AREA - 4.0 + 0.01);
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+
+    // Vertical scrollbar grab (`panel_rect.max.x - 4.0`) MUST NOT clear selection!
+    let vsb_pt = Pos2::new(panel_rect.max.x - 4.0, canvas.header_divider.min.y + 30.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(vsb_pt));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(vsb_pt));
+    sim_time += 0.05;
+    assert_eq!(
+        st.selected_timeline_clip_ids_effective(),
+        vec![c4, c5],
+        "clicking vertical scrollbar must keep clip selection"
+    );
+
+    // Scroll up to open upper headroom above Track 3, click empty canvas to deselect, then re-marquee Track 3!
+    ui_st.timeline_scroll_y = 0.0;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(Pos2::new(origin_x + 12.0 * pps, canvas.header_divider.min.y + 12.0)));
+    sim_time += 0.05;
+    let stack3 = compute_timeline_track_stack(
+        panel_rect,
+        &canvas,
+        st.main_track.height_mode.clip_height_px(),
+        3,
+        0.0,
+        0.0,
+    );
+    let t3_mid_y = stack3.overlays.iter().find(|o| o.track_index == 3).unwrap().lane.center().y;
+    let m4_start = Pos2::new(origin_x + 13.5 * pps, canvas.header_divider.min.y + 10.0);
+    let m4_end = Pos2::new(origin_x + 20.5 * pps, t3_mid_y + 10.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, press_ev(m4_start));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, move_ev(m4_end));
+    sim_time += 0.05;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, sim_time, release_ev(m4_end));
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c4, c5]);
+}
+
+#[test]
+fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
+    // Verify exact CapCut 10.0 `LVCommonCollectionPanel.qml` + `TextCreateInfoView2.qml` +
+    // `ImportButton.qml` metrics (`86×86` card at `+12,+12` past the `1px` divider, `18×18`
+    // bottom-right cyan `+` circle with `4px` right/bottom inset).
+    let content_rect = Rect::from_min_size(Pos2::new(120.0, 79.0), Vec2::new(340.0, 210.0));
+    let layout = compute_default_text_card_layout(content_rect);
+    assert_eq!(layout.card_rect.min, Pos2::new(133.0, 91.0));
+    assert_eq!(layout.card_rect.size(), Vec2::new(86.0, 86.0));
+    assert_eq!(layout.add_btn_rect.size(), Vec2::new(18.0, 18.0));
+    assert_eq!(layout.card_rect.max.x - layout.add_btn_rect.max.x, 4.0);
+    assert_eq!(layout.card_rect.max.y - layout.add_btn_rect.max.y, 4.0);
+
+    // Headless egui interaction: click `Default text` card -> selects it; click `+` -> toast;
+    // click empty background -> deselects; click `Yours` in left tree -> expands & activates `Favorites`.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+    st.active_media_tab = MediaMainTab::Text;
+    let mut ui_st = EditorUiState::default();
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 300.0));
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    let click_at = |pos: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    // Initial render so hit areas are registered.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    assert_eq!(st.selected_text_nav, TextTreeSelection::AddText);
+    assert!(!ui_st.default_text_card_selected);
+
+    // Compute exact content_rect inside panel_rect (`header_height = 42`, `tree_w = 120`).
+    let actual_content = Rect::from_min_max(
+        Pos2::new(panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH, panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT),
+        panel_rect.max,
+    );
+    let actual_layout = compute_default_text_card_layout(actual_content);
+
+    // Click card center -> selects `Default text`.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(actual_layout.card_rect.center()));
+    assert!(ui_st.default_text_card_selected);
+
+    // Click empty background to the right of card -> deselects.
+    let empty_pt = Pos2::new(actual_layout.card_rect.max.x + 40.0, actual_layout.card_rect.center().y);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(empty_pt));
+    assert!(!ui_st.default_text_card_selected);
+
+    // Click cyan `+` button -> selects card and emits toast.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(actual_layout.add_btn_rect.center()));
+    assert!(ui_st.default_text_card_selected);
+    assert!(ui_st.status_toast.as_ref().is_some_and(|(m, _)| m.contains("Default text")));
+
+    // Click `Yours` row in left tree (`top_margin 15 + pitch 32 = y + 47`, row height 24 -> center y + 59).
+    let yours_pt = Pos2::new(
+        panel_rect.min.x + 60.0,
+        panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 15.0 + 32.0 + 12.0,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, click_at(yours_pt));
+    assert!(st.is_text_group_expanded(TextTreeGroup::Yours));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+    );
+}
+
+#[test]
+fn capcut_10_credits_popup_hover_and_actions_match_qml_rea() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CreditsRea", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tb_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 42.0));
+    let credits_rect = Rect::from_min_size(Pos2::new(1020.0, 10.0), Vec2::new(49.0, 22.0));
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            if ui_st.credits_popup_open {
+                show_credits_popup(
+                    ui,
+                    tb_rect,
+                    credits_rect,
+                    ui.input(|i| i.pointer.latest_pos().is_some_and(|p| credits_rect.contains(p))),
+                    st,
+                    ui_st,
+                    &icons,
+                    ct,
+                    t,
+                );
+            }
+        });
+        out.textures_delta.clear();
+    };
+
+    // Open popup by hovering `credits_rect`, keep open when moving inside popup, then auto-close after 200ms.
+    ui_st.credits_popup_open = true;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![egui::Event::PointerMoved(credits_rect.center())]);
+    assert!(ui_st.credits_popup_open);
+    assert!(ui_st.credits_popup_close_at.is_none());
+
+    // Move into popup (`x = 1069 - 150 = 919`, `y = 32 + 8 + 40 = 80`) -> stays open.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.05, vec![egui::Event::PointerMoved(Pos2::new(919.0, 80.0))]);
+    assert!(ui_st.credits_popup_open);
+    assert!(ui_st.credits_popup_close_at.is_none());
+
+    // Move outside both trigger and popup -> schedules 200ms grace close, then closes after 0.25s.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.10, vec![egui::Event::PointerMoved(Pos2::new(200.0, 200.0))]);
+    assert!(ui_st.credits_popup_open);
+    assert!(ui_st.credits_popup_close_at.is_some());
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, vec![egui::Event::PointerMoved(Pos2::new(200.0, 200.0))]);
+    assert!(!ui_st.credits_popup_open);
+}
