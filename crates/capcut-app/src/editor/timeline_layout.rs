@@ -203,6 +203,53 @@ pub(super) fn compute_playback_playhead_follow_scroll(
     }
 }
 
+/// CapCut 10.0 `MainTimeLine.qml:445` -> `QtQuick/Controls/Basic/ScrollBar.qml` vertical scrollbar
+/// auto-hide timing constants: `opacity = 0.0` at rest, `0.75` when active, `450ms` `PauseAnimation`
+/// hold, and `200ms` `NumberAnimation` linear fade-out to `0.0`.
+pub(super) const TIMELINE_VSB_ACTIVE_OPACITY: f32 = 0.75;
+pub(super) const TIMELINE_VSB_PAUSE_SECS: f64 = 0.45;
+pub(super) const TIMELINE_VSB_FADE_SECS: f64 = 0.20;
+
+/// Advances the Qt Quick Controls 2 `Basic/ScrollBar.qml` opacity state machine for the Timeline
+/// vertical scrollbar (`MainTimeLine.qml:445`). Returns `true` while an active hold/fade timer
+/// requires continued repaints.
+pub(super) fn step_timeline_vscroll_opacity(
+    opacity: &mut f32,
+    active_prev: &mut bool,
+    inactive_since: &mut Option<f64>,
+    active_now: bool,
+    now: f64,
+) -> bool {
+    let mut needs_repaint = false;
+    if active_now {
+        *opacity = TIMELINE_VSB_ACTIVE_OPACITY;
+        *inactive_since = None;
+    } else {
+        if *active_prev {
+            *inactive_since = Some(now);
+        }
+        if let Some(since) = *inactive_since {
+            let elapsed = (now - since).max(0.0);
+            if elapsed < TIMELINE_VSB_PAUSE_SECS {
+                *opacity = TIMELINE_VSB_ACTIVE_OPACITY;
+                needs_repaint = true;
+            } else if elapsed < TIMELINE_VSB_PAUSE_SECS + TIMELINE_VSB_FADE_SECS {
+                let t = ((elapsed - TIMELINE_VSB_PAUSE_SECS) / TIMELINE_VSB_FADE_SECS) as f32;
+                *opacity = (TIMELINE_VSB_ACTIVE_OPACITY * (1.0 - t))
+                    .clamp(0.0, TIMELINE_VSB_ACTIVE_OPACITY);
+                needs_repaint = true;
+            } else {
+                *opacity = 0.0;
+                *inactive_since = None;
+            }
+        } else {
+            *opacity = 0.0;
+        }
+    }
+    *active_prev = active_now;
+    needs_repaint
+}
+
 /// Populated main-track geometry (`MainTimeLineTrackBase.qml` + `TimeLineTrackHeader.qml`).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MainTrackLayout {
@@ -234,6 +281,12 @@ pub(super) const TIMELINE_TRACK_GAP: f32 = 2.0;
 pub(super) const TIMELINE_DRAG_GHOST_H: f32 = 50.0;
 pub(super) const TIMELINE_UPPER_RESERVED_AREA: f32 = 47.0;
 pub(super) const TIMELINE_LOWER_RESERVED_AREA: f32 = 52.0;
+/// CapCut 10.0 `VECreator.dll` `MainTimeLineCanvasModelImpl::updateTrackLayout`
+/// (`0x18275d650` / `0x18275d65d` / `0x1811dd747`): `48.0px` upper/lower canvas reserves
+/// and `76.0px` default Main Track reference height used when centering/anchoring tracks.
+pub(super) const TIMELINE_CANVAS_UPPER_RESERVED: f32 = 48.0;
+pub(super) const TIMELINE_CANVAS_LOWER_RESERVED: f32 = 48.0;
+pub(super) const TIMELINE_DEFAULT_MAIN_TRACK_H: f32 = 76.0;
 pub(super) const TIMELINE_BOTTOM_ADSORB_APRON: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -413,24 +466,39 @@ pub(super) fn compute_timeline_track_stack_with_heights(
         applied_scroll_y,
         bottom_adsorb_rect,
         overlay_clip_max_y,
-    ) = if overlay_count == 0 {
+    ) = if overlay_count == 0 && audio_count == 0 {
         // Keep the Main Track top edge stably anchored (`vp_top + 64px`) across `Short` (24px),
         // `Default` (76px), and `Tall` (113px) so toggling `Track height` expands/contracts
-        // downward from the same top Y without bouncing upward (scrolling vertically only when
-        // dedicated Audio tracks below Main Track overflow `vp_bot`).
+        // downward from the same top Y without bouncing upward (`max_scroll_y == 0`).
         let offset = 64.0_f32.min((vp_h - main_lane_h - 4.0).max(6.0));
-        let content_h = offset + main_lane_h + audio_total_h + if audio_count > 0 { 16.0 } else { 0.0 };
-        let max_sy = if audio_count > 0 {
-            (content_h - vp_h).max(0.0)
+        let top = (vp_top + offset).round();
+        (top, top + main_lane_h, 0.0, 0.0, None, vp_bot)
+    } else if overlay_count == 0 {
+        // Exact CapCut 10.0 `VECreator.dll` `MainTimeLineCanvasModelImpl::updateTrackLayout`
+        // (`0x18275d63c..0x18275d9e0`): with dedicated Audio tracks below Main Track,
+        // `upperSum = 48.0`, `lowerSum = 48.0 + audio_total_h`,
+        // `totalTracksH = upperSum + lowerSum + main_lane_h + gap`,
+        // `canvasH = max(vp_h, totalTracksH)`, and when `lowerSum > (canvasH - mainRefH) * 0.5`,
+        // Main Track shifts up to `canvasH - (mainRefH + lowerSum)` (`vp_top + 50px` at default
+        // viewport height, leaving ~28-30px clean clearance below a single Audio clip).
+        let upper_sum = TIMELINE_CANVAS_UPPER_RESERVED;
+        let lower_sum = TIMELINE_CANVAS_LOWER_RESERVED + audio_total_h;
+        let total_tracks_h = upper_sum + lower_sum + main_lane_h + TIMELINE_TRACK_GAP;
+        let canvas_h = vp_h.max(total_tracks_h);
+        let main_h_ref = TIMELINE_DEFAULT_MAIN_TRACK_H.max(main_lane_h);
+        let half_rem = (canvas_h - main_h_ref) * 0.5;
+        let offset = if lower_sum > half_rem {
+            (canvas_h - (main_h_ref + lower_sum)).max(upper_sum + TIMELINE_TRACK_GAP)
         } else {
-            0.0
+            half_rem
         };
+        let max_sy = (canvas_h - vp_h).max(0.0);
         let sy = scroll_y.clamp(0.0, max_sy);
         let top = (vp_top + offset - sy).round();
         (top, top + main_lane_h, max_sy, sy, None, vp_bot)
     } else {
         let main_virtual_top = TIMELINE_UPPER_RESERVED_AREA + overlay_total_h;
-        let lower_pad = TIMELINE_LOWER_RESERVED_AREA.max(audio_total_h + 16.0);
+        let lower_pad = TIMELINE_LOWER_RESERVED_AREA + audio_total_h;
         let content_h = main_virtual_top + main_lane_h + lower_pad;
         let max_sy = (content_h - vp_h).max(0.0);
         let sy = scroll_y.clamp(0.0, max_sy);
