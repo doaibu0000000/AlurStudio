@@ -60,18 +60,170 @@ pub(super) fn compute_media_filter_popup_rect(filter_rect: Rect) -> Rect {
     Rect::from_min_size(pop_pos, Vec2::new(MEDIA_FILTER_POPUP_W, pop_h))
 }
 
-/// Computes exact CapCut `LocalMediaImport2.qml:1863-1892` `SortMenu` popup rect (`160×243`).
+/// CapCut 10.0 `LocalMediaImport2.qml:1863-1892` + `VECreator.dll` `0x1866d1ba0`
+/// `SortMenu` constants (`204×242`, `listItemHeight: 28`, `spacing: 4`, `padding: 6`).
+pub(super) const MEDIA_SORT_POPUP_W: f32 = 204.0;
+pub(super) const MEDIA_SORT_FIELD_LABELS: [&str; 5] = [
+    "Time imported",
+    "Time created",
+    "Name",
+    "Type",
+    "Duration",
+];
+
+/// Returns CapCut 10.0's dynamic `(top_option_label, bottom_option_label)` pair for the
+/// selected Media sort field (`VECreator.dll` `0x1866d1ba0..0x1866d2200`):
+/// - `0` (`Time imported`) / `1` (`Time created`): `("Latest to earliest", "Earliest to latest")`
+/// - `2` (`Name`): `("A-Z", "Z-A")`
+/// - `3` (`Type`): `("Sounds first, then videos", "Videos first, then sounds")`
+/// - `4` (`Duration`): `("Shortest to longest", "Longest to shortest")`
+#[must_use]
+pub(super) fn media_sort_direction_labels(sort_field: usize) -> (&'static str, &'static str) {
+    match sort_field {
+        0 | 1 => ("Latest to earliest", "Earliest to latest"),
+        2 => ("A-Z", "Z-A"),
+        3 => ("Sounds first, then videos", "Videos first, then sounds"),
+        4 => ("Shortest to longest", "Longest to shortest"),
+        _ => ("Latest to earliest", "Earliest to latest"),
+    }
+}
+
+/// Exact CapCut 10.0 `VECreator.dll` `0x1820705f0` `Type` sort rank:
+/// `Audio = 1`, `Photo = 2`, `Video = 4`.
+#[must_use]
+pub(super) fn media_sort_type_rank(kind: MediaAssetKind) -> u8 {
+    match kind {
+        MediaAssetKind::Audio => 1,
+        MediaAssetKind::Photo => 2,
+        MediaAssetKind::Video => 4,
+    }
+}
+
+/// Exact CapCut 10.0 `VECreator.dll` `0x182076470` `Duration` sort value in microseconds:
+/// static Photos return `0` (`xor eax, eax` at `0x182076499`); Video and Audio use actual duration.
+#[must_use]
+pub(super) fn media_sort_duration_us(asset: &ImportedMediaAsset) -> u64 {
+    if asset.kind == MediaAssetKind::Photo {
+        0
+    } else {
+        (asset.duration_secs.max(0.0) * 1_000_000.0).round() as u64
+    }
+}
+
+/// Natural numeric filename comparator matching CapCut 10.0 `QCollator::setNumericMode(true)`
+/// (`VECreator.dll` `0x18206f5f5..0x18206f6b3`): compares ASCII digit runs by numeric magnitude
+/// and non-digit characters case-insensitively (with exact-case tie-break).
+#[must_use]
+pub(super) fn natural_compare_media_names(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let (mut i, mut j) = (0_usize, 0_usize);
+    while i < ab.len() && j < bb.len() {
+        let ca = ab[i];
+        let cb = bb[j];
+        if ca.is_ascii_digit() && cb.is_ascii_digit() {
+            let i0 = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let j0 = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let na = &ab[i0..i];
+            let nb = &bb[j0..j];
+            let trim_a = na.iter().position(|&c| c != b'0').map_or(&b""[..], |p| &na[p..]);
+            let trim_b = nb.iter().position(|&c| c != b'0').map_or(&b""[..], |p| &nb[p..]);
+            let ord = trim_a
+                .len()
+                .cmp(&trim_b.len())
+                .then_with(|| trim_a.cmp(trim_b))
+                .then_with(|| na.len().cmp(&nb.len()));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        } else {
+            let la = ca.to_ascii_lowercase();
+            let lb = cb.to_ascii_lowercase();
+            if la != lb {
+                return la.cmp(&lb);
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    ab.len().cmp(&bb.len()).then_with(|| a.cmp(b))
+}
+
+/// Exact CapCut 10.0 `VECreator.dll` `0x18206f430..0x18206f724` Media bin comparator.
+/// `top_order == true` selects the top direction row (`Latest to earliest`, `A-Z`,
+/// `Sounds first, then videos`, `Shortest to longest`); `top_order == false` selects the bottom
+/// direction row (`Earliest to latest`, `Z-A`, `Videos first, then sounds`, `Longest to shortest`).
+/// Ties on any field fall back to `import_time` (`id`) in the same `top_order` (`0x18206f4c2`).
+#[must_use]
+pub(super) fn compare_media_assets_capcut(
+    a: &ImportedMediaAsset,
+    b: &ImportedMediaAsset,
+    sort_field: usize,
+    top_order: bool,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let import_tie = if top_order {
+        b.id.cmp(&a.id)
+    } else {
+        a.id.cmp(&b.id)
+    };
+    let primary = match sort_field {
+        // 0: Time imported (`0x18206f6e1`)
+        0 => import_tie,
+        // 1: Time created (`0x18206f6b5`)
+        1 => {
+            if top_order {
+                b.created_at_unix_ms.cmp(&a.created_at_unix_ms)
+            } else {
+                a.created_at_unix_ms.cmp(&b.created_at_unix_ms)
+            }
+        }
+        // 2: Name (`0x18206f5a1`: `QCollator` numeric mode, `A-Z` when `top_order`, `Z-A` when `!top_order`)
+        2 => {
+            if a.file_name == b.file_name {
+                Ordering::Equal
+            } else {
+                let cmp = natural_compare_media_names(&a.file_name, &b.file_name);
+                if top_order { cmp } else { cmp.reverse() }
+            }
+        }
+        // 3: Type (`0x18206f504` + `0x1820705f0`: Audio=1, Photo=2, Video=4)
+        3 => {
+            let ra = media_sort_type_rank(a.kind);
+            let rb = media_sort_type_rank(b.kind);
+            if top_order { ra.cmp(&rb) } else { rb.cmp(&ra) }
+        }
+        // 4: Duration (`0x18206f557` + `0x182076470`: Photo=0, Video/Audio=duration_us)
+        4 => {
+            let da = media_sort_duration_us(a);
+            let db = media_sort_duration_us(b);
+            if top_order { da.cmp(&db) } else { db.cmp(&da) }
+        }
+        _ => import_tie,
+    };
+    primary.then(import_tie)
+}
+
+/// Computes exact CapCut 10.0 `LocalMediaImport2.qml:1863-1892` `SortMenu` popup rect (`204×242`),
+/// right-aligned to `rightFunctionBar.right` (`topMargin: 8`).
 #[must_use]
 pub(super) fn compute_media_sort_popup_rect(sort_btn_rect: Rect, content_rect: Rect) -> Rect {
-    let pop_w = 160.0;
+    let pop_w = MEDIA_SORT_POPUP_W;
     let row_h = MEDIA_FILTER_POPUP_ROW_H;
     let row_gap = MEDIA_FILTER_POPUP_ROW_GAP;
-    let pop_h = 12.0 + 5.0 * row_h + 4.0 * row_gap + 11.0 + 2.0 * row_h + row_gap;
+    let pop_h = 22.0 + 7.0 * (row_h + row_gap) - row_gap;
     let pop_pos = Pos2::new(
-        (sort_btn_rect.max.x - pop_w + 46.0)
+        (sort_btn_rect.max.x - pop_w + 52.0)
             .clamp(
                 content_rect.min.x + 4.0,
-                (content_rect.max.x - pop_w - 4.0).max(content_rect.min.x + 4.0),
+                (content_rect.max.x - pop_w - 8.0).max(content_rect.min.x + 4.0),
             )
             .round(),
         (sort_btn_rect.max.y + 8.0).round(),
@@ -2755,18 +2907,12 @@ pub(super) fn show_media_panel(
             .map(|(i, _)| i)
             .collect();
         visible_indices.sort_by(|&ai, &bi| {
-            let a = &state.imported_media[ai];
-            let b = &state.imported_media[bi];
-            let ord = match ui_state.media_sort_field {
-                2 => a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase()),
-                3 => (a.kind as u8).cmp(&(b.kind as u8)),
-                4 => a
-                    .duration_secs
-                    .partial_cmp(&b.duration_secs)
-                    .unwrap_or(std::cmp::Ordering::Equal),
-                _ => a.id.cmp(&b.id),
-            };
-            if ui_state.media_sort_latest_first { ord.reverse() } else { ord }
+            compare_media_assets_capcut(
+                &state.imported_media[ai],
+                &state.imported_media[bi],
+                ui_state.media_sort_field,
+                ui_state.media_sort_latest_first,
+            )
         });
 
         // Scrollable media asset area matching `LocalMediaImport2.qml:831-866` + `MediaInfoView.qml`:
@@ -4487,7 +4633,10 @@ pub(super) fn show_media_panel(
         }
 
         if ui_state.media_sort_menu_open && !ui_state.media_search_open {
-            // CapCut `LocalMediaImport2.qml` `SortMenu`: `listItemHeight: 28`, `spacing: 4`, `padding: 6`, `radius: 8`.
+            // Exact CapCut 10.0 `LocalMediaImport2.qml:1863-1892` `SortMenu`: `204×242`,
+            // `listItemHeight: 28` (`Duration` row `38px` including the bottom `LVColor.White0A`
+            // divider at `y = +167`), `spacing: 4`, `padding: 6`, `radius: 8`,
+            // `closeWhenClicked: false`, dynamic direction labels from `VECreator.dll` `0x1866d1ba0`.
             let row_h = MEDIA_FILTER_POPUP_ROW_H;
             let row_gap = MEDIA_FILTER_POPUP_ROW_GAP;
             let pop_rect = compute_media_sort_popup_rect(sort_btn_rect, content_rect);
@@ -4497,7 +4646,7 @@ pub(super) fn show_media_panel(
             if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| pop_rect.contains(p))) {
                 ui_state.media_click_over_popup = true;
             }
-            let mut close_sort = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let close_sort = ui.input(|i| i.key_pressed(egui::Key::Escape));
             egui::Area::new(egui::Id::NULL.with("ed_media_sort_popup"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(pop_pos)
@@ -4507,9 +4656,12 @@ pub(super) fn show_media_panel(
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
                     let menu_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                     paint_lv_menu_surface(ui.painter(), rect, 8);
-                    let mut ry = rect.min.y + 6.0;
-                    for (idx, label) in ["Time imported", "Time created", "Name", "Type", "Duration"].into_iter().enumerate() {
-                        let row = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, ry), Vec2::new(rect.width() - 12.0, row_h));
+                    let mut ry = rect.min.y + 4.0;
+                    for (idx, label) in MEDIA_SORT_FIELD_LABELS.into_iter().enumerate() {
+                        // In CapCut 10.0 `SortMenu`, row 4 (`Duration`) embeds the `10px` separator
+                        // band (`height = 38px`) with a `1px` `LVColor.White0A` hairline at `+167`.
+                        let item_h = if idx == 4 { row_h + 10.0 } else { row_h };
+                        let row = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, ry), Vec2::new(rect.width() - 12.0, item_h));
                         let resp = ui.interact(row, egui::Id::NULL.with(("ed_msort_f", idx)), Sense::click());
                         let rbg = if resp.is_pointer_button_down_on() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -4523,36 +4675,39 @@ pub(super) fn show_media_panel(
                             menu_bg
                         };
                         if ui_state.media_sort_field == idx {
-                            let c = Pos2::new((row.min.x + 17.0).round(), row.center().y.round());
+                            let c = Pos2::new((row.min.x + 17.5).round(), (row.center().y - 0.5).round());
                             let cyan = rgb(EditorPalette::BRAND_CYAN);
-                            ui.painter().line_segment([Pos2::new(c.x - 3.8, c.y + 0.3), Pos2::new(c.x - 1.0, c.y + 3.2)], Stroke::new(1.6, cyan));
-                            ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 3.2), Pos2::new(c.x + 4.2, c.y - 2.8)], Stroke::new(1.6, cyan));
+                            ui.painter().line_segment([Pos2::new(c.x - 4.0, c.y + 0.3), Pos2::new(c.x - 1.0, c.y + 3.3)], Stroke::new(1.6, cyan));
+                            ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 3.3), Pos2::new(c.x + 4.4, c.y - 2.9)], Stroke::new(1.6, cyan));
                         }
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new((row.min.x + 35.0).round(), row.center().y.round()),
+                            Pos2::new((row.min.x + 36.0).round(), row.center().y.round()),
                             label,
-                            11.0,
-                            CtWeight::SemiBold,
+                            12.0,
+                            CtWeight::Regular,
                             rgb(EditorPalette::TEXT_PRIMARY),
                             rbg,
                         );
                         if resp.clicked() {
                             ui_state.media_sort_field = idx;
-                            close_sort = true;
+                            ui.ctx().request_repaint();
                         }
-                        ry += row_h + if idx < 4 { row_gap } else { 0.0 };
+                        ry += item_h + row_gap;
                     }
-                    // Divider line between sort field & sort direction.
+                    // Divider line (`LVColor.White0A`, 1px at `rect.min.y + 167.0`, inset `6px` on each side).
                     ui.painter().hline(
-                        (rect.min.x + 8.0)..=(rect.max.x - 8.0),
-                        (ry + 5.0).round(),
-                        Stroke::new(1.0, Color32::from_rgb(0x3F, 0x3F, 0x43)),
+                        (rect.min.x + 6.0)..=(rect.max.x - 6.0),
+                        (rect.min.y + 167.0).round(),
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x19)),
                     );
-                    ry += 11.0;
-                    for (d_idx, (is_latest, label)) in [(true, "Latest to earliest"), (false, "Earliest to latest")].into_iter().enumerate() {
+                    let (dir_top_label, dir_bot_label) =
+                        media_sort_direction_labels(ui_state.media_sort_field);
+                    for (d_idx, (is_top_order, label)) in
+                        [(true, dir_top_label), (false, dir_bot_label)].into_iter().enumerate()
+                    {
                         let row = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, ry), Vec2::new(rect.width() - 12.0, row_h));
-                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_msort_d", is_latest)), Sense::click());
+                        let resp = ui.interact(row, egui::Id::NULL.with(("ed_msort_d", d_idx)), Sense::click());
                         let rbg = if resp.is_pointer_button_down_on() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             ui.painter().rect_filled(row, CornerRadius::same(4), MEDIA_POPUP_PRESS_BG);
@@ -4564,24 +4719,24 @@ pub(super) fn show_media_panel(
                         } else {
                             menu_bg
                         };
-                        if ui_state.media_sort_latest_first == is_latest {
-                            let c = Pos2::new((row.min.x + 17.0).round(), row.center().y.round());
+                        if ui_state.media_sort_latest_first == is_top_order {
+                            let c = Pos2::new((row.min.x + 17.5).round(), (row.center().y - 0.5).round());
                             let cyan = rgb(EditorPalette::BRAND_CYAN);
-                            ui.painter().line_segment([Pos2::new(c.x - 3.8, c.y + 0.3), Pos2::new(c.x - 1.0, c.y + 3.2)], Stroke::new(1.6, cyan));
-                            ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 3.2), Pos2::new(c.x + 4.2, c.y - 2.8)], Stroke::new(1.6, cyan));
+                            ui.painter().line_segment([Pos2::new(c.x - 4.0, c.y + 0.3), Pos2::new(c.x - 1.0, c.y + 3.3)], Stroke::new(1.6, cyan));
+                            ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 3.3), Pos2::new(c.x + 4.4, c.y - 2.9)], Stroke::new(1.6, cyan));
                         }
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new((row.min.x + 35.0).round(), row.center().y.round()),
+                            Pos2::new((row.min.x + 36.0).round(), row.center().y.round()),
                             label,
-                            11.0,
-                            CtWeight::SemiBold,
+                            12.0,
+                            CtWeight::Regular,
                             rgb(EditorPalette::TEXT_PRIMARY),
                             rbg,
                         );
                         if resp.clicked() {
-                            ui_state.media_sort_latest_first = is_latest;
-                            close_sort = true;
+                            ui_state.media_sort_latest_first = is_top_order;
+                            ui.ctx().request_repaint();
                         }
                         ry += row_h + if d_idx == 0 { row_gap } else { 0.0 };
                     }

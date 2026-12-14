@@ -171,6 +171,7 @@ impl EditorWorkspaceState {
 
         let id = self.next_media_id;
         self.next_media_id += 1;
+        let created_at_unix_ms = read_file_created_unix_ms(&path);
         self.imported_media.push(ImportedMediaAsset {
             id,
             path,
@@ -180,6 +181,7 @@ impl EditorWorkspaceState {
             width,
             height,
             fps,
+            created_at_unix_ms,
         });
         self.select_single_media(id);
         self.clear_timeline_selection();
@@ -578,6 +580,7 @@ impl EditorWorkspaceState {
         let Some(asset) = self.imported_media.iter_mut().find(|m| m.id == media_id) else {
             return false;
         };
+        asset.created_at_unix_ms = read_file_created_unix_ms(&new_path);
         asset.path = new_path;
         if !new_file_name.trim().is_empty() {
             asset.file_name = new_file_name;
@@ -756,4 +759,19 @@ pub fn sanitize_media_rename_input(raw: &str) -> String {
         .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r'))
         .take(100)
         .collect()
+}
+
+/// Reads the OS file creation timestamp (falling back to modified time, or `0` if unavailable)
+/// in Unix milliseconds for CapCut 10.0 `Time created` Media bin sorting (`VECreator.dll` `0x18206f6b5`).
+fn read_file_created_unix_ms(path: &str) -> i64 {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    let Ok(ts) = meta.created().or_else(|_| meta.modified()) else {
+        return 0;
+    };
+    match ts.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
+    }
 }
