@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 capcut-core = { path = "../capcut-core" }
+timeline = { path = "../timeline" }
 eframe = "0.38"
 
 [target.'cfg(windows)'.build-dependencies]

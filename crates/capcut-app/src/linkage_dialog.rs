@@ -2,7 +2,7 @@
 //! `LVModalDialog.qml`, `LVCheckBox.qml`, and `LinkageSettingModel` (`VECreator.dll`
 //! `0x18166c440..0x18166d0b0`).
 
-use capcut_core::editor::{LinkageItemKind, MainTrackLinkageSettings};
+use timeline::{LinkageItemKind, MainTrackLinkageSettings};
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Vec2,

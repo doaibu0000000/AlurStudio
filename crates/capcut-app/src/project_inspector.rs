@@ -4,9 +4,8 @@
 //!
 //! Shown in Panel 2 whenever the Timeline contains clips and no clip is currently selected.
 
-use capcut_core::editor::{
-    EditorLayoutMetrics, EditorPalette, EditorWorkspaceState, ProjectInspectorTab,
-};
+use capcut_core::editor::{EditorLayoutMetrics, EditorPalette, ProjectInspectorTab};
+use timeline::EditorWorkspaceState;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
 };

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/capcut-core",
+    "crates/timeline",
     "crates/capcut-app",
 ]
 default-members = ["crates/capcut-app"]

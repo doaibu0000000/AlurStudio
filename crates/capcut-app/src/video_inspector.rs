@@ -6,9 +6,9 @@
 //! `Position X/Y`, `Rotate` + dial, and alignment buttons).
 
 use capcut_core::editor::{
-    EditorLayoutMetrics, EditorPalette, EditorWorkspaceState, VideoBasicSubTab, VideoInspectorTab,
-    VideoTransform,
+    EditorLayoutMetrics, EditorPalette, VideoBasicSubTab, VideoInspectorTab, VideoTransform,
 };
+use timeline::EditorWorkspaceState;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };

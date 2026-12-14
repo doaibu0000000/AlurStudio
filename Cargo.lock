@@ -570,6 +570,7 @@ version = "0.2.0"
 dependencies = [
  "capcut-core",
  "eframe",
+ "timeline",
  "winresource",
 ]
 
@@ -3151,6 +3152,13 @@ dependencies = [
  "quick-error",
  "weezl",
  "zune-jpeg",
+]
+
+[[package]]
+name = "timeline"
+version = "0.2.0"
+dependencies = [
+ "capcut-core",
 ]
 
 [[package]]
