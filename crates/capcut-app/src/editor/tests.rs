@@ -3135,6 +3135,7 @@ fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
                 &mut ui_st.export_dialog,
                 &ui_st.media_textures,
                 ui_st.player_live_texture.as_ref(),
+                &icons,
                 &mut ct,
             );
         });
