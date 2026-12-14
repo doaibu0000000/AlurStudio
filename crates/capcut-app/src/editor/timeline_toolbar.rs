@@ -1540,6 +1540,7 @@ pub(super) fn handle_toggle_preview_axis(
         ui_state.media_preview_axis_hover = None;
         ui_state.media_preview_axis_suppressed = false;
         ui_state.media_preview_axis_last_pos = None;
+        ui_state.media_preview_ended_by_hover = false;
         ui_state.media_preview_still_key = None;
         ui_state.player_still_req_key = None;
         ui_state.audio_scrub_worker.clear();

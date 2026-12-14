@@ -92,13 +92,14 @@ impl MediaAssetKind {
         }
     }
 
-    /// CapCut Player header label when previewing a selected item from the Media bin.
+    /// CapCut Player header label when previewing an item from the Media bin
+    /// (`Player.qml` + `VECreator.dll`: `"Previewing — video"`, `"Previewing — Image"`, `"Previewing — Audio"`).
     #[must_use]
     pub const fn preview_header_label(self) -> &'static str {
         match self {
             Self::Video => "Previewing — video",
-            Self::Photo => "Previewing — photo",
-            Self::Audio => "Previewing — audio",
+            Self::Photo => "Previewing — Image",
+            Self::Audio => "Previewing — Audio",
         }
     }
 }

@@ -463,6 +463,80 @@ pub(super) const MEDIA_BREADCRUMB_TOP_MARGIN: f32 = 48.0;
 pub(super) const MEDIA_BREADCRUMB_HEIGHT: f32 = 16.0;
 pub(super) const MEDIA_GRID_TOP_MARGIN: f32 = 8.0;
 
+/// Exact CapCut `VECollectionView.qml:95` / `TimelineFlickable.qml:74-78` vertical scrollbar
+/// metrics (`implicitWidth: 6`, `radius: 3`, `rightMargin: 2`, `minimumSize: 25px`).
+pub(super) const MEDIA_SCROLLBAR_WIDTH: f32 = 6.0;
+pub(super) const MEDIA_SCROLLBAR_RIGHT_MARGIN: f32 = 2.0;
+pub(super) const MEDIA_SCROLLBAR_MIN_THUMB_H: f32 = 25.0;
+/// CapCut `MediaInfoView.qml:820-824` truncated filename tooltip max line width (`frame_015.png`).
+pub(super) const MEDIA_FILENAME_TOOLTIP_MAX_TEXT_W: f32 = 280.0;
+
+/// Computes CapCut's vertical scrollbar `(visual_thumb_rect, hit_track_rect)` inside `grid_rect`.
+#[must_use]
+pub(super) fn compute_media_vertical_scrollbar(
+    grid_rect: Rect,
+    total_grid_h: f32,
+    scroll_y: f32,
+    max_scroll: f32,
+) -> Option<(Rect, Rect)> {
+    if max_scroll <= 0.5 || grid_rect.height() <= 16.0 {
+        return None;
+    }
+    let track_top = grid_rect.min.y + 4.0;
+    let track_h = (grid_rect.height() - 8.0).max(16.0);
+    let thumb_h = ((grid_rect.height() / total_grid_h.max(1.0)) * track_h)
+        .clamp(MEDIA_SCROLLBAR_MIN_THUMB_H.min(track_h), track_h);
+    let scroll_t = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = (track_top + scroll_t * (track_h - thumb_h)).round();
+    let visual = Rect::from_min_size(
+        Pos2::new(
+            (grid_rect.max.x - MEDIA_SCROLLBAR_RIGHT_MARGIN - MEDIA_SCROLLBAR_WIDTH).round(),
+            thumb_y,
+        ),
+        Vec2::new(MEDIA_SCROLLBAR_WIDTH, thumb_h.round()),
+    );
+    let hit = Rect::from_min_max(
+        Pos2::new((grid_rect.max.x - 10.0).max(grid_rect.min.x), track_top),
+        Pos2::new(grid_rect.max.x, track_top + track_h),
+    );
+    Some((visual, hit))
+}
+
+/// Character-wraps a long filename into lines fitting `<= max_line_w` for CapCut's `LVToolTip`
+/// (`MediaInfoView.qml:820-824`, matching `frame_015.png`'s 2-line wrapped tooltip).
+fn wrap_filename_tooltip_lines(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    text: &str,
+    font_px: f32,
+    max_line_w: f32,
+    fg: Color32,
+    bg: Color32,
+) -> (Vec<String>, f32) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut max_w: f32 = 0.0;
+    for ch in text.chars() {
+        let mut next = cur.clone();
+        next.push(ch);
+        let w = cleartype_text.measure_width(ui, &next, font_px, CtWeight::Regular, fg, bg);
+        if w > max_line_w && !cur.is_empty() {
+            let cw = cleartype_text.measure_width(ui, &cur, font_px, CtWeight::Regular, fg, bg);
+            max_w = max_w.max(cw);
+            lines.push(cur);
+            cur = ch.to_string();
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.is_empty() {
+        let cw = cleartype_text.measure_width(ui, &cur, font_px, CtWeight::Regular, fg, bg);
+        max_w = max_w.max(cw);
+        lines.push(cur);
+    }
+    (lines, max_w)
+}
+
 /// Computes CapCut 10.0 `LocalMediaImport2.qml` `(all_y, grid_rect)` for `content_rect` and `clipper_min_y`.
 #[must_use]
 pub(super) fn compute_media_grid_rect(content_rect: Rect, clipper_min_y: f32) -> (f32, Rect) {
@@ -1616,6 +1690,7 @@ pub(super) fn show_media_panel(
         }
         ui_state.media_preview_axis_suppressed = false;
         ui_state.media_preview_axis_last_pos = None;
+        ui_state.media_preview_ended_by_hover = false;
     }
 
     if state.active_media_tab == MediaMainTab::Media
@@ -2314,6 +2389,7 @@ pub(super) fn show_media_panel(
         };
         let max_grid_scroll = (total_grid_h - grid_rect.height()).max(0.0);
         let mut grid_scrolled_this_frame = false;
+        let now_time = ui.input(|i| i.time);
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| grid_rect.contains(p))) {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
             if dy.abs() > 0.1 {
@@ -2326,12 +2402,74 @@ pub(super) fn show_media_panel(
             ui_state.media_grid_scroll_y = ui_state.media_grid_scroll_y.clamp(0.0, max_grid_scroll);
         }
 
+        // Interactive CapCut `VECollectionView` vertical scrollbar (`ScrollBar.vertical`, `6px` pill,
+        // `frame_005.png`): process track/thumb drag BEFORE computing `card_entries` so scrolling has
+        // zero 1-frame lag and never triggers marquee or blank-grid deselection.
+        let mut scrollbar_hovered = false;
+        let mut scrollbar_interacting = false;
+        if let Some((sb_visual, sb_hit)) = compute_media_vertical_scrollbar(
+            grid_rect,
+            total_grid_h,
+            ui_state.media_grid_scroll_y,
+            max_grid_scroll,
+        ) {
+            let sb_resp = ui.interact(
+                sb_hit,
+                egui::Id::NULL.with("ed_media_grid_vscroll"),
+                Sense::click_and_drag(),
+            );
+            scrollbar_hovered = sb_resp.hovered();
+            let sb_down = sb_resp.is_pointer_button_down_on() || sb_resp.dragged();
+            if sb_down && ui_state.media_grid_scrollbar_drag_offset.is_none() {
+                let origin = ui
+                    .input(|i| i.pointer.press_origin())
+                    .or_else(|| sb_resp.interact_pointer_pos());
+                if let Some(p) = origin {
+                    ui_state.media_grid_scrollbar_drag_offset = if sb_visual.contains(p) {
+                        Some(p.y - sb_visual.min.y)
+                    } else {
+                        Some(sb_visual.height() * 0.5)
+                    };
+                }
+            }
+            if sb_down || sb_resp.clicked() {
+                scrollbar_interacting = true;
+                let track_top = sb_hit.min.y;
+                let usable = (sb_hit.height() - sb_visual.height()).max(1.0);
+                let grab = ui_state
+                    .media_grid_scrollbar_drag_offset
+                    .unwrap_or(sb_visual.height() * 0.5);
+                let ptr_pos = sb_resp
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.latest_pos()));
+                if let Some(p) = ptr_pos {
+                    let frac = ((p.y - grab - track_top) / usable).clamp(0.0, 1.0);
+                    ui_state.media_grid_scroll_y = (frac * max_grid_scroll).clamp(0.0, max_grid_scroll);
+                    grid_scrolled_this_frame = true;
+                }
+            }
+            if sb_resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                ui_state.media_grid_scrollbar_drag_offset = None;
+            }
+            if scrollbar_hovered || scrollbar_interacting {
+                ui_state.media_grid_last_scroll_at = now_time;
+            }
+        } else {
+            ui_state.media_grid_scrollbar_drag_offset = None;
+        }
+        if grid_scrolled_this_frame {
+            ui_state.media_grid_last_scroll_at = now_time;
+        }
+
         // Advance active Media marquee drag & edge auto-scroll FIRST (`VECollectionView.qml:228-246`)
         // so `card_entries`, selection highlights, `"N items selected"` footer, and painted cards all
         // reflect the updated `media_grid_scroll_y` on the exact same frame (zero 1-frame lag).
         let mut marquee_logical_box: Option<Rect> = None;
         let mut marquee_selection_params: Option<(Rect, bool, Vec<u64>)> = None;
-        if ui_state.dragging_media_id.is_some() || ui_state.media_click_over_popup {
+        if ui_state.dragging_media_id.is_some()
+            || ui_state.media_click_over_popup
+            || scrollbar_interacting
+        {
             ui_state.media_marquee = None;
         } else if let Some(ref mut m) = ui_state.media_marquee {
             let (down, latest_pos, escape, dt) = ui.input(|i| {
@@ -2419,12 +2557,13 @@ pub(super) fn show_media_panel(
         let mut media_context_open: Option<(u64, Pos2)> = None;
         let mut rough_cut_tooltip: Option<(Pos2, String)> = None;
         let mut add_btn_tooltip: Option<Pos2> = None;
+        let mut filename_tooltip: Option<(Pos2, String)> = None;
         let mut add_btn_add: Option<(u64, f32, f32)> = None;
         let mut drag_candidate: Option<MediaDragCandidate> = None;
         let mut hovered_media_preview: Option<(u64, f64)> = None;
-        let mut pointer_in_selected_media_thumb = false;
+        let mut pointer_in_any_media_thumb = false;
         let dragging_media = ui_state.dragging_media_id.is_some();
-        let mut hit_any_media_card = false;
+        let mut hit_any_media_card = scrollbar_interacting || scrollbar_hovered;
         let (ctrl_mod, shift_mod, prim_pressed, sec_pressed, press_origin_pos, latest_pointer_pos, interact_pointer_pos) =
             ui.input(|i| {
                 (
@@ -2816,13 +2955,75 @@ pub(super) fn show_media_panel(
                     );
                 }
 
+                // CapCut `ResourceInfoView.qml:85-107, 511-519` + `VECreator.dll`
+                // `PreviewControlInfoViewModel::onHoveredChanged` (`0x181ee9d90`) & `beginPreviewOnGoing`
+                // (`0x1820187f0`): yellow `#F2C921` preview axis tracks cursor X across ANY hovered
+                // Media card (`Video`, `Photo`, or `Audio`; selected OR unselected; Grid OR List)
+                // when `Preview axis (S)` is ON and paused (`z: 0`, beneath cyan selection border & `+`).
+                if pointer_over_thumb || add_btn_hovered {
+                    pointer_in_any_media_thumb = true;
+                }
+                let can_preview_axis = state.timeline.preview_axis
+                    && !state.is_playing
+                    && pointer_over_thumb
+                    && !add_btn_hovered
+                    && !handle_active
+                    && !handle_dragging
+                    && !dragging_media
+                    && !marquee_active
+                    && !scrollbar_interacting
+                    && !ui_state.media_click_over_popup
+                    && media_action.is_none();
+                if can_preview_axis {
+                    let hover_pt = ui.input(|i| i.pointer.hover_pos());
+                    let (next_sup, next_pos) = resolve_preview_axis_suppression(
+                        ui_state.media_preview_axis_suppressed,
+                        ui_state.media_preview_axis_last_pos,
+                        hover_pt,
+                    );
+                    ui_state.media_preview_axis_suppressed = next_sup;
+                    ui_state.media_preview_axis_last_pos = next_pos;
+                    if !next_sup {
+                        if let Some(hp) = hover_pt {
+                            let eff_dur = if asset.duration_secs > 0.0 {
+                                asset.duration_secs
+                            } else if asset.kind == MediaAssetKind::Photo {
+                                5.0
+                            } else {
+                                0.0
+                            };
+                            if let Some((px, hover_secs)) =
+                                compute_media_preview_axis(thumb_rect, hp, eff_dur)
+                            {
+                                let inset_y = compute_rounded_vline_y_inset(
+                                    thumb_rect,
+                                    px,
+                                    thumb_radius as f32,
+                                );
+                                // CapCut `ResourceInfoView.qml:94`: `width: 1 / dpiRealData` (1 physical pixel).
+                                let line_rect = compute_preview_axis_hairline_rect(
+                                    px,
+                                    thumb_rect.min.y + inset_y,
+                                    thumb_rect.max.y - inset_y,
+                                    ui.ctx().pixels_per_point(),
+                                );
+                                ui.painter().rect_filled(
+                                    line_rect,
+                                    CornerRadius::ZERO,
+                                    MEDIA_PREVIEW_AXIS_COLOR,
+                                );
+                                hovered_media_preview = Some((asset.id, hover_secs));
+                            }
+                        }
+                    }
+                }
+
                 // Selected state (`ResourceInfoView.qml` L59-275, L486-506):
                 // 1) Dim trimmed regions outside `[in_ratio, out_ratio]`,
-                // 2) Yellow `previewLine` (`#F2C921`, `LVColor.State_Warning_Pressed`, z:0 beneath border & `+`),
-                // 3) `#00C1CD` 2px cyan rounded border (`r=8` Grid / `r=4` List),
-                // 4) `playLine` white vertical seek bar (`z: 3`, on top of border, clipped to rounded card),
-                // 5) `L-S.svg` & `R-S.svg` (`3×18`) white pill tabs OUTSIDE the left & right cyan edges.
-                // Hidden on the underlying card while that asset is actively being dragged (`grabDragger`).
+                // 2) `#00C1CD` 2px cyan rounded border (`r=8` Grid / `r=4` List),
+                // 3) `playLine` white vertical seek bar (`z: 3`, on top of border, clipped to rounded card),
+                // 4) `L-S.svg` & `R-S.svg` (`3×18`) white pill tabs OUTSIDE the left & right cyan edges.
+                // Unselected hovered cards have NO gray outline (`frame_003`, `008`, `021`, `025`, `029`).
                 if show_selected_chrome {
                     let trim_dim = Color32::from_rgba_unmultiplied(0, 0, 0, 130);
                     if sel_rect.min.x > thumb_rect.min.x + 0.5 {
@@ -2838,61 +3039,6 @@ pub(super) fn show_media_panel(
                             CornerRadius { nw: 0, sw: 0, ne: thumb_radius, se: thumb_radius },
                             trim_dim,
                         );
-                    }
-
-                    // CapCut `ResourceInfoView.qml:85-107, 511-519` + `PreviewControlInfoViewModel::previewHovered`
-                    // (`VECreator.dll` `0x182013640` / `0x181ee64c0`): yellow `#F2C921` preview axis tracks
-                    // cursor X across the single selected video/audio card when `Preview axis` is ON and paused.
-                    if is_preview_selected && asset.kind != MediaAssetKind::Photo {
-                        if pointer_over_thumb && !add_btn_hovered {
-                            pointer_in_selected_media_thumb = true;
-                        }
-                        let can_preview_axis = state.timeline.preview_axis
-                            && !state.is_playing
-                            && pointer_over_thumb
-                            && !add_btn_hovered
-                            && !handle_active
-                            && !handle_dragging
-                            && !dragging_media
-                            && !marquee_active
-                            && !ui_state.media_click_over_popup
-                            && media_action.is_none();
-                        if can_preview_axis {
-                            let hover_pt = ui.input(|i| i.pointer.hover_pos());
-                            let (next_sup, next_pos) = resolve_preview_axis_suppression(
-                                ui_state.media_preview_axis_suppressed,
-                                ui_state.media_preview_axis_last_pos,
-                                hover_pt,
-                            );
-                            ui_state.media_preview_axis_suppressed = next_sup;
-                            ui_state.media_preview_axis_last_pos = next_pos;
-                            if !next_sup {
-                                if let Some(hp) = hover_pt {
-                                    if let Some((px, hover_secs)) =
-                                        compute_media_preview_axis(thumb_rect, hp, asset.duration_secs)
-                                    {
-                                        let inset_y = compute_rounded_vline_y_inset(
-                                            thumb_rect,
-                                            px,
-                                            thumb_radius as f32,
-                                        );
-                                        // CapCut `ResourceInfoView.qml:94`: `width: 1 / dpiRealData` (1 physical pixel).
-                                        let line_rect = compute_preview_axis_hairline_rect(
-                                            px,
-                                            thumb_rect.min.y + inset_y,
-                                            thumb_rect.max.y - inset_y,
-                                            ui.ctx().pixels_per_point(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            line_rect,
-                                            CornerRadius::ZERO,
-                                            MEDIA_PREVIEW_AXIS_COLOR,
-                                        );
-                                        hovered_media_preview = Some((asset.id, hover_secs));
-                                    }
-                                }
-                            }
-                        }
                     }
 
                     ui.painter().rect_stroke(
@@ -2972,13 +3118,6 @@ pub(super) fn show_media_panel(
                         uv,
                         Color32::WHITE,
                     );
-                } else if card_hovered {
-                    ui.painter().rect_stroke(
-                        thumb_rect,
-                        CornerRadius::same(thumb_radius),
-                        Stroke::new(1.0, Color32::from_rgb(0x5A, 0x5A, 0x60)),
-                        StrokeKind::Inside,
-                    );
                 }
 
                 // CapCut hover `18×18` cyan `+` circle (`ResourceInfoView.qml` L546-594 `importBtn` + `add.svg`).
@@ -2997,9 +3136,10 @@ pub(super) fn show_media_panel(
                     );
                 }
 
-                // Filename below thumbnail (`MediaInfoView.qml` L642, L808-819: `topMargin: 4, leftMargin: 4`, `OverlineRegular10`).
+                // Filename below thumbnail (`MediaInfoView.qml` L642, L808-825: `topMargin: 4, leftMargin: 4`,
+                // `OverlineRegular10`, `elide: Text.ElideMiddle` + full-name hover `LVToolTip` when truncated).
                 let fname_fg = Color32::from_rgb(0x9E, 0x9E, 0xA4);
-                let disp_name = elide_middle_filename(
+                let (disp_name, name_truncated) = elide_middle_filename(
                     ui,
                     cleartype_text,
                     &asset.file_name,
@@ -3017,6 +3157,25 @@ pub(super) fn show_media_panel(
                     fname_fg,
                     panel_bg,
                 );
+                if name_truncated
+                    && !handle_active
+                    && !handle_dragging
+                    && !dragging_media
+                    && !marquee_active
+                    && !scrollbar_interacting
+                    && !ui_state.media_click_over_popup
+                {
+                    let title_hit = Rect::from_min_max(
+                        Pos2::new(thumb_rect.min.x, thumb_rect.max.y),
+                        Pos2::new(thumb_rect.max.x, card_rect.max.y),
+                    )
+                    .intersect(grid_rect);
+                    if let Some(hp) = ui.input(|i| i.pointer.hover_pos()) {
+                        if title_hit.is_positive() && title_hit.contains(hp) {
+                            filename_tooltip = Some((hp, asset.file_name.clone()));
+                        }
+                    }
+                }
             }
 
             // CapCut 10.0 `VECollectionView` translucent marquee rubber-band rectangle (`selectedBox`,
@@ -3042,25 +3201,52 @@ pub(super) fn show_media_panel(
                 }
             }
 
-            // Subtle CapCut `ScrollBar.vertical` thumb while scrolling or marquee auto-scrolling.
-            if max_grid_scroll > 0.0 && (grid_scrolled_this_frame || marquee_active) {
-                let track_h = (grid_rect.height() - 8.0).max(16.0);
-                let thumb_h = ((grid_rect.height() / total_grid_h.max(1.0)) * track_h)
-                    .clamp(24.0, track_h);
-                let scroll_t = (ui_state.media_grid_scroll_y / max_grid_scroll).clamp(0.0, 1.0);
-                let thumb_y = (grid_rect.min.y + 4.0 + scroll_t * (track_h - thumb_h)).round();
-                let sb_rect = Rect::from_min_size(
-                    Pos2::new((grid_rect.max.x - 6.0).round(), thumb_y),
-                    Vec2::new(4.0, thumb_h.round()),
-                );
-                ui.painter().rect_filled(
-                    sb_rect,
-                    CornerRadius::same(2),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 64),
-                );
+            // CapCut `VECollectionView` `ScrollBar.vertical` (`6px` pill, `r=3`, `2px` right margin,
+            // `#828282` idle / `#A0A0A0` hover/drag, `0.60s` hold + `0.25s` smooth fade-out, `frame_005.png`).
+            if let Some((sb_rect, _)) = compute_media_vertical_scrollbar(
+                grid_rect,
+                total_grid_h,
+                ui_state.media_grid_scroll_y,
+                max_grid_scroll,
+            ) {
+                if marquee_active {
+                    ui_state.media_grid_last_scroll_at = now_time;
+                }
+                let age = (now_time - ui_state.media_grid_last_scroll_at).max(0.0);
+                let active_sb = scrollbar_hovered
+                    || scrollbar_interacting
+                    || grid_scrolled_this_frame
+                    || marquee_active;
+                let fade = if active_sb {
+                    1.0_f32
+                } else if ui_state.media_grid_last_scroll_at > 0.0 && age < 0.85 {
+                    if age <= 0.60 {
+                        1.0
+                    } else {
+                        (1.0 - ((age - 0.60) / 0.25) as f32).clamp(0.0, 1.0)
+                    }
+                } else {
+                    0.0
+                };
+                if fade > 0.01 {
+                    let base_alpha = if scrollbar_hovered || scrollbar_interacting {
+                        160.0_f32
+                    } else {
+                        120.0_f32
+                    };
+                    let alpha = (base_alpha * fade).round().clamp(0.0, 255.0) as u8;
+                    ui.painter().rect_filled(
+                        sb_rect,
+                        CornerRadius::same(3),
+                        Color32::from_rgba_unmultiplied(0xE0, 0xE0, 0xE0, alpha),
+                    );
+                    if !active_sb {
+                        ui.ctx().request_repaint();
+                    }
+                }
             }
         });
-        if !pointer_in_selected_media_thumb {
+        if !pointer_in_any_media_thumb {
             ui_state.media_preview_axis_suppressed = false;
             ui_state.media_preview_axis_last_pos = None;
         }
@@ -3069,11 +3255,24 @@ pub(super) fn show_media_panel(
                 .media_preview_axis_hover
                 .is_none_or(|(pid, prev_t)| pid != aid || (prev_t - hover_secs).abs() > 1e-4);
             ui_state.media_preview_axis_hover = Some((aid, hover_secs));
+            ui_state.media_preview_ended_by_hover = false;
             if changed {
                 ui.ctx().request_repaint();
             }
         } else if ui_state.media_preview_axis_hover.is_some() {
             ui_state.media_preview_axis_hover = None;
+            if !state.is_playing
+                && state.timeline.preview_axis
+                && !pointer_in_any_media_thumb
+                && media_action.is_none()
+                && !marquee_active
+                && !dragging_media
+            {
+                // CapCut `VECreator.dll` `0x181ee9f5b -> 0x182011200` (`endPreviewOnGoing`):
+                // exiting a hovered card while paused returns Player to `"Player-Timeline 01"`
+                // while keeping any selected card highlighted (`frame_015.png`, `frame_019.png`).
+                ui_state.media_preview_ended_by_hover = true;
+            }
             if !state.is_playing {
                 ui_state.media_preview_still_key = None;
                 ui_state.player_still_req_key = None;
@@ -3081,7 +3280,7 @@ pub(super) fn show_media_panel(
             }
             ui.ctx().request_repaint();
         }
-        if let Some((tip_anchor, tip_text)) = rough_cut_tooltip {
+        if let Some((tip_anchor, ref tip_text)) = rough_cut_tooltip {
             let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
             let tip_w = cleartype_text.measure_width(ui, &tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg) + 12.0;
             let tip_pos = Pos2::new((tip_anchor.x - tip_w * 0.5).round(), (tip_anchor.y - 20.0).round());
@@ -3132,6 +3331,68 @@ pub(super) fn show_media_panel(
                     );
                 });
         }
+        if let Some((cursor_pos, full_name)) = filename_tooltip {
+            if rough_cut_tooltip.is_none() && add_btn_tooltip.is_none() {
+                // CapCut `MediaInfoView.qml:820-824` `LVToolTip` (`frame_015.png`):
+                // `#131313` fill, `1px #2F2F2F` stroke, `r=4`, wrapped full filename below cursor.
+                let tip_bg = Color32::from_rgb(0x13, 0x13, 0x13);
+                let tip_fg = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+                let font_px = 10.5_f32;
+                let line_h = 14.0_f32;
+                let (lines, text_w) = wrap_filename_tooltip_lines(
+                    ui,
+                    cleartype_text,
+                    &full_name,
+                    font_px,
+                    MEDIA_FILENAME_TOOLTIP_MAX_TEXT_W,
+                    tip_fg,
+                    tip_bg,
+                );
+                let tip_w = (text_w + 14.0).round();
+                let tip_h = ((lines.len().max(1) as f32) * line_h + 8.0).round();
+                let win = ui.ctx().content_rect();
+                let tip_x = (cursor_pos.x - 16.0)
+                    .clamp(win.min.x + 4.0, (win.max.x - tip_w - 4.0).max(win.min.x + 4.0))
+                    .round();
+                let tip_y = if cursor_pos.y + 18.0 + tip_h <= win.max.y - 4.0 {
+                    (cursor_pos.y + 18.0).round()
+                } else {
+                    (cursor_pos.y - tip_h - 6.0).max(win.min.y + 4.0).round()
+                };
+                let tip_rect =
+                    Rect::from_min_size(Pos2::new(tip_x, tip_y), Vec2::new(tip_w, tip_h));
+                let tip_layer = egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::NULL.with("ed_media_filename_tip"),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new().layer_id(tip_layer).max_rect(tip_rect),
+                    |ui| {
+                        ui.set_clip_rect(tip_rect);
+                        ui.painter().rect(
+                            tip_rect,
+                            CornerRadius::same(4),
+                            tip_bg,
+                            Stroke::new(1.0, Color32::from_rgb(0x2F, 0x2F, 0x2F)),
+                            StrokeKind::Inside,
+                        );
+                        for (i, line) in lines.iter().enumerate() {
+                            let ly =
+                                (tip_rect.min.y + 4.0 + (i as f32 + 0.5) * line_h).round();
+                            cleartype_text.paint_left_center_w(
+                                ui,
+                                Pos2::new((tip_rect.min.x + 7.0).round(), ly),
+                                line,
+                                font_px,
+                                CtWeight::Regular,
+                                tip_fg,
+                                tip_bg,
+                            );
+                        }
+                    },
+                );
+            }
+        }
         if let Some((ctx_id, anchor_pos)) = media_context_open {
             open_media_context_menu(state, ui_state, ctx_id, anchor_pos);
             media_action = None;
@@ -3168,6 +3429,7 @@ pub(super) fn show_media_panel(
         }
         if let Some(toggle_id) = media_ctrl_toggle {
             let was_previewing = state.selected_media_id.is_some();
+            ui_state.media_preview_ended_by_hover = false;
             state.toggle_media_selected(toggle_id);
             if was_previewing && state.selected_media_id.is_none() {
                 state.is_playing = false;
@@ -3200,6 +3462,7 @@ pub(super) fn show_media_panel(
         if let Some((id, outcome)) = media_action {
             ui_state.playback_clip_id = None;
             ui_state.media_preview_axis_hover = None;
+            ui_state.media_preview_ended_by_hover = false;
             ui_state.media_preview_still_key = None;
             ui_state.media_preview_axis_suppressed = true;
             ui_state.media_preview_axis_last_pos = latest_pointer_pos;
