@@ -1601,18 +1601,19 @@ fn show_share_project_dialog(
             let row1_y = rect.min.y + title_h + 24.0;
             let row2_y = row1_y + 42.0;
 
+            let label_c = Color32::from_rgb(0xB4, 0xB4, 0xB8);
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(label_x, row1_y + 14.0),
                 "Name",
                 11.5,
                 CtWeight::Regular,
-                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+                label_c,
                 modal_bg,
             );
             let name_rect = Rect::from_min_size(Pos2::new(field_x, row1_y), Vec2::new(field_w, 28.0));
             let field_bg = Color32::from_rgb(0x33, 0x33, 0x36);
-            ui.painter().rect_filled(name_rect, CornerRadius::same(4), field_bg);
+            ui.painter().rect_filled(name_rect, CornerRadius::same(6), field_bg);
             ui.scope_builder(egui::UiBuilder::new().max_rect(name_rect.shrink2(Vec2::new(8.0, 4.0))), |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut ui_state.share_name_draft)
@@ -1628,7 +1629,7 @@ fn show_share_project_dialog(
                 "Space",
                 11.5,
                 CtWeight::Regular,
-                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+                label_c,
                 modal_bg,
             );
             let space_rect = Rect::from_min_size(Pos2::new(field_x, row2_y), Vec2::new(field_w, 28.0));
@@ -1639,7 +1640,7 @@ fn show_share_project_dialog(
             } else {
                 field_bg
             };
-            ui.painter().rect_filled(space_rect, CornerRadius::same(4), space_bg);
+            ui.painter().rect_filled(space_rect, CornerRadius::same(6), space_bg);
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(space_rect.min.x + 10.0, space_rect.center().y.round()),
@@ -1653,19 +1654,30 @@ fn show_share_project_dialog(
                 ui.painter(),
                 Pos2::new(space_rect.max.x - 12.0, space_rect.center().y.round()),
                 ui_state.share_space_menu_open,
-                Color32::from_rgb(0x9E, 0x9E, 0x9E),
+                if ui_state.share_space_menu_open {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(0x9E, 0x9E, 0x9E)
+                },
             );
             if space_resp.clicked() {
                 ui_state.share_space_menu_open = !ui_state.share_space_menu_open;
             }
 
             if ui_state.share_space_menu_open {
-                let menu_w = 188.0;
-                let menu_h = 84.0;
+                let menu_w = 196.0;
+                let menu_h = 92.0;
                 let menu_rect = Rect::from_min_size(
-                    Pos2::new(label_x, space_rect.max.y + 6.0),
+                    Pos2::new(label_x, space_rect.max.y + 8.0),
                     Vec2::new(menu_w, menu_h),
                 );
+                let close_on_outside = ui.input(|i| {
+                    i.key_pressed(egui::Key::Escape)
+                        || (i.pointer.primary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|p| !menu_rect.contains(p) && !space_rect.contains(p)))
+                });
                 egui::Area::new(egui::Id::NULL.with("ed_share_space_popup"))
                     .order(egui::Order::Debug)
                     .fixed_pos(menu_rect.min)
@@ -1673,54 +1685,54 @@ fn show_share_project_dialog(
                     .interactable(true)
                     .show(ui.ctx(), |ui| {
                         let (mrect, _) = ui.allocate_exact_size(menu_rect.size(), Sense::hover());
-                        let mbg = Color32::from_rgb(0x30, 0x30, 0x32);
+                        let mbg = Color32::from_rgb(0x28, 0x28, 0x2A);
                         let shadow = egui::Shadow {
-                            offset: [0, 6],
-                            blur: 16,
+                            offset: [0, 8],
+                            blur: 20,
                             spread: 0,
-                            color: Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+                            color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
                         };
-                        ui.painter().add(shadow.as_shape(mrect, CornerRadius::same(6)));
-                        ui.painter().rect_filled(mrect, CornerRadius::same(6), mbg);
+                        ui.painter().add(shadow.as_shape(mrect, CornerRadius::same(8)));
+                        ui.painter().rect_filled(mrect, CornerRadius::same(8), mbg);
                         ui.painter().rect_stroke(
                             mrect,
-                            CornerRadius::same(6),
-                            Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x42)),
+                            CornerRadius::same(8),
+                            Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E)),
                             StrokeKind::Inside,
                         );
 
                         let row1 = Rect::from_min_size(
-                            Pos2::new(mrect.min.x + 6.0, mrect.min.y + 8.0),
-                            Vec2::new(menu_w - 12.0, 32.0),
+                            Pos2::new(mrect.min.x + 6.0, mrect.min.y + 10.0),
+                            Vec2::new(menu_w - 12.0, 34.0),
                         );
                         let row2 = Rect::from_min_size(
-                            Pos2::new(mrect.min.x + 6.0, mrect.min.y + 44.0),
-                            Vec2::new(menu_w - 12.0, 32.0),
+                            Pos2::new(mrect.min.x + 6.0, mrect.min.y + 48.0),
+                            Vec2::new(menu_w - 12.0, 34.0),
                         );
 
                         let r1_resp = ui.interact(row1, egui::Id::NULL.with("ed_share_sp_1"), Sense::click());
                         let r1_bg = if r1_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            Color32::from_rgb(0x3C, 0x3C, 0x40)
+                            Color32::from_rgb(0x36, 0x36, 0x39)
                         } else {
                             mbg
                         };
                         if r1_resp.hovered() {
-                            ui.painter().rect_filled(row1, CornerRadius::same(4), r1_bg);
+                            ui.painter().rect_filled(row1, CornerRadius::same(6), r1_bg);
                         }
                         // Cyan checkmark
-                        let ck_c = Pos2::new(row1.min.x + 16.0, row1.center().y.round());
+                        let ck_c = Pos2::new(row1.min.x + 18.0, row1.center().y.round());
                         ui.painter().line_segment(
                             [Pos2::new(ck_c.x - 4.0, ck_c.y), Pos2::new(ck_c.x - 1.0, ck_c.y + 3.0)],
-                            Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                            Stroke::new(1.7, rgb(EditorPalette::BRAND_CYAN)),
                         );
                         ui.painter().line_segment(
                             [Pos2::new(ck_c.x - 1.0, ck_c.y + 3.0), Pos2::new(ck_c.x + 4.5, ck_c.y - 3.5)],
-                            Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                            Stroke::new(1.7, rgb(EditorPalette::BRAND_CYAN)),
                         );
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(row1.min.x + 32.0, row1.center().y.round()),
+                            Pos2::new(row1.min.x + 36.0, row1.center().y.round()),
                             "doa ibu778 ruang",
                             11.5,
                             CtWeight::Regular,
@@ -1734,15 +1746,15 @@ fn show_share_project_dialog(
                         let r2_resp = ui.interact(row2, egui::Id::NULL.with("ed_share_sp_2"), Sense::click());
                         let r2_bg = if r2_resp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            Color32::from_rgb(0x3C, 0x3C, 0x40)
+                            Color32::from_rgb(0x36, 0x36, 0x39)
                         } else {
                             mbg
                         };
                         if r2_resp.hovered() {
-                            ui.painter().rect_filled(row2, CornerRadius::same(4), r2_bg);
+                            ui.painter().rect_filled(row2, CornerRadius::same(6), r2_bg);
                         }
-                        let plus_c = Pos2::new(row2.min.x + 16.0, row2.center().y.round());
-                        ui.painter().circle_filled(plus_c, 7.0, Color32::from_rgb(0x4E, 0x4E, 0x52));
+                        let plus_c = Pos2::new(row2.min.x + 18.0, row2.center().y.round());
+                        ui.painter().circle_filled(plus_c, 7.5, Color32::from_rgb(0x4A, 0x4A, 0x4E));
                         ui.painter().line_segment(
                             [Pos2::new(plus_c.x - 3.5, plus_c.y), Pos2::new(plus_c.x + 3.5, plus_c.y)],
                             Stroke::new(1.4, Color32::WHITE),
@@ -1753,7 +1765,7 @@ fn show_share_project_dialog(
                         );
                         cleartype_text.paint_left_center_w(
                             ui,
-                            Pos2::new(row2.min.x + 32.0, row2.center().y.round()),
+                            Pos2::new(row2.min.x + 36.0, row2.center().y.round()),
                             "Create space",
                             11.5,
                             CtWeight::Regular,
@@ -1765,6 +1777,9 @@ fn show_share_project_dialog(
                             ui_state.show_toast("Create space ready", now);
                         }
                     });
+                if close_on_outside {
+                    ui_state.share_space_menu_open = false;
+                }
             }
 
             // Footer (`44px`)
