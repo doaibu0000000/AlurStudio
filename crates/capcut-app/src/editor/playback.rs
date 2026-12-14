@@ -12,6 +12,7 @@ pub(super) fn record_import_batch_selection(
     asset_id: u64,
     saved_hms: String,
 ) {
+    ui_state.media_preview_ended_by_hover = false;
     if batch_total <= 1 {
         ui_state.active_import_batch = None;
         state.select_imported_media_batch(vec![asset_id], saved_hms);
@@ -190,8 +191,12 @@ pub(super) fn poll_media_imports_and_playback(
         let active_tl_secs = ui_state
             .preview_axis_hover_secs
             .unwrap_or(state.timeline_playhead_secs);
-        let accept_media = state.selected_media_id == Some(res.asset_id);
-        let accept_timeline = state.selected_media_id.is_none()
+        let accept_media = state.selected_media_id == Some(res.asset_id)
+            || ui_state
+                .media_preview_axis_hover
+                .is_some_and(|(id, _)| id == res.asset_id);
+        let accept_timeline = ui_state.media_preview_axis_hover.is_none()
+            && (state.selected_media_id.is_none() || ui_state.media_preview_ended_by_hover)
             && state
                 .active_timeline_clip_at(active_tl_secs)
                 .is_some_and(|(_, a)| a.id == res.asset_id);
@@ -684,26 +689,42 @@ pub(super) fn handle_play_pause_action(
     pointer_pos: Option<Pos2>,
 ) {
     ui_state.shuttle_speed = 0.0;
-    if let Some(asset) = state.selected_media().cloned() {
-        let hovered = ui_state.media_preview_axis_hover.take();
-        if is_shortcut && !state.is_playing {
-            if let Some((hover_id, hover_secs)) = hovered {
-                if hover_id == asset.id {
-                    let clamped = hover_secs.clamp(0.0, asset.duration_secs.max(0.0));
-                    let (in_r, out_r) = ui_state
-                        .media_trim_ranges
-                        .get(&asset.id)
-                        .copied()
-                        .unwrap_or((0.0, 1.0));
-                    let in_secs = f64::from(in_r) * asset.duration_secs;
-                    let out_secs = f64::from(out_r) * asset.duration_secs;
-                    if (in_r > 0.0 || out_r < 1.0) && (clamped < in_secs || clamped > out_secs) {
-                        ui_state.media_trim_ranges.insert(asset.id, (0.0, 1.0));
-                    }
-                    state.preview_time_secs = clamped;
+    let hovered_media = ui_state.media_preview_axis_hover.take();
+    // If the user presses `Space` while hover-previewing an unselected Media card with the yellow
+    // preview axis active, select that card at the hovered timestamp and play it immediately.
+    if is_shortcut && !state.is_playing {
+        if let Some((hover_id, hover_secs)) = hovered_media {
+            if let Some(asset) = state.media_by_id(hover_id).cloned() {
+                if state.selected_media_id != Some(hover_id) {
+                    state.select_single_media(hover_id);
+                    state.clear_timeline_selection();
                 }
+                let clamped = hover_secs.clamp(0.0, asset.duration_secs.max(0.0));
+                let (in_r, out_r) = ui_state
+                    .media_trim_ranges
+                    .get(&asset.id)
+                    .copied()
+                    .unwrap_or((0.0, 1.0));
+                let in_secs = f64::from(in_r) * asset.duration_secs;
+                let out_secs = f64::from(out_r) * asset.duration_secs;
+                if (in_r > 0.0 || out_r < 1.0) && (clamped < in_secs || clamped > out_secs) {
+                    ui_state.media_trim_ranges.insert(asset.id, (0.0, 1.0));
+                }
+                state.preview_time_secs = clamped;
+                ui_state.media_preview_ended_by_hover = false;
+                ui_state.media_preview_still_key = None;
+                ui_state.player_still_req_key = None;
+                ui_state.media_preview_axis_suppressed = true;
+                ui_state.media_preview_axis_last_pos = pointer_pos;
+                toggle_media_preview_playback(state, ui_state, ctx);
+                return;
             }
         }
+    }
+    let media_active_in_player = state.selected_media().is_some()
+        && (!ui_state.media_preview_ended_by_hover || state.is_playing);
+    if media_active_in_player {
+        ui_state.media_preview_ended_by_hover = false;
         ui_state.media_preview_still_key = None;
         ui_state.player_still_req_key = None;
         ui_state.media_preview_axis_suppressed = true;

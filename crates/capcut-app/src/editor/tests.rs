@@ -3915,15 +3915,24 @@ fn capcut_preview_axis_media_card_timeline_and_spacebar_e2e_rea() {
         out.textures_delta.clear();
     };
 
-    // --- PART A: MEDIA BIN CARD PREVIEW AXIS (`frame_008..026`) ---
-    // 1. Unselected card hover (`frame_026.png`): NO yellow preview axis!
+    // --- PART A: MEDIA BIN CARD PREVIEW AXIS (`VECreator.dll` `0x181ee9d90`, `rec_1797242413`) ---
+    // 1. Unselected card hover activates yellow preview axis when `Preview axis (S)` is ON,
+    //    and stays inactive when `Preview axis (S)` is OFF!
     st.clear_media_selection();
     let card_mid = Pos2::new(card_thumb.min.x + 70.0, card_thumb.center().y);
-    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(card_mid)]);
+    st.timeline.preview_axis = false;
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.05, vec![egui::Event::PointerMoved(card_mid)]);
     assert!(
         ui_st.media_preview_axis_hover.is_none(),
-        "Unselected Media card must NOT show yellow preview axis (frame_026)"
+        "Preview axis OFF must NOT show yellow preview axis on unselected Media card"
     );
+    st.timeline.preview_axis = true;
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(card_mid)]);
+    let (uhid, uhsecs) = ui_st
+        .media_preview_axis_hover
+        .expect("Unselected Media card hover with Preview axis ON must activate yellow axis (VECreator 0x1820187f0)");
+    assert_eq!(uhid, mid);
+    assert!((uhsecs - (70.0 / 120.0) * 34.86).abs() < 0.2);
 
     // 2. Selected video card hover while paused (`frame_008.png`, `frame_012.png`):
     //    yellow `#F2C921` axis tracks cursor X without moving `state.preview_time_secs`!
@@ -4727,6 +4736,315 @@ fn media_audio_waveform_grid_list_and_filter_popup_match_capcut_rea() {
     click_at(&mut step, &mut st, &mut ui_st, flt_row_center(0));
     assert_eq!(ui_st.media_filter_kind, 0);
     assert_eq!(st.selected_media_count(), 0);
+
+    ui_st.stop_playback();
+}
+
+#[test]
+fn media_hover_preview_audio_cover_filename_tooltip_and_scrollbar_match_capcut_rea() {
+    // 1. Exact CapCut Player header label casing (`rec_1797242413` `frame_003`, `008`, `029`).
+    assert_eq!(MediaAssetKind::Video.preview_header_label(), "Previewing — video");
+    assert_eq!(MediaAssetKind::Photo.preview_header_label(), "Previewing — Image");
+    assert_eq!(MediaAssetKind::Audio.preview_header_label(), "Previewing — Audio");
+
+    // 2. Audio cover rect geometry (`Player.qml:995-1007`: centered `170×170`, scales down cleanly).
+    let large_canvas = Rect::from_min_size(Pos2::new(800.0, 100.0), Vec2::new(400.0, 460.0));
+    let cover_lg = compute_player_audio_cover_rect(large_canvas);
+    assert!((cover_lg.width() - 170.0).abs() < 0.5 && (cover_lg.height() - 170.0).abs() < 0.5);
+    assert!((cover_lg.center().x - large_canvas.center().x).abs() <= 1.0);
+    assert!((cover_lg.center().y - large_canvas.center().y).abs() <= 1.0);
+    let tiny_canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 140.0));
+    let cover_sm = compute_player_audio_cover_rect(tiny_canvas);
+    assert!((cover_sm.width() - 104.0).abs() < 0.5 && (cover_sm.height() - 104.0).abs() < 0.5);
+
+    // 3. Vertical scrollbar geometry (`VECollectionView.qml:95`, `6px` wide, `2px` right margin, `>=25px`).
+    let sample_grid = Rect::from_min_size(Pos2::new(120.0, 160.0), Vec2::new(340.0, 200.0));
+    assert!(compute_media_vertical_scrollbar(sample_grid, 180.0, 0.0, 0.0).is_none());
+    let (sb_vis, sb_hit) =
+        compute_media_vertical_scrollbar(sample_grid, 500.0, 150.0, 300.0).unwrap();
+    assert!((sb_vis.width() - MEDIA_SCROLLBAR_WIDTH).abs() < 0.01);
+    assert!((sample_grid.max.x - sb_vis.max.x - MEDIA_SCROLLBAR_RIGHT_MARGIN).abs() < 1.0);
+    assert!(sb_vis.height() >= MEDIA_SCROLLBAR_MIN_THUMB_H);
+    assert!(sb_hit.contains(sb_vis.center()));
+
+    // 4. Full headless E2E mirroring `rec_1797242413` (Audio, Photo, Video + 4th clip for scroll):
+    //    - Unselected hover preview across Audio (`Previewing — Audio` + `170×170` cover),
+    //      Photo (`Previewing — Image`, `5.0s`), and Video (`Previewing — video`)
+    //    - Selected Video hover scrub -> exit onto truncated filename (`endPreviewOnGoing`:
+    //      card remains selected, Player returns to `"Player-Timeline 01"`, wrapped `#131313` tooltip)
+    //    - Interactive scrollbar drag without losing selection!
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1214", "C:/Projects");
+    st.timeline.preview_axis = true;
+    let mut ui_st = EditorUiState {
+        media_list_mode: true,
+        ..EditorUiState::default()
+    };
+
+    let (a_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\1214.MP3".into(),
+        "1214.MP3".into(),
+        MediaAssetKind::Audio,
+        53.57,
+        0,
+        0,
+        30.0,
+        "16:58:23".into(),
+    );
+    let (p_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\photo.jpg".into(),
+        "274813927_368095331552604_4125045917597222973_n.webp.jpg".into(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1920,
+        30.0,
+        "16:58:23".into(),
+    );
+    let long_vid_name =
+        "ClipDown.App_CA48C252F9E6E622BD38F09C8C848BAF_video_dashinit.mp4".to_owned();
+    let (v_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\clip.mp4".into(),
+        long_vid_name.clone(),
+        MediaAssetKind::Video,
+        53.53,
+        1080,
+        1920,
+        30.0,
+        "16:58:23".into(),
+    );
+    let (_extra_id, _) = st.upsert_imported_media(
+        "C:\\tmp\\extra.mp4".into(),
+        "extra_scroll_clip.mp4".into(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "16:58:23".into(),
+    );
+    st.clear_media_selection();
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1214.0, 650.0));
+    let rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(0.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            full.max,
+        ),
+        &st,
+    );
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            rects.media.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        rects.media.max,
+    );
+    let clipper_min_y = content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT;
+    let (_, grid_rect) = compute_media_grid_rect(content_rect, clipper_min_y);
+    let list_thumb_w = ((grid_rect.width() - 24.0).max(120.0)).floor();
+    let list_card_h = MEDIA_LIST_CARD_H + 18.0;
+    let row_thumb = |row: usize, scroll_y: f32| -> Rect {
+        let cx = (grid_rect.min.x + 12.0).round();
+        let cy = (grid_rect.min.y + MEDIA_GRID_TOP_MARGIN - scroll_y
+            + (row as f32) * (list_card_h + MEDIA_LIST_ROW_GAP))
+            .round();
+        Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(list_thumb_w, MEDIA_LIST_CARD_H))
+    };
+
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>|
+     -> Vec<egui::epaint::ClippedShape> {
+        frame_t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            poll_media_imports_and_playback(ui, st, ui_st);
+            show_media_panel(ui, rects.media, st, ui_st, &icons, &mut ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+
+    // A. Hover UNSELECTED Audio card (`row 0`, `frame_029.png`):
+    //    yellow axis activates, Player resolves Audio preview & paints `#1E1E1E` cover + `#CECECE` note!
+    let r0 = row_thumb(0, 0.0);
+    let audio_shapes = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(r0.min.x + r0.width() * 0.25, r0.center().y))],
+    );
+    let (h_asset, h_secs, is_hover) =
+        resolve_active_media_preview(&st, &ui_st).expect("Unselected Audio hover must preview in Player");
+    assert_eq!(h_asset.id, a_id);
+    assert_eq!(h_asset.kind.preview_header_label(), "Previewing — Audio");
+    assert!(is_hover && (h_secs - 53.57 * 0.25).abs() < 0.5);
+
+    // Inspect Player shapes for `#1E1E1E` audio cover box & `#CECECE` music note polyline.
+    let mut found_audio_cover = false;
+    let mut found_audio_note = false;
+    for cs in &audio_shapes {
+        match &cs.shape {
+            egui::Shape::Rect(rs)
+                if rs.fill == PLAYER_AUDIO_COVER_BG
+                    && rects.player.contains(rs.rect.center()) =>
+            {
+                found_audio_cover = true;
+            }
+            egui::Shape::Path(ps)
+                if ps.stroke.color == eframe::epaint::ColorMode::Solid(PLAYER_AUDIO_COVER_ICON_FG)
+                    && ps.points.iter().all(|p| rects.player.contains(*p)) =>
+            {
+                found_audio_note = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(found_audio_cover, "Player must render centered #1E1E1E Audio cover on Audio preview");
+    assert!(found_audio_note, "Player must render centered #CECECE music note icon inside Audio cover");
+
+    // B. Hover UNSELECTED Photo card (`row 1`, `frame_003.png`, `frame_025.png`):
+    let r1 = row_thumb(1, 0.0);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(r1.min.x + r1.width() * 0.20, r1.center().y))],
+    );
+    let (p_asset, p_secs, p_hover) =
+        resolve_active_media_preview(&st, &ui_st).expect("Unselected Photo hover must preview in Player");
+    assert_eq!(p_asset.id, p_id);
+    assert_eq!(p_asset.kind.preview_header_label(), "Previewing — Image");
+    assert!(p_hover && (p_secs - 1.0).abs() < 0.2);
+
+    // C. Scroll down (matching `rec_1797242413` `frame_005 -> 008`) & hover UNSELECTED Video card (`row 2`):
+    ui_st.media_grid_scroll_y = 80.0;
+    let r2 = row_thumb(2, ui_st.media_grid_scroll_y);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(r2.min.x + r2.width() * 0.30, r2.center().y))],
+    );
+    let (v_asset, _, v_hover) =
+        resolve_active_media_preview(&st, &ui_st).expect("Unselected Video hover must preview in Player");
+    assert_eq!(v_asset.id, v_id);
+    assert_eq!(v_asset.kind.preview_header_label(), "Previewing — video");
+    assert!(v_hover);
+
+    // D. Leave cards -> immediately returns to `"Player-Timeline 01"`.
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(grid_rect.min.x + 2.0, grid_rect.min.y + 2.0))],
+    );
+    assert!(
+        resolve_active_media_preview(&st, &ui_st).is_none(),
+        "Leaving unselected Media card must return Player to Player-Timeline 01"
+    );
+
+    // E. Select Video card -> hover-scrub while paused -> exit down onto truncated filename (`frame_015.png`):
+    //    card stays selected, Player returns to `"Player-Timeline 01"`, and `#131313` filename tooltip paints!
+    st.select_single_media(v_id);
+    st.is_playing = false;
+    st.preview_time_secs = 5.93;
+    ui_st.media_preview_ended_by_hover = false;
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(r2.min.x + r2.width() * 0.45, r2.center().y))],
+    );
+    assert!(ui_st.media_preview_axis_hover.is_some());
+
+    // Move cursor off thumbnail onto truncated filename row below `r2`.
+    let fname_hover_pos = Pos2::new(r2.min.x + 40.0, r2.max.y + 9.0);
+    let tip_shapes = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(fname_hover_pos)]);
+    assert_eq!(st.selected_media_id, Some(v_id), "Selected card must remain selected on hover exit");
+    assert!(
+        ui_st.media_preview_ended_by_hover,
+        "Exiting paused selected card after hover preview must trigger endPreviewOnGoing"
+    );
+    assert!(
+        resolve_active_media_preview(&st, &ui_st).is_none(),
+        "Player must immediately return to Player-Timeline 01 when cursor leaves paused selected card"
+    );
+    let has_filename_tooltip = tip_shapes.iter().any(|cs| {
+        matches!(
+            &cs.shape,
+            egui::Shape::Rect(rs)
+                if rs.fill == Color32::from_rgb(0x13, 0x13, 0x13)
+                    && rs.stroke.color == Color32::from_rgb(0x2F, 0x2F, 0x2F)
+        )
+    });
+    assert!(
+        has_filename_tooltip,
+        "Hovering truncated Media card filename must display CapCut #131313/#2F2F2F tooltip"
+    );
+
+    // Re-entering selected card immediately resumes `"Previewing — video"` (`frame_018.png`).
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(r2.min.x + r2.width() * 0.50, r2.center().y))],
+    );
+    assert!(!ui_st.media_preview_ended_by_hover);
+    assert_eq!(resolve_active_media_preview(&st, &ui_st).map(|(a, _, _)| a.id), Some(v_id));
+
+    // F. Scrollbar interaction (`frame_005.png`): reset scroll to 0, drag Media vertical scrollbar
+    //    down and verify `media_grid_scroll_y` advances while preserving `v_id` selection!
+    ui_st.media_grid_scroll_y = 0.0;
+    let total_h = MEDIA_GRID_TOP_MARGIN + 4.0 * list_card_h + 3.0 * MEDIA_LIST_ROW_GAP + 16.0;
+    let max_scroll = (total_h - grid_rect.height()).max(0.0);
+    assert!(max_scroll > 5.0, "4 List rows in 650px window must overflow grid_rect");
+    let (sb_vis, _) =
+        compute_media_vertical_scrollbar(grid_rect, total_h, 0.0, max_scroll).unwrap();
+    let drag_start = sb_vis.center();
+    let drag_end = Pos2::new(drag_start.x, (drag_start.y + 40.0).min(grid_rect.max.y - 4.0));
+    let _ = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(drag_start)]);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = step(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(drag_end)]);
+    let _ = step(
+        &mut st,
+        &mut ui_st,
+        vec![
+            egui::Event::PointerMoved(drag_end),
+            egui::Event::PointerButton {
+                pos: drag_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        ui_st.media_grid_scroll_y > 1.0,
+        "Dragging Media vertical scrollbar must scroll grid_y (got {})",
+        ui_st.media_grid_scroll_y
+    );
+    assert_eq!(
+        st.selected_media_id,
+        Some(v_id),
+        "Dragging Media vertical scrollbar must not deselect Media cards"
+    );
 
     ui_st.stop_playback();
 }

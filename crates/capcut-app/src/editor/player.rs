@@ -280,6 +280,91 @@ pub(super) fn resolve_player_timecode_colors(enabled: bool) -> (Color32, Color32
     }
 }
 
+/// Exact CapCut 10.0 `Player.qml:986-1113` Audio preview cover constants (`#000000` stage +
+/// centered `170×170` `#1E1E1E` rounded square `r=16` + centered `26×31` `#CECECE` music note `♪`).
+pub(super) const PLAYER_AUDIO_COVER_SIZE: f32 = 170.0;
+pub(super) const PLAYER_AUDIO_COVER_RADIUS: f32 = 16.0;
+pub(super) const PLAYER_AUDIO_COVER_BG: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
+pub(super) const PLAYER_AUDIO_COVER_ICON_FG: Color32 = Color32::from_rgb(0xCE, 0xCE, 0xCE);
+
+/// Resolves the active Media bin preview target for the Player (`(asset, display_secs, is_hover_preview)`):
+/// 1. Active yellow `previewLine` hover preview (`ui_state.media_preview_axis_hover`) takes priority
+///    for BOTH unselected and selected `Video`, `Photo`, and `Audio` cards (`VECreator.dll` `0x181ee9f3e`).
+/// 2. Otherwise falls back to `state.selected_media()` UNLESS `endPreviewOnGoing()` (`0x182011200`)
+///    ended Media preview when the pointer exited a paused card (`media_preview_ended_by_hover`).
+#[must_use]
+pub(super) fn resolve_active_media_preview(
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+) -> Option<(ImportedMediaAsset, f64, bool)> {
+    if let Some((hover_id, hover_secs)) = ui_state.media_preview_axis_hover {
+        if let Some(asset) = state.media_by_id(hover_id) {
+            return Some((asset.clone(), hover_secs, true));
+        }
+    }
+    if !ui_state.media_preview_ended_by_hover || state.is_playing {
+        if let Some(asset) = state.selected_media() {
+            return Some((asset.clone(), state.preview_time_secs, false));
+        }
+    }
+    None
+}
+
+/// Computes the centered `170×170` rounded cover rectangle inside `canvas_rect` (`Player.qml:995-1007`),
+/// scaling proportionally when `canvas_rect` is narrower or shorter than `186px`.
+#[must_use]
+pub(super) fn compute_player_audio_cover_rect(canvas_rect: Rect) -> Rect {
+    let side = PLAYER_AUDIO_COVER_SIZE
+        .min((canvas_rect.width() - 16.0).max(24.0))
+        .min((canvas_rect.height() - 16.0).max(24.0))
+        .round();
+    Rect::from_center_size(canvas_rect.center().round(), Vec2::splat(side))
+}
+
+/// Paints CapCut 10.0's `Player.qml:986-1113` Audio preview stage (`#000000` canvas, centered
+/// `170×170` `#1E1E1E` `r=16` square, and centered `26×31` `#CECECE` single eighth-note `♪`).
+pub(super) fn paint_player_audio_cover(painter: &egui::Painter, canvas_rect: Rect) {
+    if !canvas_rect.is_positive() {
+        return;
+    }
+    painter.rect_filled(canvas_rect, CornerRadius::ZERO, Color32::BLACK);
+    let cover_rect = compute_player_audio_cover_rect(canvas_rect);
+    let scale = (cover_rect.width() / PLAYER_AUDIO_COVER_SIZE).clamp(0.25, 2.0);
+    let radius = (PLAYER_AUDIO_COVER_RADIUS * scale).round().clamp(4.0, 16.0) as u8;
+    painter.rect_filled(cover_rect, CornerRadius::same(radius), PLAYER_AUDIO_COVER_BG);
+
+    // Centered `26×31` CapCut/TikTok eighth-note (`coverImage.png`, measured from `frame_029.png`):
+    // 270° open ring `(9.5, 21.0, r=7.7)` from 12:00 CCW to 3:00, vertical stem up to `(17.2, 1.8)`,
+    // and crisp angled flag down-right to `(24.8, 6.2)` (`stroke = 3.5px`).
+    let note_w = 26.0 * scale;
+    let note_h = 31.0 * scale;
+    let origin = Pos2::new(
+        cover_rect.center().x - note_w * 0.5 - 1.0 * scale,
+        cover_rect.center().y - note_h * 0.5 + 0.5 * scale,
+    );
+    let arc_center = Pos2::new(origin.x + 9.5 * scale, origin.y + 21.0 * scale);
+    let arc_r = 7.7 * scale;
+    let mut pts = Vec::with_capacity(32);
+    const ARC_STEPS: usize = 24;
+    let start_ang = -std::f32::consts::FRAC_PI_2; // 12:00 (top of open ring)
+    let end_ang = -std::f32::consts::TAU; // 270° CCW -> 3:00 (base of stem)
+    for i in 0..=ARC_STEPS {
+        let t = (i as f32) / (ARC_STEPS as f32);
+        let a = start_ang + (end_ang - start_ang) * t;
+        pts.push(Pos2::new(
+            arc_center.x + a.cos() * arc_r,
+            arc_center.y + a.sin() * arc_r,
+        ));
+    }
+    let stem_top = Pos2::new(origin.x + 17.2 * scale, origin.y + 1.8 * scale);
+    let flag_tip = Pos2::new(origin.x + 24.8 * scale, origin.y + 6.2 * scale);
+    pts.push(stem_top);
+    pts.push(flag_tip);
+
+    let stroke = Stroke::new((3.5 * scale).max(1.5), PLAYER_AUDIO_COVER_ICON_FG);
+    painter.add(Shape::line(pts, stroke));
+}
+
 /// Panel 4: Right Full-Height Player (`Player.qml` + `ControlItem.qml` + `AudioIndicatorIcon.qml`).
 pub(super) fn show_player_panel(
     ui: &mut egui::Ui,
@@ -296,8 +381,10 @@ pub(super) fn show_player_panel(
     let panel_bg = rgb(EditorPalette::PANEL_BG);
     let now = ui.input(|i| i.time);
 
-    // Header: `"Previewing — video"` when a Media bin asset is selected, else `"Player-Timeline 01"`.
-    let selected_asset = state.selected_media().cloned();
+    // Header: `"Previewing — video"` / `"Previewing — Image"` / `"Previewing — Audio"` when
+    // hovering or previewing a Media bin asset, else `"Player-Timeline 01"`.
+    let active_media = resolve_active_media_preview(state, ui_state);
+    let selected_asset = active_media.as_ref().map(|(a, _, _)| a.clone());
     let header_title: &str = selected_asset
         .as_ref()
         .map_or(state.player_title.as_str(), |a| a.kind.preview_header_label());
@@ -365,13 +452,12 @@ pub(super) fn show_player_panel(
             ((canvas_rect.height() * ppp).floor() as u32).max(2),
         );
     }
-    let media_hover_secs = selected_asset.as_ref().and_then(|a| {
-        ui_state
-            .media_preview_axis_hover
-            .filter(|(id, _)| *id == a.id)
-            .map(|(_, t)| t)
-    });
-    let display_media_secs = media_hover_secs.unwrap_or(state.preview_time_secs);
+    let media_hover_secs = active_media
+        .as_ref()
+        .and_then(|(_, secs, is_hover)| (*is_hover).then_some(*secs));
+    let display_media_secs = active_media
+        .as_ref()
+        .map_or(state.preview_time_secs, |(_, secs, _)| *secs);
     let preview_hovering = selected_asset.is_none() && ui_state.preview_axis_hover_secs.is_some();
     let display_timeline_secs = ui_state
         .preview_axis_hover_secs
@@ -391,110 +477,116 @@ pub(super) fn show_player_panel(
 
     if let Some(ref asset) = selected_asset {
         ui_state.player_edit_drag = None;
-        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
-            (asset.width as f32, asset.height as f32)
-        } else {
-            ui_state
-                .player_live_texture
-                .as_ref()
-                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                .or_else(|| ui_state.media_textures.get(&asset.id))
-                .map_or((0.0, 0.0), |tex| {
-                    let ts = tex.resolution_vec2();
-                    (ts.x, ts.y)
-                })
-        };
-        if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
-            let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
-            let (raw_frame_rect, raw_phys) =
-                compute_player_frame_rect_zoomed(canvas_rect, src_w, src_h, zoom_factor, ppp);
-            active_zoomed_frame = Some(raw_frame_rect);
-            let frame_rect = apply_player_zoom_pan(
-                raw_frame_rect,
-                canvas_rect,
-                zoom_factor,
-                ui_state.player_pan_norm,
-                ppp,
-            );
-            let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
-            ui_state.player_target_phys_size = frame_phys;
-
-            if asset.kind == MediaAssetKind::Video {
-                ui_state
-                    .scrub_cache
-                    .ensure_cached(asset, frame_phys, ui.ctx().clone());
+        if asset.kind == MediaAssetKind::Audio {
+            if canvas_rect.is_positive() {
+                paint_player_audio_cover(ui.painter(), canvas_rect);
             }
-
-            // When paused on a video, live-scrub via `ScrubCacheManager` + `FastScrub` while the
-            // yellow Media preview axis is active (`ResourceInfoView.qml:518`), and decode a crisp
-            // timestamp-keyed Lanczos-3 `Exact` frame whenever settled on `state.preview_time_secs`
-            // (so leaving the yellow preview line immediately restores the white `playLine` frame).
-            if asset.kind == MediaAssetKind::Video && !state.is_playing {
-                let target_phys = media_playback::compute_viewport_playback_dimensions(
-                    asset.width,
-                    asset.height,
-                    frame_phys.0,
-                    frame_phys.1,
+        } else {
+            let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+                (asset.width as f32, asset.height as f32)
+            } else {
+                ui_state
+                    .player_live_texture
+                    .as_ref()
+                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                    .or_else(|| ui_state.media_textures.get(&asset.id))
+                    .map_or((0.0, 0.0), |tex| {
+                        let ts = tex.resolution_vec2();
+                        (ts.x, ts.y)
+                    })
+            };
+            if src_w > 0.0 && src_h > 0.0 && canvas_rect.is_positive() {
+                let ppp = ui.ctx().pixels_per_point().clamp(0.5, 4.0);
+                let (raw_frame_rect, raw_phys) =
+                    compute_player_frame_rect_zoomed(canvas_rect, src_w, src_h, zoom_factor, ppp);
+                active_zoomed_frame = Some(raw_frame_rect);
+                let frame_rect = apply_player_zoom_pan(
+                    raw_frame_rect,
+                    canvas_rect,
+                    zoom_factor,
+                    ui_state.player_pan_norm,
+                    ppp,
                 );
-                if media_hover_secs.is_some() {
-                    ui_state.media_preview_still_key = None;
-                    ui_state.player_still_req_key = None;
-                    if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, display_media_secs, 0.35) {
-                        let bucket = (display_media_secs * 30.0).round() as i64;
-                        if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
-                            ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
+                ui_state.player_target_phys_size = frame_phys;
+
+                if asset.kind == MediaAssetKind::Video {
+                    ui_state
+                        .scrub_cache
+                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
+                }
+
+                // When paused on a video, live-scrub via `ScrubCacheManager` + `FastScrub` while the
+                // yellow Media preview axis is active (`ResourceInfoView.qml:518`), and decode a crisp
+                // timestamp-keyed Lanczos-3 `Exact` frame whenever settled on `state.preview_time_secs`
+                // (so leaving the yellow preview line immediately restores the white `playLine` frame).
+                if asset.kind == MediaAssetKind::Video && !state.is_playing {
+                    let target_phys = media_playback::compute_viewport_playback_dimensions(
+                        asset.width,
+                        asset.height,
+                        frame_phys.0,
+                        frame_phys.1,
+                    );
+                    if media_hover_secs.is_some() {
+                        ui_state.media_preview_still_key = None;
+                        ui_state.player_still_req_key = None;
+                        if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, display_media_secs, 0.35) {
+                            let bucket = (display_media_secs * 30.0).round() as i64;
+                            if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                                ui_state.seek_worker.request(
+                                    asset.id,
+                                    asset.path.clone(),
+                                    display_media_secs,
+                                    target_phys,
+                                    SeekMode::FastScrub,
+                                    ui.ctx().clone(),
+                                );
+                            }
+                        }
+                    } else {
+                        let secs_ms = (display_media_secs * 1000.0).round() as i64;
+                        let req_key = (asset.id, target_phys.0, target_phys.1, secs_ms);
+                        if ui_state.media_preview_still_key != Some(req_key) {
+                            ui_state.media_preview_still_key = Some(req_key);
+                            ui_state.player_still_req_key = Some((asset.id, target_phys.0, target_phys.1));
+                            ui_state.last_fast_scrub_key = None;
+                            let _ = ui_state.apply_cached_scrub_frame(
+                                ui.ctx(),
+                                asset.id,
+                                display_media_secs,
+                                0.35,
+                            );
                             ui_state.seek_worker.request(
                                 asset.id,
                                 asset.path.clone(),
                                 display_media_secs,
                                 target_phys,
-                                SeekMode::FastScrub,
+                                SeekMode::Exact,
                                 ui.ctx().clone(),
                             );
                         }
                     }
-                } else {
-                    let secs_ms = (display_media_secs * 1000.0).round() as i64;
-                    let req_key = (asset.id, target_phys.0, target_phys.1, secs_ms);
-                    if ui_state.media_preview_still_key != Some(req_key) {
-                        ui_state.media_preview_still_key = Some(req_key);
-                        ui_state.player_still_req_key = Some((asset.id, target_phys.0, target_phys.1));
-                        ui_state.last_fast_scrub_key = None;
-                        let _ = ui_state.apply_cached_scrub_frame(
-                            ui.ctx(),
-                            asset.id,
-                            display_media_secs,
-                            0.35,
-                        );
-                        ui_state.seek_worker.request(
-                            asset.id,
-                            asset.path.clone(),
-                            display_media_secs,
-                            target_phys,
-                            SeekMode::Exact,
-                            ui.ctx().clone(),
+                }
+
+                let preview_tex = ui_state
+                    .player_live_texture
+                    .as_ref()
+                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                    .or_else(|| ui_state.media_textures.get(&asset.id));
+                if let Some(tex) = preview_tex {
+                    let canvas_painter = ui.painter().with_clip_rect(canvas_rect);
+                    canvas_painter.rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
+                    canvas_painter.image(tex.id(), frame_rect, uv, Color32::WHITE);
+                    if ui_state.player_operator_safe_area {
+                        paint_player_safe_area_overlay(
+                            &canvas_painter,
+                            frame_rect,
+                            canvas_rect,
+                            true,
+                            None,
                         );
                     }
-                }
-            }
-
-            let preview_tex = ui_state
-                .player_live_texture
-                .as_ref()
-                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                .or_else(|| ui_state.media_textures.get(&asset.id));
-            if let Some(tex) = preview_tex {
-                let canvas_painter = ui.painter().with_clip_rect(canvas_rect);
-                canvas_painter.rect_filled(frame_rect, CornerRadius::ZERO, Color32::BLACK);
-                canvas_painter.image(tex.id(), frame_rect, uv, Color32::WHITE);
-                if ui_state.player_operator_safe_area {
-                    paint_player_safe_area_overlay(
-                        &canvas_painter,
-                        frame_rect,
-                        canvas_rect,
-                        true,
-                        None,
-                    );
                 }
             }
         }
@@ -3584,93 +3676,97 @@ pub(super) fn show_player_fullscreen_overlay(
     }
     if let Some(ref asset) = selected_asset {
         ui_state.player_edit_drag = None;
-        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
-            (asset.width as f32, asset.height as f32)
+        if asset.kind == MediaAssetKind::Audio {
+            paint_player_audio_cover(ui.painter(), full);
         } else {
-            ui_state
-                .player_live_texture
-                .as_ref()
-                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                .or_else(|| ui_state.media_textures.get(&asset.id))
-                .map_or((0.0, 0.0), |tex| {
-                    let ts = tex.resolution_vec2();
-                    (ts.x, ts.y)
-                })
-        };
-        if src_w > 0.0 && src_h > 0.0 && full.is_positive() {
-            let (frame_rect, raw_phys) =
-                compute_player_frame_rect_zoomed(full, src_w, src_h, 1.0, ppp);
-            let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
-            ui_state.player_target_phys_size = frame_phys;
-            if asset.kind == MediaAssetKind::Video {
+            let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+                (asset.width as f32, asset.height as f32)
+            } else {
                 ui_state
-                    .scrub_cache
-                    .ensure_cached(asset, frame_phys, ui.ctx().clone());
-            }
-            if asset.kind == MediaAssetKind::Video && !state.is_playing {
-                let target_phys = media_playback::compute_viewport_playback_dimensions(
-                    asset.width,
-                    asset.height,
-                    frame_phys.0,
-                    frame_phys.1,
-                );
-                if ui_state.player_fullscreen_seeking {
-                    ui_state.player_still_req_key = None;
-                    if !ui_state.apply_cached_scrub_frame(
-                        ui.ctx(),
-                        asset.id,
-                        state.preview_time_secs,
-                        0.35,
-                    ) {
-                        let bucket = (state.preview_time_secs * 30.0).round() as i64;
-                        if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
-                            ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                    .player_live_texture
+                    .as_ref()
+                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                    .or_else(|| ui_state.media_textures.get(&asset.id))
+                    .map_or((0.0, 0.0), |tex| {
+                        let ts = tex.resolution_vec2();
+                        (ts.x, ts.y)
+                    })
+            };
+            if src_w > 0.0 && src_h > 0.0 && full.is_positive() {
+                let (frame_rect, raw_phys) =
+                    compute_player_frame_rect_zoomed(full, src_w, src_h, 1.0, ppp);
+                let frame_phys = apply_playback_quality_dims(raw_phys, ui_state.player_quality);
+                ui_state.player_target_phys_size = frame_phys;
+                if asset.kind == MediaAssetKind::Video {
+                    ui_state
+                        .scrub_cache
+                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
+                }
+                if asset.kind == MediaAssetKind::Video && !state.is_playing {
+                    let target_phys = media_playback::compute_viewport_playback_dimensions(
+                        asset.width,
+                        asset.height,
+                        frame_phys.0,
+                        frame_phys.1,
+                    );
+                    if ui_state.player_fullscreen_seeking {
+                        ui_state.player_still_req_key = None;
+                        if !ui_state.apply_cached_scrub_frame(
+                            ui.ctx(),
+                            asset.id,
+                            state.preview_time_secs,
+                            0.35,
+                        ) {
+                            let bucket = (state.preview_time_secs * 30.0).round() as i64;
+                            if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                                ui_state.seek_worker.request(
+                                    asset.id,
+                                    asset.path.clone(),
+                                    state.preview_time_secs,
+                                    target_phys,
+                                    SeekMode::FastScrub,
+                                    ui.ctx().clone(),
+                                );
+                            }
+                        }
+                    } else {
+                        let req_key = (asset.id, target_phys.0, target_phys.1);
+                        let live_matches = ui_state.player_live_texture.as_ref().is_some_and(|(id, tex)| {
+                            if *id != asset.id {
+                                return false;
+                            }
+                            let [tw, th] = tex.resolution();
+                            (tw as i32 - target_phys.0 as i32).abs() <= 4
+                                && (th as i32 - target_phys.1 as i32).abs() <= 4
+                        });
+                        if (!live_matches && ui_state.player_still_req_key != Some(req_key))
+                            || ui_state.player_still_req_key.is_none()
+                        {
+                            ui_state.player_still_req_key = Some(req_key);
+                            ui_state.last_fast_scrub_key = None;
                             ui_state.seek_worker.request(
                                 asset.id,
                                 asset.path.clone(),
                                 state.preview_time_secs,
                                 target_phys,
-                                SeekMode::FastScrub,
+                                SeekMode::Exact,
                                 ui.ctx().clone(),
                             );
                         }
                     }
-                } else {
-                    let req_key = (asset.id, target_phys.0, target_phys.1);
-                    let live_matches = ui_state.player_live_texture.as_ref().is_some_and(|(id, tex)| {
-                        if *id != asset.id {
-                            return false;
-                        }
-                        let [tw, th] = tex.resolution();
-                        (tw as i32 - target_phys.0 as i32).abs() <= 4
-                            && (th as i32 - target_phys.1 as i32).abs() <= 4
-                    });
-                    if (!live_matches && ui_state.player_still_req_key != Some(req_key))
-                        || ui_state.player_still_req_key.is_none()
-                    {
-                        ui_state.player_still_req_key = Some(req_key);
-                        ui_state.last_fast_scrub_key = None;
-                        ui_state.seek_worker.request(
-                            asset.id,
-                            asset.path.clone(),
-                            state.preview_time_secs,
-                            target_phys,
-                            SeekMode::Exact,
-                            ui.ctx().clone(),
-                        );
-                    }
                 }
-            }
-            let preview_tex = ui_state
-                .player_live_texture
-                .as_ref()
-                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                .or_else(|| ui_state.media_textures.get(&asset.id));
-            if let Some(tex) = preview_tex {
-                let stage_painter = ui.painter().with_clip_rect(full);
-                stage_painter.image(tex.id(), frame_rect, uv, Color32::WHITE);
-                if ui_state.player_operator_safe_area {
-                    paint_player_safe_area_overlay(&stage_painter, frame_rect, full, true, None);
+                let preview_tex = ui_state
+                    .player_live_texture
+                    .as_ref()
+                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                    .or_else(|| ui_state.media_textures.get(&asset.id));
+                if let Some(tex) = preview_tex {
+                    let stage_painter = ui.painter().with_clip_rect(full);
+                    stage_painter.image(tex.id(), frame_rect, uv, Color32::WHITE);
+                    if ui_state.player_operator_safe_area {
+                        paint_player_safe_area_overlay(&stage_painter, frame_rect, full, true, None);
+                    }
                 }
             }
         }

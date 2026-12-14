@@ -561,12 +561,20 @@ pub struct EditorUiState {
     pub timeline_preview_axis_suppressed: bool,
     pub timeline_preview_axis_last_pos: Option<Pos2>,
     /// Live CapCut `ResourceInfoView.qml:85-107` yellow `previewLine` (`#F2C921`) hover scrub
-    /// `(asset_id, hover_secs)` on the selected non-photo Media bin card when `Preview axis` is ON.
+    /// `(asset_id, hover_secs)` on any hovered Media bin card (`Video`, `Photo`, or `Audio`) when `Preview axis` is ON.
     pub media_preview_axis_hover: Option<(u64, f64)>,
     /// Suppresses Media card yellow `previewLine` while cursor stays stationary after `Space`
     /// play/pause or card click/seek until the pointer actually moves (`>= 1px`) or re-enters.
     pub media_preview_axis_suppressed: bool,
     pub media_preview_axis_last_pos: Option<Pos2>,
+    /// CapCut `VECreator.dll` `0x181ee9f5b -> 0x182011200` (`endPreviewOnGoing`): when the pointer
+    /// leaves a paused Media card after hover-previewing with `Preview axis (S)` ON, Player returns
+    /// immediately to `"Player-Timeline 01"` while keeping the card selected (`"1 items selected"`).
+    pub media_preview_ended_by_hover: bool,
+    /// Last activity timestamp (`ui.input().time`) for CapCut `VECollectionView` `ScrollBar.vertical` auto-fade.
+    pub media_grid_last_scroll_at: f64,
+    /// Active drag grab offset inside the Media panel vertical scrollbar thumb.
+    pub media_grid_scrollbar_drag_offset: Option<f32>,
     /// Timestamp-keyed still frame decode `(asset_id, phys_w, phys_h, secs_ms)` for Media preview
     /// so exiting the yellow `previewLine` restores the exact white `playLine` frame.
     pub media_preview_still_key: Option<(u64, u32, u32, i64)>,
@@ -858,6 +866,7 @@ impl EditorUiState {
         self.player_live_texture = None;
         self.player_still_req_key = None;
         self.media_preview_axis_hover = None;
+        self.media_preview_ended_by_hover = false;
         self.media_preview_still_key = None;
         self.timeline_still_key = None;
         self.last_scrub_frame_key = None;
@@ -1484,7 +1493,8 @@ pub fn show_editor_workspace(
     command
 }
 
-/// Middle-elides long media filenames (e.g. `"bahasa_pe...1080p.mp4"`) to fit within `max_w`.
+/// Middle-elides long media filenames to fill the full available `max_w` (matching Qt `Text.ElideMiddle`
+/// in `MediaInfoView.qml:810`), returning `(displayed, was_truncated)`.
 fn elide_middle_filename(
     ui: &egui::Ui,
     cleartype_text: &mut ClearTypeTextCache,
@@ -1493,17 +1503,23 @@ fn elide_middle_filename(
     max_w: f32,
     fg: Color32,
     bg: Color32,
-) -> String {
+) -> (String, bool) {
     if cleartype_text.measure_width(ui, name, font_size, CtWeight::Regular, fg, bg) <= max_w {
-        return name.to_owned();
+        return (name.to_owned(), false);
     }
     let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= 8 {
-        return name.to_owned();
+    if chars.len() <= 5 {
+        return (name.to_owned(), false);
     }
-    let mut keep_tail = 9.min(chars.len() / 2);
-    let mut keep_head = 9.min(chars.len().saturating_sub(keep_tail));
-    loop {
+    // Binary search the maximum total kept characters (`head + tail`) that fit within `max_w`.
+    let max_kept = chars.len().saturating_sub(1);
+    let mut lo: usize = 2;
+    let mut hi: usize = max_kept;
+    let mut best: Option<String> = None;
+    while lo <= hi {
+        let total = (lo + hi) / 2;
+        let keep_tail = total / 2;
+        let keep_head = total - keep_tail;
         let candidate = format!(
             "{}...{}",
             chars[..keep_head].iter().collect::<String>(),
@@ -1511,16 +1527,24 @@ fn elide_middle_filename(
         );
         if cleartype_text.measure_width(ui, &candidate, font_size, CtWeight::Regular, fg, bg)
             <= max_w
-            || (keep_head <= 3 && keep_tail <= 4)
         {
-            return candidate;
-        }
-        if keep_head > keep_tail {
-            keep_head -= 1;
+            best = Some(candidate);
+            lo = total + 1;
         } else {
-            keep_tail -= 1;
+            if total == 0 {
+                break;
+            }
+            hi = total - 1;
         }
     }
+    let out = best.unwrap_or_else(|| {
+        format!(
+            "{}...{}",
+            chars[..1].iter().collect::<String>(),
+            chars[chars.len() - 1..].iter().collect::<String>()
+        )
+    });
+    (out, true)
 }
 
 /// Paints CapCut 10.0's `LVMenu.qml:157-190` popup chrome: deep soft `DropShadow`
