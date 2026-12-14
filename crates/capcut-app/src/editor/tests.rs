@@ -2017,17 +2017,17 @@ fn player_right_controls_layout_zoom_quality_and_ratio_match_capcut_10_rea() {
     let z_bot = compute_player_zoom_popup_pos(bot_btn, win);
     assert_eq!(z_bot.y, bot_btn.min.y - 37.0);
 
-    // Exact CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` + `LVMenu.qml` (`180×320`,
-    // `11 × 28px` rows, `1px` dividers at `+61` & `+202`, `check_x=+12`, `text_x=+34`, `preview_cx=-26`).
+    // Exact CapCut 10.0 `RatioSelectMenu.qml` + `PopupItem.qml` + `LVMenu.qml` (`180×318`,
+    // `11 × 28px` rows, `1px` dividers at `+60` & `+201`, `check_x=+12`, `text_x=+34`, `preview_cx=-26`).
     let rpop = compute_player_ratio_popup_layout(bot_btn, win);
-    assert_eq!(rpop.popup_rect.size(), Vec2::new(180.0, 320.0));
-    assert_eq!(rpop.divider_ys[0] - rpop.popup_rect.min.y, 61.0);
-    assert_eq!(rpop.divider_ys[1] - rpop.popup_rect.min.y, 202.0);
+    assert_eq!(rpop.popup_rect.size(), Vec2::new(180.0, 318.0));
+    assert_eq!(rpop.divider_ys[0] - rpop.popup_rect.min.y, 60.0);
+    assert_eq!(rpop.divider_ys[1] - rpop.popup_rect.min.y, 201.0);
     assert_eq!(rpop.check_x - rpop.popup_rect.min.x, 12.0);
     assert_eq!(rpop.text_x - rpop.popup_rect.min.x, 34.0);
     assert_eq!(rpop.popup_rect.max.x - rpop.preview_cx, 26.0);
     assert_eq!(rpop.row_rects[0].height(), 28.0);
-    assert_eq!(rpop.row_rects[10].max.y, rpop.popup_rect.max.y - 5.0);
+    assert_eq!(rpop.row_rects[10].max.y, rpop.popup_rect.max.y - 4.0);
     assert_eq!(PLAYER_RATIO_MENU_ITEMS.len(), 11);
     assert_eq!(PLAYER_RATIO_MENU_ITEMS[10], ("1:1", Some((16.0, 16.0))));
 
@@ -7523,4 +7523,265 @@ fn capcut_10_player_audio_indicator_icon_panel_and_play_button_e2e_rea() {
     let _ = click_player(&mut st, &mut ui_st, &mut ct, 1.7, play_r.center());
     assert!(!st.is_playing);
     ui_st.stop_playback();
+}
+
+#[test]
+fn player_safe_area_9_16_ratio_predicate_and_custom_validation_capcut_10_rea() {
+    // Exact CapCut 10.0 `PlayerSafeAreaViewModel::updateDraftRatioValid` (`VECreator.dll` `0x18242c870`):
+    // `qFuzzyCompare(w / h, 0.5625)` -> ONLY exact `9:16` canvases show the social safe-area button.
+    assert!(is_draft_ratio_valid_for_safe_area(1080.0, 1920.0));
+    assert!(is_draft_ratio_valid_for_safe_area(720.0, 1280.0));
+    assert!(is_draft_ratio_valid_for_safe_area(2160.0, 3840.0));
+    assert!(is_draft_ratio_valid_for_safe_area(540.0, 960.0));
+    assert!(!is_draft_ratio_valid_for_safe_area(1080.0, 1440.0)); // 3:4 portrait -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1124.0, 2436.0)); // 5.8-inch portrait -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1125.0, 2436.0)); // 5.8-inch exact -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1080.0, 1080.0)); // 1:1 -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1920.0, 1080.0)); // 16:9 -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1440.0, 1080.0)); // 4:3 -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1920.0, 818.0)); // 2.35:1 -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1920.0, 960.0)); // 2:1 -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(1920.0, 1038.0)); // 1.85:1 -> hidden!
+    assert!(!is_draft_ratio_valid_for_safe_area(0.0, 1920.0));
+
+    // Compact badge width (`ControlItem.qml:533` `contentWidth + 4`, no artificial 18px floor):
+    // `1:1` (`11px` text) = `15px` badge; `2:1` (`13px` text) = `17px` badge, height `12px`.
+    let ctrl_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 32.0));
+    let l11 = compute_player_right_controls_layout(ctrl_rect, false, 18.0, 11.0);
+    assert_eq!(l11.ratio_rect.size(), Vec2::new(15.0, 12.0));
+    let l21 = compute_player_right_controls_layout(ctrl_rect, false, 18.0, 13.0);
+    assert_eq!(l21.ratio_rect.size(), Vec2::new(17.0, 12.0));
+
+    // Exact CapCut 10.0 `ProjectAttrConfigSubView.qml:509-687` Custom `W x H` row geometry:
+    // `85×22` left/right boxes flush with combobox edges (`val_w = 268`) + centered `"x"`.
+    let row = compute_project_settings_custom_row_layout(207.0, 268.0, 530.0);
+    assert_eq!(row.width_rect, Rect::from_min_size(Pos2::new(207.0, 530.0), Vec2::new(85.0, 22.0)));
+    assert_eq!(row.height_rect, Rect::from_min_size(Pos2::new(390.0, 530.0), Vec2::new(85.0, 22.0)));
+    assert_eq!(row.x_center, Pos2::new(341.0, 541.0));
+
+    // Exact `ProjectAttrConfigSubView.qml:562-584, 711-730` live filter & multiples-of-2 check.
+    let mut s = "19a20b".to_owned();
+    sanitize_custom_ratio_input_live(&mut s);
+    assert_eq!(s, "1920");
+    let mut big = "9999".to_owned();
+    sanitize_custom_ratio_input_live(&mut big);
+    assert_eq!(big, "4096");
+    assert_eq!(validate_custom_ratio_dimension(""), (64, "64".to_owned(), false));
+    assert_eq!(validate_custom_ratio_dimension("32"), (64, "64".to_owned(), false));
+    assert_eq!(validate_custom_ratio_dimension("5000"), (4096, "4096".to_owned(), false));
+    assert_eq!(validate_custom_ratio_dimension("1081"), (1082, "1082".to_owned(), true));
+    assert_eq!(validate_custom_ratio_dimension("1920"), (1920, "1920".to_owned(), false));
+    assert_eq!(
+        CUSTOM_RATIO_EVEN_TOAST,
+        "Value of length and width needs to be multiples of 2"
+    );
+
+    // `export_dialog::resolve_project_aspect_ratio` honors `5.8-inch` and `Custom (W × H)`.
+    let mut st = EditorWorkspaceState::new_project("1214", "C:/Projects");
+    st.details.aspect_ratio = "5.8-inch".to_owned();
+    assert!((crate::export_dialog::resolve_project_aspect_ratio(&st) - (1124.0 / 2436.0)).abs() < 1e-4);
+    st.details.resolution = "Custom".to_owned();
+    st.details.aspect_ratio = "Custom".to_owned();
+    st.details.custom_width = 1600;
+    st.details.custom_height = 800;
+    assert!((crate::export_dialog::resolve_project_aspect_ratio(&st) - 2.0).abs() < 1e-4);
+    assert_eq!(st.details.resolution_display_label(), "1600x800");
+}
+
+#[test]
+fn player_ratio_menu_custom_settings_and_safe_area_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1214", "C:/Projects");
+    let (mid, _) = st.upsert_imported_media(
+        "C:/tmp/vertical_9_16.mp4".to_owned(),
+        "vertical_9_16.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 10.0, "12:00:00".to_owned());
+    let mut ui_st = EditorUiState::default();
+    ui_st.player_safe_area = PlayerSocialSafeArea::TikTok;
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let player_rect = Rect::from_min_size(Pos2::new(400.0, 40.0), Vec2::new(480.0, 420.0));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(player_rect.min.x, player_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT),
+        player_rect.max,
+    );
+    let ctrl_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x, body_rect.max.y - EditorLayoutMetrics::PLAYER_CONTROL_HEIGHT),
+        body_rect.max,
+    );
+    let panel_bg = rgb(EditorPalette::PANEL_BG);
+
+    let run_frame = |st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     time: f64,
+                     events: Vec<egui::Event>|
+     -> (PlayerRightControlsLayout, PlayerRatioPopupLayout) {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(win);
+        raw.time = Some(time);
+        raw.events = events;
+        raw.focused = true;
+        let mut right_out = compute_player_right_controls_layout(ctrl_rect, false, 18.0, 24.0);
+        let mut rpop_out = compute_player_ratio_popup_layout(right_out.ratio_rect, win);
+        let mut out = ctx.run_ui(raw, |ui| {
+            let q_label = ui_st.player_quality.badge_label();
+            let r_label = if st.details.resolution == "Custom" {
+                "Custom"
+            } else {
+                player_canvas_ratio_badge_label(&st.details.aspect_ratio)
+            };
+            let q_w = ct.measure_width(
+                ui,
+                q_label,
+                PLAYER_BADGE_FONT_PX,
+                CtWeight::Regular,
+                PLAYER_TIMECODE_TOTAL_FG,
+                panel_bg,
+            );
+            let r_w = ct.measure_width(
+                ui,
+                r_label,
+                PLAYER_BADGE_FONT_PX,
+                CtWeight::Regular,
+                PLAYER_TIMECODE_TOTAL_FG,
+                panel_bg,
+            );
+            let valid_sa = st
+                .timeline_canvas_dimensions()
+                .is_some_and(|(w, h)| is_draft_ratio_valid_for_safe_area(w as f64, h as f64));
+            right_out = compute_player_right_controls_layout(ctrl_rect, valid_sa, q_w, r_w);
+            rpop_out = compute_player_ratio_popup_layout(right_out.ratio_rect, win);
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+            if ui_st.modify_dialog_open {
+                show_modify_dialog(ui, win, st, ui_st, &icons, ct);
+            }
+        });
+        out.textures_delta.clear();
+        (right_out, rpop_out)
+    };
+
+    let click_at = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pt: Pos2| {
+        let _ = run_frame(st, ui_st, ct, t, vec![egui::Event::PointerMoved(pt)]);
+        let _ = run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            st,
+            ui_st,
+            ct,
+            t + 0.04,
+            vec![
+                egui::Event::PointerMoved(pt),
+                egui::Event::PointerButton {
+                    pos: pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(st, ui_st, ct, t + 0.06, vec![egui::Event::PointerMoved(pt)])
+    };
+
+    // Initial 9:16 Original clip: safe-area button visible & TikTok active.
+    let (rl0, _) = run_frame(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    assert!(rl0.safe_area_rect.is_some());
+    assert_eq!(ui_st.player_safe_area, PlayerSocialSafeArea::TikTok);
+
+    // 1. Open RatioSelectMenu -> pick `3:4` (row idx 8): portrait, yet NOT 9:16 -> safe area hidden & cleared!
+    let (_, rpop) = click_at(&mut st, &mut ui_st, &mut ct, 1.1, rl0.ratio_rect.center());
+    assert_eq!(ui_st.player_bar_popup, Some(PlayerBarPopup::AspectRatio));
+    let (rl_34, _) = click_at(&mut st, &mut ui_st, &mut ct, 1.3, rpop.row_rects[8].center());
+    assert_eq!(st.details.aspect_ratio, "3:4");
+    assert_eq!(st.details.resolution, "Adapted");
+    assert_eq!(st.timeline_canvas_dimensions(), Some((1080, 1440)));
+    assert!(rl_34.safe_area_rect.is_none());
+    assert_eq!(ui_st.player_safe_area, PlayerSocialSafeArea::None);
+
+    // 2. Pick `9:16` (row idx 7) -> safe area visible again; enable TikTok, then pick `5.8-inch` (row idx 9) -> hidden & cleared!
+    let (_, rpop2) = click_at(&mut st, &mut ui_st, &mut ct, 1.5, rl_34.ratio_rect.center());
+    let (rl_916, _) = click_at(&mut st, &mut ui_st, &mut ct, 1.7, rpop2.row_rects[7].center());
+    assert_eq!(st.details.aspect_ratio, "9:16");
+    assert!(rl_916.safe_area_rect.is_some());
+    ui_st.player_safe_area = PlayerSocialSafeArea::TikTok;
+    let (_, rpop3) = click_at(&mut st, &mut ui_st, &mut ct, 1.9, rl_916.ratio_rect.center());
+    let (rl_58, _) = click_at(&mut st, &mut ui_st, &mut ct, 2.1, rpop3.row_rects[9].center());
+    assert_eq!(st.details.aspect_ratio, "5.8-inch");
+    assert_eq!(st.timeline_canvas_dimensions(), Some((1124, 2436)));
+    assert!(rl_58.safe_area_rect.is_none());
+    assert_eq!(ui_st.player_safe_area, PlayerSocialSafeArea::None);
+
+    // 3. Return to `Original` (row idx 0) -> open RatioSelectMenu -> click `Custom` (row idx 1):
+    // opens `Project settings` with `Aspect ratio: Original`, `Resolution: Custom`, `1920 x 1080`.
+    let (_, rpop4) = click_at(&mut st, &mut ui_st, &mut ct, 2.3, rl_58.ratio_rect.center());
+    let (rl_orig, _) = click_at(&mut st, &mut ui_st, &mut ct, 2.5, rpop4.row_rects[0].center());
+    assert_eq!(st.details.aspect_ratio, "Original");
+    let (_, rpop5) = click_at(&mut st, &mut ui_st, &mut ct, 2.7, rl_orig.ratio_rect.center());
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 2.9, rpop5.row_rects[1].center());
+    assert!(ui_st.modify_dialog_open);
+    {
+        let draft = ui_st.modify_draft.as_ref().expect("Custom opens initialized ModifyDialogDraft");
+        assert_eq!(draft.tab, 0);
+        assert_eq!(draft.aspect_ratio, "Original");
+        assert_eq!(draft.resolution, "Custom");
+        assert_eq!(draft.custom_width_text, "1920");
+        assert_eq!(draft.custom_height_text, "1080");
+    }
+
+    // 4. Enter odd custom width `1081`, click Save -> dialog stays open, corrects to `1082`, shows CapCut toast!
+    ui_st.modify_draft.as_mut().unwrap().custom_width_text = "1081".to_owned();
+    let dlg_h = 648.0;
+    let dlg_min = Pos2::new((win.center().x - 256.0).round(), (win.center().y - dlg_h * 0.5).round());
+    let save_pt = Pos2::new(dlg_min.x + 16.0 + 118.0, dlg_min.y + dlg_h - 44.0 + 14.0);
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 3.1, save_pt);
+    assert!(ui_st.modify_dialog_open, "First Save with odd dimension normalizes and stays open");
+    assert_eq!(ui_st.modify_draft.as_ref().unwrap().custom_width_text, "1082");
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(CUSTOM_RATIO_EVEN_TOAST)
+    );
+
+    // 5. Click Save again with valid even `1082 x 1080` -> closes dialog and applies Custom canvas!
+    let (rl_cust, _) = click_at(&mut st, &mut ui_st, &mut ct, 3.3, save_pt);
+    assert!(!ui_st.modify_dialog_open);
+    assert_eq!(st.details.aspect_ratio, "Custom");
+    assert_eq!(st.details.resolution, "Custom");
+    assert_eq!(st.details.custom_width, 1082);
+    assert_eq!(st.details.custom_height, 1080);
+    assert_eq!(st.details.resolution_display_label(), "1082x1080");
+    assert_eq!(st.timeline_canvas_dimensions(), Some((1082, 1080)));
+    assert!(rl_cust.safe_area_rect.is_none());
+
+    // 6. Selecting `16:9` (row idx 2) from RatioSelectMenu resets `Resolution` back to `Adapted`.
+    let (_, rpop6) = click_at(&mut st, &mut ui_st, &mut ct, 3.5, rl_cust.ratio_rect.center());
+    let _ = click_at(&mut st, &mut ui_st, &mut ct, 3.7, rpop6.row_rects[2].center());
+    assert_eq!(st.details.aspect_ratio, "16:9");
+    assert_eq!(st.details.resolution, "Adapted");
+    assert_eq!(st.timeline_canvas_dimensions(), Some((1920, 1080)));
 }

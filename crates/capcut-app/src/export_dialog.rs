@@ -823,6 +823,11 @@ pub fn default_export_directory() -> String {
 /// Resolves canvas aspect ratio from project details or the first visual clip on the Timeline.
 #[must_use]
 pub fn resolve_project_aspect_ratio(state: &EditorWorkspaceState) -> f32 {
+    if let Some((w, h)) = state.details.aspect_ratio_dimensions() {
+        if w > 0 && h > 0 {
+            return (w as f32) / (h as f32);
+        }
+    }
     let ar = state.details.aspect_ratio.trim();
     if let Some((a, b)) = ar.split_once(':') {
         if let (Ok(aw), Ok(ah)) = (a.trim().parse::<f32>(), b.trim().parse::<f32>()) {
