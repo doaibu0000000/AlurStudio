@@ -6867,3 +6867,207 @@ fn photo_clip_50px_cover_tiles_and_all_height_waveform_presets_e2e_rea() {
     assert!((t_reinserted[0].0 - 50.0).abs() < 0.5 && (t_reinserted[0].1 - 40.0).abs() < 0.5);
     assert_eq!(current_stack(&st).main.lane.height(), 76.0);
 }
+
+#[test]
+fn timeline_vertical_layout_and_autohide_vscrollbar_match_capcut_10_rea() {
+    // 1. Exact CapCut 10.0 `VECreator.dll` `MainTimeLineCanvasModelImpl::updateTrackLayout`
+    //    (`0x18275d63c..0x18275d9e0`): with Empty/Default Main Track (`76px`) + 1 Dedicated Audio
+    //    track (`50px`) at default `1268×650` viewport, Main Track shifts up to `vp_top + 50.0`
+    //    (not `vp_top + 64.0`), giving ~35px clean clearance below the Audio clip above the
+    //    horizontal scrollbar.
+    let panel_rect = Rect::from_min_size(Pos2::new(0.0, 368.0), Vec2::new(1268.0, 282.0));
+    let tb_rect = Rect::from_min_size(panel_rect.min, Vec2::new(panel_rect.width(), 32.0));
+    let canvas = compute_timeline_canvas_layout_ex(panel_rect, tb_rect, 0.0, false, true);
+    let vp_top = canvas.header_divider.min.y.round();
+
+    let stack_audio = compute_timeline_track_stack_with_audio(
+        panel_rect,
+        &canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        0,
+        1,
+        0.0,
+        0.0,
+    );
+    assert_eq!(
+        stack_audio.main.lane.min.y,
+        vp_top + 50.0,
+        "Empty/Default Main Track + 1 Audio track must anchor at vp_top + 50px (VECreator.dll updateTrackLayout)"
+    );
+    assert_eq!(stack_audio.audio_tracks.len(), 1);
+    assert_eq!(
+        stack_audio.audio_tracks[0].lane.min.y,
+        stack_audio.main.lane.max.y + TIMELINE_TRACK_GAP
+    );
+    assert!(
+        canvas.scrollbar_rect.min.y - stack_audio.audio_tracks[0].lane.max.y >= 28.0,
+        "Audio track bottom must leave >=28px clean breathing room above the horizontal scrollbar"
+    );
+
+    // On a tall viewport (`vp_h = 300px`), `canvas_h == vp_h`, `max_scroll_y == 0.0`,
+    // and Main Track centers vertically at `vp_top + (vp_h - 76) * 0.5`.
+    let tall_panel = Rect::from_min_size(Pos2::new(0.0, 200.0), Vec2::new(1268.0, 369.0));
+    let tall_tb = Rect::from_min_size(tall_panel.min, Vec2::new(tall_panel.width(), 32.0));
+    let tall_canvas = compute_timeline_canvas_layout_ex(tall_panel, tall_tb, 0.0, false, true);
+    let tall_stack = compute_timeline_track_stack_with_audio(
+        tall_panel,
+        &tall_canvas,
+        TrackHeightMode::Default.clip_height_px(),
+        0,
+        1,
+        0.0,
+        0.0,
+    );
+    assert_eq!(tall_stack.max_scroll_y, 0.0);
+    let tall_vp_h = (tall_canvas.scrollbar_rect.min.y - 2.0).round() - tall_canvas.header_divider.min.y.round();
+    assert_eq!(
+        tall_stack.main.lane.min.y,
+        (tall_canvas.header_divider.min.y.round() + (tall_vp_h - 76.0) * 0.5).round()
+    );
+
+    // 2. Qt Quick Controls 2 `Basic/ScrollBar.qml` (`MainTimeLine.qml:445`) auto-hide timing:
+    //    `0.0` idle -> `0.75` active -> `450ms` hold -> `200ms` linear fade to `0.0`.
+    let mut op = 0.0_f32;
+    let mut prev = false;
+    let mut since = None;
+    assert!(!step_timeline_vscroll_opacity(&mut op, &mut prev, &mut since, false, 1.0));
+    assert_eq!(op, 0.0);
+    assert!(!step_timeline_vscroll_opacity(&mut op, &mut prev, &mut since, true, 1.1));
+    assert!((op - TIMELINE_VSB_ACTIVE_OPACITY).abs() < 1e-5);
+    assert!(step_timeline_vscroll_opacity(&mut op, &mut prev, &mut since, false, 1.2));
+    assert!((op - TIMELINE_VSB_ACTIVE_OPACITY).abs() < 1e-5);
+    assert!(step_timeline_vscroll_opacity(&mut op, &mut prev, &mut since, false, 1.64));
+    assert!((op - TIMELINE_VSB_ACTIVE_OPACITY).abs() < 1e-5);
+    assert!(step_timeline_vscroll_opacity(&mut op, &mut prev, &mut since, false, 1.75));
+    assert!((op - TIMELINE_VSB_ACTIVE_OPACITY * 0.5).abs() < 0.02);
+    assert!(!step_timeline_vscroll_opacity(&mut op, &mut prev, &mut since, false, 1.86));
+    assert_eq!(op, 0.0);
+
+    // 3. Headless E2E render: Empty Main Track (`trackPlaceHolder`) + 1 Dedicated Audio clip.
+    //    At rest -> ZERO right-edge vertical scrollbar thumb painted; hovering the right edge or
+    //    scrolling vertically wakes the 6px rounded thumb (`#A0A0A0 @ 0.75`), which auto-fades out
+    //    after `650ms` idle!
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("vscroll_autohide_e2e", "C:/Drafts");
+    let audio_id = st.add_imported_media(
+        "C:/Audio/track.mp3".to_owned(),
+        "track.mp3".to_owned(),
+        MediaAssetKind::Audio,
+        10.0,
+        0,
+        0,
+        0.0,
+        "10s".to_owned(),
+    );
+    let _ = st.add_media_to_timeline(audio_id, 0.0, 10.0, "19:59:10".to_owned());
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let run_tl = |st: &mut EditorWorkspaceState,
+                  ui_st: &mut EditorUiState,
+                  ct: &mut ClearTypeTextCache,
+                  t: f64,
+                  events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        raw.focused = true;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+        out.shapes
+    };
+    let has_right_edge_vsb = |shapes: &[egui::epaint::ClippedShape]| -> bool {
+        shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::Shape::Rect(rs)
+                    if rs.rect.min.x >= panel_rect.max.x - 10.0
+                        && rs.rect.max.x <= panel_rect.max.x
+                        && (rs.rect.width() - 6.0).abs() < 0.6
+                        && rs.rect.height() >= 20.0
+                        && rs.fill.a() > 0
+            )
+        })
+    };
+
+    // Idle at rest: NO vertical scrollbar painted on right edge!
+    let s_idle = run_tl(&mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    assert!(
+        !has_right_edge_vsb(&s_idle),
+        "Idle Timeline with Empty Main Track + 1 Audio clip must hide ScrollBar.vertical (CapCut Basic/ScrollBar.qml)"
+    );
+    assert_eq!(ui_st.timeline_vscroll_opacity, 0.0);
+
+    // Hover right-edge scrollbar strip -> immediately wakes 6px vertical scrollbar thumb!
+    let vsb_hover_pt = Pos2::new(panel_rect.max.x - 4.0, vp_top + 40.0);
+    let _ = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        vec![egui::Event::PointerMoved(vsb_hover_pt)],
+    );
+    let s_hover = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.15,
+        vec![egui::Event::PointerMoved(vsb_hover_pt)],
+    );
+    assert!(
+        has_right_edge_vsb(&s_hover),
+        "Hovering right-edge ScrollBar.vertical strip when max_scroll_y > 0 must show 6px thumb"
+    );
+    assert!((ui_st.timeline_vscroll_opacity - TIMELINE_VSB_ACTIVE_OPACITY).abs() < 1e-4);
+
+    // Move pointer away and let 450ms hold + 200ms fade elapse -> hidden again!
+    let away_pt = Pos2::new(canvas.playhead_min_x + 80.0, vp_top + 40.0);
+    let _ = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.2,
+        vec![egui::Event::PointerMoved(away_pt)],
+    );
+    let s_faded = run_tl(&mut st, &mut ui_st, &mut ct, 2.0, vec![]);
+    assert!(
+        !has_right_edge_vsb(&s_faded),
+        "ScrollBar.vertical must fade back to opacity 0.0 after 650ms idle"
+    );
+    assert_eq!(ui_st.timeline_vscroll_opacity, 0.0);
+
+    // Vertical mouse wheel over canvas scrolls `timeline_scroll_y > 0`, wakes thumb, then auto-fades out!
+    let s_wheel = run_tl(
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        2.1,
+        vec![
+            egui::Event::PointerMoved(away_pt),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    assert!(ui_st.timeline_scroll_y > 0.0);
+    assert!(
+        has_right_edge_vsb(&s_wheel),
+        "Vertical wheel scroll must wake ScrollBar.vertical thumb"
+    );
+    let _ = run_tl(&mut st, &mut ui_st, &mut ct, 2.15, vec![]);
+    let s_wheel_faded = run_tl(&mut st, &mut ui_st, &mut ct, 2.9, vec![]);
+    assert!(
+        !has_right_edge_vsb(&s_wheel_faded),
+        "ScrollBar.vertical must auto-hide again after wheel scrolling stops"
+    );
+}

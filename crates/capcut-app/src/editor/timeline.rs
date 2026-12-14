@@ -1012,6 +1012,9 @@ pub(super) fn show_timeline_panel(
                 ui_state.timeline_scroll_x -= dx;
                 manual_hscroll = true;
             } else if scroll.y.abs() > 0.1 {
+                ui_state
+                    .timeline_vscroll_pending_from
+                    .get_or_insert(ui_state.timeline_scroll_y);
                 ui_state.timeline_scroll_y =
                     (ui_state.timeline_scroll_y - scroll.y * 0.65).max(0.0);
             }
@@ -1020,6 +1023,10 @@ pub(super) fn show_timeline_panel(
         ui_state.timeline_scroll_x = 0.0;
         ui_state.timeline_scroll_y = 0.0;
         ui_state.timeline_max_scroll_y = 0.0;
+        ui_state.timeline_vscroll_opacity = 0.0;
+        ui_state.timeline_vscroll_active_prev = false;
+        ui_state.timeline_vscroll_inactive_since = None;
+        ui_state.timeline_vscroll_pending_from = None;
         ui_state.timeline_auto_scroll_start = None;
         ui_state.dragging_timeline_clip = None;
         ui_state.timeline_follow_suppressed = false;
@@ -1100,6 +1107,7 @@ pub(super) fn show_timeline_panel(
             let allow_v = clip_drag_edge_active
                 || media_edge_active
                 || (marquee_edge_active && !(marquee_started_in_adsorb && p.y > vp_rect.center().y));
+            let prev_auto_sy = ui_state.timeline_scroll_y;
             let (nx, ny, nstart, moved) = step_timeline_edge_auto_scroll(
                 p,
                 vp_rect,
@@ -1112,6 +1120,11 @@ pub(super) fn show_timeline_panel(
                 now,
                 auto_dt,
             );
+            if (ny - prev_auto_sy).abs() > 0.01 {
+                ui_state
+                    .timeline_vscroll_pending_from
+                    .get_or_insert(prev_auto_sy);
+            }
             ui_state.timeline_scroll_x = nx;
             ui_state.timeline_scroll_y = ny;
             ui_state.timeline_auto_scroll_start = nstart;
@@ -1259,6 +1272,10 @@ pub(super) fn show_timeline_panel(
         ui_state.track_fold_menu_open = false;
         ui_state.timeline_scroll_x = 0.0;
         ui_state.timeline_scroll_y = 0.0;
+        ui_state.timeline_vscroll_opacity = 0.0;
+        ui_state.timeline_vscroll_active_prev = false;
+        ui_state.timeline_vscroll_inactive_since = None;
+        ui_state.timeline_vscroll_pending_from = None;
         (false, None, None)
     };
 
@@ -2250,6 +2267,10 @@ pub(super) fn show_main_track_content(
     );
     ui_state.timeline_scroll_y = stack.scroll_y;
     ui_state.timeline_max_scroll_y = stack.max_scroll_y;
+    let vscroll_moved_by_input = ui_state
+        .timeline_vscroll_pending_from
+        .take()
+        .is_some_and(|prev| (stack.scroll_y - prev).abs() > 0.01);
 
     // Process active intra-timeline clip body drag (`MainTimeLineSegment.qml:888-911`):
     // - Keeps `state.timeline_clips` rock-solid while dragging (no mid-drag track collapse/bounce).
@@ -3644,16 +3665,19 @@ pub(super) fn show_main_track_content(
         }
     }
 
+    // CapCut 10.0 `MainTimeLine.qml:445` -> `QtQuick/Controls/Basic/ScrollBar.qml`:
+    // `padding: 2`, `implicitWidth: 6`, `radius: 3`, `policy: ScrollBar.AsNeeded` (auto-fades to
+    // `opacity: 0.0` at rest; wakes on hover, drag, or active vertical wheel/edge scrolling).
     let vsb_track_rect = (stack.max_scroll_y > 0.5).then(|| {
         Rect::from_min_max(
-            Pos2::new(panel_rect.max.x - 5.0, canvas.header_divider.min.y + 2.0),
+            Pos2::new(panel_rect.max.x - 8.0, canvas.header_divider.min.y + 2.0),
             Pos2::new(
-                panel_rect.max.x - 1.0,
+                panel_rect.max.x - 2.0,
                 (canvas.scrollbar_rect.min.y - 4.0).max(canvas.header_divider.min.y + 26.0),
             ),
         )
     });
-    let vsb_hit_rect = vsb_track_rect.map(|r| r.expand2(Vec2::new(3.0, 0.0)));
+    let vsb_hit_rect = vsb_track_rect.map(|r| r.expand2(Vec2::new(2.0, 0.0)));
 
     if !ui_state.playhead_scrubbing {
         if directional_mode
@@ -4354,7 +4378,9 @@ pub(super) fn show_main_track_content(
         }
     }
 
-    // Right-edge draggable vertical scrollbar when overlay tracks exceed viewport height (`MainTimeLine.qml`).
+    // Right-edge draggable vertical scrollbar matching CapCut 10.0 `MainTimeLine.qml:445` +
+    // `QtQuick/Controls/Basic/ScrollBar.qml`: `opacity: 0.0` at rest, `0.75` when active
+    // (hovered, dragged/pressed, or actively scrolling vertically), `450ms` hold + `200ms` fade.
     if let (Some(vsb_track), Some(vsb_hit)) = (vsb_track_rect, vsb_hit_rect) {
         let vp_h = (canvas_clip.height()).max(40.0);
         let ratio = (vp_h / (vp_h + stack.max_scroll_y)).clamp(0.15, 0.92);
@@ -4383,12 +4409,34 @@ pub(super) fn show_main_track_content(
                 ui_state.timeline_scroll_y = f * stack.max_scroll_y;
             }
         }
-        let vsb_col = if vsb_resp.hovered() || vsb_resp.dragged() {
-            Color32::from_rgb(0x7D, 0x7D, 0x7D)
-        } else {
-            Color32::from_rgb(0x46, 0x46, 0x46)
-        };
-        ui.painter().rect_filled(thumb_rect, CornerRadius::same(2), vsb_col);
+        let vsb_pressed = vsb_resp.dragged() || vsb_resp.is_pointer_button_down_on();
+        let vsb_active_now = vsb_resp.hovered() || vsb_pressed || vscroll_moved_by_input;
+        let needs_repaint = step_timeline_vscroll_opacity(
+            &mut ui_state.timeline_vscroll_opacity,
+            &mut ui_state.timeline_vscroll_active_prev,
+            &mut ui_state.timeline_vscroll_inactive_since,
+            vsb_active_now,
+            now,
+        );
+        if needs_repaint || vscroll_moved_by_input {
+            ui.ctx().request_repaint();
+        }
+        if ui_state.timeline_vscroll_opacity > 0.005 {
+            let alpha = (ui_state.timeline_vscroll_opacity * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let vsb_col = if vsb_pressed {
+                Color32::from_rgba_unmultiplied(0x80, 0x80, 0x80, alpha)
+            } else {
+                Color32::from_rgba_unmultiplied(0xA0, 0xA0, 0xA0, alpha)
+            };
+            ui.painter()
+                .rect_filled(thumb_rect, CornerRadius::same(3), vsb_col);
+        }
+    } else {
+        ui_state.timeline_vscroll_opacity = 0.0;
+        ui_state.timeline_vscroll_active_prev = false;
+        ui_state.timeline_vscroll_inactive_since = None;
     }
 
     (over_any_clip, header_tip, hovered_clip_band)

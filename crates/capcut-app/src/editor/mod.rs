@@ -547,6 +547,14 @@ pub struct EditorUiState {
     pub timeline_scroll_x: f32,
     pub timeline_scroll_y: f32,
     pub timeline_max_scroll_y: f32,
+    /// CapCut 10.0 `MainTimeLine.qml:445` / `QtQuick/Controls/Basic/ScrollBar.qml` vertical scrollbar
+    /// auto-fade state (`0.0` at rest, `0.75` active -> `450ms` pause -> `200ms` fade to `0.0`).
+    pub timeline_vscroll_opacity: f32,
+    pub timeline_vscroll_active_prev: bool,
+    pub timeline_vscroll_inactive_since: Option<f64>,
+    /// Pre-input `timeline_scroll_y` captured when wheel or edge auto-scroll attempts vertical
+    /// scrolling, consumed after `compute_timeline_track_stack_with_heights` clamps `scroll_y`.
+    pub timeline_vscroll_pending_from: Option<f32>,
     /// Start timestamp of continuous CapCut edge auto-scroll (`MainTimeLine.qml:48` `scrollStartTimestamp`).
     pub timeline_auto_scroll_start: Option<f64>,
     /// CapCut 9.9 `MainTimeLineCanvasModelImpl` `0xaa3` (inverted so `Default` enables follow):
