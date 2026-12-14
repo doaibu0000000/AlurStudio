@@ -1,6 +1,6 @@
 # audio
 
-Status: planned
+Status: active
 
 ## Tanggung Jawab
 Menangani pencampuran (mixing) multi-track audio, resampling, pemrosesan DSP, ekstraksi data waveform, dan output playback real-time dengan sinkronisasi akurat terhadap timeline.

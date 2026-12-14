@@ -1,6 +1,6 @@
 # media
 
-Status: planned
+Status: active
 
 ## Tanggung Jawab
 Menyediakan lapisan abstraksi ingest, probing metadata, demuxing, decoding frame video/audio, pembuatan proxy, dan cache thumbnail dari berbagai kontainer dan codec media.
