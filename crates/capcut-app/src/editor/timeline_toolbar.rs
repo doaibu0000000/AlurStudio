@@ -1535,9 +1535,35 @@ pub(super) fn handle_toggle_preview_axis(
     if !state.timeline.preview_axis {
         ui_state.preview_axis_hover_secs = None;
         ui_state.preview_axis_last_audio_secs = None;
+        ui_state.timeline_preview_axis_suppressed = false;
+        ui_state.timeline_preview_axis_last_pos = None;
+        ui_state.media_preview_axis_hover = None;
+        ui_state.media_preview_axis_suppressed = false;
+        ui_state.media_preview_axis_last_pos = None;
+        ui_state.media_preview_still_key = None;
+        ui_state.player_still_req_key = None;
         ui_state.audio_scrub_worker.clear();
         ui_state.timeline_still_key = None;
         ui_state.timeline_seek_dirty = true;
+    }
+}
+
+/// Resolves CapCut stationary-cursor preview-axis suppression (`t34_04` / `t34_06` / `frame_049`):
+/// after `Space` play/pause or direct playhead/card seek, the yellow preview axis stays hidden
+/// while the pointer remains stationary (`< 1.0px`) and immediately re-activates on real motion.
+#[must_use]
+pub(super) fn resolve_preview_axis_suppression(
+    suppressed: bool,
+    last_pos: Option<Pos2>,
+    cur_pos: Option<Pos2>,
+) -> (bool, Option<Pos2>) {
+    if !suppressed {
+        return (false, cur_pos);
+    }
+    match (last_pos, cur_pos) {
+        (Some(prev), Some(cur)) if cur.distance(prev) >= 1.0 => (false, Some(cur)),
+        (None, Some(cur)) => (true, Some(cur)),
+        (prev, _) => (true, prev),
     }
 }
 

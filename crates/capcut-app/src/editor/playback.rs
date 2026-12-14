@@ -198,8 +198,10 @@ pub(super) fn poll_media_imports_and_playback(
         if !state.is_playing && (accept_media || accept_timeline) {
             let stale_fast_after_release = !ui_state.playhead_scrubbing
                 && ui_state.preview_axis_hover_secs.is_none()
+                && ui_state.media_preview_axis_hover.is_none()
                 && res.mode == SeekMode::FastScrub
-                && ui_state.timeline_still_key.is_some();
+                && (ui_state.timeline_still_key.is_some()
+                    || ui_state.media_preview_still_key.is_some());
             if !stale_fast_after_release {
                 ui_state.upload_player_frame(ui.ctx(), res.asset_id, res.image);
                 if res.mode == SeekMode::Exact {
@@ -288,11 +290,16 @@ pub(super) fn poll_media_imports_and_playback(
                         );
                     }
                     if upd.finished || state.preview_time_secs >= out_secs {
+                        let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
                         ui_state.stop_playback();
                         state.is_playing = false;
                         state.preview_time_secs = in_secs;
                         ui_state.player_live_texture = None;
                         ui_state.player_still_req_key = None;
+                        ui_state.media_preview_still_key = None;
+                        ui_state.media_preview_axis_hover = None;
+                        ui_state.media_preview_axis_suppressed = true;
+                        ui_state.media_preview_axis_last_pos = ptr;
                         ui_state.last_scrub_frame_key = None;
                         ui_state.audio_levels = [0.0, 0.0];
                     } else {
@@ -645,14 +652,77 @@ pub(super) fn drive_timeline_playback(
         }
 
         if upd.finished || state.timeline_playhead_secs >= total - 0.005 {
+            let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
             state.timeline_playhead_secs = total;
             state.is_playing = false;
             ui_state.stop_playback();
             ui_state.scrub_cache.set_playback_active(false);
             ui_state.timeline_still_key = None;
+            ui_state.preview_axis_hover_secs = None;
+            ui_state.timeline_preview_axis_suppressed = true;
+            ui_state.timeline_preview_axis_last_pos = ptr;
         } else {
             ui.ctx().request_repaint();
         }
+    }
+}
+
+/// Exact CapCut `PlayerControlModelImpl::playOrPauseClicked(bool isShortcut)` (`VECreator.dll`
+/// `0x1823341c0..0x182334363`):
+/// - When `is_shortcut == true` (`Space`) and currently paused with an active yellow preview axis
+///   (on either the selected Media bin card OR the Timeline), commits the white playLine / playhead
+///   to the yellow axis timestamp before starting playback.
+/// - When `is_shortcut == false` (Player Play/Pause button click), exits any preview axis hover
+///   back to the committed white playhead and toggles playback normally.
+/// - On every play OR pause transition, hides the yellow preview axis and suppresses it at
+///   `pointer_pos` until the pointer actually moves (`>= 1px`), matching `t34_04`, `t34_06`, `frame_049`.
+pub(super) fn handle_play_pause_action(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    is_shortcut: bool,
+    pointer_pos: Option<Pos2>,
+) {
+    ui_state.shuttle_speed = 0.0;
+    if let Some(asset) = state.selected_media().cloned() {
+        let hovered = ui_state.media_preview_axis_hover.take();
+        if is_shortcut && !state.is_playing {
+            if let Some((hover_id, hover_secs)) = hovered {
+                if hover_id == asset.id {
+                    let clamped = hover_secs.clamp(0.0, asset.duration_secs.max(0.0));
+                    let (in_r, out_r) = ui_state
+                        .media_trim_ranges
+                        .get(&asset.id)
+                        .copied()
+                        .unwrap_or((0.0, 1.0));
+                    let in_secs = f64::from(in_r) * asset.duration_secs;
+                    let out_secs = f64::from(out_r) * asset.duration_secs;
+                    if (in_r > 0.0 || out_r < 1.0) && (clamped < in_secs || clamped > out_secs) {
+                        ui_state.media_trim_ranges.insert(asset.id, (0.0, 1.0));
+                    }
+                    state.preview_time_secs = clamped;
+                }
+            }
+        }
+        ui_state.media_preview_still_key = None;
+        ui_state.player_still_req_key = None;
+        ui_state.media_preview_axis_suppressed = true;
+        ui_state.media_preview_axis_last_pos = pointer_pos;
+        toggle_media_preview_playback(state, ui_state, ctx);
+    } else if !state.timeline_clips.is_empty() {
+        let hovered = ui_state.preview_axis_hover_secs.take();
+        ui_state.preview_axis_last_audio_secs = None;
+        ui_state.audio_scrub_worker.clear();
+        if is_shortcut && !state.is_playing {
+            if let Some(hover_secs) = hovered {
+                let total = state.timeline_duration_secs();
+                state.timeline_playhead_secs = hover_secs.clamp(0.0, total);
+                ui_state.timeline_still_key = None;
+            }
+        }
+        ui_state.timeline_preview_axis_suppressed = true;
+        ui_state.timeline_preview_axis_last_pos = pointer_pos;
+        toggle_timeline_playback(state, ui_state, ctx);
     }
 }
 
@@ -669,19 +739,22 @@ pub(super) fn dispatch_editor_shortcuts(
 
     // --- Play / Pause & J/K/L Shuttle ---
     if pressed("pl_play_pause") {
-        ui_state.shuttle_speed = 0.0;
-        if state.selected_media().is_some() {
-            toggle_media_preview_playback(state, ui_state, ui.ctx());
-        } else if !state.timeline_clips.is_empty() {
-            toggle_timeline_playback(state, ui_state, ui.ctx());
-        }
+        let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
+        handle_play_pause_action(state, ui_state, ui.ctx(), true, pointer_pos);
         return;
     }
     if pressed("tl_shuttle_stop") {
         ui_state.shuttle_speed = 0.0;
         if state.is_playing {
+            let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
             state.is_playing = false;
             ui_state.stop_playback();
+            ui_state.preview_axis_hover_secs = None;
+            ui_state.media_preview_axis_hover = None;
+            ui_state.timeline_preview_axis_suppressed = true;
+            ui_state.timeline_preview_axis_last_pos = ptr;
+            ui_state.media_preview_axis_suppressed = true;
+            ui_state.media_preview_axis_last_pos = ptr;
         }
         return;
     }

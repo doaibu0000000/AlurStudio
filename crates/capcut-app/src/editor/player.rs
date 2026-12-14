@@ -365,6 +365,13 @@ pub(super) fn show_player_panel(
             ((canvas_rect.height() * ppp).floor() as u32).max(2),
         );
     }
+    let media_hover_secs = selected_asset.as_ref().and_then(|a| {
+        ui_state
+            .media_preview_axis_hover
+            .filter(|(id, _)| *id == a.id)
+            .map(|(_, t)| t)
+    });
+    let display_media_secs = media_hover_secs.unwrap_or(state.preview_time_secs);
     let preview_hovering = selected_asset.is_none() && ui_state.preview_axis_hover_secs.is_some();
     let display_timeline_secs = ui_state
         .preview_axis_hover_secs
@@ -418,8 +425,10 @@ pub(super) fn show_player_panel(
                     .ensure_cached(asset, frame_phys, ui.ctx().clone());
             }
 
-            // When paused on a video, automatically decode a crisp Lanczos-3 frame at the exact
-            // Player physical pixel size (scaled by active `Playback quality` setting).
+            // When paused on a video, live-scrub via `ScrubCacheManager` + `FastScrub` while the
+            // yellow Media preview axis is active (`ResourceInfoView.qml:518`), and decode a crisp
+            // timestamp-keyed Lanczos-3 `Exact` frame whenever settled on `state.preview_time_secs`
+            // (so leaving the yellow preview line immediately restores the white `playLine` frame).
             if asset.kind == MediaAssetKind::Video && !state.is_playing {
                 let target_phys = media_playback::compute_viewport_playback_dimensions(
                     asset.width,
@@ -427,25 +436,45 @@ pub(super) fn show_player_panel(
                     frame_phys.0,
                     frame_phys.1,
                 );
-                let live_matches = ui_state.player_live_texture.as_ref().is_some_and(|(id, tex)| {
-                    if *id != asset.id {
-                        return false;
+                if media_hover_secs.is_some() {
+                    ui_state.media_preview_still_key = None;
+                    ui_state.player_still_req_key = None;
+                    if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, display_media_secs, 0.35) {
+                        let bucket = (display_media_secs * 30.0).round() as i64;
+                        if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
+                            ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                            ui_state.seek_worker.request(
+                                asset.id,
+                                asset.path.clone(),
+                                display_media_secs,
+                                target_phys,
+                                SeekMode::FastScrub,
+                                ui.ctx().clone(),
+                            );
+                        }
                     }
-                    let [tw, th] = tex.resolution();
-                    (tw as i32 - target_phys.0 as i32).abs() <= 4
-                        && (th as i32 - target_phys.1 as i32).abs() <= 4
-                });
-                let req_key = (asset.id, target_phys.0, target_phys.1);
-                if !live_matches && ui_state.player_still_req_key != Some(req_key) {
-                    ui_state.player_still_req_key = Some(req_key);
-                    ui_state.seek_worker.request(
-                        asset.id,
-                        asset.path.clone(),
-                        state.preview_time_secs,
-                        target_phys,
-                        SeekMode::Exact,
-                        ui.ctx().clone(),
-                    );
+                } else {
+                    let secs_ms = (display_media_secs * 1000.0).round() as i64;
+                    let req_key = (asset.id, target_phys.0, target_phys.1, secs_ms);
+                    if ui_state.media_preview_still_key != Some(req_key) {
+                        ui_state.media_preview_still_key = Some(req_key);
+                        ui_state.player_still_req_key = Some((asset.id, target_phys.0, target_phys.1));
+                        ui_state.last_fast_scrub_key = None;
+                        let _ = ui_state.apply_cached_scrub_frame(
+                            ui.ctx(),
+                            asset.id,
+                            display_media_secs,
+                            0.35,
+                        );
+                        ui_state.seek_worker.request(
+                            asset.id,
+                            asset.path.clone(),
+                            display_media_secs,
+                            target_phys,
+                            SeekMode::Exact,
+                            ui.ctx().clone(),
+                        );
+                    }
                 }
             }
 
@@ -700,7 +729,7 @@ pub(super) fn show_player_panel(
 
     let cy = ctrl_rect.center().y.round();
     let timecode_spec: Option<(f64, f64, f32)> = if let Some(ref asset) = selected_asset {
-        Some((state.preview_time_secs, asset.duration_secs, asset.fps))
+        Some((display_media_secs, asset.duration_secs, asset.fps))
     } else if has_timeline {
         let fps = active_timeline
             .as_ref()
@@ -862,11 +891,8 @@ pub(super) fn show_player_panel(
     };
     ui.painter().image(play_tex.id(), play_rect, uv, play_tint);
     if play_resp.clicked() && active_transport {
-        if selected_asset.is_some() {
-            toggle_media_preview_playback(state, ui_state, ui.ctx());
-        } else {
-            toggle_timeline_playback(state, ui_state, ui.ctx());
-        }
+        let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
+        handle_play_pause_action(state, ui_state, ui.ctx(), false, pointer_pos);
     }
 
     let window_rect = ui.ctx().content_rect();
@@ -3438,6 +3464,9 @@ pub(super) fn enter_player_fullscreen(ui: &egui::Ui, ui_state: &mut EditorUiStat
     ui_state.player_bar_popup = None;
     ui_state.player_menu_open = false;
     ui_state.player_edit_drag = None;
+    ui_state.preview_axis_hover_secs = None;
+    ui_state.media_preview_axis_hover = None;
+    ui_state.media_preview_still_key = None;
     ui_state.timeline_still_key = None;
     ui_state.player_still_req_key = None;
     ui.send_viewport_cmd(ViewportCommand::Fullscreen(true));

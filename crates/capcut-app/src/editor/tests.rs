@@ -2741,13 +2741,11 @@ fn right_toolbar_audit_preview_axis_split_guard_trim_and_marker_snap_match_capcu
     let c1 = st.add_media_to_timeline(mid, 0.0, 1.0, "18:15:01".into()).unwrap();
     let c2 = st.add_media_to_timeline(mid, 0.0, 1.0, "18:15:02".into()).unwrap();
 
-    // 1. Entering Split mode (`B`) keeps Preview axis OFF (so `MainTimeLineCuttingAxis` is active);
-    //    when Preview axis IS turned ON while in Split mode, turning it off emits CapCut's exact
-    //    `pc_in_mouse_split_mode` toast and keeps Preview axis ON.
-    assert!(!st.timeline.preview_axis);
+    // 1. Fresh project starts with Preview axis ON by default (`pa_8cfeb47.qml:1415`
+    //    `setPreviewDefault(true)`, `frame_001.png`). In Split mode (`B`), attempting to turn
+    //    Preview axis OFF emits CapCut's exact `pc_in_mouse_split_mode` toast and keeps it ON.
+    assert!(st.timeline.preview_axis);
     set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
-    assert!(!st.timeline.preview_axis);
-    handle_toggle_preview_axis(&mut st, &mut ui_st, 0.5);
     assert!(st.timeline.preview_axis);
     handle_toggle_preview_axis(&mut st, &mut ui_st, 1.0);
     assert!(st.timeline.preview_axis);
@@ -2755,12 +2753,21 @@ fn right_toolbar_audit_preview_axis_split_guard_trim_and_marker_snap_match_capcu
         ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
         Some("Couldn't turn off preview axis in mouse split mode")
     );
-    // Switching back to Select (`A`) allows turning Preview axis OFF cleanly.
+    // Switching back to Select (`A`) allows turning Preview axis OFF cleanly (clearing BOTH
+    // Timeline and Media card preview axis hover states) and toggling it back ON.
     set_timeline_select_tool(&mut st, TimelineSelectTool::Select);
     ui_st.preview_axis_hover_secs = Some(4.2);
+    ui_st.media_preview_axis_hover = Some((mid, 3.5));
     handle_toggle_preview_axis(&mut st, &mut ui_st, 2.0);
     assert!(!st.timeline.preview_axis);
     assert!(ui_st.preview_axis_hover_secs.is_none());
+    assert!(ui_st.media_preview_axis_hover.is_none());
+    // Entering Split mode while Preview axis is OFF keeps it OFF (`MainTimeLineCuttingAxis`).
+    set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
+    assert!(!st.timeline.preview_axis);
+    handle_toggle_preview_axis(&mut st, &mut ui_st, 2.5);
+    assert!(st.timeline.preview_axis);
+    set_timeline_select_tool(&mut st, TimelineSelectTool::Select);
 
     // 2. Main track magnet locked-track guard emits exact CapCut 10.0 toast.
     st.toggle_track_locked(0);
@@ -2822,6 +2829,7 @@ fn capcut_10_select_split_modes_cutting_axis_and_white_toast_match_rea() {
     assert_eq!(below, Some((564.0, 628.0)));
 
     // 2. Clicking clip in Split mode while PLAYING does NOT split and emits CapCut 10.0 white `VEToast` (`3.0s`).
+    st.timeline.preview_axis = false;
     set_timeline_select_tool(&mut st, TimelineSelectTool::Split);
     assert!(!st.timeline.preview_axis);
     st.is_playing = true;
@@ -3722,4 +3730,363 @@ fn capcut_10_media_card_context_menu_rename_delete_and_lut_submenu_match_rea() {
         format_windows_explorer_select_args(r"\\?\C:\Users\agung\Downloads\1213 (1).mp4");
     assert_eq!(wp2, r"C:\Users\agung\Downloads\1213 (1).mp4");
     assert_eq!(arg2, r#"/select,"C:\Users\agung\Downloads\1213 (1).mp4""#);
+}
+
+#[test]
+fn capcut_preview_axis_helpers_and_play_pause_commit_match_rea() {
+    // 1. Exact `FusionUI.dll` warning palette: `#D4A500` (Timeline) & `#F2C921` (Media card).
+    assert_eq!(PREVIEW_AXIS_COLOR, Color32::from_rgb(0xD4, 0xA5, 0x00));
+    assert_eq!(MEDIA_PREVIEW_AXIS_COLOR, Color32::from_rgb(0xF2, 0xC9, 0x21));
+
+    // 2. Media card preview axis coordinate/timestamp mapping + rounded corner vertical inset.
+    let thumb = Rect::from_min_size(Pos2::new(140.0, 140.0), Vec2::new(120.0, 80.0));
+    let (lx, secs) = compute_media_preview_axis(thumb, Pos2::new(200.0, 175.0), 34.86).unwrap();
+    assert!((lx - 200.0).abs() < 1e-3);
+    assert!((secs - 17.43).abs() < 1e-3);
+    assert!(compute_media_preview_axis(thumb, Pos2::new(200.0, 175.0), 0.0).is_none());
+    assert_eq!(compute_rounded_vline_y_inset(thumb, 200.0, 8.0), 0.0);
+    assert!(compute_rounded_vline_y_inset(thumb, 141.0, 8.0) > 2.0);
+    assert!(compute_rounded_vline_y_inset(thumb, 259.0, 8.0) > 2.0);
+
+    // 3. Stationary-cursor suppression (`t34_04` / `t34_06` / `frame_049`): stays suppressed while
+    //    cursor moves `< 1px`, un-suppresses immediately on `>= 1px` motion.
+    let p0 = Pos2::new(220.0, 480.0);
+    assert_eq!(resolve_preview_axis_suppression(false, None, Some(p0)), (false, Some(p0)));
+    assert_eq!(resolve_preview_axis_suppression(true, None, Some(p0)), (true, Some(p0)));
+    assert_eq!(
+        resolve_preview_axis_suppression(true, Some(p0), Some(Pos2::new(220.5, 480.0))),
+        (true, Some(p0))
+    );
+    let p1 = Pos2::new(222.0, 480.0);
+    assert_eq!(resolve_preview_axis_suppression(true, Some(p0), Some(p1)), (false, Some(p1)));
+
+    // 4. `PlayerControlModelImpl::playOrPauseClicked(bool isShortcut)` (`0x1823341c0`):
+    //    - `is_shortcut = true` (`Space`): commits Media OR Timeline yellow preview axis and plays.
+    //    - `is_shortcut = false` (Play button): clears hover without jumping playhead/preview_time.
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("PreviewAxisUnit", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    assert!(st.timeline.preview_axis);
+    assert!(!ui_st.preview_video_and_audio);
+
+    let mid = st.add_imported_media(
+        "C:/Videos/sample.mp4".into(),
+        "sample.mp4".into(),
+        MediaAssetKind::Video,
+        34.86,
+        1080,
+        1920,
+        30.0,
+        "13:02:11".into(),
+    );
+    st.select_single_media(mid);
+    st.preview_time_secs = 2.0;
+    // Play button (`is_shortcut = false`) must NOT jump to hovered timestamp.
+    ui_st.media_preview_axis_hover = Some((mid, 20.0));
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, false, Some(p0));
+    assert!(st.is_playing);
+    assert!((st.preview_time_secs - 2.0).abs() < 1e-4);
+    assert!(ui_st.media_preview_axis_hover.is_none());
+    assert!(ui_st.media_preview_axis_suppressed);
+    // Pause via Space (`is_shortcut = true`).
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, Some(p0));
+    assert!(!st.is_playing);
+    assert!(ui_st.media_preview_axis_suppressed);
+    // Space (`is_shortcut = true`) while yellow Media preview axis is at `20.03s` jumps & plays!
+    ui_st.media_preview_axis_hover = Some((mid, 20.03));
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, Some(p1));
+    assert!(st.is_playing);
+    assert!((st.preview_time_secs - 20.03).abs() < 1e-4);
+    assert!(ui_st.media_preview_axis_hover.is_none());
+    assert!(ui_st.media_preview_axis_suppressed);
+    st.is_playing = false;
+    ui_st.stop_playback();
+
+    // Now test Timeline: `Space` jumps white playhead to yellow axis; Play button keeps white playhead.
+    let _ = st.add_media_to_timeline(mid, 0.0, 1.0, "13:02:33".into()).unwrap();
+    st.clear_media_selection();
+    st.timeline_playhead_secs = 2.7;
+    ui_st.preview_axis_hover_secs = Some(19.7);
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, false, Some(p0));
+    assert!(st.is_playing);
+    assert!((st.timeline_playhead_secs - 2.7).abs() < 1e-4);
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, Some(p0));
+    assert!(!st.is_playing);
+
+    ui_st.preview_axis_hover_secs = Some(19.7);
+    handle_play_pause_action(&mut st, &mut ui_st, &ctx, true, Some(p1));
+    assert!(st.is_playing);
+    assert!((st.timeline_playhead_secs - 19.7).abs() < 1e-4);
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+    assert!(ui_st.timeline_preview_axis_suppressed);
+    st.is_playing = false;
+    ui_st.stop_playback();
+}
+
+#[test]
+fn capcut_preview_axis_media_card_timeline_and_spacebar_e2e_rea() {
+    // Full headless `egui::Context` multi-frame replay of CapCut recording
+    // `media_1797228226497_ffc28dc1.mp4` (`frame_001..050`, `t17`, `t34`, `t39`):
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+
+    let mut st = EditorWorkspaceState::new_project("PreviewAxisE2e", "C:/Projects");
+    let mut ui_st = EditorUiState::default();
+    assert!(st.timeline.preview_axis, "Preview axis must be ON by default");
+
+    let mid = st.add_imported_media(
+        "C:/Videos/ClipDown.mp4".into(),
+        "ClipDown.mp4".into(),
+        MediaAssetKind::Video,
+        34.86,
+        1080,
+        1920,
+        30.0,
+        "13:02:11".into(),
+    );
+
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let grid = Rect::from_min_max(
+        Pos2::new(8.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+        Pos2::new(full.max.x - 8.0, full.max.y - 8.0),
+    );
+    let rects = compute_panel_rects(grid, &st);
+    let tree_w = EditorLayoutMetrics::MEDIA_TREE_WIDTH
+        .min((rects.media.width() * 0.32).round())
+        .max(88.0);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(rects.media.min.x + tree_w, rects.media.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT),
+        rects.media.max,
+    );
+    let (_, media_grid_rect) = compute_media_grid_rect(
+        content_rect,
+        (content_rect.max.y - AI_CLIPPER_CONTAINER_HEIGHT).round(),
+    );
+    let card_min_x = (content_rect.min.x + 12.0).round();
+    let card_min_y = (media_grid_rect.min.y + MEDIA_GRID_TOP_MARGIN).round();
+    let card_thumb = Rect::from_min_size(Pos2::new(card_min_x, card_min_y), Vec2::new(120.0, 80.0));
+
+    let run_frame = |ctx: &egui::Context,
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     ct: &mut ClearTypeTextCache,
+                     t: f64,
+                     events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(full),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            poll_media_imports_and_playback(ui, st, ui_st);
+            show_media_panel(ui, rects.media, st, ui_st, &icons, ct);
+            show_timeline_panel(ui, rects.timeline, st, ui_st, &icons, ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // --- PART A: MEDIA BIN CARD PREVIEW AXIS (`frame_008..026`) ---
+    // 1. Unselected card hover (`frame_026.png`): NO yellow preview axis!
+    st.clear_media_selection();
+    let card_mid = Pos2::new(card_thumb.min.x + 70.0, card_thumb.center().y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(card_mid)]);
+    assert!(
+        ui_st.media_preview_axis_hover.is_none(),
+        "Unselected Media card must NOT show yellow preview axis (frame_026)"
+    );
+
+    // 2. Selected video card hover while paused (`frame_008.png`, `frame_012.png`):
+    //    yellow `#F2C921` axis tracks cursor X without moving `state.preview_time_secs`!
+    st.select_single_media(mid);
+    st.preview_time_secs = 0.0;
+    let card_right = Pos2::new(card_thumb.min.x + 93.0, card_thumb.center().y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![egui::Event::PointerMoved(card_right)]);
+    let (hid, hsecs) = ui_st.media_preview_axis_hover.expect("Selected Media card hover must activate yellow axis");
+    assert_eq!(hid, mid);
+    assert!((hsecs - (93.0 / 120.0) * 34.86).abs() < 0.1);
+    assert!((st.preview_time_secs - 0.0).abs() < 1e-4, "Hovering must not move white playLine");
+
+    // 3. Pressing Space while Media card yellow axis is active (`frame_012 -> 014`, `frame_018 -> 019`):
+    //    jumps white playLine to yellow timestamp, hides yellow axis, and starts playback!
+    run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        vec![egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(st.is_playing, "Space on Media preview axis must start playback");
+    assert!(
+        (st.preview_time_secs - hsecs).abs() < 0.2,
+        "White playLine must jump to yellow axis timestamp on Space"
+    );
+    assert!(ui_st.media_preview_axis_hover.is_none());
+
+    // 4. Moving mouse over Media card WHILE PLAYING (`frame_014 -> 016`, `frame_019 -> 021`):
+    //    must NOT pause playback and must NOT show yellow axis!
+    let card_left = Pos2::new(card_thumb.min.x + 30.0, card_thumb.center().y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![egui::Event::PointerMoved(card_left)]);
+    assert!(st.is_playing, "Moving mouse over Media card while playing must keep playing");
+    assert!(ui_st.media_preview_axis_hover.is_none());
+
+    // 5. Pressing Space to PAUSE with stationary cursor (`t17_06`): pauses cleanly, yellow line stays hidden!
+    run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        vec![egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!st.is_playing);
+    assert!(
+        ui_st.media_preview_axis_hover.is_none(),
+        "Stationary cursor after Space pause must keep Media yellow axis hidden"
+    );
+
+    // 6. Moving mouse while paused (`t17_08`, `frame_018.png`): yellow axis IMMEDIATELY re-appears!
+    let card_center = Pos2::new(card_thumb.min.x + 60.0, card_thumb.center().y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, vec![egui::Event::PointerMoved(card_center)]);
+    assert!(
+        ui_st.media_preview_axis_hover.is_some(),
+        "Moving mouse over paused selected Media card must re-activate yellow axis"
+    );
+
+    // 7. Hovering the `+` button (`frame_021.png`) or leaving card hides yellow axis!
+    let add_btn = compute_media_add_btn_rect(card_thumb, card_thumb, true);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![egui::Event::PointerMoved(add_btn.center())]);
+    assert!(
+        ui_st.media_preview_axis_hover.is_none(),
+        "Hovering Media card `+` button must hide yellow preview axis"
+    );
+
+    // --- PART B: TIMELINE PREVIEW AXIS + SPACEBAR (`frame_028..050`, `t34`, `t39`) ---
+    let _ = st.add_media_to_timeline(mid, 0.0, 1.0, "13:02:33".into()).unwrap();
+    st.clear_media_selection();
+    st.timeline_playhead_secs = 0.0;
+    ui_st.stop_playback();
+    st.is_playing = false;
+
+    // Warm one frame so timeline layout metrics are settled.
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, vec![]);
+    let tb_rect = Rect::from_min_size(
+        rects.timeline.min,
+        Vec2::new(rects.timeline.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let tl_canvas = compute_timeline_canvas_layout_ex(
+        rects.timeline,
+        tb_rect,
+        st.timeline.playhead_fraction,
+        ui_st.timeline_header_folded,
+        true,
+    );
+    let origin_x = tl_canvas.playhead_min_x - ui_st.timeline_scroll_x;
+    let pps = timeline_px_per_sec(st.timeline.zoom_level);
+    let track_y = tl_canvas.playhead_head.max.y + 40.0;
+
+    // 1. Hovering left of `00:00` (over `Cover` column, `frame_032.png`): NO yellow preview axis!
+    let cover_pt = Pos2::new((origin_x - 16.0).max(tl_canvas.header_divider.max.x + 2.0), track_y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, vec![egui::Event::PointerMoved(cover_pt)]);
+    assert!(
+        ui_st.preview_axis_hover_secs.is_none(),
+        "Hovering left of 00:00 (Cover column) must hide Timeline yellow preview axis (frame_032)"
+    );
+
+    // 2. Hovering far right of last clip (`total + 20s` empty void): NO yellow preview axis!
+    let past_end_pt = Pos2::new((origin_x + (34.86 + 20.0) * pps).min(rects.timeline.max.x - 12.0), track_y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![egui::Event::PointerMoved(past_end_pt)]);
+    assert!(
+        ui_st.preview_axis_hover_secs.is_none(),
+        "Hovering empty timeline space past total duration must hide yellow preview axis"
+    );
+
+    // 3. Hovering inside `[00:00..total]` while paused (`frame_029`, `frame_030`):
+    //    activates yellow `#D4A500` axis without moving white playhead!
+    let tl_hover_pt = Pos2::new(origin_x + 15.0 * pps, track_y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, vec![egui::Event::PointerMoved(tl_hover_pt)]);
+    let tl_h = ui_st.preview_axis_hover_secs.expect("Hovering Timeline clip range must activate yellow axis");
+    assert!((tl_h - 15.0).abs() < 0.25);
+    assert!((st.timeline_playhead_secs - 0.0).abs() < 1e-4, "Hover must not move white playhead");
+
+    // 4. Pressing Space while yellow axis is active (`t34_18 -> t34_19`, `frame_036 -> 037`):
+    //    jumps white playhead to `~15.0s`, hides yellow axis, starts playback!
+    run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.2,
+        vec![egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(st.is_playing);
+    assert!(
+        (st.timeline_playhead_secs - tl_h).abs() < 0.25,
+        "Space must jump Timeline white playhead to yellow axis timestamp"
+    );
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+
+    // 5. Moving mouse over Timeline WHILE PLAYING (`t34_01..03`, `frame_035`, `frame_045`):
+    //    stays playing and yellow axis remains hidden!
+    let tl_move_playing = Pos2::new(origin_x + 8.0 * pps, track_y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, vec![egui::Event::PointerMoved(tl_move_playing)]);
+    assert!(st.is_playing);
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+
+    // 6. Pressing Space to PAUSE while cursor sits stationary on Timeline (`t34_04`, `frame_049`):
+    //    pauses cleanly and keeps yellow axis HIDDEN while cursor stays stationary!
+    run_frame(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.4,
+        vec![egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!st.is_playing);
+    assert!(
+        ui_st.preview_axis_hover_secs.is_none(),
+        "Stationary cursor after Space pause must keep Timeline yellow axis hidden (t34_04, frame_049)"
+    );
+    // Still stationary on next frame -> still hidden!
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, vec![]);
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+
+    // 7. Moving mouse while paused (`t34_06`, `frame_036`, `frame_041`): yellow axis immediately appears!
+    let tl_move_paused = Pos2::new(origin_x + 22.0 * pps, track_y);
+    run_frame(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, vec![egui::Event::PointerMoved(tl_move_paused)]);
+    let tl_h2 = ui_st
+        .preview_axis_hover_secs
+        .expect("Moving mouse on paused Timeline must immediately activate yellow preview axis");
+    assert!((tl_h2 - 22.0).abs() < 0.25);
+
+    ui_st.stop_playback();
 }

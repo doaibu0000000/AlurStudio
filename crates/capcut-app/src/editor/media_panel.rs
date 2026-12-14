@@ -129,6 +129,46 @@ pub(super) fn compute_media_add_btn_rect(thumb_rect: Rect, sel_rect: Rect, is_se
     Rect::from_min_size(Pos2::new(min_x, min_y), Vec2::splat(SIZE))
 }
 
+/// Exact CapCut `FusionUI.dll` (`0x1800207d0` `LVColor.State_Warning_Pressed`) yellow preview
+/// line color on Media bin cards (`ResourceInfoView.qml:91-97` `previewLine`).
+pub(super) const MEDIA_PREVIEW_AXIS_COLOR: Color32 = Color32::from_rgb(0xF2, 0xC9, 0x21);
+
+/// Computes vertical corner-rounding inset (`OpacityMask` in `ResourceInfoView.qml:76-82, 100-106`)
+/// so `playLine` (white) and `previewLine` (yellow) clip cleanly inside the card's rounded corners.
+#[must_use]
+pub(super) fn compute_rounded_vline_y_inset(rect: Rect, x: f32, radius: f32) -> f32 {
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    if x < rect.min.x + radius {
+        let dx = (rect.min.x + radius) - x;
+        radius - (radius * radius - dx * dx).max(0.0).sqrt()
+    } else if x > rect.max.x - radius {
+        let dx = x - (rect.max.x - radius);
+        radius - (radius * radius - dx * dx).max(0.0).sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// Computes CapCut `ResourceInfoView.qml:91-97, 516-519` Media card yellow preview line `(line_x, hover_secs)`
+/// (`progressOnGoingData = mouseX / width`, `previewHovered(mouseX, width)`).
+#[must_use]
+pub(super) fn compute_media_preview_axis(
+    thumb_rect: Rect,
+    pointer_pos: Pos2,
+    duration_secs: f64,
+) -> Option<(f32, f64)> {
+    if duration_secs <= 0.0 || thumb_rect.width() <= 0.0 {
+        return None;
+    }
+    let ratio = ((pointer_pos.x - thumb_rect.min.x) / thumb_rect.width()).clamp(0.0, 1.0);
+    let hover_secs = (f64::from(ratio) * duration_secs).clamp(0.0, duration_secs);
+    let line_x = (thumb_rect.min.x + ratio * thumb_rect.width())
+        .clamp(thumb_rect.min.x + 1.0, thumb_rect.max.x - 1.0);
+    Some((line_x, hover_secs))
+}
+
 /// Exact CapCut `ResourceInfoView.qml` L60-72 white vertical seek axle (`playLine`) x-coordinate.
 pub(super) fn compute_media_playline_x(
     thumb_rect: Rect,
@@ -1297,6 +1337,19 @@ pub(super) fn show_media_panel(
         return;
     }
 
+    if !(state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::Media
+        && !state.imported_media.is_empty())
+    {
+        if ui_state.media_preview_axis_hover.is_some() {
+            ui_state.media_preview_axis_hover = None;
+            ui_state.media_preview_still_key = None;
+            ui_state.player_still_req_key = None;
+        }
+        ui_state.media_preview_axis_suppressed = false;
+        ui_state.media_preview_axis_last_pos = None;
+    }
+
     if state.active_media_tab == MediaMainTab::Media
         && state.selected_tree_child == MediaTreeChild::Media
         && !state.imported_media.is_empty()
@@ -2065,6 +2118,8 @@ pub(super) fn show_media_panel(
         let mut add_btn_tooltip: Option<Pos2> = None;
         let mut add_btn_add: Option<(u64, f32, f32)> = None;
         let mut drag_candidate: Option<MediaDragCandidate> = None;
+        let mut hovered_media_preview: Option<(u64, f64)> = None;
+        let mut pointer_in_selected_media_thumb = false;
         let dragging_media = ui_state.dragging_media_id.is_some();
         let mut hit_any_media_card = false;
         let (ctrl_mod, shift_mod, prim_pressed, sec_pressed, press_origin_pos, latest_pointer_pos, interact_pointer_pos) =
@@ -2435,9 +2490,10 @@ pub(super) fn show_media_panel(
 
                 // Selected state (`ResourceInfoView.qml` L59-275, L486-506):
                 // 1) Dim trimmed regions outside `[in_ratio, out_ratio]`,
-                // 2) `#00C1CD` 2px cyan rounded border (`r=8` Grid / `r=4` List),
-                // 3) `playLine` white vertical seek bar (`z: 3`, on top of border, clipped to rounded card),
-                // 4) `L-S.svg` & `R-S.svg` (`3×18`) white pill tabs OUTSIDE the left & right cyan edges.
+                // 2) Yellow `previewLine` (`#F2C921`, `LVColor.State_Warning_Pressed`, z:0 beneath border & `+`),
+                // 3) `#00C1CD` 2px cyan rounded border (`r=8` Grid / `r=4` List),
+                // 4) `playLine` white vertical seek bar (`z: 3`, on top of border, clipped to rounded card),
+                // 5) `L-S.svg` & `R-S.svg` (`3×18`) white pill tabs OUTSIDE the left & right cyan edges.
                 // Hidden on the underlying card while that asset is actively being dragged (`grabDragger`).
                 if show_selected_chrome {
                     let trim_dim = Color32::from_rgba_unmultiplied(0, 0, 0, 130);
@@ -2455,6 +2511,55 @@ pub(super) fn show_media_panel(
                             trim_dim,
                         );
                     }
+
+                    // CapCut `ResourceInfoView.qml:85-107, 511-519` + `PreviewControlInfoViewModel::previewHovered`
+                    // (`VECreator.dll` `0x182013640` / `0x181ee64c0`): yellow `#F2C921` preview axis tracks
+                    // cursor X across the single selected video/audio card when `Preview axis` is ON and paused.
+                    if is_preview_selected && asset.kind != MediaAssetKind::Photo {
+                        if pointer_over_thumb && !add_btn_hovered {
+                            pointer_in_selected_media_thumb = true;
+                        }
+                        let can_preview_axis = state.timeline.preview_axis
+                            && !state.is_playing
+                            && pointer_over_thumb
+                            && !add_btn_hovered
+                            && !handle_active
+                            && !handle_dragging
+                            && !dragging_media
+                            && !marquee_active
+                            && !ui_state.media_click_over_popup
+                            && media_action.is_none();
+                        if can_preview_axis {
+                            let hover_pt = ui.input(|i| i.pointer.hover_pos());
+                            let (next_sup, next_pos) = resolve_preview_axis_suppression(
+                                ui_state.media_preview_axis_suppressed,
+                                ui_state.media_preview_axis_last_pos,
+                                hover_pt,
+                            );
+                            ui_state.media_preview_axis_suppressed = next_sup;
+                            ui_state.media_preview_axis_last_pos = next_pos;
+                            if !next_sup {
+                                if let Some(hp) = hover_pt {
+                                    if let Some((px, hover_secs)) =
+                                        compute_media_preview_axis(thumb_rect, hp, asset.duration_secs)
+                                    {
+                                        let inset_y = compute_rounded_vline_y_inset(
+                                            thumb_rect,
+                                            px,
+                                            thumb_radius as f32,
+                                        );
+                                        ui.painter().vline(
+                                            px.round(),
+                                            (thumb_rect.min.y + inset_y)..=(thumb_rect.max.y - inset_y),
+                                            Stroke::new(1.5, MEDIA_PREVIEW_AXIS_COLOR),
+                                        );
+                                        hovered_media_preview = Some((asset.id, hover_secs));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     ui.painter().rect_stroke(
                         sel_rect,
                         CornerRadius::same(thumb_radius),
@@ -2490,16 +2595,11 @@ pub(super) fn show_media_panel(
                             disp_playing,
                             handle_dragging,
                         ) {
-                            let r = thumb_radius as f32;
-                            let inset_y = if lx < thumb_rect.min.x + r {
-                                let dx = (thumb_rect.min.x + r) - lx;
-                                r - (r * r - dx * dx).max(0.0).sqrt()
-                            } else if lx > thumb_rect.max.x - r {
-                                let dx = lx - (thumb_rect.max.x - r);
-                                r - (r * r - dx * dx).max(0.0).sqrt()
-                            } else {
-                                0.0
-                            };
+                            let inset_y = compute_rounded_vline_y_inset(
+                                thumb_rect,
+                                lx,
+                                thumb_radius as f32,
+                            );
                             ui.painter().vline(
                                 lx,
                                 (thumb_rect.min.y + inset_y)..=(thumb_rect.max.y - inset_y),
@@ -2618,6 +2718,27 @@ pub(super) fn show_media_panel(
                 );
             }
         });
+        if !pointer_in_selected_media_thumb {
+            ui_state.media_preview_axis_suppressed = false;
+            ui_state.media_preview_axis_last_pos = None;
+        }
+        if let Some((aid, hover_secs)) = hovered_media_preview {
+            let changed = ui_state
+                .media_preview_axis_hover
+                .is_none_or(|(pid, prev_t)| pid != aid || (prev_t - hover_secs).abs() > 1e-4);
+            ui_state.media_preview_axis_hover = Some((aid, hover_secs));
+            if changed {
+                ui.ctx().request_repaint();
+            }
+        } else if ui_state.media_preview_axis_hover.is_some() {
+            ui_state.media_preview_axis_hover = None;
+            if !state.is_playing {
+                ui_state.media_preview_still_key = None;
+                ui_state.player_still_req_key = None;
+                ui_state.last_scrub_frame_key = None;
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some((tip_anchor, tip_text)) = rough_cut_tooltip {
             let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
             let tip_w = cleartype_text.measure_width(ui, &tip_text, 10.0, CtWeight::Regular, Color32::WHITE, tip_bg) + 12.0;
@@ -2736,6 +2857,10 @@ pub(super) fn show_media_panel(
         }
         if let Some((id, outcome)) = media_action {
             ui_state.playback_clip_id = None;
+            ui_state.media_preview_axis_hover = None;
+            ui_state.media_preview_still_key = None;
+            ui_state.media_preview_axis_suppressed = true;
+            ui_state.media_preview_axis_last_pos = latest_pointer_pos;
             match outcome {
                 MediaCardClickOutcome::SelectAndAutoPlay {
                     target_secs,
@@ -2809,6 +2934,12 @@ pub(super) fn show_media_panel(
                             ui_state.scrub_cache.set_playback_active(false);
                             ui_state.player_still_req_key =
                                 Some((asset.id, desired_phys.0, desired_phys.1));
+                            ui_state.media_preview_still_key = Some((
+                                asset.id,
+                                desired_phys.0,
+                                desired_phys.1,
+                                (state.preview_time_secs * 1000.0).round() as i64,
+                            ));
                             let _ = ui_state.apply_cached_scrub_frame(
                                 ui.ctx(),
                                 asset.id,
@@ -2845,6 +2976,12 @@ pub(super) fn show_media_panel(
                             );
                             ui_state.player_still_req_key =
                                 Some((asset.id, desired_phys.0, desired_phys.1));
+                            ui_state.media_preview_still_key = Some((
+                                asset.id,
+                                desired_phys.0,
+                                desired_phys.1,
+                                (state.preview_time_secs * 1000.0).round() as i64,
+                            ));
                             let hit = ui_state.apply_cached_scrub_frame(
                                 ui.ctx(),
                                 asset.id,
