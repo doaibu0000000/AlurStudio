@@ -7,8 +7,8 @@ use capcut_core::editor::{
 
 use crate::clip::TimelineClip;
 use crate::track::{
-    audio_track_index, audio_track_slot, is_overlay_track_index, AudioTrackHeaderState,
-    MainTrackHeaderState, OverlayTrackHeaderState, TimelineToolState,
+    audio_track_index, is_overlay_track_index, AudioTrackHeaderState, MainTrackHeaderState,
+    OverlayTrackHeaderState, TimelineToolState,
 };
 
 /// Complete domain state for an active Editor session.
@@ -557,21 +557,7 @@ impl EditorWorkspaceState {
             {
                 self.selected_timeline_clip_id = self.selected_timeline_clip_ids.first().copied();
             }
-            let max_ov = self
-                .timeline_clips
-                .iter()
-                .filter(|c| is_overlay_track_index(c.track_index))
-                .map(|c| c.track_index)
-                .max()
-                .unwrap_or(0);
-            self.overlay_tracks.truncate(max_ov);
-            let max_audio = self
-                .timeline_clips
-                .iter()
-                .filter_map(|c| audio_track_slot(c.track_index).map(|s| s + 1))
-                .max()
-                .unwrap_or(0);
-            self.audio_tracks.truncate(max_audio);
+            self.compact_empty_overlay_tracks();
             if self.timeline_clips.is_empty() {
                 self.timeline_playhead_secs = 0.0;
                 self.is_playing = false;
@@ -620,6 +606,7 @@ impl EditorWorkspaceState {
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
         self.timeline_clips.clear();
+        self.main_track = MainTrackHeaderState::default();
         self.overlay_tracks.clear();
         self.audio_tracks.clear();
         self.selected_timeline_clip_id = None;

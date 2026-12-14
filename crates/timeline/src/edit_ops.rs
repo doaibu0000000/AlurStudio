@@ -6,7 +6,7 @@ use capcut_core::editor::{
 use crate::clip::{ClipQuickTools, TimelineClip, VOLUME_DB_MAX, VOLUME_DB_MIN};
 use crate::track::{
     audio_track_index, audio_track_slot, is_audio_track_index, is_overlay_track_index,
-    AudioTrackHeaderState, OverlayTrackHeaderState, TimelineToolState,
+    AudioTrackHeaderState, MainTrackHeaderState, OverlayTrackHeaderState, TimelineToolState,
 };
 use crate::workspace::EditorWorkspaceState;
 
@@ -16,7 +16,7 @@ pub trait EditCommand {
 }
 
 impl EditorWorkspaceState {
-    fn sync_overlay_tracks(&mut self) {
+    pub(crate) fn sync_overlay_tracks(&mut self) {
         let max_ov = self
             .timeline_clips
             .iter()
@@ -43,9 +43,18 @@ impl EditorWorkspaceState {
         } else {
             self.audio_tracks.truncate(max_audio);
         }
+
+        // CapCut 10.0 `MainTimeLineTrackViewModel::initTrackSettingInfo` (`VECreator.dll`
+        // `0x18276fa40..0x18276fe80`): per-track `track_settings` (`height` & `wave_ratio`) are
+        // keyed by each Track's UUID. When the last segment on Main Track is removed, the empty
+        // track is destroyed; re-inserting media creates a fresh Track UUID at `Default` (`76px`)
+        // height, `30%` waveform size, and default lock/hide/mute state.
+        if !self.has_main_track_clips() {
+            self.main_track = MainTrackHeaderState::default();
+        }
     }
 
-    fn compact_empty_overlay_tracks(&mut self) {
+    pub(crate) fn compact_empty_overlay_tracks(&mut self) {
         let max_ov = self
             .timeline_clips
             .iter()
@@ -719,14 +728,9 @@ impl EditorWorkspaceState {
         };
 
         let mut removed_main = false;
-        let mut removed_overlay = false;
         for c in &self.timeline_clips {
-            if removable.contains(&c.id) {
-                if c.track_index == 0 {
-                    removed_main = true;
-                } else {
-                    removed_overlay = true;
-                }
+            if removable.contains(&c.id) && c.track_index == 0 {
+                removed_main = true;
             }
         }
         self.timeline_undo_stack.push(self.timeline_clips.clone());
@@ -738,9 +742,7 @@ impl EditorWorkspaceState {
                 self.apply_linked_overlay_shifts(&overlay_parents);
             }
         }
-        if removed_overlay {
-            self.compact_empty_overlay_tracks();
-        }
+        self.compact_empty_overlay_tracks();
         self.clear_timeline_selection();
         self.is_playing = false;
         let max_t = self.timeline_duration_secs();

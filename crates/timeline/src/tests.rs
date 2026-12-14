@@ -1742,3 +1742,72 @@ fn dedicated_audio_tracks_empty_project_auto_zoom_and_domain_isolation_match_cap
     assert_eq!(st.track_waveform_size(1), AudioWaveformSize::Pct60);
     assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
 }
+
+#[test]
+fn deleting_last_clip_resets_emptied_track_height_and_waveform_settings_matching_capcut_10_rea() {
+    let mut st = EditorWorkspaceState::new_project("EmptyTrackResetREA", "20:51:00");
+    let (p_id, _) = st.upsert_imported_media(
+        "C:\\media\\photo.jpg".to_owned(),
+        "photo.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        950,
+        1000,
+        30.0,
+        "20:51:00".to_owned(),
+    );
+    let (a_id, _) = st.upsert_imported_media(
+        "C:\\media\\bgm.mp3".to_owned(),
+        "bgm.mp3".to_owned(),
+        MediaAssetKind::Audio,
+        12.0,
+        0,
+        0,
+        30.0,
+        "20:51:00".to_owned(),
+    );
+
+    // 1. Place Photo on Main Track, set Tall + 100%, delete clip -> resets to Default + 30%,
+    //    and re-inserting Photo starts clean at Default (76px) + 30% (`VECreator.dll` `0x18276fa40`).
+    let c1 = st.add_media_to_timeline(p_id, 0.0, 1.0, "20:51:01".to_owned()).unwrap();
+    st.set_track_height_mode(0, TrackHeightMode::Tall);
+    st.set_track_waveform_size(0, AudioWaveformSize::Pct100);
+    st.toggle_track_muted(0);
+    st.select_single_timeline_clip(c1);
+    assert!(st.delete_selected_timeline_clip());
+    assert!(st.timeline_clips.is_empty());
+    assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
+    assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
+    assert!(!st.is_track_muted(0));
+
+    let c2 = st.add_media_to_timeline(p_id, 0.0, 1.0, "20:51:02".to_owned()).unwrap();
+    assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
+    assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
+
+    // 2. Keep an Audio track in `Short` while deleting the last clip on Main Track:
+    //    Main Track resets to `Default` + `30%`, while the populated Audio track stays `Short`!
+    let ca = st.add_media_to_timeline(a_id, 0.0, 1.0, "20:51:03".to_owned()).unwrap();
+    st.set_track_height_mode(0, TrackHeightMode::Tall);
+    st.set_track_waveform_size(0, AudioWaveformSize::Pct100);
+    st.set_track_height_mode(audio_track_index(0), TrackHeightMode::Short);
+    st.select_single_timeline_clip(c2);
+    assert!(st.delete_selected_timeline_clip());
+    assert!(!st.has_main_track_clips());
+    assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
+    assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
+    assert_eq!(st.track_height_mode(audio_track_index(0)), TrackHeightMode::Short);
+
+    // 3. Deleting the Audio clip empties the Audio track; re-adding Audio starts fresh at Default (50px).
+    st.select_single_timeline_clip(ca);
+    assert!(st.delete_selected_timeline_clip());
+    let _ = st.add_media_to_timeline(a_id, 0.0, 1.0, "20:51:04".to_owned()).unwrap();
+    assert_eq!(st.track_height_mode(audio_track_index(0)), TrackHeightMode::Default);
+
+    // 4. Deleting media from Media bin that removes the last Main Track clip also resets Main Track.
+    let _ = st.add_media_to_timeline(p_id, 0.0, 1.0, "20:51:05".to_owned()).unwrap();
+    st.set_track_height_mode(0, TrackHeightMode::Tall);
+    st.set_track_waveform_size(0, AudioWaveformSize::Pct100);
+    assert_eq!(st.remove_imported_media(&[p_id], true, "20:51:06".to_owned()), 1);
+    assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
+    assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
+}
