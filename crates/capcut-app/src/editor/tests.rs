@@ -3406,4 +3406,14 @@ fn capcut_10_media_card_context_menu_rename_delete_and_lut_submenu_match_rea() {
     assert!(!ui_st.media_delete_confirm.open);
     assert!(st.imported_media.is_empty());
     assert!(st.timeline_clips.is_empty());
+
+    // 5. `Open file location` parameter builder matches CapCut 10.0 `VECreator.dll` (`0x1878e68be`:
+    // `/select,"<win_path>"`), preserving spaces & parentheses (`1213 (1).mp4`) and stripping `\\?\`.
+    let (wp1, arg1) = format_windows_explorer_select_args("C:/Users/agung/Downloads/1213 (1).mp4");
+    assert_eq!(wp1, r"C:\Users\agung\Downloads\1213 (1).mp4");
+    assert_eq!(arg1, r#"/select,"C:\Users\agung\Downloads\1213 (1).mp4""#);
+    let (wp2, arg2) =
+        format_windows_explorer_select_args(r"\\?\C:\Users\agung\Downloads\1213 (1).mp4");
+    assert_eq!(wp2, r"C:\Users\agung\Downloads\1213 (1).mp4");
+    assert_eq!(arg2, r#"/select,"C:\Users\agung\Downloads\1213 (1).mp4""#);
 }

@@ -1513,8 +1513,28 @@ fn ensure_media_ctx_async_sender(
     tx
 }
 
-/// Reveals `path` selected in Windows File Explorer (`explorer.exe /select,"<path>"`,
-/// matching `frame_011.png` / `frame_012.png`).
+/// Normalizes a media path to native Windows backslashes (stripping `\\?\` extended prefixes) and
+/// builds CapCut 10.0's exact `VECreator.dll` (`0x1878e687e..0x1878e690d`) `ShellExecuteW`
+/// parameter string `/select,"<win_path>"` so filenames with spaces or parentheses (e.g.
+/// `1213 (1).mp4`) open directly in Explorer with the file highlighted & selected.
+#[must_use]
+pub(super) fn format_windows_explorer_select_args(path: &str) -> (String, String) {
+    let replaced = path.replace('/', "\\");
+    let win_path = if let Some(unc) = replaced.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = replaced.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        replaced
+    };
+    let params = format!("/select,\"{win_path}\"");
+    (win_path, params)
+}
+
+/// Reveals `path` selected in Windows File Explorer matching CapCut 10.0 `VECreator.dll`
+/// (`0x1878e686f..0x1878e6abb`: `%SystemRoot%\explorer.exe` + `ShellExecuteW(..., L"open", ...,
+/// L"/select,\"<win_path>\"", NULL, SW_SHOWDEFAULT)` with `SHOpenFolderAndSelectItems` for
+/// comma-containing paths or fallback).
 pub(super) fn open_file_location_in_os(path: &str) -> bool {
     let p = Path::new(path);
     if !p.exists() {
@@ -1522,17 +1542,116 @@ pub(super) fn open_file_location_in_os(path: &str) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        let win_path = path.replace('/', "\\");
-        std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{win_path}"))
-            .spawn()
-            .is_ok()
+        let canonical = std::fs::canonicalize(p)
+            .ok()
+            .and_then(|cp| cp.to_str().map(str::to_owned))
+            .unwrap_or_else(|| path.to_owned());
+        let (win_path, select_params) = format_windows_explorer_select_args(&canonical);
+        if win_path.contains(',') {
+            if open_via_sh_open_folder_and_select_items(&win_path) {
+                return true;
+            }
+        }
+        if open_via_shellexecute_explorer(&select_params) {
+            return true;
+        }
+        open_via_sh_open_folder_and_select_items(&win_path)
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = p;
         false
     }
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn open_via_shellexecute_explorer(select_params: &str) -> bool {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWDEFAULT: i32 = 10; // Exact `0x0a` constant at `VECreator.dll` `0x1878e6a9f`.
+    let explorer_exe = std::env::var("SystemRoot")
+        .ok()
+        .map(|root| {
+            let trimmed = root.trim_end_matches(['\\', '/']);
+            format!(r"{trimmed}\explorer.exe")
+        })
+        .filter(|p| Path::new(p).exists())
+        .unwrap_or_else(|| "explorer.exe".to_owned());
+
+    let op_w = to_wide_nul("open");
+    let file_w = to_wide_nul(&explorer_exe);
+    let params_w = to_wide_nul(select_params);
+    // SAFETY: All UTF-16 buffers are NUL-terminated and live across the synchronous `ShellExecuteW` call.
+    let rc = unsafe {
+        ShellExecuteW(
+            0,
+            op_w.as_ptr(),
+            file_w.as_ptr(),
+            params_w.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWDEFAULT,
+        )
+    };
+    rc > 32
+}
+
+#[cfg(target_os = "windows")]
+fn open_via_sh_open_folder_and_select_items(win_path: &str) -> bool {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ILCreateFromPathW(psz_path: *const u16) -> *mut core::ffi::c_void;
+        fn SHOpenFolderAndSelectItems(
+            pidl_folder: *const core::ffi::c_void,
+            cidl: u32,
+            apidl: *const *const core::ffi::c_void,
+            dw_flags: u32,
+        ) -> i32;
+        fn ILFree(pidl: *mut core::ffi::c_void);
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_coinit: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    let wide_path = to_wide_nul(win_path);
+    // Run on a dedicated STA thread so COM apartment mode never conflicts with the winit UI thread.
+    std::thread::spawn(move || {
+        // SAFETY: Standard Win32 Shell PIDL reveal sequence; `pidl` is freed with `ILFree`.
+        unsafe {
+            let hr_init = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            let pidl = ILCreateFromPathW(wide_path.as_ptr());
+            let ok = if !pidl.is_null() {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                hr >= 0
+            } else {
+                false
+            };
+            if hr_init >= 0 {
+                CoUninitialize();
+            }
+            ok
+        }
+    })
+    .join()
+    .unwrap_or(false)
 }
 
 /// Opens a native Windows file picker for `.cube`/`.3dl` LUT files on a background thread.
