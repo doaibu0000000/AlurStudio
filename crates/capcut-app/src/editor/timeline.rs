@@ -4422,17 +4422,14 @@ pub(super) fn paint_timeline_clip(
         0.0
     } else if is_audio_only {
         (rect.height() - head_h).max(0.0)
-    } else if has_audio_wave {
-        waveform_size.waveform_height_for_track_px(
-            rect.height(),
-            head_h,
-            clip.track_index == 0,
-        )
     } else {
-        // CapCut 10.0 `MainTimeLineSegmentVideo.qml` (verified `f_078`, `f_082`): Photo &
-        // audio-extracted clips keep the standard `40px` filmstrip height + solid `#004D52`
-        // bottom band (`16px` Main Track / `10px` Overlay) with NO waveform/volume/fade UI.
-        AudioWaveformSize::Pct30.waveform_height_for_track_px(
+        // CapCut 10.0 `MainTimeLineSegmentVideoViewModel::updateHeightLayout`
+        // (`VECreator.dll` `0x182834960..0x182834a25`): EVERY Main/Overlay video, photo, and
+        // audio-extracted clip applies the track's `Audio waveform size` (`30% / 60% / 100%`)
+        // height split between `frameContent` and the `#004D52` bottom band (`Default`: `40/16`,
+        // `19/37`, `0/56`; `Tall`: `66/27`, `31/62`, `0/93`). Photo & audio-extracted clips keep
+        // `has_audio_wave = false` so no waveform bars, volume line, or fade anchors paint there.
+        waveform_size.waveform_height_for_track_px(
             rect.height(),
             head_h,
             clip.track_index == 0,
@@ -4506,14 +4503,15 @@ pub(super) fn paint_timeline_clip(
                 .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
                 .round();
             if pill_left < vis_head.max.x {
+                // `MainTimeLineSegmentIconLabel.qml` L26, L80 (`spacing: 2`, `width: implicitWidth + 4`).
                 let name_pill = Rect::from_min_size(
                     Pos2::new(pill_left, pill_y),
-                    Vec2::new((name_w + 6.0).round(), pill_h),
+                    Vec2::new((name_w + 4.0).round(), pill_h),
                 );
                 ui.painter().rect_filled(name_pill, CornerRadius::same(2), pill_bg);
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(name_pill.min.x + 3.0, name_pill.center().y.round()),
+                    Pos2::new(name_pill.min.x + 2.0, name_pill.center().y.round()),
                     &asset.file_name,
                     10.0,
                     CtWeight::Regular,
@@ -4524,12 +4522,12 @@ pub(super) fn paint_timeline_clip(
                 if !is_audio_only && tc_x + 24.0 < rect.max.x && tc_x < vis_head.max.x {
                     let tc_pill = Rect::from_min_size(
                         Pos2::new(tc_x, pill_y),
-                        Vec2::new((tc_w + 6.0).round(), pill_h),
+                        Vec2::new((tc_w + 4.0).round(), pill_h),
                     );
                     ui.painter().rect_filled(tc_pill, CornerRadius::same(2), pill_bg);
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(tc_pill.min.x + 3.0, tc_pill.center().y.round()),
+                        Pos2::new(tc_pill.min.x + 2.0, tc_pill.center().y.round()),
                         &tc,
                         10.0,
                         CtWeight::Regular,
@@ -4553,23 +4551,21 @@ pub(super) fn paint_timeline_clip(
         if vis_strip.is_positive() {
             let painter = ui.painter().with_clip_rect(vis_strip);
             painter.rect_filled(vis_strip, CornerRadius::ZERO, Color32::from_rgb(0x0E, 0x3C, 0x40));
+            let tile_w = TIMELINE_FRAME_TILE_W;
             if let Some(tex) = ui_state.media_filmstrips.get(&asset.id) {
                 let ts = tex.resolution_vec2();
-                let tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT as f32;
-                let tile_w = (strip_h * (ts.x / tiles) / ts.y.max(1.0)).max(8.0);
+                let tiles = ::media::VIDEO_FILMSTRIP_TILE_COUNT;
+                let src_aspect = (ts.x / (tiles as f32)) / ts.y.max(1.0);
                 let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
                 while strip_inner.min.x + k * tile_w < vis_strip.max.x {
                     let x = (strip_inner.min.x + k * tile_w).round();
                     let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
                     let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
-                    let idx = (frac * tiles).floor();
-                    let tile_uv = Rect::from_min_max(
-                        Pos2::new(idx / tiles, 0.0),
-                        Pos2::new((idx + 1.0) / tiles, 1.0),
-                    );
+                    let idx = (frac * (tiles as f32)).floor() as usize;
+                    let tile_uv = compute_timeline_tile_cover_uv(src_aspect, tile_w, strip_h, idx, tiles);
                     painter.image(
                         tex.id(),
-                        Rect::from_min_size(Pos2::new(x, strip_inner.min.y), Vec2::new(tile_w.ceil(), strip_h)),
+                        Rect::from_min_size(Pos2::new(x, strip_inner.min.y), Vec2::new(tile_w, strip_h)),
                         tile_uv,
                         Color32::WHITE,
                     );
@@ -4577,14 +4573,15 @@ pub(super) fn paint_timeline_clip(
                 }
             } else if let Some(tex) = ui_state.media_textures.get(&asset.id) {
                 let ts = tex.resolution_vec2();
-                let tile_w = (strip_h * ts.x / ts.y.max(1.0)).max(8.0);
+                let src_aspect = ts.x / ts.y.max(1.0);
+                let tile_uv = compute_timeline_tile_cover_uv(src_aspect, tile_w, strip_h, 0, 1);
                 let first_k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
                 let mut x = strip_inner.min.x + first_k * tile_w;
                 while x < vis_strip.max.x {
                     painter.image(
                         tex.id(),
-                        Rect::from_min_size(Pos2::new(x.round(), strip_inner.min.y), Vec2::new(tile_w.ceil(), strip_h)),
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Rect::from_min_size(Pos2::new(x.round(), strip_inner.min.y), Vec2::new(tile_w, strip_h)),
+                        tile_uv,
                         Color32::WHITE,
                     );
                     x += tile_w;
