@@ -1,0 +1,39 @@
+//! Core Editor domain foundation: navigation trees, project/media metadata DTOs,
+//! color palette tokens (`LVColor`), and panel layout metrics.
+
+mod navigation;
+mod palette;
+mod project;
+
+pub use navigation::*;
+pub use palette::*;
+pub use project::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_window_size_matches_main_window_qml_rule() {
+        assert_eq!(EditorLayoutMetrics::window_size_for_work_area(1920.0, 1032.0), (1268.0, 650.0));
+        assert_eq!(EditorLayoutMetrics::window_size_for_work_area(1366.0, 728.0), (1268.0, 650.0));
+        assert_eq!(EditorLayoutMetrics::window_size_for_work_area(1024.0, 600.0), (1000.0, 576.0));
+    }
+
+    #[test]
+    fn imported_media_formats_duration_and_timecode_cleanly() {
+        let a = ImportedMediaAsset {
+            id: 1,
+            path: "C:/Videos/sample.mp4".into(),
+            file_name: "sample.mp4".into(),
+            kind: MediaAssetKind::Video,
+            duration_secs: 65.4,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+        };
+        assert_eq!(a.format_card_duration(), "01:05");
+        assert_eq!(ImportedMediaAsset::format_timecode(65.4, 30.0), "00:01:05:12");
+        assert_eq!(normalize_media_path_key(r"C:\Videos\\Sample.MP4/"), "c:/videos/sample.mp4");
+    }
+}

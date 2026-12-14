@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use capcut_core::account::AccountSummary;
-use capcut_core::editor::{
-    AppScreen, EditorLayoutMetrics, EditorPalette, EditorWorkspaceState,
-};
+use capcut_core::editor::{AppScreen, EditorLayoutMetrics, EditorPalette};
+use timeline::EditorWorkspaceState;
 use capcut_core::header::HeaderState;
 use capcut_core::nav::SidebarNavItem;
 use capcut_core::theme::{LayoutMetrics, Palette, Rgb};

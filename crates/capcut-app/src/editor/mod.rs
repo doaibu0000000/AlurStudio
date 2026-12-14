@@ -7,10 +7,13 @@ use std::sync::mpsc;
 
 use capcut_core::APP_NAME;
 use capcut_core::editor::{
-    AudioWaveformSize, EditorLayoutMetrics, EditorLayoutMode, EditorPalette, EditorWorkspaceState,
-    ImportedMediaAsset, MainTrackLinkageSettings, MediaAssetKind, MediaMainTab, MediaTreeChild,
-    MediaTreeGroup, ProjectInspectorTab, TextTreeChild, TextTreeGroup, TextTreeSelection,
-    TimelineClip, TimelineSelectTool, TrackHeightMode, VideoInspectorTab, VideoTransform,
+    EditorLayoutMetrics, EditorLayoutMode, EditorPalette, ImportedMediaAsset, MediaAssetKind,
+    MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectInspectorTab, TextTreeChild,
+    TextTreeGroup, TextTreeSelection, VideoInspectorTab, VideoTransform,
+};
+use ::timeline::{
+    AudioWaveformSize, EditorWorkspaceState, MainTrackLinkageSettings, TimelineClip,
+    TimelineSelectTool, TrackHeightMode, VOLUME_DB_MAX, VOLUME_DB_MIN,
 };
 use capcut_core::header::WindowControlAction;
 use eframe::egui::{

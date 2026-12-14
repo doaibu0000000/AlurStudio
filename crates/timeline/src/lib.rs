@@ -1,0 +1,17 @@
+//! Non-destructive multi-track timeline domain model, evaluator, and editing operations.
+
+pub mod clip;
+pub mod edit_ops;
+pub mod evaluator;
+pub mod linkage;
+pub mod track;
+pub mod workspace;
+#[cfg(test)]
+mod tests;
+
+pub use clip::*;
+pub use edit_ops::EditCommand;
+pub use evaluator::TimelineEvaluator;
+pub use linkage::*;
+pub use track::*;
+pub use workspace::*;

@@ -1,0 +1,510 @@
+use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
+
+use crate::clip::TimelineClip;
+use crate::workspace::EditorWorkspaceState;
+
+/// Trait boundary (`crates/timeline/README.md`) decoupling time-based timeline evaluation from UI & renderers.
+pub trait TimelineEvaluator {
+    fn total_duration_secs(&self) -> f64;
+    fn active_video_clip_at(&self, time_secs: f64) -> Option<(&TimelineClip, &ImportedMediaAsset)>;
+    fn active_audio_clips(&self, time_secs: f64) -> Vec<(&TimelineClip, &ImportedMediaAsset)>;
+}
+
+impl TimelineEvaluator for EditorWorkspaceState {
+    fn total_duration_secs(&self) -> f64 {
+        self.timeline_duration_secs()
+    }
+
+    fn active_video_clip_at(&self, time_secs: f64) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
+        self.active_visible_video_clip_at(time_secs)
+    }
+
+    fn active_audio_clips(&self, time_secs: f64) -> Vec<(&TimelineClip, &ImportedMediaAsset)> {
+        self.active_audio_clips_at(time_secs)
+    }
+}
+
+impl EditorWorkspaceState {
+    /// Total duration across all Timeline tracks (main + overlay).
+    #[must_use]
+    pub fn timeline_duration_secs(&self) -> f64 {
+        self.timeline_clips
+            .iter()
+            .map(TimelineClip::end_secs)
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// Total duration of the main video track (`track_index == 0`).
+    #[must_use]
+    pub fn main_track_duration_secs(&self) -> f64 {
+        self.timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(TimelineClip::end_secs)
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// Number of overlay video tracks currently present above the main track (`0` when only main exists).
+    #[must_use]
+    pub fn overlay_track_count(&self) -> usize {
+        let max_clip_track = self
+            .timeline_clips
+            .iter()
+            .map(|c| c.track_index)
+            .max()
+            .unwrap_or(0);
+        max_clip_track.max(self.overlay_tracks.len())
+    }
+
+    #[must_use]
+    pub fn is_track_locked(&self, track_index: usize) -> bool {
+        if track_index == 0 {
+            self.main_track.locked
+        } else {
+            self.overlay_tracks
+                .get(track_index - 1)
+                .is_some_and(|t| t.locked)
+        }
+    }
+
+    #[must_use]
+    pub fn is_track_hidden(&self, track_index: usize) -> bool {
+        if track_index == 0 {
+            self.main_track.hidden
+        } else {
+            self.overlay_tracks
+                .get(track_index - 1)
+                .is_some_and(|t| t.hidden)
+        }
+    }
+
+    #[must_use]
+    pub fn is_track_muted(&self, track_index: usize) -> bool {
+        if track_index == 0 {
+            self.main_track.muted
+        } else {
+            self.overlay_tracks
+                .get(track_index - 1)
+                .is_some_and(|t| t.muted)
+        }
+    }
+
+    /// Returns whether audio playback for `track_index` is silenced — either explicitly muted
+    /// (`TrackAttribute & 0x01`, `videoeditor.dll` `0x18170d8e9`) or hidden (`TrackAttribute & 0x02`,
+    /// `VECreator.dll` `0x18277765b` + `videoeditor.dll` `0x181718625` where hiding a track disables
+    /// the entire NLE segment including both video and audio while preserving the independent Mute flag).
+    #[must_use]
+    pub fn is_track_audio_silenced(&self, track_index: usize) -> bool {
+        self.is_track_muted(track_index) || self.is_track_hidden(track_index)
+    }
+
+    /// Removes any clips on `track_index` from the current Timeline selection (used when locking a track).
+    pub fn deselect_clips_on_track(&mut self, track_index: usize) {
+        let remaining: Vec<u64> = self
+            .selected_timeline_clip_ids_effective()
+            .into_iter()
+            .filter(|&id| {
+                self.timeline_clips
+                    .iter()
+                    .find(|c| c.id == id)
+                    .is_some_and(|c| c.track_index != track_index)
+            })
+            .collect();
+        self.set_timeline_clip_selection(remaining);
+    }
+
+    pub fn toggle_track_locked(&mut self, track_index: usize) {
+        let now_locked = if track_index == 0 {
+            self.main_track.locked = !self.main_track.locked;
+            self.main_track.locked
+        } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
+            t.locked = !t.locked;
+            t.locked
+        } else {
+            false
+        };
+        if now_locked {
+            self.deselect_clips_on_track(track_index);
+        }
+    }
+
+    pub fn toggle_track_hidden(&mut self, track_index: usize) {
+        if track_index == 0 {
+            self.main_track.hidden = !self.main_track.hidden;
+        } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
+            t.hidden = !t.hidden;
+        }
+    }
+
+    pub fn toggle_track_muted(&mut self, track_index: usize) {
+        if track_index == 0 {
+            self.main_track.muted = !self.main_track.muted;
+        } else if let Some(t) = self.overlay_tracks.get_mut(track_index - 1) {
+            t.muted = !t.muted;
+        }
+    }
+
+    /// Returns whether `[start_secs, start_secs + duration_secs)` overlaps any existing clip on `track_index`.
+    #[must_use]
+    pub fn has_overlap_on_track(
+        &self,
+        track_index: usize,
+        start_secs: f64,
+        duration_secs: f64,
+        ignore_clip_id: Option<u64>,
+    ) -> bool {
+        match ignore_clip_id {
+            Some(id) => self.has_overlap_on_track_excluding(track_index, start_secs, duration_secs, &[id]),
+            None => self.has_overlap_on_track_excluding(track_index, start_secs, duration_secs, &[]),
+        }
+    }
+
+    /// Checks whether `[start_secs, start_secs + duration_secs]` overlaps any clip on
+    /// `track_index` outside `ignore_clip_ids` (used for 2D multi-clip drag placement).
+    #[must_use]
+    pub fn has_overlap_on_track_excluding(
+        &self,
+        track_index: usize,
+        start_secs: f64,
+        duration_secs: f64,
+        ignore_clip_ids: &[u64],
+    ) -> bool {
+        let end_secs = start_secs + duration_secs.max(0.05);
+        self.timeline_clips.iter().any(|c| {
+            c.track_index == track_index
+                && !ignore_clip_ids.contains(&c.id)
+                && c.start_secs < end_secs - 1e-4
+                && c.end_secs() > start_secs + 1e-4
+        })
+    }
+
+    /// Returns `true` when `clip_id` belongs to the active single or multi-clip Timeline selection.
+    #[must_use]
+    pub fn is_timeline_clip_selected(&self, clip_id: u64) -> bool {
+        self.selected_timeline_clip_id == Some(clip_id)
+            || self.selected_timeline_clip_ids.contains(&clip_id)
+    }
+
+    /// Returns `true` when any clip on `track_index` is currently selected.
+    #[must_use]
+    pub fn is_track_selected(&self, track_index: usize) -> bool {
+        self.timeline_clips
+            .iter()
+            .any(|c| c.track_index == track_index && self.is_timeline_clip_selected(c.id))
+    }
+
+    /// Returns all currently selected valid Timeline clip IDs without duplicates.
+    #[must_use]
+    pub fn selected_timeline_clip_ids_effective(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = Vec::with_capacity(self.selected_timeline_clip_ids.len() + 1);
+        for &id in &self.selected_timeline_clip_ids {
+            if self.timeline_clips.iter().any(|c| c.id == id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if let Some(id) = self.selected_timeline_clip_id {
+            if self.timeline_clips.iter().any(|c| c.id == id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Replaces the Timeline selection with a single clip.
+    pub fn select_single_timeline_clip(&mut self, clip_id: u64) {
+        self.selected_timeline_clip_id = Some(clip_id);
+        self.selected_timeline_clip_ids.clear();
+        self.selected_timeline_clip_ids.push(clip_id);
+    }
+
+    /// Toggles a clip inside the multi-selection (`Ctrl+Click`).
+    pub fn toggle_timeline_clip_selected(&mut self, clip_id: u64) {
+        let mut ids = self.selected_timeline_clip_ids_effective();
+        if let Some(pos) = ids.iter().position(|&id| id == clip_id) {
+            ids.remove(pos);
+        } else if self.timeline_clips.iter().any(|c| c.id == clip_id) {
+            ids.push(clip_id);
+        }
+        self.set_timeline_clip_selection(ids);
+    }
+
+    /// Replaces the Timeline selection with a deduplicated set of clip IDs (e.g. marquee box select).
+    pub fn set_timeline_clip_selection(&mut self, clip_ids: Vec<u64>) {
+        self.selected_timeline_clip_ids.clear();
+        for id in clip_ids {
+            if self.timeline_clips.iter().any(|c| c.id == id)
+                && !self.selected_timeline_clip_ids.contains(&id)
+            {
+                self.selected_timeline_clip_ids.push(id);
+            }
+        }
+        self.selected_timeline_clip_id = self.selected_timeline_clip_ids.last().copied();
+    }
+
+    /// Clears all selected Timeline clips.
+    pub fn clear_timeline_selection(&mut self) {
+        self.selected_timeline_clip_id = None;
+        self.selected_timeline_clip_ids.clear();
+    }
+
+    /// Returns the currently selected primary Timeline clip (if any).
+    #[must_use]
+    pub fn selected_timeline_clip(&self) -> Option<&TimelineClip> {
+        let id = self
+            .selected_timeline_clip_id
+            .or_else(|| self.selected_timeline_clip_ids.last().copied())?;
+        self.timeline_clips.iter().find(|c| c.id == id)
+    }
+
+    /// Returns a mutable reference to the currently selected primary Timeline clip (if any).
+    #[must_use]
+    pub fn selected_timeline_clip_mut(&mut self) -> Option<&mut TimelineClip> {
+        let id = self
+            .selected_timeline_clip_id
+            .or_else(|| self.selected_timeline_clip_ids.last().copied())?;
+        self.timeline_clips.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Resolves the effective media kind of a Timeline clip (`MediaAssetKind::Audio` for extracted
+    /// audio segments even when referencing a Video media asset).
+    #[must_use]
+    pub fn effective_clip_kind(&self, clip: &TimelineClip) -> Option<MediaAssetKind> {
+        if clip.quick_tools.is_extracted_audio {
+            return Some(MediaAssetKind::Audio);
+        }
+        self.media_by_id(clip.media_id).map(|a| a.kind)
+    }
+
+    /// Returns the effective media kind of the currently selected primary Timeline clip (if any
+    /// and on an unlocked track).
+    #[must_use]
+    pub fn selected_timeline_clip_kind(&self) -> Option<MediaAssetKind> {
+        let clip = self.selected_timeline_clip()?;
+        if self.is_track_locked(clip.track_index) {
+            return None;
+        }
+        self.effective_clip_kind(clip)
+    }
+
+    /// Resolves the topmost visible Timeline clip covering `time_secs` (overlay tracks override the
+    /// main track beneath them, matching CapCut's compositing order), falling back to a clip ending
+    /// right at `time_secs` (`<= 0.05s`).
+    #[must_use]
+    pub fn active_timeline_clip_at(
+        &self,
+        time_secs: f64,
+    ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
+        let clip = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .max_by_key(|c| (c.track_index, c.id))
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+                    .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
+                    .max_by_key(|c| (c.track_index, c.id))
+            })
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .filter(|c| !c.disabled)
+                    .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+                    .max_by_key(|c| (c.track_index, c.id))
+            })?;
+        let asset = self.media_by_id(clip.media_id)?;
+        Some((clip, asset))
+    }
+
+    /// Resolves the topmost visible visual (`Video` / `Photo`) Timeline clip covering `time_secs`.
+    /// Unlike `active_timeline_clip_at`, returns `None` inside empty gaps or when all covering
+    /// tracks are hidden, holding the ending clip's last frame only when parked at the end of the
+    /// Timeline (`time_secs >= timeline_duration_secs() - 0.05`).
+    #[must_use]
+    pub fn active_visible_video_clip_at(
+        &self,
+        time_secs: f64,
+    ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
+        let is_visual = |c: &&TimelineClip| {
+            !c.quick_tools.is_extracted_audio
+                && self
+                    .media_by_id(c.media_id)
+                    .is_some_and(|a| matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo))
+        };
+        let clip = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+            .filter(is_visual)
+            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .max_by_key(|c| (c.track_index, c.id))
+            .or_else(|| {
+                let total = self.timeline_duration_secs();
+                if total > 0.0 && time_secs >= total - 0.05 {
+                    self.timeline_clips
+                        .iter()
+                        .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+                        .filter(is_visual)
+                        .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
+                        .max_by_key(|c| (c.track_index, c.id))
+                } else {
+                    None
+                }
+            })?;
+        let asset = self.media_by_id(clip.media_id)?;
+        Some((clip, asset))
+    }
+
+    /// Looks ahead up to `lookahead_secs` after `time_secs` for the earliest visible video clip
+    /// transition (e.g. entering an overlay track or returning to the main track when an overlay
+    /// ends) so the playback engine can pre-warm the upcoming decoder for 0ms frame-accurate cuts.
+    #[must_use]
+    pub fn next_visible_video_transition_after(
+        &self,
+        time_secs: f64,
+        lookahead_secs: f64,
+    ) -> Option<(f64, &TimelineClip, &ImportedMediaAsset)> {
+        if lookahead_secs <= 0.0 {
+            return None;
+        }
+        let current_id = self
+            .active_visible_video_clip_at(time_secs)
+            .map(|(c, _)| c.id);
+        let horizon = time_secs + lookahead_secs;
+        let mut boundaries: Vec<f64> = Vec::new();
+        for c in &self.timeline_clips {
+            if c.disabled || self.is_track_hidden(c.track_index) {
+                continue;
+            }
+            if c.start_secs > time_secs + 1e-4 && c.start_secs <= horizon {
+                boundaries.push(c.start_secs);
+            }
+            let end = c.end_secs();
+            if end > time_secs + 1e-4 && end <= horizon {
+                boundaries.push(end);
+            }
+        }
+        boundaries.sort_by(f64::total_cmp);
+        boundaries.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+        for t in boundaries {
+            if let Some((next_clip, next_asset)) = self.active_visible_video_clip_at(t + 1e-4) {
+                if Some(next_clip.id) != current_id {
+                    return Some((t, next_clip, next_asset));
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns all audible (`Video` / `Audio`) Timeline clips covering `time_secs` on non-hidden
+    /// tracks, ordered deterministically by `(track_index, id)`. Matching CapCut 10.0 REA
+    /// (`videoeditor.dll` `0x181718625`), hiding a track disables both video and audio output while
+    /// preserving the track's independent Mute flag (`is_track_muted`).
+    #[must_use]
+    pub fn active_audio_clips_at(&self, time_secs: f64) -> Vec<(&TimelineClip, &ImportedMediaAsset)> {
+        let mut out: Vec<(&TimelineClip, &ImportedMediaAsset)> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !c.disabled && !c.quick_tools.audio_extracted && !self.is_track_hidden(c.track_index))
+            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .filter_map(|c| {
+                let asset = self.media_by_id(c.media_id)?;
+                matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio)
+                    .then_some((c, asset))
+            })
+            .collect();
+        out.sort_by_key(|(c, _)| (c.track_index, c.id));
+        out
+    }
+
+    /// Returns the primary composition canvas dimensions `(width, height)` anchored to the first
+    /// visual clip on Main Track (falling back to the first visual clip on any track), overridden
+    /// when `details.aspect_ratio` selects an explicit CapCut `RatioSelectMenu.qml` preset.
+    #[must_use]
+    pub fn timeline_canvas_dimensions(&self) -> Option<(u32, u32)> {
+        let pick_dim = |track_filter: Option<usize>| -> Option<(u32, u32)> {
+            self.timeline_clips
+                .iter()
+                .filter(|c| track_filter.is_none_or(|t| c.track_index == t))
+                .filter_map(|c| self.media_by_id(c.media_id))
+                .find(|a| {
+                    matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                        && a.width > 0
+                        && a.height > 0
+                })
+                .map(|a| (a.width, a.height))
+        };
+        let orig = pick_dim(Some(0)).or_else(|| pick_dim(None));
+        if let Some(override_dims) = self.details.aspect_ratio_dimensions() {
+            return orig.map(|_| override_dims);
+        }
+        orig
+    }
+
+    /// Collects all sorted, deduplicated Timeline cut boundaries (`0.0`, clip starts/ends).
+    fn timeline_cut_points(&self) -> Vec<f64> {
+        let mut pts = Vec::with_capacity(self.timeline_clips.len() * 2 + 1);
+        pts.push(0.0);
+        for c in &self.timeline_clips {
+            pts.push(c.start_secs.max(0.0));
+            pts.push(c.end_secs().max(0.0));
+        }
+        pts.sort_by(f64::total_cmp);
+        pts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        pts
+    }
+
+    /// `Last cut point (↑)`: returns the nearest cut boundary strictly before `time_secs`.
+    #[must_use]
+    pub fn prev_cut_point_before(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_cut_points()
+            .into_iter()
+            .rev()
+            .find(|&p| p < time_secs - 1e-3)
+    }
+
+    /// `Next cut point (↓)`: returns the nearest cut boundary strictly after `time_secs`.
+    #[must_use]
+    pub fn next_cut_point_after(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_cut_points()
+            .into_iter()
+            .find(|&p| p > time_secs + 1e-3)
+    }
+
+    /// Finds a Timeline ruler marker within `eps` seconds of `time_secs`.
+    #[must_use]
+    pub fn timeline_marker_near(&self, time_secs: f64, eps: f64) -> Option<usize> {
+        self.timeline_markers
+            .iter()
+            .position(|(mt, _)| (*mt - time_secs).abs() <= eps)
+    }
+
+    /// Returns `true` when `timeline_playhead_secs` sits on an existing ruler marker (`<= 0.05s`),
+    /// switching CapCut 10.0's marker toolbar button to `Delete marker(M)` (`marker_delete.svg`).
+    #[must_use]
+    pub fn has_timeline_marker_at_playhead(&self) -> bool {
+        self.timeline_marker_near(self.timeline_playhead_secs, 0.05)
+            .is_some()
+    }
+
+    /// `Go to previous marker (Alt+Shift+M)`: returns the nearest marker strictly before `time_secs`.
+    #[must_use]
+    pub fn prev_marker_before(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_markers
+            .iter()
+            .rev()
+            .find(|&&(t, _)| t < time_secs - 1e-3)
+            .map(|&(t, _)| t)
+    }
+
+    /// `Go to next marker (Shift+M)`: returns the nearest marker strictly after `time_secs`.
+    #[must_use]
+    pub fn next_marker_after(&self, time_secs: f64) -> Option<f64> {
+        self.timeline_markers
+            .iter()
+            .find(|&&(t, _)| t > time_secs + 1e-3)
+            .map(|&(t, _)| t)
+    }
+}

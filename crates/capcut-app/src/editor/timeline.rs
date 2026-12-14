@@ -2994,8 +2994,8 @@ pub(super) fn show_main_track_content(
         let track_audio_silenced = state.is_track_audio_silenced(clip_track);
         if let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == cid) {
             c.volume_db = new_db.clamp(
-                capcut_core::editor::VOLUME_DB_MIN,
-                capcut_core::editor::VOLUME_DB_MAX,
+                VOLUME_DB_MIN,
+                VOLUME_DB_MAX,
             );
             let live_gain = if track_audio_silenced { 0.0 } else { c.volume_linear_gain() };
             if let Some(tpb) = ui_state.timeline_playback.as_ref() {
@@ -3818,7 +3818,7 @@ pub(super) fn show_main_track_content(
 pub(super) fn paint_timeline_clip(
     ui: &mut egui::Ui,
     rect: Rect,
-    clip: &capcut_core::editor::TimelineClip,
+    clip: &TimelineClip,
     asset: &ImportedMediaAsset,
     px_per_sec: f32,
     waveform_size: AudioWaveformSize,

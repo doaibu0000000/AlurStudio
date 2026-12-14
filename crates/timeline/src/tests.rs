@@ -1,0 +1,1246 @@
+use capcut_core::editor::*;
+use crate::*;
+
+#[test]
+fn new_project_defaults_match_capcut_editor_state() {
+    let state = EditorWorkspaceState::new_project(
+        "1211",
+        "C:/Users/agung/AppData/Local/AlurStudio/User Data/Projects/com.alurstudio.draft",
+    );
+    assert_eq!(state.layout_mode, EditorLayoutMode::Vertical);
+    assert_eq!(EditorLayoutMode::ALL.len(), 5);
+    assert_eq!(EditorLayoutMode::TOP_GROUP.len(), 4);
+    assert_eq!(state.active_media_tab, MediaMainTab::Media);
+    assert_eq!(state.selected_tree_child, MediaTreeChild::Media);
+    assert!(state.is_group_expanded(MediaTreeGroup::Import));
+    assert!(!state.is_group_expanded(MediaTreeGroup::Yours));
+    assert!(!state.is_group_expanded(MediaTreeGroup::Generate));
+    assert!(MediaTreeGroup::Generate.has_ai_badge());
+    assert_eq!(state.details.name, "1211");
+    assert!(state.details.full_path().ends_with("/1211"));
+    assert_eq!(state.details.imported_media, "Stay in original location");
+    assert_eq!(state.details.arrange_layers_label(), "Turned on");
+    assert_eq!(state.details.proxy_label(), "Turned off");
+    assert_eq!(state.details.aspect_ratio, "Original");
+    assert_eq!(state.details.resolution, "Adapted");
+    assert_eq!(state.credits_balance, 500);
+    assert_eq!(state.player_title, "Player-Timeline 01");
+    assert!(state.timeline.main_track_magnet);
+    assert!(state.timeline.auto_snapping);
+    assert!(state.timeline.linkage);
+    assert!(!state.timeline.preview_axis);
+    assert_eq!(
+        TimelineSelectTool::ALL.map(TimelineSelectTool::shortcut),
+        ["A", "B", "[", "]"]
+    );
+}
+
+#[test]
+fn rename_project_sanitizes_invalid_filename_chars() {
+    let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+    assert!(state.rename_project("..My/Video:Edit*01"));
+    assert_eq!(state.details.name, "MyVideoEdit01");
+    assert_eq!(state.details.full_path(), "C:/Drafts/MyVideoEdit01");
+    assert!(!state.rename_project("///..."));
+    assert_eq!(state.details.name, "MyVideoEdit01");
+}
+
+#[test]
+fn toggle_group_and_zoom_clamp_cleanly() {
+    let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+    assert!(!state.is_group_expanded(MediaTreeGroup::Generate));
+    state.toggle_group(MediaTreeGroup::Generate);
+    assert!(state.is_group_expanded(MediaTreeGroup::Generate));
+
+    for _ in 0..20 {
+        state.timeline.zoom_in();
+    }
+    assert!((state.timeline.zoom_level - 1.0).abs() < 1e-5);
+    for _ in 0..20 {
+        state.timeline.zoom_out();
+    }
+    assert!((state.timeline.zoom_level - 0.0).abs() < 1e-5);
+    state.timeline.zoom_fit();
+    assert!((state.timeline.zoom_level - 0.35).abs() < 1e-5);
+}
+
+#[test]
+fn editor_window_size_matches_main_window_qml_rule() {
+    // 1920x1032 work area -> exact CapCut minimum initial editor footprint 1268x650
+    assert_eq!(
+        EditorLayoutMetrics::window_size_for_work_area(1920.0, 1032.0),
+        (1268.0, 650.0)
+    );
+    // Compact 1366x728 work area -> still fits 1268x650 cleanly
+    assert_eq!(
+        EditorLayoutMetrics::window_size_for_work_area(1366.0, 728.0),
+        (1268.0, 650.0)
+    );
+    // Smaller display -> clamps gracefully inside work area
+    assert_eq!(
+        EditorLayoutMetrics::window_size_for_work_area(1200.0, 640.0),
+        (1176.0, 616.0)
+    );
+}
+
+#[test]
+fn imported_media_formats_duration_and_timecode_cleanly() {
+    let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+    let id = state.add_imported_media(
+        "C:/Downloads/demo.mp4".to_owned(),
+        "demo.mp4".to_owned(),
+        MediaAssetKind::Video,
+        13.78,
+        1080,
+        1920,
+        30.0,
+        "21:12:17".to_owned(),
+    );
+    let item = state.selected_media().expect("selected media exists");
+    assert_eq!(item.id, id);
+    assert_eq!(item.format_card_duration(), "00:14");
+    assert_eq!(ImportedMediaAsset::format_timecode(item.duration_secs, item.fps), "00:00:13:23");
+    assert_eq!(item.kind.preview_header_label(), "Previewing — video");
+    assert_eq!(state.auto_saved_time.as_deref(), Some("21:12:17"));
+}
+
+#[test]
+fn adding_splitting_deleting_and_undoing_timeline_clips_works() {
+    let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+    let media_id = state.add_imported_media(
+        "C:/Downloads/demo.mp4".to_owned(),
+        "demo.mp4".to_owned(),
+        MediaAssetKind::Video,
+        14.0,
+        1080,
+        1920,
+        30.0,
+        "23:04:43".to_owned(),
+    );
+    assert!(!state.is_media_added_to_timeline(media_id));
+
+    let clip_id = state
+        .add_media_to_timeline(media_id, 0.0, 1.0, "23:05:03".to_owned())
+        .expect("clip dropped onto timeline");
+    assert!(state.is_media_added_to_timeline(media_id));
+    assert_eq!(state.selected_media_id, None);
+    assert_eq!(state.selected_timeline_clip_id, Some(clip_id));
+    assert!((state.timeline_duration_secs() - 14.0).abs() < 1e-6);
+
+    // Mutate transform & verify reset restores identity.
+    {
+        let clip = state.selected_timeline_clip_mut().unwrap();
+        clip.transform.scale_x = 150.0;
+        clip.transform.pos_x = 42.0;
+        clip.transform.rotate_deg = 15.0;
+        clip.transform.reset();
+        assert_eq!(clip.transform, VideoTransform::default());
+    }
+
+    // Split at 5.0s -> 2 clips totaling 14.0s.
+    state.timeline_playhead_secs = 5.0;
+    assert!(state.split_selected_timeline_clip());
+    assert_eq!(state.timeline_clips.len(), 2);
+    assert!((state.timeline_duration_secs() - 14.0).abs() < 1e-6);
+
+    // Delete right half, then undo & redo cleanly.
+    assert!(state.delete_selected_timeline_clip());
+    assert_eq!(state.timeline_clips.len(), 1);
+    assert!(state.undo_timeline());
+    assert_eq!(state.timeline_clips.len(), 2);
+    assert!(state.redo_timeline());
+    assert_eq!(state.timeline_clips.len(), 1);
+
+    // Track height / waveform presets & edge trimming clamp cleanly within source bounds.
+    assert_eq!(TrackHeightMode::Short.clip_height_px(), 50.0);
+    assert_eq!(TrackHeightMode::Default.clip_height_px(), 74.0);
+    assert_eq!(TrackHeightMode::Tall.clip_height_px(), 102.0);
+    assert_eq!(AudioWaveformSize::Pct30.waveform_height_px(74.0, 17.0), 16.0);
+    assert_eq!(AudioWaveformSize::Pct100.waveform_height_px(74.0, 17.0), 57.0);
+    let rem_id = state.timeline_clips[0].id;
+    let orig_dur = state.timeline_clips[0].duration_secs();
+    assert!(state.trim_timeline_clip(rem_id, false, -2.0));
+    assert!((state.timeline_clips[0].duration_secs() - (orig_dur - 2.0)).abs() < 1e-4);
+}
+
+#[test]
+fn overlay_video_tracks_stack_composite_and_prune_cleanly() {
+    let mut state = EditorWorkspaceState::new_project("1212", "C:/Drafts");
+    let m1 = state.add_imported_media(
+        "C:/Downloads/base.mp4".to_owned(),
+        "base.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1920,
+        1080,
+        30.0,
+        "21:00:00".to_owned(),
+    );
+    let m2 = state.add_imported_media(
+        "C:/Downloads/overlay.mp4".to_owned(),
+        "overlay.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "21:00:01".to_owned(),
+    );
+    let base_id = state
+        .add_media_to_timeline(m1, 0.0, 1.0, "21:00:02".to_owned())
+        .unwrap();
+    assert_eq!(state.overlay_track_count(), 0);
+
+    // Drop overlay above main track at 2.0s -> creates overlay track 1.
+    let ov_id = state
+        .add_media_to_timeline_on_track(m2, 0.0, 1.0, 1, 2.0, true, "21:00:03".to_owned())
+        .unwrap();
+    assert_eq!(state.overlay_track_count(), 1);
+    assert_eq!(state.selected_timeline_clip_id, Some(ov_id));
+    assert!((state.main_track_duration_secs() - 20.0).abs() < 1e-6);
+    assert!((state.timeline_duration_secs() - 20.0).abs() < 1e-6);
+
+    // Topmost visible track wins at 5.0s; hiding overlay track falls back to main track.
+    assert_eq!(state.active_timeline_clip_at(5.0).unwrap().0.id, ov_id);
+    state.toggle_track_hidden(1);
+    assert_eq!(state.active_timeline_clip_at(5.0).unwrap().0.id, base_id);
+    state.toggle_track_hidden(1);
+
+    // Deleting the only overlay clip prunes the empty overlay track without moving base clip.
+    state.selected_timeline_clip_id = Some(ov_id);
+    assert!(state.delete_selected_timeline_clip());
+    assert_eq!(state.overlay_track_count(), 0);
+    assert_eq!(state.timeline_clips.len(), 1);
+    assert_eq!(state.timeline_clips[0].id, base_id);
+    assert!((state.timeline_clips[0].start_secs - 0.0).abs() < 1e-6);
+
+    // Undo restores the overlay track cleanly.
+    assert!(state.undo_timeline());
+    assert_eq!(state.overlay_track_count(), 1);
+    assert_eq!(state.timeline_clips.len(), 2);
+
+    // Moving an existing overlay clip horizontally updates its start_secs cleanly without shifting main track.
+    assert!(state.move_timeline_clip(ov_id, 1, 13.0, false));
+    let moved = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+    assert_eq!(moved.track_index, 1);
+    assert!((moved.start_secs - 13.0).abs() < 1e-6);
+    assert!((state.timeline_duration_secs() - 23.0).abs() < 1e-6);
+    assert!((state.main_track_duration_secs() - 20.0).abs() < 1e-6);
+
+    // Dragging it back to 0.0s works cleanly.
+    assert!(state.move_timeline_clip(ov_id, 1, 0.0, false));
+    state.finish_clip_move_cleanup();
+    let back = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+    assert!((back.start_secs - 0.0).abs() < 1e-6);
+    assert_eq!(state.overlay_track_count(), 1);
+
+    // Dragging sole overlay clip down onto Main Track (`00:20..00:30`) collapses empty Track 1.
+    assert!(state.move_timeline_clip(ov_id, 0, 20.0, false));
+    state.finish_clip_move_cleanup();
+    assert_eq!(state.overlay_track_count(), 0);
+    let on_main = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+    assert_eq!(on_main.track_index, 0);
+    assert!((on_main.start_secs - 20.0).abs() < 1e-6);
+    assert!((state.main_track_duration_secs() - 30.0).abs() < 1e-6);
+
+    // Dragging 2nd Main Track clip back up above Main Track creates Overlay Track 1 and compacts Main Track.
+    assert!(state.move_timeline_clip(ov_id, 1, 5.0, true));
+    state.finish_clip_move_cleanup();
+    assert_eq!(state.overlay_track_count(), 1);
+    assert!((state.main_track_duration_secs() - 20.0).abs() < 1e-6);
+
+    // Adding a 3rd clip on Track 1 (`20..30`), then dragging it onto a new Track 2 (`6..16`) stacks cleanly.
+    let ov2_id = state
+        .add_media_to_timeline_on_track(m2, 0.0, 1.0, 1, 20.0, false, "21:00:05".to_owned())
+        .unwrap();
+    assert!(state.move_timeline_clip(ov2_id, 2, 6.0, true));
+    state.finish_clip_move_cleanup();
+    assert_eq!(state.overlay_track_count(), 2);
+    // Dragging Track 2 clip back down into free Track 1 slot (`20..30`) collapses Track 2.
+    assert!(state.move_timeline_clip(ov2_id, 1, 20.0, false));
+    state.finish_clip_move_cleanup();
+    assert_eq!(state.overlay_track_count(), 1);
+}
+
+#[test]
+fn multitrack_audio_and_video_transition_lookahead_match_capcut() {
+    let mut state = EditorWorkspaceState::new_project("MultiTrack", "C:/Projects");
+    let m_main = state.add_imported_media(
+        "C:/Downloads/main.mp4".to_owned(),
+        "main.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1080,
+        1920,
+        30.0,
+        "06:00:00".to_owned(),
+    );
+    let m_over = state.add_imported_media(
+        "C:/Downloads/over.mp4".to_owned(),
+        "over.mp4".to_owned(),
+        MediaAssetKind::Video,
+        6.0,
+        1920,
+        1080,
+        30.0,
+        "06:00:01".to_owned(),
+    );
+    let main_id = state
+        .add_media_to_timeline(m_main, 0.0, 1.0, "06:00:02".to_owned())
+        .unwrap();
+    let over_id = state
+        .add_media_to_timeline_on_track(m_over, 0.0, 1.0, 1, 1.4, true, "06:00:03".to_owned())
+        .unwrap();
+
+    // Canvas stays anchored to Main Track's 9:16 dimensions even with a 16:9 overlay.
+    assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1920)));
+    // Selecting an explicit CapCut aspect ratio overrides the composition canvas dimensions,
+    // and returning to `"Original"` restores the Main Track's native dimensions.
+    state.details.aspect_ratio = "16:9".to_owned();
+    assert_eq!(state.timeline_canvas_dimensions(), Some((1920, 1080)));
+    state.details.aspect_ratio = "1:1".to_owned();
+    assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1080)));
+    state.details.aspect_ratio = "5.8-inch".to_owned();
+    assert_eq!(state.timeline_canvas_dimensions(), Some((1124, 2436)));
+    state.details.aspect_ratio = "Original".to_owned();
+    assert_eq!(state.timeline_canvas_dimensions(), Some((1080, 1920)));
+
+    // Before overlay starts (`t = 0.9s`): only Main Track audio is active, and lookahead
+    // detects the upcoming entry into Overlay Track 1 at `t = 1.4s`.
+    let audio_before: Vec<u64> = state
+        .active_audio_clips_at(0.9)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(audio_before, vec![main_id]);
+    let (tr_t, tr_clip, _) = state
+        .next_visible_video_transition_after(0.9, 0.65)
+        .expect("should look ahead to overlay start");
+    assert!((tr_t - 1.4).abs() < 1e-6);
+    assert_eq!(tr_clip.id, over_id);
+
+    // During overlap (`t = 3.0s`): BOTH Main Track and Overlay Track 1 audio are active;
+    // hiding Overlay Track 1 (eye icon) disables BOTH its video and audio (`videoeditor.dll`
+    // `0x181718625`) while keeping `is_track_muted(1)` independent (`false`).
+    let audio_overlap: Vec<u64> = state
+        .active_audio_clips_at(3.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(audio_overlap, vec![main_id, over_id]);
+    state.toggle_track_hidden(1);
+    assert_eq!(state.active_visible_video_clip_at(3.0).unwrap().0.id, main_id);
+    assert!(state.is_track_audio_silenced(1));
+    assert!(!state.is_track_muted(1));
+    let audio_while_hidden: Vec<u64> = state
+        .active_audio_clips_at(3.0)
+        .into_iter()
+        .map(|(c, _)| c.id)
+        .collect();
+    assert_eq!(audio_while_hidden, vec![main_id]);
+    state.toggle_track_hidden(1);
+    assert!(!state.is_track_audio_silenced(1));
+
+    // Right before Overlay Track 1 ends (`t = 7.0s`, overlay ends at `7.4s`), lookahead
+    // detects returning to Main Track at `t = 7.4s`.
+    let (back_t, back_clip, _) = state
+        .next_visible_video_transition_after(7.0, 0.65)
+        .expect("should look ahead to overlay end");
+    assert!((back_t - 7.4).abs() < 1e-6);
+    assert_eq!(back_clip.id, main_id);
+}
+
+#[test]
+fn multiselect_clips_toggle_track_highlight_and_batch_delete_cleanly() {
+    let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let mid = state.add_imported_media(
+        "C:/Downloads/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "08:44:00".to_owned(),
+    );
+    let c0 = state.add_media_to_timeline(mid, 0.0, 1.0, "08:44:01".to_owned()).unwrap();
+    let c1 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 10.5, true, "08:44:02".to_owned())
+        .unwrap();
+    let c2 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 2, 13.5, true, "08:44:03".to_owned())
+        .unwrap();
+
+    state.set_timeline_clip_selection(vec![c1, c2, c1]);
+    assert_eq!(state.selected_timeline_clip_ids_effective(), vec![c1, c2]);
+    assert!(!state.is_timeline_clip_selected(c0));
+    assert!(state.is_timeline_clip_selected(c1));
+    assert!(state.is_timeline_clip_selected(c2));
+    assert!(!state.is_track_selected(0));
+    assert!(state.is_track_selected(1));
+    assert!(state.is_track_selected(2));
+
+    // Ctrl+Click toggles Main Track clip in, then toggles Track 1 clip out.
+    state.toggle_timeline_clip_selected(c0);
+    assert!(state.is_timeline_clip_selected(c0));
+    state.toggle_timeline_clip_selected(c1);
+    assert!(!state.is_timeline_clip_selected(c1));
+    assert_eq!(state.selected_timeline_clip_ids_effective(), vec![c2, c0]);
+
+    // Batch-deleting Track 1 + Track 2 clips in one undoable edit prunes both overlay tracks.
+    state.set_timeline_clip_selection(vec![c1, c2]);
+    assert!(state.delete_selected_timeline_clip());
+    assert_eq!(state.timeline_clips.len(), 1);
+    assert_eq!(state.timeline_clips[0].id, c0);
+    assert_eq!(state.overlay_track_count(), 0);
+    assert!(state.selected_timeline_clip_ids_effective().is_empty());
+
+    assert!(state.undo_timeline());
+    assert_eq!(state.timeline_clips.len(), 3);
+    assert_eq!(state.overlay_track_count(), 2);
+}
+
+#[test]
+fn click_add_to_track_inserts_at_playhead_and_keeps_overlays_pinned_matching_capcut_rea() {
+    // Mirrors exact CapCut 10.0 `MainTimeLineCanvasUtilsModelImpl::clickResourcesAdd`
+    // (`VECreator.dll` `0x1827a063b..0x1827a09ad`) + `lvve::DraftUpdate::insert_segment`
+    // (`videoeditor.dll` `0x1810e1110`) + `adjust_track_target_start_time` (`0x181110220`):
+    // Main Track clips ripple-insert around the playhead midpoint, while overlay tracks stay
+    // pinned at their timestamps even when `linkage` is ON.
+    let mut state = EditorWorkspaceState::new_project("1213 (1)", "C:/Drafts");
+    let mid = state.add_imported_media(
+        "C:/Videos/1212_jernih_hd_1080p.mp4".to_owned(),
+        "1212_jernih_hd_1080p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "09:24:59".to_owned(),
+    );
+
+    // 1. Empty timeline -> `+` places C1 at `0..20.2`, selected, playhead stays `0.0`.
+    let c1 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:13".to_owned()).unwrap();
+    assert_eq!(state.selected_timeline_clip_id, Some(c1));
+    assert!((state.timeline_playhead_secs - 0.0).abs() < 1e-6);
+
+    // 2. Playhead still at `0.0` -> `+` inserts C2 BEFORE C1 (`0..20.2`), shifts C1 to `20.2..40.4`,
+    //    selects newly inserted C2, playhead stays `0.0`.
+    let c2 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:16".to_owned()).unwrap();
+    assert_eq!(state.selected_timeline_clip_id, Some(c2));
+    assert!((state.timeline_playhead_secs - 0.0).abs() < 1e-6);
+    let main_order = |s: &EditorWorkspaceState| -> Vec<(u64, f64)> {
+        let mut v: Vec<(u64, f64)> = s
+            .timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(|c| (c.id, (c.start_secs * 10.0).round() / 10.0))
+            .collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        v
+    };
+    assert_eq!(main_order(&state), vec![(c2, 0.0), (c1, 20.2)]);
+
+    // 3. Overlay at `0.0` with `linkage = true`: clicking `+` at `playhead = 0.0` TWICE
+    //    ripple-shifts Main Track right, while Track 1 overlay stays pinned at `0.0`!
+    assert!(state.timeline.linkage);
+    let ov_zero = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 1, 0.0, true, "09:48:10".to_owned())
+        .unwrap();
+    state.timeline_playhead_secs = 0.0;
+    let c_head1 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:48:12".to_owned()).unwrap();
+    let c_head2 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:48:14".to_owned()).unwrap();
+    assert_eq!(state.selected_timeline_clip_id, Some(c_head2));
+    assert_eq!(
+        main_order(&state),
+        vec![(c_head2, 0.0), (c_head1, 20.2), (c2, 40.4), (c1, 60.6)]
+    );
+    let ov_zero_clip = state.timeline_clips.iter().find(|c| c.id == ov_zero).unwrap();
+    assert!(
+        (ov_zero_clip.start_secs - 0.0).abs() < 1e-4,
+        "Track 1 overlay at 0.0 must stay pinned when `+` inserts on Main Track even with linkage ON"
+    );
+
+    // 4. Move playhead to `80.8` (end) -> `+` appends C3 at `80.8..101.0`, selects C3, playhead stays `80.8`.
+    state.timeline_playhead_secs = 80.8;
+    let c3 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:21".to_owned()).unwrap();
+    assert_eq!(state.selected_timeline_clip_id, Some(c3));
+    assert!((state.timeline_playhead_secs - 80.8).abs() < 1e-6);
+    assert_eq!(
+        main_order(&state),
+        vec![(c_head2, 0.0), (c_head1, 20.2), (c2, 40.4), (c1, 60.6), (c3, 80.8)]
+    );
+
+    // 5. Seam & midpoint insertion (`0x1810e1110`): playhead at `20.2` inserts at index 1 (`20.2`),
+    //    playhead at `15.0` (`> 10.1` midpoint of clip 0) also inserts AFTER clip 0 (at index 1),
+    //    while overlays stay pinned at their exact start times.
+    let ov_mid = state
+        .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 25.0, false, "09:25:26".to_owned())
+        .unwrap();
+    state.timeline_playhead_secs = 15.0;
+    let c5 = state.add_media_to_timeline(mid, 0.0, 1.0, "09:25:29".to_owned()).unwrap();
+    assert_eq!(state.selected_timeline_clip_id, Some(c5));
+    assert_eq!(
+        main_order(&state),
+        vec![
+            (c_head2, 0.0),
+            (c5, 20.2),
+            (c_head1, 40.4),
+            (c2, 60.6),
+            (c1, 80.8),
+            (c3, 101.0),
+        ]
+    );
+    let ov_mid_clip = state.timeline_clips.iter().find(|c| c.id == ov_mid).unwrap();
+    assert!((ov_mid_clip.start_secs - 25.0).abs() < 1e-4, "overlay must stay pinned on addVideo");
+
+    // 6. Free-layer mode (`main_track_magnet = false`): `+` places at playhead on lowest free track.
+    state.timeline.main_track_magnet = false;
+    state.timeline_playhead_secs = 2.0;
+    let free_clip = state.add_media_to_timeline(mid, 0.0, 0.25, "09:25:40".to_owned()).unwrap();
+    let fc = state.timeline_clips.iter().find(|c| c.id == free_clip).unwrap();
+    assert_eq!(fc.track_index, 2, "Main Track & Track 1 both occupied at 2.0s -> creates Track 2");
+    assert!((fc.start_secs - 2.0).abs() < 1e-4);
+}
+
+#[test]
+fn media_multiselect_and_batch_drop_to_timeline_match_capcut_rea() {
+    let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let m1 = state.add_imported_media(
+        "C:/Videos/1212_jernih_hd_1080p.mp4".to_owned(),
+        "1212_jernih_hd_1080p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "11:19:38".to_owned(),
+    );
+    let m2 = state.add_imported_media(
+        "C:/Videos/kalo_kamu.mp4".to_owned(),
+        "kalo_kamu.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "11:19:38".to_owned(),
+    );
+
+    // 1. Marquee box-select selects both items while keeping `selected_media_id == None`
+    //    so Player remains on `"Player-Timeline 01"` (matching CapCut 10.0 REA).
+    state.set_media_box_selection(vec![m1, m2]);
+    assert_eq!(state.selected_media_id, None);
+    assert_eq!(state.selected_media_count(), 2);
+    assert!(state.is_media_selected(m1));
+    assert!(state.is_media_selected(m2));
+    assert_eq!(state.selected_media_ids_effective(), vec![m1, m2]);
+
+    // 2. Ctrl+Click toggle removes one item and promotes the remaining item, then toggles back.
+    state.toggle_media_selected(m2);
+    assert_eq!(state.selected_media_count(), 1);
+    assert_eq!(state.selected_media_id, Some(m1));
+    state.toggle_media_selected(m2);
+    assert_eq!(state.selected_media_count(), 2);
+    assert_eq!(state.selected_media_id, None);
+
+    // 3. Multi-media drag-and-drop onto empty Timeline places both clips back-to-back at 0.0,
+    //    marks both `Added`, multi-selects BOTH new clips, and records a single Undo snapshot.
+    let added = state.add_media_batch_to_timeline_on_track(
+        &[(m1, 0.0, 1.0), (m2, 0.0, 1.0)],
+        0,
+        0.0,
+        false,
+        "11:19:50".to_owned(),
+    );
+    assert_eq!(added.len(), 2);
+    assert!(!state.has_media_selection());
+    assert!(state.is_media_added_to_timeline(m1));
+    assert!(state.is_media_added_to_timeline(m2));
+    assert_eq!(state.selected_timeline_clip_ids_effective(), added);
+    assert_eq!(state.timeline_clips.len(), 2);
+    assert!((state.timeline_clips[0].start_secs - 0.0).abs() < 1e-6);
+    assert!((state.timeline_clips[1].start_secs - 20.2).abs() < 1e-4);
+    assert!((state.timeline_duration_secs() - 40.4).abs() < 1e-4);
+    assert_eq!(state.timeline_undo_stack.len(), 1);
+
+    // Single Undo reverts BOTH dropped clips cleanly.
+    assert!(state.undo_timeline());
+    assert!(state.timeline_clips.is_empty());
+}
+
+#[test]
+fn locking_track_deselects_clips_on_that_track_only() {
+    let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let m1 = state.add_imported_media(
+        "C:/Videos/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c_main = state
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 0, 0.0, false, "12:00:01".to_owned())
+        .expect("main clip");
+    let c_ov = state
+        .add_media_to_timeline_on_track(m1, 0.0, 1.0, 1, 2.0, true, "12:00:02".to_owned())
+        .expect("overlay clip");
+
+    state.set_timeline_clip_selection(vec![c_main, c_ov]);
+    assert!(state.is_timeline_clip_selected(c_main));
+    assert!(state.is_timeline_clip_selected(c_ov));
+
+    // Locking Main Track deselects only `c_main`, keeping `c_ov` selected.
+    state.toggle_track_locked(0);
+    assert!(state.is_track_locked(0));
+    assert!(!state.is_timeline_clip_selected(c_main));
+    assert!(state.is_timeline_clip_selected(c_ov));
+    assert_eq!(state.selected_timeline_clip_id, Some(c_ov));
+
+    // Locking Overlay Track 1 deselects `c_ov` as well.
+    state.toggle_track_locked(1);
+    assert!(state.is_track_locked(1));
+    assert!(state.selected_timeline_clip_ids_effective().is_empty());
+    assert_eq!(state.selected_timeline_clip_id, None);
+}
+
+#[test]
+fn duplicate_media_import_deduplicates_silently_matching_capcut_10_rea() {
+    assert_eq!(
+        normalize_media_path_key(r"C:\Users\agung\Downloads\\1212_jernih_hd_1080p.mp4"),
+        "c:/users/agung/downloads/1212_jernih_hd_1080p.mp4"
+    );
+    assert_eq!(
+        normalize_media_path_key("c:/Users/agung/Downloads/1212_jernih_hd_1080p.mp4/"),
+        "c:/users/agung/downloads/1212_jernih_hd_1080p.mp4"
+    );
+
+    let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let (id1, is_new1) = state.upsert_imported_media(
+        "C:/Users/agung/Downloads/1212_jernih_hd_1080p.mp4".to_owned(),
+        "1212_jernih_hd_1080p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "12:48:27".to_owned(),
+    );
+    assert!(is_new1);
+    assert_eq!(state.imported_media.len(), 1);
+    assert_eq!(state.selected_media_id, Some(id1));
+    assert_eq!(state.auto_saved_time.as_deref(), Some("12:48:27"));
+
+    // Re-importing the exact same file (even with Windows backslashes & different casing)
+    // must NOT create a duplicate card, keeps the existing card selected, and refreshes Auto saved.
+    state.preview_time_secs = 4.5;
+    let (id_dup, is_new_dup) = state.upsert_imported_media(
+        r"c:\users\agung\downloads\1212_JERNIH_HD_1080P.MP4".to_owned(),
+        "1212_JERNIH_HD_1080P.MP4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "12:48:33".to_owned(),
+    );
+    assert!(!is_new_dup);
+    assert_eq!(id_dup, id1);
+    assert_eq!(state.imported_media.len(), 1);
+    assert_eq!(state.selected_media_id, Some(id1));
+    assert!((state.preview_time_secs - 4.5).abs() < 1e-6);
+    assert_eq!(state.auto_saved_time.as_deref(), Some("12:48:33"));
+
+    // Importing a second distinct file adds card 2; re-importing card 1 re-selects card 1 without duplicating.
+    let (id2, is_new2) = state.upsert_imported_media(
+        "C:/Users/agung/Downloads/kalo_kamu.mp4".to_owned(),
+        "kalo_kamu.mp4".to_owned(),
+        MediaAssetKind::Video,
+        15.0,
+        1080,
+        1920,
+        30.0,
+        "12:48:40".to_owned(),
+    );
+    assert!(is_new2);
+    assert_ne!(id2, id1);
+    assert_eq!(state.imported_media.len(), 2);
+    assert_eq!(state.selected_media_id, Some(id2));
+
+    let (id1_again, is_new_again) = state.upsert_imported_media(
+        "C:/Users/agung/Downloads/1212_jernih_hd_1080p.mp4".to_owned(),
+        "1212_jernih_hd_1080p.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.2,
+        1080,
+        1920,
+        30.0,
+        "12:48:45".to_owned(),
+    );
+    assert!(!is_new_again);
+    assert_eq!(id1_again, id1);
+    assert_eq!(state.imported_media.len(), 2);
+    assert_eq!(state.selected_media_id, Some(id1));
+
+    // Multi-file batch selection (`VECreator.dll` `0x182d890db`) selects all items in the batch.
+    state.select_imported_media_batch(vec![id1, id2], "12:48:50".to_owned());
+    assert_eq!(state.selected_media_count(), 2);
+    assert_eq!(state.selected_media_ids_effective(), vec![id1, id2]);
+}
+
+#[test]
+fn shortcut_domain_actions_split_delete_sides_deactivate_volume_cuts_paste_and_markers() {
+    let mut state = EditorWorkspaceState::new_project("1213", "C:/Drafts");
+    let mid = state.add_imported_media(
+        "C:/Videos/demo.mp4".to_owned(),
+        "demo.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1080,
+        1920,
+        30.0,
+        "13:00:00".to_owned(),
+    );
+    let c_main = state
+        .add_media_to_timeline(mid, 0.0, 1.0, "13:00:01".to_owned())
+        .unwrap();
+    let c_ov = state
+        .add_media_to_timeline_on_track(mid, 0.0, 0.5, 1, 4.0, true, "13:00:02".to_owned())
+        .unwrap();
+
+    // Split all (`Ctrl+Shift+B`) at 6.0s splits both Main Track (`0..20`) and Overlay (`4..14`) in 1 undo step.
+    state.timeline_playhead_secs = 6.0;
+    let undo_before = state.timeline_undo_stack.len();
+    assert!(state.split_all_timeline_at_playhead());
+    assert_eq!(state.timeline_clips.len(), 4);
+    assert_eq!(state.timeline_undo_stack.len(), undo_before + 1);
+    assert!(state.undo_timeline());
+    assert_eq!(state.timeline_clips.len(), 2);
+
+    // Split (`C`) without selection falls back to topmost unlocked clip under playhead (`c_ov`).
+    state.clear_timeline_selection();
+    state.timeline_playhead_secs = 6.0;
+    assert!(state.split_timeline_at_playhead());
+    assert_eq!(state.timeline_clips.len(), 3);
+    assert!(state.undo_timeline());
+
+    // Delete left (`Q`) on Main Track clip at 5.0s trims 5s and compacts Main Track to 0..15.
+    state.select_single_timeline_clip(c_main);
+    state.timeline_playhead_secs = 5.0;
+    assert!(state.delete_left_of_playhead());
+    let main_after_q = state.timeline_clips.iter().find(|c| c.id == c_main).unwrap();
+    assert!((main_after_q.start_secs - 0.0).abs() < 1e-4);
+    assert!((main_after_q.duration_secs() - 15.0).abs() < 1e-4);
+    assert!((state.timeline_playhead_secs - 0.0).abs() < 1e-4);
+
+    // Delete right (`W`) on Main Track clip at 10.0s trims right side to 0..10.
+    state.timeline_playhead_secs = 10.0;
+    assert!(state.delete_right_of_playhead());
+    let main_after_w = state.timeline_clips.iter().find(|c| c.id == c_main).unwrap();
+    assert!((main_after_w.duration_secs() - 10.0).abs() < 1e-4);
+
+    // Activate/Deactivate clip (`V`) hides clip from both video and audio output cleanly.
+    state.select_single_timeline_clip(c_ov);
+    assert!(state.toggle_activate_selected_clips());
+    assert!(state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().disabled);
+    assert_eq!(state.active_visible_video_clip_at(6.0).unwrap().0.id, c_main);
+    assert_eq!(state.active_audio_clips_at(6.0).len(), 1);
+    assert!(state.toggle_activate_selected_clips());
+    assert!(!state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().disabled);
+    assert_eq!(state.active_visible_video_clip_at(6.0).unwrap().0.id, c_ov);
+    assert_eq!(state.active_audio_clips_at(6.0).len(), 2);
+
+    // Volume ±0.1dB (`Ctrl+.` / `Ctrl+,`) adjusts cleanly without floating drift.
+    assert!(state.adjust_selected_clips_volume_db(0.1));
+    assert!((state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().volume_db - 0.1).abs() < 1e-4);
+    assert!(state.adjust_selected_clips_volume_db(-0.1));
+    assert!(state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().volume_db.abs() < 1e-4);
+
+    // Cut-point navigation (`↑` / `↓`) jumps between 0.0, 4.0, 10.0, 14.0.
+    assert_eq!(state.next_cut_point_after(0.0), Some(4.0));
+    assert_eq!(state.next_cut_point_after(4.0), Some(10.0));
+    assert_eq!(state.prev_cut_point_before(10.0), Some(4.0));
+    assert_eq!(state.prev_cut_point_before(4.0), Some(0.0));
+
+    // Select by clip (`Shift+X`) selects both Main Track and Overlay covering 6.0s.
+    state.clear_timeline_selection();
+    state.timeline_playhead_secs = 6.0;
+    assert!(state.select_clips_at_playhead());
+    assert_eq!(state.selected_timeline_clip_ids_effective().len(), 2);
+
+    // Copy & Paste (`Ctrl+C` / `Ctrl+V`) duplicates clip onto timeline at playhead.
+    let copied = vec![state.timeline_clips.iter().find(|c| c.id == c_ov).unwrap().clone()];
+    state.timeline_playhead_secs = 15.0;
+    let pasted = state.paste_timeline_clips_at_playhead(&copied);
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(state.timeline_clips.len(), 3);
+
+    // Markers (`M`, `Alt+M`, `Shift+M`, `Alt+Shift+M`).
+    state.timeline_playhead_secs = 2.0;
+    state.add_timeline_marker(false);
+    state.timeline_playhead_secs = 8.0;
+    state.add_timeline_marker(true);
+    assert_eq!(state.timeline_markers.len(), 2);
+    assert_eq!(state.timeline_markers[0].1, 0);
+    assert_eq!(state.timeline_markers[1].1, 1);
+    assert_eq!(state.next_marker_after(0.0), Some(2.0));
+    assert_eq!(state.next_marker_after(2.0), Some(8.0));
+    assert_eq!(state.prev_marker_before(8.0), Some(2.0));
+}
+
+#[test]
+fn main_track_linkage_settings_defaults_select_all_and_overlay_behavior_match_capcut_rea() {
+    // 1. Exact CapCut 10.0 `GlobalLinkageSettingDialog.qml` defaults: 7/9 checked
+    // (`Overlay` and `Audio` unchecked by default -> indeterminate `Select all`).
+    let mut settings = MainTrackLinkageSettings::default();
+    assert_eq!(settings.selected_count(), 7);
+    assert!(!settings.all_selected());
+    assert!(!settings.none_selected());
+    assert!(settings.get(LinkageItemKind::Text));
+    assert!(settings.get(LinkageItemKind::Effects));
+    assert!(settings.get(LinkageItemKind::Stickers));
+    assert!(settings.get(LinkageItemKind::Filters));
+    assert!(settings.get(LinkageItemKind::Adjust));
+    assert!(!settings.get(LinkageItemKind::Overlay));
+    assert!(!settings.get(LinkageItemKind::Audio));
+    assert!(settings.get(LinkageItemKind::SoundEffects));
+    assert!(settings.get(LinkageItemKind::TextToSpeech));
+
+    // Tri-state `Select all` cycle: partial (7/9) -> all (9/9) -> none (0/9) -> all (9/9).
+    settings.toggle_select_all();
+    assert!(settings.all_selected());
+    settings.toggle_select_all();
+    assert!(settings.none_selected());
+    settings.toggle_select_all();
+    assert!(settings.all_selected());
+
+    // 2. Functional overlay linkage on move & delete when `linkage && linkage_settings.overlay`.
+    let mut state = EditorWorkspaceState::new_project("LinkTest", "C:/Drafts");
+    let mid = state.add_imported_media(
+        "C:/Videos/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "17:20:00".to_owned(),
+    );
+    let m1 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "17:20:01".to_owned())
+        .unwrap();
+    let m2 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 10.0, false, "17:20:02".to_owned())
+        .unwrap();
+    let ov1 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 0.4, 1, 2.0, true, "17:20:03".to_owned())
+        .unwrap();
+    let ov2 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 0.4, 1, 13.0, false, "17:20:04".to_owned())
+        .unwrap();
+
+    // With default `overlay = false`, reordering m1 after m2 leaves ov1 & ov2 stationary.
+    assert!(!state.timeline.linkage_settings.overlay);
+    assert!(state.move_timeline_clip(m1, 0, 18.0, false));
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 2.0).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 13.0).abs() < 1e-4);
+    // Move m1 back to start (`0..10`), m2 to `10..20`.
+    assert!(state.move_timeline_clip(m1, 0, 0.0, false));
+
+    // Turn on `Overlay` linkage: moving m1 after m2 shifts ov1 (+10s -> 12.0) and ov2 (-10s -> 3.0)!
+    state.timeline.linkage = true;
+    state.timeline.linkage_settings.overlay = true;
+    assert!(state.move_timeline_clip(m1, 0, 18.0, false));
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 12.0).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 3.0).abs() < 1e-4);
+
+    // Deleting m2 (now at `0..10`) deletes linked ov2 (at `3.0`) AND ripples m1 (`10->0`) + ov1 (`12->2`)!
+    state.select_single_timeline_clip(m2);
+    assert!(state.delete_selected_timeline_clip());
+    assert!(state.timeline_clips.iter().all(|c| c.id != m2 && c.id != ov2));
+    assert!((state.timeline_clips.iter().find(|c| c.id == m1).unwrap().start_secs - 0.0).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov1).unwrap().start_secs - 2.0).abs() < 1e-4);
+}
+
+#[test]
+fn right_toolbar_magnet_lock_gap_close_trim_linkage_zoom_fit_and_voiceover_work() {
+    let mut state = EditorWorkspaceState::new_project("RightTbAudit", "C:/Projects");
+    let mid = state.add_imported_media(
+        "C:/Videos/sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "18:10:00".to_owned(),
+    );
+    let m1 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 0.0, false, "18:10:01".to_owned())
+        .unwrap();
+    let m2 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 1.0, 0, 10.0, false, "18:10:02".to_owned())
+        .unwrap();
+    let ov2 = state
+        .add_media_to_timeline_on_track(mid, 0.0, 0.3, 1, 12.0, true, "18:10:03".to_owned())
+        .unwrap();
+
+    // 1. Locked Main Track blocks toggling Main track magnet with exact CapCut 10.0 toast message.
+    state.toggle_track_locked(0);
+    assert_eq!(
+        state.toggle_main_track_magnet(),
+        Err("Main track is locked. Couldn't turn off main track magnet.")
+    );
+    assert!(state.timeline.main_track_magnet);
+    state.toggle_track_locked(0);
+
+    // 2. Turning magnet OFF -> moving m2 to leave a 5s gap -> turning magnet back ON closes gap
+    //    AND shifts linked overlay ov2 by the exact -5s delta!
+    assert_eq!(state.toggle_main_track_magnet(), Ok(false));
+    assert!(state.move_timeline_clip(m2, 0, 15.0, false));
+    assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 15.0).abs() < 1e-4);
+    state.timeline_clips.iter_mut().find(|c| c.id == ov2).unwrap().start_secs = 17.0;
+    state.timeline.linkage = true;
+    state.timeline.linkage_settings.overlay = true;
+    assert_eq!(state.toggle_main_track_magnet(), Ok(true));
+    assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 10.0).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 12.0).abs() < 1e-4);
+
+    // 3. Trimming m1's right edge shorter by 4s compacts m2 (`10 -> 6`) and linked ov2 (`12 -> 8`).
+    assert!(state.trim_timeline_clip(m1, false, -4.0));
+    assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 6.0).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 8.0).abs() < 1e-4);
+
+    // 4. Delete right (W) inside m1 ripples m2 and linked ov2 cleanly.
+    state.timeline_playhead_secs = 3.0;
+    state.select_single_timeline_clip(m1);
+    assert!(state.delete_right_of_playhead());
+    assert!((state.timeline_clips.iter().find(|c| c.id == m2).unwrap().start_secs - 3.0).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == ov2).unwrap().start_secs - 5.0).abs() < 1e-4);
+
+    // 5. Dynamic `zoom_fit_to_viewport` computes lower zoom for long timelines and higher for short ones.
+    let z_short = TimelineToolState::compute_zoom_fit_level(5.0, 900.0, 14.0);
+    let z_long = TimelineToolState::compute_zoom_fit_level(180.0, 900.0, 14.0);
+    assert!(z_short > z_long);
+    state.zoom_fit_to_viewport(900.0, 14.0);
+    let expected_z = TimelineToolState::compute_zoom_fit_level(state.timeline_duration_secs(), 900.0, 14.0);
+    assert!((state.timeline.zoom_level - expected_z).abs() < 1e-5);
+
+    // 6. Recorded Voiceover `.wav` lands cleanly on a non-overlapping track as `MediaAssetKind::Audio`.
+    let (vo_mid, vo_cid) = state
+        .add_recorded_voiceover(
+            "C:/Projects/voiceover_001.wav".to_owned(),
+            "voiceover_001.wav".to_owned(),
+            4.5,
+            5.0,
+            "18:10:10".to_owned(),
+        )
+        .expect("voiceover added");
+    let vo_asset = state.media_by_id(vo_mid).unwrap();
+    assert_eq!(vo_asset.kind, MediaAssetKind::Audio);
+    let vo_clip = state.timeline_clips.iter().find(|c| c.id == vo_cid).unwrap();
+    assert!(vo_clip.track_index >= 1);
+    assert!((vo_clip.start_secs - 5.0).abs() < 1e-4);
+    // Should avoid overlapping ov2 on track 1 at `5.0..8.0` -> placed on track 2!
+    assert_eq!(vo_clip.track_index, 2);
+}
+
+#[test]
+fn left_toolbar_quick_actions_and_marker_toggle_match_capcut_10_rea() {
+    let mut state = EditorWorkspaceState::new_project("LeftTb10", "C:/Projects");
+    let vid = state.add_imported_media(
+        "C:/Videos/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        9.0,
+        1920,
+        1080,
+        30.0,
+        "19:00:00".to_owned(),
+    );
+    let c1 = state
+        .add_media_to_timeline(vid, 0.0, 1.0, "19:00:01".to_owned())
+        .expect("video clip placed");
+    assert_eq!(state.selected_timeline_clip_kind(), Some(MediaAssetKind::Video));
+
+    // 1. Marker toggle adds at playhead and deletes when playhead sits on marker (`marker_delete.svg`).
+    state.timeline_playhead_secs = 2.0;
+    assert!(!state.has_timeline_marker_at_playhead());
+    assert!(state.toggle_timeline_marker_at_playhead());
+    assert!(state.has_timeline_marker_at_playhead());
+    assert_eq!(state.timeline_markers.len(), 1);
+    assert!(!state.toggle_timeline_marker_at_playhead());
+    assert!(!state.has_timeline_marker_at_playhead());
+    assert!(state.timeline_markers.is_empty());
+
+    // 2. Mirror & Rotate +90° (undoable).
+    assert!(state.mirror_selected_timeline_clip());
+    assert!(state.selected_timeline_clip().unwrap().quick_tools.mirror_h);
+    assert!(state.rotate_selected_timeline_clip_90());
+    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 90.0).abs() < 1e-4);
+    assert!(state.rotate_selected_timeline_clip_90());
+    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 180.0).abs() < 1e-4);
+    assert!(state.rotate_selected_timeline_clip_90());
+    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg + 90.0).abs() < 1e-4);
+    assert!(state.undo_timeline());
+    assert!((state.selected_timeline_clip().unwrap().transform.rotate_deg - 180.0).abs() < 1e-4);
+
+    // 3. Reverse toggle.
+    assert!(state.toggle_reverse_selected_timeline_clip());
+    assert!(state.selected_timeline_clip().unwrap().quick_tools.reversed);
+
+    // 4. Extract audio detaches audio onto overlay track, silences source video audio, and classifies detached clip as Audio.
+    assert_eq!(state.extract_or_restore_audio_selected_clip(), Some(true));
+    let src_clip = state.timeline_clips.iter().find(|c| c.id == c1).unwrap().clone();
+    assert!(src_clip.quick_tools.audio_extracted);
+    let audio_id = src_clip
+        .quick_tools
+        .extracted_audio_clip_id
+        .expect("detached audio clip id");
+    let audio_clip = state.timeline_clips.iter().find(|c| c.id == audio_id).unwrap();
+    assert_eq!(state.effective_clip_kind(audio_clip), Some(MediaAssetKind::Audio));
+    assert_eq!(audio_clip.track_index, 1);
+    // Active audio at t=1.0 should come ONLY from the extracted audio clip (not doubled with source video).
+    let audible = state.active_audio_clips_at(1.0);
+    assert_eq!(audible.len(), 1);
+    assert_eq!(audible[0].0.id, audio_id);
+    // Visual output at t=1.0 still comes from the video clip (extracted audio never steals video!).
+    assert_eq!(state.active_visible_video_clip_at(1.0).unwrap().0.id, c1);
+    // Restoring audio removes companion clip and un-extracts video clip.
+    state.select_single_timeline_clip(c1);
+    assert_eq!(state.extract_or_restore_audio_selected_clip(), Some(false));
+    assert_eq!(state.timeline_clips.len(), 1);
+    assert!(!state.timeline_clips[0].quick_tools.audio_extracted);
+
+    // 5. Freeze inserts a 3.0s frozen segment in the middle of the clip and compacts Main Track.
+    state.timeline_playhead_secs = 3.0;
+    state.select_single_timeline_clip(c1);
+    assert!(state.freeze_selected_timeline_clip_at_playhead());
+    assert_eq!(state.timeline_clips.len(), 3);
+    assert!((state.timeline_duration_secs() - 12.0).abs() < 1e-4);
+    let frozen = state.selected_timeline_clip().unwrap();
+    assert!(frozen.quick_tools.frozen_frame_secs.is_some());
+    assert!((frozen.duration_secs() - 3.0).abs() < 1e-4);
+}
+
+#[test]
+fn capcut_10_split_at_cursor_time_and_directional_select_match_rea() {
+    let mut state = EditorWorkspaceState::new_project("SelectSplitRea", "C:/Projects");
+    let vid = state.add_imported_media(
+        "C:/Videos/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1920,
+        1080,
+        30.0,
+        "19:10:00".to_owned(),
+    );
+    let c1 = state
+        .add_media_to_timeline(vid, 0.0, 1.0, "19:10:01".to_owned())
+        .expect("main clip");
+    // Clear selection & place playhead at 1.25s (matching CapCut frame_10 -> frame_12).
+    state.clear_timeline_selection();
+    state.timeline_playhead_secs = 1.25;
+
+    // 1. Click-split at cursor time 4.0s keeps playhead stationary at 1.25s and preserves empty selection.
+    assert!(state.split_timeline_clip_at_time(c1, 4.0));
+    assert_eq!(state.timeline_clips.len(), 2);
+    assert!((state.timeline_playhead_secs - 1.25).abs() < 1e-6);
+    assert!(state.selected_timeline_clip_ids_effective().is_empty());
+    let right_id = state.timeline_clips[1].id;
+    assert!((state.timeline_clips[0].end_secs() - 4.0).abs() < 1e-6);
+    assert!((state.timeline_clips[1].start_secs - 4.0).abs() < 1e-6);
+
+    // 2. Splitting an unselected left clip while right clip is selected preserves right clip selection!
+    state.select_single_timeline_clip(right_id);
+    state.timeline_playhead_secs = 8.6;
+    assert!(state.split_timeline_clip_at_time(c1, 2.0));
+    assert_eq!(state.timeline_clips.len(), 3);
+    assert!((state.timeline_playhead_secs - 8.6).abs() < 1e-6);
+    assert_eq!(state.selected_timeline_clip_ids_effective(), vec![right_id]);
+    let mid_id = state.timeline_clips[1].id;
+
+    // 3. Rejects too-close-to-edge splits and locked-track splits.
+    assert!(!state.split_timeline_clip_at_time(c1, 0.02));
+    state.toggle_track_locked(0);
+    assert!(!state.split_timeline_clip_at_time(c1, 1.0));
+    state.toggle_track_locked(0);
+
+    // Add an overlay clip on track 1 spanning [3.0 .. 10.0] to verify multi-track directional select.
+    let ov_id = state
+        .add_media_to_timeline_on_track(vid, 0.0, 0.35, 1, 3.0, false, "19:10:02".to_owned())
+        .expect("overlay clip");
+
+    // 4. `Select leftward` (`[`, `selectForwardSegments`): `start_secs < cursor_time` across all unlocked tracks.
+    // At t = 3.5s: c1 [0..2], mid [2..4], ov [3..10] all have start < 3.5; right [4..20] does not.
+    let left_hits = state.select_timeline_clips_leftward(3.5);
+    assert_eq!(left_hits, vec![c1, mid_id, ov_id]);
+    assert_eq!(state.selected_timeline_clip_ids_effective(), vec![c1, mid_id, ov_id]);
+
+    // At t = 1.5s: only c1 [0..2] has start < 1.5.
+    let left_one = state.select_timeline_clips_leftward(1.5);
+    assert_eq!(left_one, vec![c1]);
+
+    // 5. `Select rightward` (`]`, `selectBackwardSegments`): `end_secs() > cursor_time` across all unlocked tracks.
+    // At t = 3.5s: mid [2..4], right [4..20], ov [3..10] all have end > 3.5; c1 [0..2] does not.
+    let right_hits = state.select_timeline_clips_rightward(3.5);
+    assert_eq!(right_hits, vec![mid_id, right_id, ov_id]);
+
+    // Locked overlay track is excluded from both leftward and rightward selection.
+    state.toggle_track_locked(1);
+    assert_eq!(state.select_timeline_clips_rightward(3.5), vec![mid_id, right_id]);
+    assert_eq!(state.select_timeline_clips_leftward(3.5), vec![c1, mid_id]);
+    state.toggle_track_locked(1);
+
+    // 6. Group horizontal shift moves rightward selection cleanly without overlapping c1 [0..2].
+    assert!(state.shift_timeline_clips_horizontally(&[mid_id, right_id, ov_id], 1.5));
+    let mid_after = state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap();
+    let right_after = state.timeline_clips.iter().find(|c| c.id == right_id).unwrap();
+    assert!((mid_after.start_secs - 3.5).abs() < 1e-6);
+    assert!((right_after.start_secs - 5.5).abs() < 1e-6);
+    // Shifting left by -5.0 clamps cleanly at c1's end (2.0s) so mid never overlaps c1!
+    assert!(state.shift_timeline_clips_horizontally(&[mid_id, right_id, ov_id], -5.0));
+    let mid_clamped = state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap();
+    assert!((mid_clamped.start_secs - 2.0).abs() < 1e-6);
+
+    // 7. CapCut 10.0 multi-clip group drag with Main Track Magnet ON (`hi_05 -> hi_08`):
+    //    dragging trailing `[mid_id, right_id]` rightward shows compacted dark-gray placeholders
+    //    right after `c1` (`2.0..4.0` and `4.0..20.0`), and dropping snaps back with ZERO gap!
+    state.timeline.main_track_magnet = true;
+    let ph = state.preview_group_drag_placeholders(&[mid_id, right_id], 5.0);
+    assert_eq!(ph.len(), 2);
+    assert_eq!(ph[0].0, 0);
+    assert!((ph[0].1 - 2.0).abs() < 1e-6);
+    assert!((ph[0].2 - 4.0).abs() < 1e-6);
+    assert!((ph[1].1 - 4.0).abs() < 1e-6);
+    assert!((ph[1].2 - 20.0).abs() < 1e-6);
+    // Dropping past end with magnet ON produces no gap & no redundant undo entry.
+    assert!(!state.commit_group_drag_horizontally(&[mid_id, right_id], 5.0));
+    // Dragging `[mid_id, right_id]` left past `c1`'s midpoint (`1.0s`) reorders them BEFORE `c1` with 0 gap!
+    assert!(state.commit_group_drag_horizontally(&[mid_id, right_id], -2.0));
+    assert_eq!(state.timeline_clips[0].id, mid_id);
+    assert!((state.timeline_clips[0].start_secs - 0.0).abs() < 1e-6);
+    assert_eq!(state.timeline_clips[1].id, right_id);
+    assert!((state.timeline_clips[1].start_secs - 2.0).abs() < 1e-6);
+    assert_eq!(state.timeline_clips[2].id, c1);
+    assert!((state.timeline_clips[2].start_secs - 18.0).abs() < 1e-6);
+
+    // 8. Multi-clip trim (`multi_cutRight.svg`) trims all selected unlocked clips together.
+    state.set_timeline_clip_selection(vec![mid_id, c1]);
+    let mid_dur_before = state.timeline_clips[0].duration_secs();
+    let c1_dur_before = state.timeline_clips[2].duration_secs();
+    assert!(state.trim_selected_timeline_clips(mid_id, false, -0.5));
+    assert!((state.timeline_clips.iter().find(|c| c.id == mid_id).unwrap().duration_secs() - (mid_dur_before - 0.5)).abs() < 1e-4);
+    assert!((state.timeline_clips.iter().find(|c| c.id == c1).unwrap().duration_secs() - (c1_dur_before - 0.5)).abs() < 1e-4);
+
+    // 9. CapCut 10.0 `Split (B)` on a SELECTED overlay clip advances selection to its right piece
+    //    (`media_1797166246972_188006fc.mp4` `split_10_12.png`), while splitting an unselected clip
+    //    leaves selection untouched (`frame_20..22`).
+    state.select_single_timeline_clip(ov_id);
+    let ov_start = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap().start_secs;
+    assert!(state.split_timeline_clip_at_time(ov_id, ov_start + 2.5));
+    let ov_right_id = state.selected_timeline_clip_id.expect("right piece selected");
+    assert_ne!(ov_right_id, ov_id);
+    assert_eq!(state.selected_timeline_clip_ids_effective(), vec![ov_right_id]);
+    // Split again to get 3 overlay clips on Track 1 (`[ov_id, ov_right_id, ov_third_id]`).
+    assert!(state.split_timeline_clip_at_time(ov_right_id, ov_start + 4.5));
+    let ov_third_id = state.selected_timeline_clip_id.expect("third piece selected");
+
+    // 10. 2D multi-clip group move on Overlay Track (`media_1797166246972_188006fc.mp4` `sheet_seg3`):
+    //     - Shifting all 3 overlay clips right by +3.5s on Track 1 moves all 3 rigidly.
+    let group3 = vec![ov_id, ov_right_id, ov_third_id];
+    state.set_timeline_clip_selection(group3.clone());
+    assert!(state.move_timeline_clips_group(&group3, ov_third_id, 1, 3.5, false));
+    state.finish_clip_move_cleanup();
+    let g0 = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+    let g1 = state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap();
+    let g2 = state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap();
+    assert_eq!((g0.track_index, g1.track_index, g2.track_index), (1, 1, 1));
+    assert!((g0.start_secs - (ov_start + 3.5)).abs() < 1e-4);
+    assert!((g1.start_secs - (ov_start + 6.0)).abs() < 1e-4);
+    assert!((g2.start_secs - (ov_start + 8.0)).abs() < 1e-4);
+    //     - Dragging all 3 left past `00:00` and releasing above Track 1 (`insert_new_track=true`)
+    //       clamps leftmost clip cleanly to `0.0` and prunes the emptied Track 1 cleanly (`left_seg3`).
+    assert!(state.move_timeline_clips_group(&group3, ov_third_id, 2, -20.0, true));
+    state.finish_clip_move_cleanup();
+    assert_eq!(state.overlay_track_count(), 1);
+    let g0 = state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap();
+    let g1 = state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap();
+    let g2 = state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap();
+    assert_eq!((g0.track_index, g1.track_index, g2.track_index), (1, 1, 1));
+    assert!(g0.start_secs.abs() < 1e-4);
+    assert!((g1.start_secs - 2.5).abs() < 1e-4);
+    assert!((g2.start_secs - 4.5).abs() < 1e-4);
+    //     - Moving a 2-clip subset `[ov_right_id, ov_third_id]` UP onto a newly inserted Track 2
+    //       keeps `ov_id` on Track 1 and places both moved clips cleanly on Track 2!
+    let group2 = vec![ov_right_id, ov_third_id];
+    assert!(state.move_timeline_clips_group(&group2, ov_third_id, 2, 1.0, true));
+    state.finish_clip_move_cleanup();
+    assert_eq!(state.overlay_track_count(), 2);
+    assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_id).unwrap().track_index, 1);
+    assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_right_id).unwrap().track_index, 2);
+    assert_eq!(state.timeline_clips.iter().find(|c| c.id == ov_third_id).unwrap().track_index, 2);
+}
+
+#[test]
+fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
+    let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
+
+    // CapCut 10.0 `NewTextInspector.qml`: 6 top-level rows, `Add text` active by default,
+    // and only `Yours`, `Text effects`, `Text template` have disclosure chevrons/children.
+    let labels: Vec<&str> = TextTreeGroup::ALL.iter().map(|g| g.label()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "Add text",
+            "Yours",
+            "Text effects",
+            "Text template",
+            "Auto captions",
+            "Local captions",
+        ]
+    );
+    assert!(!TextTreeGroup::AddText.has_children());
+    assert!(TextTreeGroup::Yours.has_children());
+    assert!(TextTreeGroup::TextEffects.has_children());
+    assert!(TextTreeGroup::TextTemplate.has_children());
+    assert!(!TextTreeGroup::AutoCaptions.has_children());
+    assert!(!TextTreeGroup::LocalCaptions.has_children());
+
+    assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
+    assert!(state.is_text_group_active(TextTreeGroup::AddText));
+    for g in TextTreeGroup::ALL {
+        assert!(!state.is_text_group_expanded(g));
+    }
+
+    // Clicking expandable group `Yours` expands it and activates its first child (`Favorites`).
+    state.click_text_group(TextTreeGroup::Yours);
+    assert!(state.is_text_group_expanded(TextTreeGroup::Yours));
+    assert_eq!(
+        state.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites)
+    );
+    assert!(state.is_text_group_active(TextTreeGroup::Yours));
+
+    // Selecting a sibling child updates active selection.
+    state.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+    assert_eq!(
+        state.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets)
+    );
+
+    // Clicking leaf items `Auto captions` / `Local captions` / `Add text` switches directly without expanding.
+    state.click_text_group(TextTreeGroup::AutoCaptions);
+    assert_eq!(state.selected_text_nav, TextTreeSelection::AutoCaptions);
+    assert!(!state.is_text_group_expanded(TextTreeGroup::AutoCaptions));
+
+    state.click_text_group(TextTreeGroup::LocalCaptions);
+    assert_eq!(state.selected_text_nav, TextTreeSelection::LocalCaptions);
+
+    state.click_text_group(TextTreeGroup::AddText);
+    assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
+}

@@ -547,7 +547,7 @@ pub(super) fn timeline_clip_source_secs(clip_start: f64, trim_in: f64, trim_out:
 
 /// Maps a Timeline playhead onto a clip's effective source timestamp, honoring CapCut 10.0
 /// `Freeze` (`frozen_frame_secs`) and `Reverse` (`reversed`) quick actions.
-pub(super) fn timeline_clip_effective_source_secs(clip: &capcut_core::editor::TimelineClip, playhead: f64) -> f64 {
+pub(super) fn timeline_clip_effective_source_secs(clip: &TimelineClip, playhead: f64) -> f64 {
     if let Some(frozen) = clip.quick_tools.frozen_frame_secs {
         return frozen.max(0.0);
     }

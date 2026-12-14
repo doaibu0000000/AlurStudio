@@ -2007,8 +2007,8 @@ pub(super) fn handle_track_header_toggle(
 /// maps `volume_db` in `[-60.0, +20.0]` logarithmically onto `[strip_h, 0.0]` via `(H + 1) - (H + 1)^t`.
 pub(super) fn volume_db_to_y(volume_db: f32, strip_h: f32) -> f32 {
     let h = strip_h.max(1.0);
-    let min_db = capcut_core::editor::VOLUME_DB_MIN;
-    let max_db = capcut_core::editor::VOLUME_DB_MAX;
+    let min_db = VOLUME_DB_MIN;
+    let max_db = VOLUME_DB_MAX;
     let t = ((volume_db.clamp(min_db, max_db) - min_db) / (max_db - min_db)).clamp(0.0, 1.0);
     let base = h + 1.0;
     (base - base.powf(t)).clamp(0.0, h)
@@ -2018,8 +2018,8 @@ pub(super) fn volume_db_to_y(volume_db: f32, strip_h: f32) -> f32 {
 /// maps local strip Y in `[0.0, strip_h]` back onto `volume_db` in `[+20.0, -60.0]`.
 pub(super) fn y_to_volume_db(local_y: f32, strip_h: f32) -> f32 {
     let h = strip_h.max(1.0);
-    let min_db = capcut_core::editor::VOLUME_DB_MIN;
-    let max_db = capcut_core::editor::VOLUME_DB_MAX;
+    let min_db = VOLUME_DB_MIN;
+    let max_db = VOLUME_DB_MAX;
     let y = local_y.clamp(0.0, h);
     let base = h + 1.0;
     let t = ((h - y + 1.0).ln() / base.ln()).clamp(0.0, 1.0);
@@ -2030,12 +2030,12 @@ pub(super) fn y_to_volume_db(local_y: f32, strip_h: f32) -> f32 {
 /// volume line tooltip label: `"-∞dB"` at `-60.0dB`, `"0.0dB"` at zero, else `"{:.1}dB"`.
 pub(super) fn format_volume_db_tip(volume_db: f32) -> String {
     let rounded = (volume_db.clamp(
-        capcut_core::editor::VOLUME_DB_MIN,
-        capcut_core::editor::VOLUME_DB_MAX,
+        VOLUME_DB_MIN,
+        VOLUME_DB_MAX,
     ) * 10.0)
         .round()
         / 10.0;
-    if rounded <= capcut_core::editor::VOLUME_DB_MIN + 0.05 {
+    if rounded <= VOLUME_DB_MIN + 0.05 {
         "-∞dB".to_owned()
     } else if rounded.abs() < 0.05 {
         "0.0dB".to_owned()

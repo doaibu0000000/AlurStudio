@@ -1,6 +1,6 @@
 # timeline
 
-Status: planned
+Status: active
 
 ## Tanggung Jawab
 Mengelola model data dan operasi penyuntingan timeline non-destruktif (multi-track, pemotongan, pergeseran, dan evaluasi nilai properti berdasarkan waktu) tanpa ketergantungan pada UI.

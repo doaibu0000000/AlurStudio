@@ -1,0 +1,445 @@
+use capcut_core::editor::{
+    normalize_media_path_key, EditorLayoutMode, ImportedMediaAsset, MediaAssetKind, MediaMainTab,
+    MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab, TextTreeChild,
+    TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
+};
+
+use crate::clip::TimelineClip;
+use crate::track::{MainTrackHeaderState, OverlayTrackHeaderState, TimelineToolState};
+
+/// Complete domain state for an active Editor session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorWorkspaceState {
+    pub layout_mode: EditorLayoutMode,
+    pub active_media_tab: MediaMainTab,
+    pub selected_tree_child: MediaTreeChild,
+    pub expanded_groups: [bool; 6],
+    pub selected_text_nav: TextTreeSelection,
+    pub expanded_text_groups: [bool; 6],
+    pub details: ProjectDetails,
+    pub timeline: TimelineToolState,
+    pub imported_media: Vec<ImportedMediaAsset>,
+    /// Single active Media bin asset shown in the Player preview (`None` while marquee/multi-selected
+    /// so the Player remains on `"Player-Timeline 01"`, matching CapCut 10.0).
+    pub selected_media_id: Option<u64>,
+    /// All currently selected Media bin asset IDs (single-click, `Ctrl+Click`, `Shift+Click`, or marquee box select).
+    pub selected_media_ids: Vec<u64>,
+    pub timeline_clips: Vec<TimelineClip>,
+    pub next_timeline_clip_id: u64,
+    pub selected_timeline_clip_id: Option<u64>,
+    /// All currently selected Timeline clip IDs (single-click, `Ctrl+Click`, or marquee box select).
+    pub selected_timeline_clip_ids: Vec<u64>,
+    pub timeline_playhead_secs: f64,
+    pub main_track: MainTrackHeaderState,
+    /// Header toggle states for overlay video tracks (`index 0` = `track_index 1`, stacked upward).
+    pub overlay_tracks: Vec<OverlayTrackHeaderState>,
+    pub video_inspector_tab: VideoInspectorTab,
+    pub video_sub_tab: VideoBasicSubTab,
+    pub project_inspector_tab: ProjectInspectorTab,
+    pub global_edits: [bool; 6],
+    pub transform_expanded: bool,
+    pub timeline_undo_stack: Vec<Vec<TimelineClip>>,
+    pub timeline_redo_stack: Vec<Vec<TimelineClip>>,
+    /// Timeline ruler markers `(time_secs, color_idx)` placed via `M` / `Alt+M`.
+    pub timeline_markers: Vec<(f64, u8)>,
+    /// Rotating marker color palette index (`0..6`) advanced by `Alt+M` (`Add marker with new color`).
+    pub next_marker_color_idx: u8,
+    pub auto_saved_time: Option<String>,
+    pub preview_time_secs: f64,
+    pub next_media_id: u64,
+    pub credits_balance: u32,
+    pub player_title: String,
+    pub is_playing: bool,
+    /// Horizontal split ratio of left-column (Media+Details+Timeline) vs full-height right Player.
+    pub left_column_ratio: f32,
+    /// Horizontal split ratio between Media and Details inside the top-left row.
+    pub media_details_ratio: f32,
+    /// Vertical split ratio between Top (Media+Details) and Bottom (Timeline).
+    pub top_timeline_ratio: f32,
+}
+
+impl EditorWorkspaceState {
+    /// Creates a new empty project workspace matching CapCut 9.9's initial post-`Create project` view.
+    #[must_use]
+    pub fn new_project(draft_name: impl Into<String>, projects_root: impl Into<String>) -> Self {
+        Self {
+            layout_mode: EditorLayoutMode::Vertical,
+            active_media_tab: MediaMainTab::Media,
+            selected_tree_child: MediaTreeChild::Media,
+            // Only `Import` expanded on launch, matching CapCut 9.9 (`Yours`, `Generate`, `Spaces`, `Library`, `Dreamina` collapsed).
+            expanded_groups: [true, false, false, false, false, false],
+            // CapCut 10.0 `NewTextInspector.qml` L351: `Add text` selected by default; all expandable groups collapsed.
+            selected_text_nav: TextTreeSelection::AddText,
+            expanded_text_groups: [false; 6],
+            details: ProjectDetails::new_draft(draft_name, projects_root),
+            timeline: TimelineToolState::default(),
+            imported_media: Vec::new(),
+            selected_media_id: None,
+            selected_media_ids: Vec::new(),
+            timeline_clips: Vec::new(),
+            next_timeline_clip_id: 1,
+            selected_timeline_clip_id: None,
+            selected_timeline_clip_ids: Vec::new(),
+            timeline_playhead_secs: 0.0,
+            main_track: MainTrackHeaderState::default(),
+            overlay_tracks: Vec::new(),
+            video_inspector_tab: VideoInspectorTab::Video,
+            video_sub_tab: VideoBasicSubTab::Basic,
+            project_inspector_tab: ProjectInspectorTab::Project,
+            global_edits: [false; 6],
+            transform_expanded: true,
+            timeline_undo_stack: Vec::new(),
+            timeline_redo_stack: Vec::new(),
+            timeline_markers: Vec::new(),
+            next_marker_color_idx: 0,
+            auto_saved_time: None,
+            preview_time_secs: 0.0,
+            next_media_id: 1,
+            credits_balance: 500,
+            player_title: "Player-Timeline 01".to_owned(),
+            is_playing: false,
+            left_column_ratio: 0.6787,
+            media_details_ratio: 0.5609,
+            top_timeline_ratio: 0.5426,
+        }
+    }
+}
+
+/// Registers or resolves an imported media asset cleanly without creating duplicates.
+impl EditorWorkspaceState {
+    /// Finds an already-imported media asset matching `path` (normalized slash/case equality).
+    #[must_use]
+    pub fn find_imported_media_by_path(&self, path: &str) -> Option<u64> {
+        let key = normalize_media_path_key(path);
+        if key.is_empty() {
+            return None;
+        }
+        self.imported_media
+            .iter()
+            .find(|m| normalize_media_path_key(&m.path) == key)
+            .map(|m| m.id)
+    }
+
+    /// Returns normalized path keys for all currently imported media assets (used to skip duplicate
+    /// background decode work when the user re-imports an already-present file).
+    #[must_use]
+    pub fn imported_media_path_keys(&self) -> Vec<String> {
+        self.imported_media
+            .iter()
+            .map(|m| normalize_media_path_key(&m.path))
+            .filter(|k| !k.is_empty())
+            .collect()
+    }
+
+    /// Registers a newly imported media file OR reuses the existing asset when the same normalized
+    /// path is already present (`LocalMediaInfoGridViewModel::onSigImportFinished` `VECreator.dll`
+    /// `0x182d80ae0..0x182d80e6e` + `DraftStore::importMaterial` `videoeditor.dll` `0x181331670`).
+    /// Returns `(asset_id, is_new)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_imported_media(
+        &mut self,
+        path: String,
+        file_name: String,
+        kind: MediaAssetKind,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+        saved_hms: String,
+    ) -> (u64, bool) {
+        if let Some(existing_id) = self.find_imported_media_by_path(&path) {
+            let already_single_selected = self.selected_media_id == Some(existing_id)
+                && self.selected_media_ids.len() <= 1;
+            self.clear_timeline_selection();
+            if !already_single_selected {
+                self.select_single_media(existing_id);
+                self.preview_time_secs = 0.0;
+                self.is_playing = false;
+            }
+            self.auto_saved_time = Some(saved_hms);
+            return (existing_id, false);
+        }
+
+        let id = self.next_media_id;
+        self.next_media_id += 1;
+        self.imported_media.push(ImportedMediaAsset {
+            id,
+            path,
+            file_name,
+            kind,
+            duration_secs,
+            width,
+            height,
+            fps,
+        });
+        self.select_single_media(id);
+        self.clear_timeline_selection();
+        self.preview_time_secs = 0.0;
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        (id, true)
+    }
+
+    /// Applies CapCut 10.0's post-import Media bin selection (`VECreator.dll` `0x182d890db`):
+    /// single-item imports select and preview that item without disturbing an already-selected
+    /// preview; multi-item batch imports select all imported/matched items in the batch.
+    pub fn select_imported_media_batch(&mut self, ids: Vec<u64>, saved_hms: String) {
+        let mut unique: Vec<u64> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if self.imported_media.iter().any(|m| m.id == id) && !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        if unique.is_empty() {
+            return;
+        }
+        self.clear_timeline_selection();
+        if unique.len() == 1 {
+            let id = unique[0];
+            let already_single_selected =
+                self.selected_media_id == Some(id) && self.selected_media_ids.len() <= 1;
+            if !already_single_selected {
+                self.select_single_media(id);
+                self.preview_time_secs = 0.0;
+                self.is_playing = false;
+            }
+        } else {
+            self.set_media_box_selection(unique);
+        }
+        self.auto_saved_time = Some(saved_hms);
+    }
+}
+
+impl EditorWorkspaceState {
+    /// Registers a newly imported media file (or returns the existing asset ID if the same file
+    /// path is already imported), selects it for preview, and updates the auto-saved clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_imported_media(
+        &mut self,
+        path: String,
+        file_name: String,
+        kind: MediaAssetKind,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+        saved_hms: String,
+    ) -> u64 {
+        self.upsert_imported_media(
+            path,
+            file_name,
+            kind,
+            duration_secs,
+            width,
+            height,
+            fps,
+            saved_hms,
+        )
+        .0
+    }
+
+    /// Refines an already-imported media asset's metadata in-place once background probing completes.
+    pub fn update_imported_media_metadata(
+        &mut self,
+        id: u64,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        fps: f32,
+    ) {
+        if let Some(asset) = self.imported_media.iter_mut().find(|m| m.id == id) {
+            if duration_secs.is_finite() && duration_secs > 0.0 {
+                asset.duration_secs = duration_secs;
+            }
+            if width > 0 && height > 0 {
+                asset.width = width;
+                asset.height = height;
+            }
+            if fps.is_finite() && fps >= 1.0 {
+                asset.fps = fps;
+            }
+        }
+    }
+
+    /// Returns the currently selected imported media item for single-card preview (if any).
+    #[must_use]
+    pub fn selected_media(&self) -> Option<&ImportedMediaAsset> {
+        let id = self.selected_media_id?;
+        self.imported_media.iter().find(|m| m.id == id)
+    }
+
+    /// Returns `true` when `media_id` belongs to the active single or multi-item Media bin selection.
+    #[must_use]
+    pub fn is_media_selected(&self, media_id: u64) -> bool {
+        self.selected_media_id == Some(media_id) || self.selected_media_ids.contains(&media_id)
+    }
+
+    /// Returns `true` when at least one Media bin item is selected (single preview or marquee/multi-select).
+    #[must_use]
+    pub fn has_media_selection(&self) -> bool {
+        self.selected_media_id.is_some() || !self.selected_media_ids.is_empty()
+    }
+
+    /// Returns all currently selected Media bin asset IDs (deduped and restricted to live assets).
+    #[must_use]
+    pub fn selected_media_ids_effective(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self
+            .selected_media_ids
+            .iter()
+            .copied()
+            .filter(|id| self.imported_media.iter().any(|m| m.id == *id))
+            .collect();
+        if let Some(id) = self.selected_media_id {
+            if self.imported_media.iter().any(|m| m.id == id) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// Returns the count of selected Media bin items (shown in CapCut's `AI clipper` footer `"N items selected"`).
+    #[must_use]
+    pub fn selected_media_count(&self) -> usize {
+        self.selected_media_ids_effective().len()
+    }
+
+    /// Selects a single Media bin item and activates single-card Player preview.
+    pub fn select_single_media(&mut self, media_id: u64) {
+        self.selected_media_id = Some(media_id);
+        self.selected_media_ids.clear();
+        self.selected_media_ids.push(media_id);
+    }
+
+    /// Replaces the Media bin selection from a marquee rubber-band box or `Shift+Click` range.
+    /// Keeps `selected_media_id = None` so the Player stays on `"Player-Timeline 01"` (CapCut 10.0 REA).
+    pub fn set_media_box_selection(&mut self, media_ids: Vec<u64>) {
+        self.selected_media_ids.clear();
+        for id in media_ids {
+            if self.imported_media.iter().any(|m| m.id == id) && !self.selected_media_ids.contains(&id) {
+                self.selected_media_ids.push(id);
+            }
+        }
+        self.selected_media_id = None;
+    }
+
+    /// Toggles a Media bin item inside the multi-selection (`Ctrl+Click`).
+    pub fn toggle_media_selected(&mut self, media_id: u64) {
+        let mut ids = self.selected_media_ids_effective();
+        if let Some(pos) = ids.iter().position(|&id| id == media_id) {
+            ids.remove(pos);
+        } else if self.imported_media.iter().any(|m| m.id == media_id) {
+            ids.push(media_id);
+        }
+        self.selected_media_ids = ids;
+        self.selected_media_id = if self.selected_media_ids.len() == 1 {
+            Some(self.selected_media_ids[0])
+        } else {
+            None
+        };
+    }
+
+    /// Clears all selected Media bin items (both preview selection and multi-selection).
+    pub fn clear_media_selection(&mut self) {
+        self.selected_media_id = None;
+        self.selected_media_ids.clear();
+    }
+
+    /// Finds an imported media asset by id.
+    #[must_use]
+    pub fn media_by_id(&self, id: u64) -> Option<&ImportedMediaAsset> {
+        self.imported_media.iter().find(|m| m.id == id)
+    }
+
+    /// Returns true if the given media asset has at least one clip placed on the Timeline.
+    #[must_use]
+    pub fn is_media_added_to_timeline(&self, media_id: u64) -> bool {
+        self.timeline_clips.iter().any(|c| c.media_id == media_id)
+    }
+
+    /// Resets the panel split ratios for the active layout mode back to CapCut 10.0 defaults
+    /// (`1268×650`: `Media 470px`, `Details 368px`, `Player 400px`, `Top 325px`, `Timeline 274px`).
+    pub fn reset_current_layout(&mut self) {
+        self.left_column_ratio = 0.6787;
+        self.media_details_ratio = 0.5609;
+        self.top_timeline_ratio = 0.5426;
+    }
+
+    /// Returns whether the given left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_group_expanded(&self, group: MediaTreeGroup) -> bool {
+        self.expanded_groups[group as usize]
+    }
+
+    /// Toggles expansion for a left-tree accordion group.
+    pub fn toggle_group(&mut self, group: MediaTreeGroup) {
+        let idx = group as usize;
+        self.expanded_groups[idx] = !self.expanded_groups[idx];
+    }
+
+    /// Returns whether the given `Text` tab left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_text_group_expanded(&self, group: TextTreeGroup) -> bool {
+        group.has_children() && self.expanded_text_groups[group as usize]
+    }
+
+    /// Returns whether the given `Text` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_text_group_active(&self, group: TextTreeGroup) -> bool {
+        self.selected_text_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Text` tab left navigation tree
+    /// (`NewTextInspector.qml` `tabControl`): leaf items (`Add text`, `Auto captions`,
+    /// `Local captions`) activate directly; expandable groups (`Yours`, `Text effects`,
+    /// `Text template`) toggle expansion and select their first child when opened.
+    pub fn click_text_group(&mut self, group: TextTreeGroup) {
+        match group {
+            TextTreeGroup::AddText => {
+                self.selected_text_nav = TextTreeSelection::AddText;
+            }
+            TextTreeGroup::AutoCaptions => {
+                self.selected_text_nav = TextTreeSelection::AutoCaptions;
+            }
+            TextTreeGroup::LocalCaptions => {
+                self.selected_text_nav = TextTreeSelection::LocalCaptions;
+            }
+            TextTreeGroup::Yours | TextTreeGroup::TextEffects | TextTreeGroup::TextTemplate => {
+                let idx = group as usize;
+                self.expanded_text_groups[idx] = !self.expanded_text_groups[idx];
+                if self.expanded_text_groups[idx] && self.selected_text_nav.group() != group {
+                    if let Some(&first) = group.children().first() {
+                        self.selected_text_nav = TextTreeSelection::GroupChild(group, first);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Selects a sub-category child under an expandable `Text` tab group.
+    pub fn select_text_child(&mut self, group: TextTreeGroup, child: TextTreeChild) {
+        if group.children().contains(&child) {
+            self.expanded_text_groups[group as usize] = true;
+            self.selected_text_nav = TextTreeSelection::GroupChild(group, child);
+        }
+    }
+
+    /// Sanitizes and applies a renamed project title matching `MainWindowStyleTitleBar.qml`.
+    pub fn rename_project(&mut self, raw: &str) -> bool {
+        let filtered: String = raw
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\n' | '\r'))
+            .collect();
+        let cleaned: String = filtered
+            .trim()
+            .trim_start_matches('.')
+            .trim()
+            .chars()
+            .take(64)
+            .collect();
+        if cleaned.is_empty() {
+            return false;
+        }
+        self.details.name = cleaned;
+        true
+    }
+}
