@@ -257,6 +257,9 @@ impl ExportFrameRate {
         }
     }
 
+    /// Parses a project/draft frame-rate label (`"30.00fps"`, `"29.97 fps"`, `"24.00fps"`, etc.)
+    /// matching CapCut 10.0 `ExportVideoOptionsPanelModel::defaultFrameRate` (`VECreator.dll`
+    /// `0x1846f5e70`: exact `draft_->fps()` lookup with `30.0` fallback at `0x18859cb78`).
     #[must_use]
     pub fn from_project_label(label: &str) -> Self {
         let low = label.to_ascii_lowercase();
@@ -266,13 +269,29 @@ impl ExportFrameRate {
         if low.contains("59.94") {
             return Self::Fps5994;
         }
-        let digits: String = label.chars().filter(|c| c.is_ascii_digit()).collect();
-        match digits.parse::<u32>().unwrap_or(30) {
-            ..=24 => Self::Fps24,
-            25 => Self::Fps25,
-            26..=39 => Self::Fps30,
-            40..=54 => Self::Fps50,
-            _ => Self::Fps60,
+        let num_str: String = low
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit())
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let fps = num_str.parse::<f64>().unwrap_or(30.0);
+        if !fps.is_finite() || fps <= 0.0 {
+            return Self::Fps30;
+        }
+        if (fps - 29.97).abs() < 0.015 {
+            Self::Fps2997
+        } else if (fps - 59.94).abs() < 0.025 {
+            Self::Fps5994
+        } else if fps <= 24.5 {
+            Self::Fps24
+        } else if fps <= 27.5 {
+            Self::Fps25
+        } else if fps <= 39.5 {
+            Self::Fps30
+        } else if fps <= 54.5 {
+            Self::Fps50
+        } else {
+            Self::Fps60
         }
     }
 }
@@ -570,6 +589,7 @@ pub struct ExportDialogState {
     pub editing_cover: bool,
     pub cover_time_secs: f64,
     pub cover_texture: Option<egui::TextureHandle>,
+    resolution_user_modified: bool,
     cover_rx: Option<mpsc::Receiver<egui::ColorImage>>,
     folder_rx: Option<mpsc::Receiver<String>>,
     worker_rx: Option<mpsc::Receiver<ExportWorkerEvent>>,
@@ -587,6 +607,7 @@ impl Default for ExportDialogState {
             editing_cover: false,
             cover_time_secs: 0.0,
             cover_texture: None,
+            resolution_user_modified: false,
             cover_rx: None,
             folder_rx: None,
             worker_rx: None,
@@ -617,7 +638,12 @@ impl ExportDialogState {
         self.settings.timeline_name = "Timeline 01".to_owned();
         self.settings.title = title;
         self.settings.export_dir = dir;
-        self.settings.resolution = proj_res;
+        // CapCut 10.0 `ExportVideoOptionsPanelModel` (`VECreator.dll`):
+        // - `calcDefaultResolution` (`0x1846f4290`): saved `Resolution` (initial default `1080P` at `0x1885858f4`).
+        // - `defaultFrameRate` (`0x1846f5e70`): always tracks `draft_->fps()` first (default `30.0` at `0x18859cb78`).
+        if !self.resolution_user_modified {
+            self.settings.resolution = proj_res;
+        }
         self.settings.project_resolution = proj_res;
         self.settings.frame_rate = proj_fps;
         self.settings.project_fps = proj_fps;
@@ -721,7 +747,11 @@ impl ExportDialogState {
 
 fn normalize_color_space_label(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("SDR - Rec.709") || trimmed.eq_ignore_ascii_case("Rec.709") {
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("SDR - Rec.709")
+        || trimmed.eq_ignore_ascii_case("Rec.709")
+        || trimmed.eq_ignore_ascii_case("Rec.709 SDR")
+    {
         "Rec. 709 SDR".to_owned()
     } else {
         trimmed.to_owned()
@@ -2860,6 +2890,34 @@ pub fn show_export_dialog(
                                         combo_anchor_rect =
                                             Some((ExportOpenCombo::FrameRate, fr_rect));
                                     }
+                                    // CapCut `ExportVideoOptionsPanel.qml:581-595` (`pc_frame_default_revise_different`):
+                                    // shown when selected export frame rate differs from `draft_->fps()`.
+                                    if en && dialog.settings.frame_rate != dialog.settings.project_fps
+                                    {
+                                        ui.add_space(6.0);
+                                        let warn_lines = [
+                                            "The current frame rate is the same as that of the project.",
+                                            "Changing it may affect your video quality.",
+                                        ];
+                                        let (warn_r, _) = ui.allocate_exact_size(
+                                            Vec2::new(avail_w, 30.0),
+                                            Sense::hover(),
+                                        );
+                                        for (li, line) in warn_lines.iter().enumerate() {
+                                            cleartype_text.paint_left_center_w(
+                                                ui,
+                                                Pos2::new(
+                                                    warn_r.min.x,
+                                                    warn_r.min.y + 7.0 + (li as f32) * 14.0,
+                                                ),
+                                                line,
+                                                10.5,
+                                                CtWeight::Regular,
+                                                Color32::from_rgb(0x88, 0x88, 0x90),
+                                                modal_bg,
+                                            );
+                                        }
+                                    }
                                     ui.add_space(12.0);
 
                                     // Row 7: Color space (`Rec. 709 SDR`, both muted)
@@ -3884,7 +3942,18 @@ fn show_export_combo_popup(
 
     if let Some(idx) = picked {
         match which {
-            ExportOpenCombo::Resolution => dialog.settings.resolution = ExportResolution::ALL[idx],
+            ExportOpenCombo::Resolution => {
+                let picked_res = ExportResolution::ALL[idx];
+                dialog.settings.resolution = picked_res;
+                dialog.resolution_user_modified = true;
+                // CapCut 10.0 `ExportVideoOptionsPanelModel` (`0x1846f6963`: `cmp [rsi+0x234], 0x1000`):
+                // resolutions exceeding 4096px width (8K) switch H.264 to HEVC automatically.
+                if picked_res == ExportResolution::K8
+                    && dialog.settings.codec == ExportVideoCodec::H264
+                {
+                    dialog.settings.codec = ExportVideoCodec::Hevc;
+                }
+            }
             ExportOpenCombo::Bitrate => dialog.settings.bitrate_mode = ExportBitrateMode::ALL[idx],
             ExportOpenCombo::Codec => {
                 dialog.settings.codec = ExportVideoCodec::ALL[idx];
@@ -4437,6 +4506,56 @@ mod tests {
         assert_eq!(resolve_output_dimensions(1080, 9.0 / 16.0), (1080, 1920));
         assert_eq!(resolve_output_dimensions(2160, 16.0 / 9.0), (3840, 2160));
         assert_eq!(resolve_output_dimensions(4320, 16.0 / 9.0), (7680, 4320));
+    }
+
+    #[test]
+    fn export_defaults_and_draft_fps_mapping_match_capcut_10_rea() {
+        // Every CapCut Modify Project Settings / `ProjectDetails` FPS format must map to its exact preset
+        // (regression test: `"30.00fps"` previously concatenated digits into `3000` -> `60fps`!).
+        assert_eq!(ExportFrameRate::from_project_label("24.00fps"), ExportFrameRate::Fps24);
+        assert_eq!(ExportFrameRate::from_project_label("24.00 fps"), ExportFrameRate::Fps24);
+        assert_eq!(ExportFrameRate::from_project_label("25.00fps"), ExportFrameRate::Fps25);
+        assert_eq!(ExportFrameRate::from_project_label("29.97fps"), ExportFrameRate::Fps2997);
+        assert_eq!(ExportFrameRate::from_project_label("30.00fps"), ExportFrameRate::Fps30);
+        assert_eq!(ExportFrameRate::from_project_label("30.00 fps"), ExportFrameRate::Fps30);
+        assert_eq!(ExportFrameRate::from_project_label("30fps"), ExportFrameRate::Fps30);
+        assert_eq!(ExportFrameRate::from_project_label("50.00fps"), ExportFrameRate::Fps50);
+        assert_eq!(ExportFrameRate::from_project_label("59.94fps"), ExportFrameRate::Fps5994);
+        assert_eq!(ExportFrameRate::from_project_label("60.00fps"), ExportFrameRate::Fps60);
+        assert_eq!(ExportFrameRate::from_project_label(""), ExportFrameRate::Fps30);
+
+        // Fresh CapCut 10.0 project defaults when opening Export (`ExportVideoOptionsPanelModel` REA):
+        // Resolution=`1080P`, Bit rate=`Recommended`, Codec=`H.264`, Format=`mp4`, Frame rate=`30fps`,
+        // Color space=`Rec. 709 SDR`, Video=checked, Remove watermark=ON, Sync=checked, Audio/GIF/Captions=OFF.
+        let mut ws = EditorWorkspaceState::new_project("1214", "C:/Projects");
+        let mut dlg = ExportDialogState::default();
+        dlg.open_for_project(&ws);
+        assert_eq!(dlg.settings.resolution, ExportResolution::P1080);
+        assert_eq!(dlg.settings.bitrate_mode, ExportBitrateMode::Recommended);
+        assert_eq!(dlg.settings.codec, ExportVideoCodec::H264);
+        assert_eq!(dlg.settings.format, ExportVideoFormat::Mp4);
+        assert_eq!(dlg.settings.frame_rate, ExportFrameRate::Fps30);
+        assert_eq!(dlg.settings.project_fps, ExportFrameRate::Fps30);
+        assert_eq!(dlg.settings.color_space, "Rec. 709 SDR");
+        assert!(dlg.settings.video_enabled);
+        assert!(dlg.settings.remove_watermark);
+        assert!(dlg.settings.sync_to_space);
+        assert!(!dlg.settings.audio_enabled);
+        assert!(!dlg.settings.gif_enabled);
+        assert!(!dlg.settings.captions_enabled);
+        assert!(!dlg.settings.copyright_check);
+
+        // Changing project FPS to 24.00fps updates Export default Frame rate to 24fps;
+        // overriding Frame rate inside Export resets back to draft FPS on reopen (`defaultFrameRate` 0x1846f5e70),
+        // while user's Resolution/Bitrate/Codec/Format choices persist (`Modules/Export`).
+        ws.details.frame_rate = "24.00fps".to_owned();
+        dlg.settings.resolution = ExportResolution::K4;
+        dlg.resolution_user_modified = true;
+        dlg.settings.frame_rate = ExportFrameRate::Fps60;
+        dlg.open_for_project(&ws);
+        assert_eq!(dlg.settings.resolution, ExportResolution::K4);
+        assert_eq!(dlg.settings.frame_rate, ExportFrameRate::Fps24);
+        assert_eq!(dlg.settings.project_fps, ExportFrameRate::Fps24);
     }
 
     #[test]

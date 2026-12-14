@@ -3110,6 +3110,26 @@ fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
     assert!(!st.is_playing);
     assert!(!ui_st.pro_popup_open);
     assert_eq!(ui_st.export_dialog.settings.title, "TitlebarRea");
+    assert_eq!(
+        ui_st.export_dialog.settings.resolution,
+        crate::export_dialog::ExportResolution::P1080
+    );
+    assert_eq!(
+        ui_st.export_dialog.settings.bitrate_mode,
+        crate::export_dialog::ExportBitrateMode::Recommended
+    );
+    assert_eq!(
+        ui_st.export_dialog.settings.codec,
+        crate::export_dialog::ExportVideoCodec::H264
+    );
+    assert_eq!(
+        ui_st.export_dialog.settings.format,
+        crate::export_dialog::ExportVideoFormat::Mp4
+    );
+    assert_eq!(
+        ui_st.export_dialog.settings.frame_rate,
+        crate::export_dialog::ExportFrameRate::Fps30
+    );
 
     for stage in [
         crate::export_dialog::ExportUiStage::Home,
@@ -3148,6 +3168,7 @@ fn capcut_10_titlebar_export_pro_share_and_credits_dialogs_match_rea() {
     trigger_open_share_dialog(&mut st, &mut ui_st, 4.0);
     assert!(ui_st.share_dialog_open);
     assert_eq!(ui_st.share_stage, ShareDialogStage::Prepare);
+    assert_eq!(ui_st.share_fps_idx, 2); // default 30.00fps project -> 30fps (index 2)
     assert!(estimate_share_size_bytes(2, 3, 10.0) > estimate_share_size_bytes(0, 2, 10.0));
 
     for (t, stage) in [
