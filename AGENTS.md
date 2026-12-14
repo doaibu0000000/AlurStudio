@@ -8,7 +8,7 @@ Dokumen ini menjadi acuan wajib bagi pengembang manusia maupun agent AI yang bek
 
 ## 1. Status & Visi Skala Proyek
 
-- **Status saat ini**: **Tingkat 3 (Small Cargo Workspace)** dengan 2 crate aktif: `crates/capcut-core` dan `crates/capcut-app`.
+- **Status saat ini**: **Tingkat 4 (Modular Multi-Crate Application)** dengan 5 crate aktif: `crates/capcut-core`, `crates/timeline`, `crates/media`, `crates/audio`, dan `crates/capcut-app`.
 - **Target jangka panjang**: **Tingkat 5 (Large-Scale, Plugin Architecture)** dengan pemisahan crate engine domain yang tegas, dependensi satu arah, dan batas trait yang stabil untuk plugin pihak ketiga.
 - **Prinsip utama**: *growth-ready tanpa over-engineering* — siapkan batas tanggung jawab sejak dini melalui dokumentasi, tetapi aktifkan crate kode hanya ketika implementasi nyata dimulai.
 
@@ -20,8 +20,8 @@ Dokumen ini menjadi acuan wajib bagi pengembang manusia maupun agent AI yang bek
 |---|---|---|
 | **Tingkat 1** | Single Crate / Prototype | Satu binary atau library kecil (`src/main.rs` + beberapa modul). Cocok untuk eksperimen awal. |
 | **Tingkat 2** | Structured Single Crate | Satu crate terstruktur dengan pemisahan modul internal (`ui/`, `core/`, `io/`) dan unit test dasar. |
-| **Tingkat 3** | **Small Cargo Workspace** *(saat ini)* | Workspace dengan 2–4 crate aktif yang memisahkan domain/inti (`capcut-core`) dari shell aplikasi (`capcut-app`). |
-| **Tingkat 4** | Modular Multi-Crate Application | Domain besar (timeline, media, render, audio, project, export, CLI) dipisah menjadi crate independen dengan batas trait tegas dan build inkremental cepat. |
+| **Tingkat 3** | Small Cargo Workspace | Workspace dengan 2–4 crate aktif yang memisahkan domain/inti (`capcut-core`) dari shell aplikasi (`capcut-app`). |
+| **Tingkat 4** | **Modular Multi-Crate Application** *(saat ini)* | Domain besar (`timeline`, `media`, `audio`, dan berikutnya `render`, `effects`, `text`, `project`, `export`, `cli`) dipisah menjadi crate independen dengan batas trait tegas dan build inkremental cepat. |
 | **Tingkat 5** | **Large-Scale, Plugin Architecture** *(target)* | Kontrak `plugin-api` stabil (trait + manifest + ABI/sandbox), dukungan ekstensi efek/codec/workflow pihak ketiga, uji integrasi & golden render otomatis. |
 | **Tingkat 6** | Multi-Product Ecosystem / Platform | Monorepo lintas produk (desktop, cloud worker, SDK publik, marketplace) dengan rilis dan versioning independen per paket. |
 
@@ -31,7 +31,7 @@ Dokumen ini menjadi acuan wajib bagi pengembang manusia maupun agent AI yang bek
 
 1. **Workspace `Cargo.toml` hanya memuat crate aktif**
    - **JANGAN** memasukkan crate berstatus `planned` ke `members` pada `Cargo.toml` workspace.
-   - Saat ini hanya `crates/capcut-core` dan `crates/capcut-app` yang terdaftar di `members`.
+   - Saat ini 5 crate aktif terdaftar di `members`: `crates/capcut-core`, `crates/timeline`, `crates/media`, `crates/audio`, dan `crates/capcut-app`.
 2. **Dilarang membuat kerangka kode kosong**
    - **JANGAN** membuat `Cargo.toml`, `lib.rs`, `main.rs`, atau kode stub kosong di dalam crate berstatus `planned`.
    - **JANGAN** membuat subfolder di dalam `src/` sebelum ada file kode pertama yang mengisinya.

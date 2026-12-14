@@ -2,7 +2,7 @@
 
 Status: active
 
-Dokumen ini memetakan seluruh crate aktif maupun terencana di repositori AlurStudio, batas tanggung jawabnya, serta aturan arah dependensi satu arah untuk mendukung pertumbuhan dari **Tingkat 3** (small Cargo workspace) menuju **Tingkat 5** (large-scale, plugin architecture).
+Dokumen ini memetakan seluruh crate aktif maupun terencana di repositori AlurStudio, batas tanggung jawabnya, serta aturan arah dependensi satu arah untuk mendukung pertumbuhan di **Tingkat 4** (modular multi-crate application) menuju **Tingkat 5** (large-scale, plugin architecture).
 
 ---
 
@@ -12,19 +12,19 @@ Dokumen ini memetakan seluruh crate aktif maupun terencana di repositori AlurStu
 
 | Crate | Status | Tanggung Jawab |
 |---|---|---|
-| `crates/capcut-core` | `active` | Fondasi domain murni: identitas aplikasi, token warna/tema, metrik tata letak, dan model state bebas-UI. |
-| `crates/capcut-app` | `active` | Shell aplikasi desktop native (`alurstudio`), rendering UI (`egui`/`eframe`), integrasi jendela OS, dan komposisi workspace. |
+| `crates/capcut-core` | `active` | Fondasi domain murni (`0` internal deps): identitas aplikasi, token warna/tema (`LVColor`), metrik tata letak, navigasi, dan DTO proyek/media bebas-UI. |
+| `crates/timeline` | `active` | Model timeline non-destruktif bebas-UI: multi-track, clip, linkage, evaluator (`TimelineEvaluator`), operasi edit undo/redo (`EditCommand`), dan `EditorWorkspaceState`. |
+| `crates/media` | `active` | Engine media bebas-UI: `RgbaFrame`, `RepaintNotifier`, trait `MediaProbe`/`VideoDecoder`/`FrameCache`, parser header MP4 murni, decode FFmpeg, scrub frame cache, seek worker, dan video slot. |
+| `crates/audio` | `active` | Engine audio bebas-UI: trait `AudioEngine`/`AudioSink`/`AudioEffect`, lookahead master limiter DSP, VU metering `dBToRatio`, waveform peak folder 2100 Hz, mixer stereo multi-track, dan playback/scrub audio. |
+| `crates/capcut-app` | `active` | Shell aplikasi desktop native (`alurstudio`), rendering UI (`egui`/`eframe`) modular (`editor/*`), adaptor GUI untuk `media`/`audio`, integrasi jendela OS, dan komposisi workspace. |
 
 ### Crate Terencana (Kerangka `README.md` saja, belum masuk `Cargo.toml`)
 
 | Crate | Status | Lapisan | Tanggung Jawab Singkat |
 |---|---|---|---|
 | `crates/plugin-api` | `planned` | Kontrak | Trait stabil, manifest, versi ABI, dan batas sandbox plugin pihak ketiga. |
-| `crates/timeline` | `planned` | Domain Inti | Model timeline non-destruktif: track, clip, keyframe, snapping, dan operasi edit undo/redo. |
-| `crates/media` | `planned` | Engine | Probing metadata, demux, decode video/audio, proxy, dan cache thumbnail. |
 | `crates/text` | `planned` | Engine | Tata letak teks, font shaping, styling, subtitle/captions, dan animasi teks. |
 | `crates/effects` | `planned` | Engine | Efek visual, color grading, transisi, masking, dan registri parameter efek. |
-| `crates/audio` | `planned` | Engine | Mixing multi-track, resampling, DSP dasar, waveform, dan playback audio. |
 | `crates/render` | `planned` | Engine | Render graph DAG, GPU/CPU compositing, manajemen frame pool, dan sinkronisasi preview. |
 | `crates/project` | `planned` | Persistensi | Skema berkas proyek berversi, serialisasi atomik, migrasi skema, dan autosave. |
 | `crates/export` | `planned` | Pipeline | Orkestrasi render offline, encoding video/audio, muxing, preset ekspor, dan antrean job. |
