@@ -236,7 +236,8 @@ impl MediaTreeChild {
 
 /// Top-level left sidebar entries inside the Editor `Text` tab (`NewTextInspector.qml` L48-111 & L345):
 /// `Add text` (leaf), `Yours` (`v`), `Text effects` (`v`), `Text template` (`v`),
-/// `Auto captions` (leaf), and `Local captions` (leaf).
+/// `Auto captions` (leaf), `Local captions` (leaf), and `Generate AI font` (leaf,
+/// `NewTextInspector.qml` L76-109 `cc_pc_aifont_title_generateaifont`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextTreeGroup {
     AddText,
@@ -245,16 +246,18 @@ pub enum TextTreeGroup {
     TextTemplate,
     AutoCaptions,
     LocalCaptions,
+    GenerateAiFont,
 }
 
 impl TextTreeGroup {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::AddText,
         Self::Yours,
         Self::TextEffects,
         Self::TextTemplate,
         Self::AutoCaptions,
         Self::LocalCaptions,
+        Self::GenerateAiFont,
     ];
 
     #[must_use]
@@ -266,6 +269,7 @@ impl TextTreeGroup {
             Self::TextTemplate => "Text template",
             Self::AutoCaptions => "Auto captions",
             Self::LocalCaptions => "Local captions",
+            Self::GenerateAiFont => "Generate AI font",
         }
     }
 
@@ -279,7 +283,10 @@ impl TextTreeGroup {
     #[must_use]
     pub const fn children(self) -> &'static [TextTreeChild] {
         match self {
-            Self::AddText | Self::AutoCaptions | Self::LocalCaptions => &[],
+            Self::AddText
+            | Self::AutoCaptions
+            | Self::LocalCaptions
+            | Self::GenerateAiFont => &[],
             Self::Yours => &[
                 TextTreeChild::Favorites,
                 TextTreeChild::MyPresets,
@@ -376,6 +383,7 @@ pub enum TextTreeSelection {
     GroupChild(TextTreeGroup, TextTreeChild),
     AutoCaptions,
     LocalCaptions,
+    GenerateAiFont,
 }
 
 impl TextTreeSelection {
@@ -387,6 +395,7 @@ impl TextTreeSelection {
             Self::GroupChild(group, _) => group,
             Self::AutoCaptions => TextTreeGroup::AutoCaptions,
             Self::LocalCaptions => TextTreeGroup::LocalCaptions,
+            Self::GenerateAiFont => TextTreeGroup::GenerateAiFont,
         }
     }
 
@@ -398,6 +407,7 @@ impl TextTreeSelection {
             Self::GroupChild(_, child) => child.label(),
             Self::AutoCaptions => "Auto captions",
             Self::LocalCaptions => "Local captions",
+            Self::GenerateAiFont => "Generate AI font",
         }
     }
 }

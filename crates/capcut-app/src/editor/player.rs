@@ -893,6 +893,16 @@ pub(super) fn show_player_panel(
                 );
             }
 
+            // Live CapCut 10.0 active caption / bilingual subtitle overlay synced to playhead.
+            paint_player_caption_overlay(
+                ui,
+                &canvas_painter,
+                base_rect,
+                display_timeline_sample_secs,
+                state,
+                cleartype_text,
+            );
+
             // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
             // rotated `1px #FFFFFF` selection frame, `16×16` top-left delete button (`close2.svg`),
             // `9×9` corner scale dots (`dotRT/dotLB/dotRB`), `16×16` bottom rotate handle (`rotation.svg`),
@@ -1377,6 +1387,90 @@ pub(super) fn player_bar_tooltip_anchor(btn_rect: Rect, window_rect: Rect) -> Po
 /// - `operator_safe`: 5% action-safe & 10% title-safe `0.5px` white inset rectangles (`L43-62`).
 /// - `social_tex`: exact CapCut 10.0 `144×256` vector-rasterized `mask_tiktok.svg` /
 ///   `mask_youtube.svg` / `mask_instagram.svg` texture with `#60000000` `DropShadow` (`L21-104`).
+/// Renders active Timeline caption clips (and optional bilingual second lines) centered near
+/// the bottom of the Video Player frame, synced live to the current playhead timestamp.
+fn paint_player_caption_overlay(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    frame_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let active = state.active_captions_at(playhead_secs);
+    if active.is_empty() || !frame_rect.is_positive() {
+        return;
+    }
+    let primary_px = (frame_rect.height() * 0.044).clamp(11.5, 22.0);
+    let bilingual_px = (primary_px * 0.82).clamp(10.0, 18.0);
+    let pad_x = 12.0;
+    let pad_y = 6.0;
+    let pill_bg = Color32::from_rgba_unmultiplied(12, 12, 14, 175);
+    let pill_blend = Color32::from_rgb(0x16, 0x16, 0x19);
+    let mut anchor_bottom = (frame_rect.max.y - (frame_rect.height() * 0.085).clamp(14.0, 44.0)).round();
+
+    for clip in active.into_iter().rev() {
+        let has_bi = clip
+            .bilingual_text
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let p_w = cleartype_text.measure_width(ui, &clip.text, primary_px, CtWeight::SemiBold, Color32::WHITE, pill_blend);
+        let b_w = clip.bilingual_text.as_deref().map_or(0.0, |b| {
+            cleartype_text.measure_width(ui, b.trim(), bilingual_px, CtWeight::Regular, Color32::from_rgb(0xE8, 0xEC, 0xF2), pill_blend)
+        });
+        let box_w = (p_w.max(b_w) + pad_x * 2.0).min(frame_rect.width() - 20.0);
+        let box_h = if has_bi {
+            primary_px + bilingual_px + pad_y * 2.0 + 6.0
+        } else {
+            primary_px + pad_y * 2.0 + 2.0
+        };
+        let pill = Rect::from_min_size(
+            Pos2::new((frame_rect.center().x - box_w * 0.5).round(), (anchor_bottom - box_h).round()),
+            Vec2::new(box_w, box_h),
+        );
+        painter.rect_filled(pill, CornerRadius::same(5), pill_bg);
+        if !clip.filler_words.is_empty() {
+            painter.rect_stroke(
+                pill,
+                CornerRadius::same(5),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xC8, 0x3D, 160)),
+                StrokeKind::Inside,
+            );
+        }
+        let cx = pill.center().x.round();
+        let primary_y = if has_bi {
+            (pill.min.y + pad_y + primary_px * 0.52).round()
+        } else {
+            pill.center().y.round()
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(pill.shrink2(Vec2::new(6.0, 2.0))), |ui| {
+            ui.set_clip_rect(pill.shrink2(Vec2::new(6.0, 2.0)));
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cx, primary_y),
+                &clip.text,
+                primary_px,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                pill_blend,
+            );
+            if let Some(bi) = clip.bilingual_text.as_deref().filter(|s| !s.trim().is_empty()) {
+                let bi_y = (pill.max.y - pad_y - bilingual_px * 0.48).round();
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(cx, bi_y),
+                    bi.trim(),
+                    bilingual_px,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xE8, 0xEC, 0xF2),
+                    pill_blend,
+                );
+            }
+        });
+        anchor_bottom = pill.min.y - 6.0;
+    }
+}
+
 pub(super) fn paint_player_safe_area_overlay(
     canvas_painter: &egui::Painter,
     base_rect: Rect,

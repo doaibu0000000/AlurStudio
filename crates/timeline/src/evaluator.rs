@@ -29,13 +29,20 @@ impl TimelineEvaluator for EditorWorkspaceState {
 }
 
 impl EditorWorkspaceState {
-    /// Total duration across all Timeline tracks (main + overlay).
+    /// Total duration across all Timeline tracks (main + overlay + captions).
     #[must_use]
     pub fn timeline_duration_secs(&self) -> f64 {
-        self.timeline_clips
+        let clip_max = self
+            .timeline_clips
             .iter()
             .map(TimelineClip::end_secs)
-            .fold(0.0_f64, f64::max)
+            .fold(0.0_f64, f64::max);
+        let cap_max = self
+            .caption_clips
+            .iter()
+            .map(|c| c.end_secs)
+            .fold(0.0_f64, f64::max);
+        clip_max.max(cap_max)
     }
 
     /// Total duration of the main video track (`track_index == 0`).

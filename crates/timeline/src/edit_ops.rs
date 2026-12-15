@@ -701,7 +701,7 @@ impl EditorWorkspaceState {
             })
             .collect();
         if removable.is_empty() {
-            return false;
+            return self.delete_selected_caption_clip();
         }
         let link_overlays = self.timeline.linkage && self.timeline.linkage_settings.overlay;
         let main_before: Vec<(u64, f64, f64)> = self

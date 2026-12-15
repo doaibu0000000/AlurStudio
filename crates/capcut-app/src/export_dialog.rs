@@ -2626,6 +2626,11 @@ fn start_export_job(
 ) {
     dialog.settings.title = clean_export_title_on_blur(&dialog.settings.title);
     let snapshot = build_timeline_export_snapshot(state);
+    let caption_clips = if state.caption_track_hidden {
+        Vec::new()
+    } else {
+        state.caption_clips.clone()
+    };
     dialog.settings.canvas_aspect_ratio = snapshot.canvas_aspect_ratio;
     let settings = dialog.settings.clone();
     let (tx, rx) = mpsc::channel();
@@ -2748,11 +2753,18 @@ fn start_export_job(
                 &settings.title,
                 settings.caption_format.extension(),
             );
-            let content = build_caption_export_content(
-                &settings.title,
-                snapshot.total_duration_secs,
-                settings.caption_format,
-            );
+            let content = if !caption_clips.is_empty() {
+                match settings.caption_format {
+                    ExportCaptionFormat::Srt => timeline::format_captions_as_srt(&caption_clips),
+                    ExportCaptionFormat::Txt => timeline::format_captions_as_txt(&caption_clips),
+                }
+            } else {
+                build_caption_export_content(
+                    &settings.title,
+                    snapshot.total_duration_secs,
+                    settings.caption_format,
+                )
+            };
             if let Err(e) = std::fs::write(&cap_path, content.as_bytes()) {
                 let _ = tx.send(ExportWorkerEvent::Finished {
                     exported_paths,

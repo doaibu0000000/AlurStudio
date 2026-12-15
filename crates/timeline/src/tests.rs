@@ -1202,8 +1202,8 @@ fn capcut_10_split_at_cursor_time_and_directional_select_match_rea() {
 fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     let mut state = EditorWorkspaceState::new_project("1211", "C:/Drafts");
 
-    // CapCut 10.0 `NewTextInspector.qml`: 6 top-level rows, `Add text` active by default,
-    // and only `Yours`, `Text effects`, `Text template` have disclosure chevrons/children.
+    // CapCut 10.0 `NewTextInspector.qml`: 7 top-level rows (including `Generate AI font`),
+    // `Add text` active by default, and only `Yours`, `Text effects`, `Text template` have children.
     let labels: Vec<&str> = TextTreeGroup::ALL.iter().map(|g| g.label()).collect();
     assert_eq!(
         labels,
@@ -1214,6 +1214,7 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
             "Text template",
             "Auto captions",
             "Local captions",
+            "Generate AI font",
         ]
     );
     assert!(!TextTreeGroup::AddText.has_children());
@@ -1222,6 +1223,7 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     assert!(TextTreeGroup::TextTemplate.has_children());
     assert!(!TextTreeGroup::AutoCaptions.has_children());
     assert!(!TextTreeGroup::LocalCaptions.has_children());
+    assert!(!TextTreeGroup::GenerateAiFont.has_children());
 
     assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
     assert!(state.is_text_group_active(TextTreeGroup::AddText));
@@ -1253,8 +1255,76 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     state.click_text_group(TextTreeGroup::LocalCaptions);
     assert_eq!(state.selected_text_nav, TextTreeSelection::LocalCaptions);
 
+    state.click_text_group(TextTreeGroup::GenerateAiFont);
+    assert_eq!(state.selected_text_nav, TextTreeSelection::GenerateAiFont);
+    assert!(!state.is_text_group_expanded(TextTreeGroup::GenerateAiFont));
+
     state.click_text_group(TextTreeGroup::AddText);
     assert_eq!(state.selected_text_nav, TextTreeSelection::AddText);
+}
+
+#[test]
+fn caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work() {
+    use crate::{format_captions_as_srt, format_captions_as_txt, parse_subtitle_file_content, CaptionClip};
+
+    let mut state = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    let first = vec![CaptionClip {
+        id: 0,
+        lane_index: 0,
+        start_secs: 0.5,
+        end_secs: 2.0,
+        text: "Hello world".to_owned(),
+        bilingual_text: Some("Halo dunia".to_owned()),
+        filler_words: vec![],
+        spoken_language: "English".to_owned(),
+        hidden: false,
+    }];
+    assert_eq!(state.apply_generated_captions(first, false), 1);
+    assert_eq!(state.active_captions_at(1.0).len(), 1);
+    assert_eq!(state.active_captions_at(2.5).len(), 0);
+    assert!((state.timeline_duration_secs() - 2.0).abs() < 1e-6);
+
+    // Non-clearing regeneration stacks overlapping captions on lane 1; clearing replaces lane 0.
+    let second = vec![CaptionClip {
+        id: 0,
+        lane_index: 0,
+        start_secs: 0.8,
+        end_secs: 2.5,
+        text: "Second pass".to_owned(),
+        bilingual_text: None,
+        filler_words: vec!["um".to_owned()],
+        spoken_language: "Auto detect".to_owned(),
+        hidden: false,
+    }];
+    assert_eq!(state.apply_generated_captions(second.clone(), false), 1);
+    assert_eq!(state.caption_clips.len(), 2);
+    assert_eq!(state.caption_clips[1].lane_index, 1);
+
+    assert_eq!(state.apply_generated_captions(second, true), 1);
+    assert_eq!(state.caption_clips.len(), 1);
+    assert_eq!(state.caption_clips[0].lane_index, 0);
+
+    // SRT / LRC / ASS parsing and SRT/TXT formatting round-trip.
+    let srt = format_captions_as_srt(&state.caption_clips);
+    assert!(srt.contains("00:00:00,800 --> 00:00:02,500"));
+    assert!(srt.contains("Second pass"));
+    assert_eq!(format_captions_as_txt(&state.caption_clips), "Second pass\n");
+
+    let parsed_srt = parse_subtitle_file_content("srt", &srt);
+    assert_eq!(parsed_srt.len(), 1);
+    assert_eq!(parsed_srt[0].text, "Second pass");
+
+    let parsed_lrc = parse_subtitle_file_content("lrc", "[00:01.50]First line\n[00:03.20]Second line\n");
+    assert_eq!(parsed_lrc.len(), 2);
+    assert_eq!(parsed_lrc[0].text, "First line");
+
+    let parsed_ass = parse_subtitle_file_content(
+        "ass",
+        "Dialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\i1}Styled caption\\NLine two\n",
+    );
+    assert_eq!(parsed_ass.len(), 1);
+    assert_eq!(parsed_ass[0].text, "Styled caption");
+    assert_eq!(parsed_ass[0].bilingual_text.as_deref(), Some("Line two"));
 }
 
 #[test]
