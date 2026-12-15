@@ -873,6 +873,7 @@ struct TimelineMarqueeState {
     started_in_bottom_adsorb: bool,
     additive: bool,
     base_selection: Vec<u64>,
+    base_caption_selection: Vec<u64>,
     active: bool,
     current_rect: Rect,
 }
@@ -1443,7 +1444,9 @@ pub fn show_editor_workspace(
     // 3. Render the 4 docked panels.
     show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
     let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
-    if state.selected_caption_clip_id.is_some() && !marquee_dragging {
+    let has_cap_sel = !state.selected_caption_clip_ids_effective().is_empty();
+    let has_clip_sel = !state.selected_timeline_clip_ids_effective().is_empty();
+    if has_cap_sel && !has_clip_sel && !marquee_dragging {
         caption_inspector_ui::show_caption_inspector_panel(
             ui,
             rects.details,
@@ -1451,7 +1454,7 @@ pub fn show_editor_workspace(
             ui_state,
             cleartype_text,
         );
-    } else if state.selected_timeline_clip().is_some() && !marquee_dragging {
+    } else if has_clip_sel && !has_cap_sel && state.selected_timeline_clip().is_some() && !marquee_dragging {
         let is_selected_audio = state
             .selected_timeline_clip()
             .and_then(|c| state.effective_clip_kind(c))

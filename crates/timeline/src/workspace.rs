@@ -1017,11 +1017,48 @@ impl EditorWorkspaceState {
         added
     }
 
+    /// Returns deduplicated currently selected caption clip IDs filtered to existing clips.
+    #[must_use]
+    pub fn selected_caption_clip_ids_effective(&self) -> Vec<u64> {
+        let mut out = Vec::with_capacity(self.selected_caption_clip_ids.len() + 1);
+        for &id in &self.selected_caption_clip_ids {
+            if self.caption_clips.iter().any(|c| c.id == id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        if let Some(id) = self.selected_caption_clip_id {
+            if self.caption_clips.iter().any(|c| c.id == id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
     /// Returns whether the given caption clip ID is currently selected.
     #[must_use]
     pub fn is_caption_clip_selected(&self, clip_id: u64) -> bool {
         self.selected_caption_clip_id == Some(clip_id)
             || self.selected_caption_clip_ids.contains(&clip_id)
+    }
+
+    /// Replaces the caption clip selection with a deduplicated set of IDs WITHOUT clearing
+    /// video/audio clip selection (used by marquee box select & `Ctrl+A` mixed selection).
+    pub fn set_caption_clip_selection(&mut self, clip_ids: Vec<u64>) {
+        self.selected_caption_clip_ids.clear();
+        for id in clip_ids {
+            if self.caption_clips.iter().any(|c| c.id == id)
+                && !self.selected_caption_clip_ids.contains(&id)
+            {
+                self.selected_caption_clip_ids.push(id);
+            }
+        }
+        self.selected_caption_clip_id = self.selected_caption_clip_ids.first().copied();
+    }
+
+    /// Clears only caption clip selection (e.g. when locking the Caption track).
+    pub fn clear_caption_selection(&mut self) {
+        self.selected_caption_clip_id = None;
+        self.selected_caption_clip_ids.clear();
     }
 
     /// Selects a single caption clip exclusively (clearing video/audio selection).
@@ -1033,19 +1070,58 @@ impl EditorWorkspaceState {
         self.selected_caption_clip_ids.push(clip_id);
     }
 
-    /// Toggles a caption clip in the active caption multi-selection (`Ctrl+Click`).
+    /// Toggles a caption clip in the active multi-selection (`Ctrl+Click`), preserving any
+    /// simultaneously selected video/audio clips (matching CapCut 10.0 mixed selection).
     pub fn toggle_caption_clip_selected(&mut self, clip_id: u64) {
-        self.selected_timeline_clip_id = None;
-        self.selected_timeline_clip_ids.clear();
-        if let Some(pos) = self.selected_caption_clip_ids.iter().position(|&id| id == clip_id) {
-            self.selected_caption_clip_ids.remove(pos);
-            if self.selected_caption_clip_id == Some(clip_id) {
-                self.selected_caption_clip_id = self.selected_caption_clip_ids.last().copied();
-            }
-        } else {
-            self.selected_caption_clip_ids.push(clip_id);
-            self.selected_caption_clip_id = Some(clip_id);
+        let mut ids = self.selected_caption_clip_ids_effective();
+        if let Some(pos) = ids.iter().position(|&id| id == clip_id) {
+            ids.remove(pos);
+        } else if self.caption_clips.iter().any(|c| c.id == clip_id) {
+            ids.push(clip_id);
         }
+        self.set_caption_clip_selection(ids);
+    }
+
+    /// Shifts all specified caption clip IDs horizontally by `delta_secs` (clamped at `>= 0.0s`).
+    pub fn shift_caption_clips(&mut self, clip_ids: &[u64], delta_secs: f64) -> bool {
+        if self.caption_track_locked || clip_ids.is_empty() || delta_secs.abs() < 1e-6 {
+            return false;
+        }
+        let min_start = self
+            .caption_clips
+            .iter()
+            .filter(|c| clip_ids.contains(&c.id))
+            .map(|c| c.start_secs)
+            .fold(f64::INFINITY, f64::min);
+        if !min_start.is_finite() {
+            return false;
+        }
+        let clamped_delta = if min_start + delta_secs < 0.0 {
+            -min_start
+        } else {
+            delta_secs
+        };
+        if clamped_delta.abs() < 1e-6 {
+            return false;
+        }
+        let mut changed = false;
+        for c in &mut self.caption_clips {
+            if clip_ids.contains(&c.id) {
+                let dur = (c.end_secs - c.start_secs).max(0.15);
+                c.start_secs = (c.start_secs + clamped_delta).max(0.0);
+                c.end_secs = c.start_secs + dur;
+                changed = true;
+            }
+        }
+        if changed {
+            self.caption_clips.sort_by(|a, b| {
+                a.lane_index
+                    .cmp(&b.lane_index)
+                    .then_with(|| a.start_secs.total_cmp(&b.start_secs))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+        changed
     }
 
     /// Returns all visible caption clips active at `timeline_secs` ordered by lane index.

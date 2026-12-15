@@ -895,6 +895,7 @@ pub(super) fn show_player_panel(
 
             // Live CapCut 10.0 active caption / bilingual subtitle overlay synced to playhead
             // (`frame_038.png`, `frame_046.png`, `frame_058.png`, `frame_074.png`).
+            let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
             paint_player_caption_overlay(
                 ui,
                 &canvas_painter,
@@ -903,6 +904,7 @@ pub(super) fn show_player_panel(
                 state,
                 editor_icons,
                 uv,
+                marquee_dragging,
             );
 
             // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
@@ -1550,6 +1552,7 @@ fn paint_centered_caption_line(
 /// - Selected caption (`frame_038.png`, `frame_046.png`): `1px` white bounding box with top-left
 ///   `×` delete button (`player_edit_close`), 3 white corner dots, bottom-center rotate handle
 ///   (`player_edit_rotate`), and live drag-to-reposition.
+#[allow(clippy::too_many_arguments)]
 fn paint_player_caption_overlay(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -1558,6 +1561,7 @@ fn paint_player_caption_overlay(
     state: &mut EditorWorkspaceState,
     editor_icons: &EditorIconTextures,
     uv: Rect,
+    marquee_dragging: bool,
 ) {
     let active: Vec<::timeline::CaptionClip> = state
         .active_captions_at(playhead_secs)
@@ -1647,7 +1651,7 @@ fn paint_player_caption_overlay(
             Vec2::new(content_w + 16.0, content_h + 10.0),
         );
 
-        let is_selected = state.is_caption_clip_selected(clip.id);
+        let is_selected = !marquee_dragging && state.is_caption_clip_selected(clip.id);
         let mut cursor_y = (box_rect.min.y + 5.0).round();
         for (idx, line) in primary_lines.iter().enumerate() {
             let sz = paint_centered_caption_line(

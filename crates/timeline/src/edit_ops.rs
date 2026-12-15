@@ -703,6 +703,8 @@ impl EditorWorkspaceState {
         if removable.is_empty() {
             return self.delete_selected_caption_clip();
         }
+        // Also delete any simultaneously selected unlocked caption clips (mixed marquee selection!).
+        let _ = self.delete_selected_caption_clip();
         let link_overlays = self.timeline.linkage && self.timeline.linkage_settings.overlay;
         let main_before: Vec<(u64, f64, f64)> = self
             .timeline_clips
@@ -1446,11 +1448,12 @@ impl EditorWorkspaceState {
 
     /// `Select all (Ctrl+A)`: matches CapCut 10.0 `MainTimeLineCanvasModelImpl::selectAllSegments`
     /// (`VECreator.dll` `0x18273ed20..0x18273f188` + `0x1827df6b0` `isTrackLocked()`):
-    /// selects every clip across all unlocked tracks (Main Track, Overlay Video tracks, and
-    /// dedicated Audio tracks — including hidden/muted tracks and deactivated clips), skips clips
-    /// on locked tracks, preserves `timeline_playhead_secs`, and clears any Media bin selection.
+    /// selects every clip across all unlocked tracks (Main Track, Overlay Video tracks, dedicated
+    /// Audio tracks, and unlocked Caption tracks — including hidden/muted tracks and deactivated
+    /// clips), skips clips on locked tracks, preserves `timeline_playhead_secs`, and clears any
+    /// Media bin selection.
     pub fn select_all_timeline_clips(&mut self) -> bool {
-        if self.timeline_clips.is_empty() {
+        if self.timeline_clips.is_empty() && self.caption_clips.is_empty() {
             return false;
         }
         let ids: Vec<u64> = self
@@ -1459,12 +1462,18 @@ impl EditorWorkspaceState {
             .filter(|c| !self.is_track_locked(c.track_index))
             .map(|c| c.id)
             .collect();
-        if ids.is_empty() {
+        let cap_ids: Vec<u64> = if self.caption_track_locked {
+            Vec::new()
+        } else {
+            self.caption_clips.iter().map(|c| c.id).collect()
+        };
+        if ids.is_empty() && cap_ids.is_empty() {
             self.clear_timeline_selection();
             return false;
         }
         self.clear_media_selection();
         self.set_timeline_clip_selection(ids);
+        self.set_caption_clip_selection(cap_ids);
         true
     }
 

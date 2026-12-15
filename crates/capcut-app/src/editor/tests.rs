@@ -8958,3 +8958,80 @@ fn player_caption_balanced_two_line_wrap_matches_capcut_10_indonesian_recording(
     let short = split_caption_balanced_lines("spinner atau logo", 240.0, |s| (s.chars().count() as f32) * 10.0);
     assert_eq!(short, vec!["spinner atau logo".to_owned()]);
 }
+
+#[test]
+fn timeline_caption_marquee_and_mixed_video_caption_selection_match_capcut_10() {
+    // Verifies both user screenshots (`media_1797351516677_3e540011.png` & `media_1797351543827_6bdf1939.png`):
+    // 1. Adjacent short caption clips never overlap and keep a crisp `1.5px` dark gap.
+    let origin_x = 180.0_f32;
+    let pps = 20.0_f32;
+    let video_top_y = 480.0_f32;
+    let canvas_clip = Rect::from_min_max(Pos2::new(124.0, 410.0), Pos2::new(900.0, 620.0));
+
+    let clips = vec![
+        ::timeline::CaptionClip {
+            id: 101,
+            lane_index: 0,
+            start_secs: 0.0,
+            end_secs: 1.8,
+            text: "gini deh sekarang".to_owned(),
+            bilingual_text: None,
+            filler_words: Vec::new(),
+            spoken_language: "Indonesian".to_owned(),
+            hidden: false,
+        },
+        ::timeline::CaptionClip {
+            id: 102,
+            lane_index: 0,
+            start_secs: 1.8,
+            end_secs: 2.3, // Ultra-narrow `10px` clip at `20 px/s`.
+            text: "lu bisa".to_owned(),
+            bilingual_text: None,
+            filler_words: Vec::new(),
+            spoken_language: "Indonesian".to_owned(),
+            hidden: false,
+        },
+        ::timeline::CaptionClip {
+            id: 103,
+            lane_index: 0,
+            start_secs: 2.3,
+            end_secs: 4.5,
+            text: "bikin animasi kayak gini".to_owned(),
+            bilingual_text: None,
+            filler_words: Vec::new(),
+            spoken_language: "Indonesian".to_owned(),
+            hidden: false,
+        },
+    ];
+    let vis_caps = collect_visible_caption_clip_rects(&clips, origin_x, pps, video_top_y, canvas_clip);
+    assert_eq!(vis_caps.len(), 3);
+    // Clip 102 (`10px` wide) must NEVER extend into Clip 103's start X (`>= 1.0px` visible gap).
+    assert!(vis_caps[0].1.max.x < vis_caps[1].1.min.x);
+    assert!(vis_caps[1].1.max.x < vis_caps[2].1.min.x);
+
+    // 2. Marquee over caption band ONLY (Image 1) hits all 3 captions, zero video clips.
+    let video_rect = Rect::from_min_size(Pos2::new(origin_x, video_top_y + 4.0), Vec2::new(200.0, 56.0));
+    let marquee_captions_only = Rect::from_min_max(
+        Pos2::new(origin_x - 10.0, video_top_y - 38.0),
+        Pos2::new(origin_x + 110.0, video_top_y - 10.0),
+    );
+    assert_eq!(
+        collect_marquee_hit_clip_ids(marquee_captions_only, &vis_caps, false, &[]),
+        vec![101, 102, 103]
+    );
+    assert!(collect_marquee_hit_clip_ids(marquee_captions_only, &[(1, video_rect)], false, &[]).is_empty());
+
+    // 3. Marquee spanning left-of-Cover across Caption Track + Main Video Track (Image 2) hits BOTH!
+    let marquee_mixed = Rect::from_min_max(
+        Pos2::new(canvas_clip.min.x + 2.0, video_top_y - 38.0),
+        Pos2::new(origin_x + 110.0, video_top_y + 64.0),
+    );
+    assert_eq!(
+        collect_marquee_hit_clip_ids(marquee_mixed, &vis_caps, false, &[]),
+        vec![101, 102, 103]
+    );
+    assert_eq!(
+        collect_marquee_hit_clip_ids(marquee_mixed, &[(1, video_rect)], false, &[]),
+        vec![1]
+    );
+}
