@@ -253,12 +253,13 @@ pub(super) fn render_ai_image_generate_panel(
             Stroke::new(1.1, Color32::from_rgb(0x76, 0x76, 0x7E)),
         );
 
-        let sc_lbl = "Showcase >";
+        let sc_lbl = "Showcase";
         let sc_fg = Color32::from_rgb(0x8E, 0x8E, 0x96);
         let sc_w = cleartype_text.measure_width(ui, sc_lbl, 11.0, CtWeight::Regular, sc_fg, panel_bg);
+        let sc_total_w = sc_w + 11.0;
         let sc_rect = Rect::from_min_size(
-            Pos2::new((right_x - sc_w).round(), hdr_cy - 9.0),
-            Vec2::new(sc_w, 18.0),
+            Pos2::new((right_x - sc_total_w).round(), hdr_cy - 9.0),
+            Vec2::new(sc_total_w, 18.0),
         );
         let sc_hov = sc_rect.intersect(body_rect).is_positive() && {
             let r = ui.interact(sc_rect.intersect(body_rect), egui::Id::NULL.with("ed_gen_sc"), Sense::click());
@@ -270,24 +271,29 @@ pub(super) fn render_ai_image_generate_panel(
             }
             r.hovered()
         };
+        let sc_color = if sc_hov { Color32::from_rgb(0xD0, 0xD0, 0xD8) } else { sc_fg };
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(sc_rect.min.x, hdr_cy),
             sc_lbl,
             11.0,
             CtWeight::Regular,
-            if sc_hov { Color32::from_rgb(0xD0, 0xD0, 0xD8) } else { sc_fg },
+            sc_color,
             panel_bg,
         );
+        let ax = (sc_rect.max.x - 4.0).round();
+        let ast = Stroke::new(1.2, sc_color);
+        ui.painter().line_segment([Pos2::new(ax - 2.2, hdr_cy - 3.2), Pos2::new(ax + 1.2, hdr_cy)], ast);
+        ui.painter().line_segment([Pos2::new(ax + 1.2, hdr_cy), Pos2::new(ax - 2.2, hdr_cy + 3.2)], ast);
         y += 22.0;
 
         // 2. Prompt container box (`+` ref tile, multiline input, bottom template & expand buttons).
         let p_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, prompt_box_h));
-        let p_bg = Color32::from_rgb(0x27, 0x27, 0x2A);
+        let p_bg = Color32::from_rgb(0x23, 0x23, 0x26);
         ui.painter().rect_filled(p_rect, CornerRadius::same(8), p_bg);
 
-        // Top-left `+` reference image tile (`52×52`, `r=8`).
-        let plus_r = Rect::from_min_size(Pos2::new(p_rect.min.x + 12.0, p_rect.min.y + 12.0), Vec2::splat(52.0));
+        // Top-left `+` reference image tile (`54×54`, `r=8`).
+        let plus_r = Rect::from_min_size(Pos2::new(p_rect.min.x + 14.0, p_rect.min.y + 14.0), Vec2::splat(54.0));
         let plus_hit = plus_r.intersect(body_rect);
         let plus_hov = if plus_hit.is_positive() {
             let pr = ui.interact(plus_hit, egui::Id::NULL.with("ed_gen_ref_plus"), Sense::click());
@@ -323,12 +329,12 @@ pub(super) fn render_ai_image_generate_panel(
         } else {
             false
         };
-        let plus_bg = if plus_hov { Color32::from_rgb(0x36, 0x36, 0x3B) } else { Color32::from_rgb(0x2D, 0x2D, 0x31) };
+        let plus_bg = if plus_hov { Color32::from_rgb(0x32, 0x32, 0x37) } else { Color32::from_rgb(0x26, 0x26, 0x29) };
         ui.painter().rect(
             plus_r,
             CornerRadius::same(8),
             plus_bg,
-            Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+            Stroke::new(1.0, Color32::from_rgb(0x35, 0x35, 0x3A)),
             StrokeKind::Inside,
         );
         if let Some(tex) = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(ref_tex_id)) {
@@ -342,8 +348,8 @@ pub(super) fn render_ai_image_generate_panel(
 
         // Multiline prompt TextEdit below `+` tile.
         let edit_r = Rect::from_min_max(
-            Pos2::new(p_rect.min.x + 12.0, plus_r.max.y + 10.0),
-            Pos2::new(p_rect.max.x - 12.0, p_rect.max.y - 36.0),
+            Pos2::new(p_rect.min.x + 14.0, plus_r.max.y + 10.0),
+            Pos2::new(p_rect.max.x - 14.0, p_rect.max.y - 36.0),
         );
         if edit_r.intersect(body_rect).is_positive() {
             ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
@@ -358,7 +364,7 @@ pub(super) fn render_ai_image_generate_panel(
                         .frame(egui::Frame::NONE)
                         .hint_text(
                             egui::RichText::new(
-                                "Describe your image and how many results to generate (1-10)",
+                                "Describe your image and how many results to generate (1\u{2013}10)",
                             )
                             .size(11.5)
                             .color(Color32::from_rgb(0x6E, 0x6E, 0x74)),
@@ -371,7 +377,7 @@ pub(super) fn render_ai_image_generate_panel(
         }
 
         // Bottom-left prompt helper icon button.
-        let tmpl_r = Rect::from_min_size(Pos2::new(p_rect.min.x + 12.0, p_rect.max.y - 34.0), Vec2::splat(24.0));
+        let tmpl_r = Rect::from_min_size(Pos2::new(p_rect.min.x + 14.0, p_rect.max.y - 34.0), Vec2::splat(24.0));
         let tmpl_hit = tmpl_r.intersect(body_rect);
         let tmpl_hov = if tmpl_hit.is_positive() {
             let tr = ui.interact(tmpl_hit, egui::Id::NULL.with("ed_gen_tmpl"), Sense::click());
@@ -557,6 +563,20 @@ pub(super) fn render_ai_image_generate_panel(
             settings_open,
             Color32::from_rgb(0xC8, 0xC8, 0xD0),
         );
+
+        // Right-edge floating overlay scrollbar thumb when content overflows.
+        if max_scroll > 0.5 {
+            let track_h = (body_rect.height() - 12.0).max(24.0);
+            let ratio = (body_rect.height() / total_h).clamp(0.18, 0.88);
+            let thumb_h = (track_h * ratio).max(26.0);
+            let t = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let ty = (body_rect.min.y + 6.0 + t * (track_h - thumb_h)).round();
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(body_rect.max.x - 6.0, ty), Vec2::new(4.0, thumb_h)),
+                CornerRadius::same(2),
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 82),
+            );
+        }
     });
 
     // 5. Fixed bottom footer (`✦ Generate` + floating `Free` badge).
