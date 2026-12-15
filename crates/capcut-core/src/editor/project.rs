@@ -307,7 +307,275 @@ impl SegmentAlignment {
     }
 }
 
-/// Individual CapCut 10.0 Transform keyframe channels (`VECreator.dll` `KFType*` strings).
+/// CapCut 10.0 `Video > Basic > Blend` compositing modes (`Resources/MixMode/MixMode.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VideoBlendMode {
+    #[default]
+    Default,
+    Screen,
+    Darken,
+    Brighten,
+    Overlay,
+    HardLight,
+    SoftLight,
+    LinearBurn,
+    ColorBurn,
+    ColorDodge,
+    Multiply,
+}
+
+impl VideoBlendMode {
+    /// Ordered list matching CapCut 10.0 `Blend > Mode` dropdown UI.
+    pub const ALL: [Self; 11] = [
+        Self::Default,
+        Self::Brighten,
+        Self::Screen,
+        Self::Darken,
+        Self::Overlay,
+        Self::HardLight,
+        Self::SoftLight,
+        Self::ColorBurn,
+        Self::LinearBurn,
+        Self::ColorDodge,
+        Self::Multiply,
+    ];
+
+    /// Exact English display label from CapCut 10.0 `en.po` / `MixMode.json`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Screen => "Screen",
+            Self::Darken => "Darken",
+            Self::Brighten => "Brighten",
+            Self::Overlay => "Overlay",
+            Self::HardLight => "Hard light",
+            Self::SoftLight => "Soft light",
+            Self::LinearBurn => "Linear burn",
+            Self::ColorBurn => "Color burn",
+            Self::ColorDodge => "Color dodge",
+            Self::Multiply => "Multiply",
+        }
+    }
+
+    /// FFmpeg `blend` filter mode name (`None` for `Default` or `LinearBurn` which uses `all_expr`).
+    #[must_use]
+    pub const fn ffmpeg_blend_mode(self) -> Option<&'static str> {
+        match self {
+            Self::Default | Self::LinearBurn => None,
+            Self::Screen => Some("screen"),
+            Self::Darken => Some("darken"),
+            Self::Brighten => Some("lighten"),
+            Self::Overlay => Some("overlay"),
+            Self::HardLight => Some("hardlight"),
+            Self::SoftLight => Some("softlight"),
+            Self::ColorBurn => Some("burn"),
+            Self::ColorDodge => Some("dodge"),
+            Self::Multiply => Some("multiply"),
+        }
+    }
+
+    /// Evaluates normalized `[0.0, 1.0]` RGB channel blend (`base` = bottom, `src` = top).
+    #[must_use]
+    pub fn blend_channel(base: f32, src: f32, mode: Self) -> f32 {
+        let b = base.clamp(0.0, 1.0);
+        let s = src.clamp(0.0, 1.0);
+        let out = match mode {
+            Self::Default => s,
+            Self::Screen => 1.0 - (1.0 - b) * (1.0 - s),
+            Self::Darken => b.min(s),
+            Self::Brighten => b.max(s),
+            Self::Overlay => {
+                if b < 0.5 {
+                    2.0 * b * s
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+                }
+            }
+            Self::HardLight => {
+                if s < 0.5 {
+                    2.0 * b * s
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+                }
+            }
+            Self::SoftLight => {
+                if s <= 0.5 {
+                    b - (1.0 - 2.0 * s) * b * (1.0 - b)
+                } else {
+                    let d = if b <= 0.25 {
+                        ((16.0 * b - 12.0) * b + 4.0) * b
+                    } else {
+                        b.sqrt()
+                    };
+                    b + (2.0 * s - 1.0) * (d - b)
+                }
+            }
+            Self::LinearBurn => (b + s - 1.0).max(0.0),
+            Self::ColorBurn => {
+                if s <= 0.0 {
+                    0.0
+                } else {
+                    1.0 - ((1.0 - b) / s).min(1.0)
+                }
+            }
+            Self::ColorDodge => {
+                if s >= 1.0 {
+                    1.0
+                } else {
+                    (b / (1.0 - s)).min(1.0)
+                }
+            }
+            Self::Multiply => b * s,
+        };
+        out.clamp(0.0, 1.0)
+    }
+}
+
+/// CapCut 10.0 `Video > Basic > Blend` settings (`VideoBlendGroupView.qml`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoBlendSettings {
+    /// Section checkbox (`[✓] Blend`). When `false`, rendering uses `Default` at `100%`.
+    pub enabled: bool,
+    /// Selected blend mode.
+    pub mode: VideoBlendMode,
+    /// Opacity percentage (`0.0..=100.0`, default `100.0`).
+    pub opacity: f32,
+}
+
+impl Default for VideoBlendSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: VideoBlendMode::Default,
+            opacity: 100.0,
+        }
+    }
+}
+
+impl VideoBlendSettings {
+    /// Returns normalized opacity `0.0..=1.0`, or `1.0` when Blend is unchecked.
+    #[must_use]
+    pub fn effective_opacity(self) -> f32 {
+        if self.enabled {
+            (self.opacity / 100.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// Returns active blend mode, or `VideoBlendMode::Default` when Blend is unchecked.
+    #[must_use]
+    pub const fn effective_mode(self) -> VideoBlendMode {
+        if self.enabled {
+            self.mode
+        } else {
+            VideoBlendMode::Default
+        }
+    }
+
+    /// Returns `true` when settings match CapCut's initial state (`enabled`, `Default`, `100%`).
+    #[must_use]
+    pub fn is_default(self) -> bool {
+        self.enabled && self.mode == VideoBlendMode::Default && (self.opacity - 100.0).abs() < 0.05
+    }
+}
+
+/// CapCut 10.0 `Video > Basic > Stabilize > Level` preset options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VideoStabilizeLevel {
+    #[default]
+    Recommended,
+    MinimumCut,
+    MostStable,
+}
+
+impl VideoStabilizeLevel {
+    /// Ordered list matching CapCut 10.0 `Stabilize > Level` dropdown UI.
+    pub const ALL: [Self; 3] = [Self::Recommended, Self::MinimumCut, Self::MostStable];
+
+    /// Exact English display label in CapCut 10.0 `Stabilize > Level`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Recommended => "Recommended",
+            Self::MinimumCut => "Minimum cut",
+            Self::MostStable => "Most stable",
+        }
+    }
+}
+
+/// CapCut 10.0 `Video > Basic > Enhance quality > Level` preset options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VideoEnhanceQualityLevel {
+    Hd,
+    #[default]
+    Uhd,
+    AiHd,
+}
+
+impl VideoEnhanceQualityLevel {
+    /// Ordered list matching CapCut 10.0 `Enhance quality > Level` dropdown UI.
+    pub const ALL: [Self; 3] = [Self::Hd, Self::Uhd, Self::AiHd];
+
+    /// Exact English display label in CapCut 10.0 `Enhance quality > Level`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hd => "HD",
+            Self::Uhd => "UHD",
+            Self::AiHd => "AI HD",
+        }
+    }
+}
+
+/// CapCut 10.0 `Video > Basic > Reduce image noise > Level` preset options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VideoReduceNoiseLevel {
+    #[default]
+    Weak,
+    Strong,
+}
+
+impl VideoReduceNoiseLevel {
+    /// Ordered list matching CapCut 10.0 `Reduce image noise > Level` dropdown UI.
+    pub const ALL: [Self; 2] = [Self::Weak, Self::Strong];
+
+    /// Exact English display label in CapCut 10.0 `Reduce image noise > Level`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Weak => "Weak",
+            Self::Strong => "Strong",
+        }
+    }
+}
+
+/// CapCut 10.0 `Video > Basic > Optical flow > Frame rate` preset options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum VideoOpticalFlowFps {
+    Fps30,
+    #[default]
+    Fps50,
+    Fps60,
+}
+
+impl VideoOpticalFlowFps {
+    /// Ordered list matching CapCut 10.0 `Optical flow > Frame rate` dropdown UI.
+    pub const ALL: [Self; 3] = [Self::Fps30, Self::Fps50, Self::Fps60];
+
+    /// Exact English display label in CapCut 10.0 `Optical flow > Frame rate`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fps30 => "30 fps",
+            Self::Fps50 => "50 fps",
+            Self::Fps60 => "60 fps",
+        }
+    }
+}
+
+/// Individual CapCut 10.0 Transform & Blend keyframe channels (`VECreator.dll` `KFType*` strings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransformChannel {
     ScaleX,
@@ -315,9 +583,11 @@ pub enum TransformChannel {
     PosX,
     PosY,
     RotateDeg,
+    Opacity,
 }
 
-/// Logical keyframe button group in `SegmentTransformView.qml` & `VideoBasicSettingSubView.qml`.
+/// Logical keyframe button group in `SegmentTransformView.qml`, `VideoBlendGroupView.qml`,
+/// & `VideoBasicSettingSubView.qml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransformKeyframeGroup {
     /// Section header `< ◇ >` (`KFTypeScaleX/Y`, `KFTypePositionX/Y`, `KFTypeRotation`).
@@ -332,6 +602,8 @@ pub enum TransformKeyframeGroup {
     Position,
     /// `Rotate` row (`KFTypeRotation`).
     Rotate,
+    /// `Blend` / `Opacity` row (`KFTypeAlpha`).
+    Opacity,
 }
 
 impl TransformKeyframeGroup {
@@ -350,6 +622,7 @@ impl TransformKeyframeGroup {
             Self::ScaleY => &[TransformChannel::ScaleY],
             Self::Position => &[TransformChannel::PosX, TransformChannel::PosY],
             Self::Rotate => &[TransformChannel::RotateDeg],
+            Self::Opacity => &[TransformChannel::Opacity],
         }
     }
 }
@@ -364,8 +637,8 @@ pub struct ScalarKeyframe {
 /// Time-matching tolerance (~0.6 frame at 30fps) for keyframe hit/replace/jump queries.
 pub const KEYFRAME_TIME_EPS_SECS: f64 = 0.02;
 
-/// Per-clip Transform keyframe tracks (`KFTypeScaleX`, `KFTypeScaleY`, `KFTypePositionX`,
-/// `KFTypePositionY`, `KFTypeRotation`).
+/// Per-clip Transform & Blend keyframe tracks (`KFTypeScaleX`, `KFTypeScaleY`, `KFTypePositionX`,
+/// `KFTypePositionY`, `KFTypeRotation`, `KFTypeAlpha`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TransformKeyframes {
     pub scale_x: Vec<ScalarKeyframe>,
@@ -373,6 +646,7 @@ pub struct TransformKeyframes {
     pub pos_x: Vec<ScalarKeyframe>,
     pub pos_y: Vec<ScalarKeyframe>,
     pub rotate_deg: Vec<ScalarKeyframe>,
+    pub opacity: Vec<ScalarKeyframe>,
 }
 
 impl TransformKeyframes {
@@ -384,6 +658,7 @@ impl TransformKeyframes {
             TransformChannel::PosX => &self.pos_x,
             TransformChannel::PosY => &self.pos_y,
             TransformChannel::RotateDeg => &self.rotate_deg,
+            TransformChannel::Opacity => &self.opacity,
         }
     }
 
@@ -394,6 +669,7 @@ impl TransformKeyframes {
             TransformChannel::PosX => &mut self.pos_x,
             TransformChannel::PosY => &mut self.pos_y,
             TransformChannel::RotateDeg => &mut self.rotate_deg,
+            TransformChannel::Opacity => &mut self.opacity,
         }
     }
 
@@ -404,6 +680,7 @@ impl TransformKeyframes {
             && self.pos_x.is_empty()
             && self.pos_y.is_empty()
             && self.rotate_deg.is_empty()
+            && self.opacity.is_empty()
     }
 
     pub fn clear_all(&mut self) {
@@ -412,6 +689,7 @@ impl TransformKeyframes {
         self.pos_x.clear();
         self.pos_y.clear();
         self.rotate_deg.clear();
+        self.opacity.clear();
     }
 
     fn eval_channel(keys: &[ScalarKeyframe], base: f32, offset_secs: f64) -> f32 {
@@ -454,6 +732,12 @@ impl TransformKeyframes {
             pos_y: Self::eval_channel(&self.pos_y, base.pos_y, offset_secs),
             rotate_deg: Self::eval_channel(&self.rotate_deg, base.rotate_deg, offset_secs),
         }
+    }
+
+    /// Evaluates animated opacity percentage (`0.0..=100.0`) at `offset_secs`.
+    #[must_use]
+    pub fn evaluate_opacity(&self, base_opacity: f32, offset_secs: f64) -> f32 {
+        Self::eval_channel(&self.opacity, base_opacity, offset_secs).clamp(0.0, 100.0)
     }
 
     /// Inserts or updates a keyframe on `ch` at `offset_secs`, keeping keyframes sorted by time.
@@ -528,11 +812,19 @@ impl TransformKeyframes {
         best
     }
 
-    /// Returns deduplicated sorted clip-local timestamps of all Transform keyframes (for Timeline markers).
+    /// Returns deduplicated sorted clip-local timestamps of all Transform & Blend keyframes (for Timeline markers).
     #[must_use]
     pub fn all_unique_offsets(&self) -> Vec<f64> {
+        const ALL_CHANNELS: [TransformChannel; 6] = [
+            TransformChannel::ScaleX,
+            TransformChannel::ScaleY,
+            TransformChannel::PosX,
+            TransformChannel::PosY,
+            TransformChannel::RotateDeg,
+            TransformChannel::Opacity,
+        ];
         let mut all = Vec::new();
-        for &ch in TransformKeyframeGroup::All.channels() {
+        for ch in ALL_CHANNELS {
             for k in self.channel(ch) {
                 all.push(k.offset_secs);
             }
@@ -569,9 +861,22 @@ impl TransformKeyframes {
                     TransformChannel::PosX => eval.pos_x,
                     TransformChannel::PosY => eval.pos_y,
                     TransformChannel::RotateDeg => eval.rotate_deg,
+                    TransformChannel::Opacity => return false,
                 };
                 self.upsert(ch, offset_secs, val);
             }
+            true
+        }
+    }
+
+    /// Toggles `Opacity` (`KFTypeAlpha`) keyframe at `offset_secs`. Returns `true` if added.
+    pub fn toggle_opacity(&mut self, base_opacity: f32, offset_secs: f64) -> bool {
+        if self.has_keyframe_at(TransformKeyframeGroup::Opacity, offset_secs) {
+            self.remove_at(TransformChannel::Opacity, offset_secs);
+            false
+        } else {
+            let val = self.evaluate_opacity(base_opacity, offset_secs);
+            self.upsert(TransformChannel::Opacity, offset_secs, val);
             true
         }
     }
@@ -601,6 +906,7 @@ impl TransformKeyframes {
         let (px_l, px_r) = split_vec(&self.pos_x);
         let (py_l, py_r) = split_vec(&self.pos_y);
         let (rt_l, rt_r) = split_vec(&self.rotate_deg);
+        let (op_l, op_r) = split_vec(&self.opacity);
         (
             Self {
                 scale_x: sx_l,
@@ -608,6 +914,7 @@ impl TransformKeyframes {
                 pos_x: px_l,
                 pos_y: py_l,
                 rotate_deg: rt_l,
+                opacity: op_l,
             },
             Self {
                 scale_x: sx_r,
@@ -615,6 +922,7 @@ impl TransformKeyframes {
                 pos_x: px_r,
                 pos_y: py_r,
                 rotate_deg: rt_r,
+                opacity: op_r,
             },
         )
     }

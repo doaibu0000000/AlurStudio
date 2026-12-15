@@ -1,4 +1,7 @@
-use capcut_core::editor::{TransformKeyframes, VideoTransform};
+use capcut_core::editor::{
+    TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
+    VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
+};
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
 pub const VOLUME_DB_MIN: f32 = -60.0;
@@ -27,8 +30,20 @@ pub struct ClipQuickTools {
     pub auto_adjust_intensity: u8,
     /// Video stabilization (`Enhance visuals` -> `Stabilize`).
     pub stabilize: bool,
+    /// Video stabilization level (`Video > Basic > Stabilize > Level`).
+    pub stabilize_level: VideoStabilizeLevel,
     /// Image/video quality enhancement (`Enhance visuals` / `Enhance quality`).
     pub enhance_quality: bool,
+    /// Enhance quality preset (`Video > Basic > Enhance quality > Level`).
+    pub enhance_quality_level: VideoEnhanceQualityLevel,
+    /// Video image noise reduction (`Video > Basic > Reduce image noise`).
+    pub reduce_image_noise: bool,
+    /// Video image noise reduction level (`Weak` / `Strong`).
+    pub reduce_image_noise_level: VideoReduceNoiseLevel,
+    /// Video optical flow frame interpolation (`Video > Basic > Optical flow`).
+    pub optical_flow: bool,
+    /// Video optical flow target frame rate (`30 fps` / `50 fps` / `60 fps`).
+    pub optical_flow_fps: VideoOpticalFlowFps,
     /// Audio has been detached from this video clip (`Extract audio`).
     pub audio_extracted: bool,
     /// Companion extracted audio clip ID on an overlay track so restoring audio removes it cleanly.
@@ -61,7 +76,13 @@ impl Default for ClipQuickTools {
             auto_adjust: false,
             auto_adjust_intensity: 50,
             stabilize: false,
+            stabilize_level: VideoStabilizeLevel::Recommended,
             enhance_quality: false,
+            enhance_quality_level: VideoEnhanceQualityLevel::Uhd,
+            reduce_image_noise: false,
+            reduce_image_noise_level: VideoReduceNoiseLevel::Weak,
+            optical_flow: false,
+            optical_flow_fps: VideoOpticalFlowFps::Fps50,
             audio_extracted: false,
             extracted_audio_clip_id: None,
             is_extracted_audio: false,
@@ -107,8 +128,10 @@ pub struct TimelineClip {
     pub trim_in_secs: f64,
     pub trim_out_secs: f64,
     pub transform: VideoTransform,
-    /// Per-clip Transform keyframes (`Scale X/Y`, `Position X/Y`, `Rotate`).
+    /// Per-clip Transform & Blend keyframes (`Scale X/Y`, `Position X/Y`, `Rotate`, `Opacity`).
     pub transform_keyframes: TransformKeyframes,
+    /// CapCut 10.0 `Video > Basic > Blend` settings (`enabled`, `mode`, `opacity`).
+    pub blend: VideoBlendSettings,
     /// Audio clip volume gain in dB (`-60.0` = `-∞dB` mute .. `+20.0dB`, default `0.0dB`).
     pub volume_db: f32,
     /// When `true`, the clip is deactivated (`V`: `Activate/Deactivate clip`) — dimmed on the
@@ -146,6 +169,23 @@ impl TimelineClip {
         } else {
             self.transform_keyframes
                 .evaluate_transform(self.transform, self.local_offset_secs(timeline_secs))
+        }
+    }
+
+    /// Evaluates the clip's effective `VideoBlendSettings` at `timeline_secs`
+    /// (interpolating any active `Opacity` / `KFTypeAlpha` keyframes).
+    #[must_use]
+    pub fn effective_blend_at(&self, timeline_secs: f64) -> VideoBlendSettings {
+        if self.transform_keyframes.opacity.is_empty() {
+            self.blend
+        } else {
+            VideoBlendSettings {
+                enabled: self.blend.enabled,
+                mode: self.blend.mode,
+                opacity: self
+                    .transform_keyframes
+                    .evaluate_opacity(self.blend.opacity, self.local_offset_secs(timeline_secs)),
+            }
         }
     }
 

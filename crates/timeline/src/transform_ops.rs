@@ -3,9 +3,10 @@
 //! and exact single/multi-clip alignment & distribution math.
 
 use capcut_core::editor::{
-    SegmentAlignment, TransformChannel, TransformKeyframeGroup, VideoTransform,
-    TRANSFORM_POS_MAX, TRANSFORM_POS_MIN, TRANSFORM_ROTATE_MAX, TRANSFORM_ROTATE_MIN,
-    TRANSFORM_SCALE_EDIT_MAX, TRANSFORM_SCALE_EDIT_MIN,
+    SegmentAlignment, TransformChannel, TransformKeyframeGroup, VideoBlendMode, VideoBlendSettings,
+    VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel,
+    VideoTransform, TRANSFORM_POS_MAX, TRANSFORM_POS_MIN, TRANSFORM_ROTATE_MAX,
+    TRANSFORM_ROTATE_MIN, TRANSFORM_SCALE_EDIT_MAX, TRANSFORM_SCALE_EDIT_MIN,
 };
 
 use crate::clip::TimelineClip;
@@ -81,6 +82,7 @@ pub fn write_clip_transform_channel(
             TransformChannel::PosX => clip.transform.pos_x = value,
             TransformChannel::PosY => clip.transform.pos_y = value,
             TransformChannel::RotateDeg => clip.transform.rotate_deg = value,
+            TransformChannel::Opacity => clip.blend.opacity = value.clamp(0.0, 100.0),
         }
     }
 }
@@ -571,10 +573,17 @@ impl EditorWorkspaceState {
         }
         let prev = self.timeline_clips.clone();
         let local_t = clip.local_offset_secs(t);
-        let base = clip.transform;
-        let added = self.timeline_clips[idx]
-            .transform_keyframes
-            .toggle_group(group, base, local_t);
+        let added = if group == TransformKeyframeGroup::Opacity {
+            let base_opacity = clip.blend.opacity;
+            self.timeline_clips[idx]
+                .transform_keyframes
+                .toggle_opacity(base_opacity, local_t)
+        } else {
+            let base = clip.transform;
+            self.timeline_clips[idx]
+                .transform_keyframes
+                .toggle_group(group, base, local_t)
+        };
         self.record_timeline_undo_snapshot(prev);
         Some(added)
     }
@@ -597,5 +606,478 @@ impl EditorWorkspaceState {
         self.timeline_playhead_secs = target_timeline;
         self.is_playing = false;
         Some(target_timeline)
+    }
+}
+
+/// Snapshot of CapCut 10.0 `VideoBlendGroupView` state for rendering `Video > Basic > Blend`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlendInspectorSummary {
+    pub selected_count: usize,
+    pub enabled_state: UniformScaleCheckState,
+    pub mode: VideoBlendMode,
+    pub mode_is_mix: bool,
+    pub opacity: MixedScalar,
+    pub kf_opacity: KeyframeNavState,
+}
+
+impl EditorWorkspaceState {
+    /// Computes CapCut 10.0 `Video > Basic > Blend` state across selected timeline clips.
+    #[must_use]
+    pub fn blend_inspector_summary(&self) -> Option<BlendInspectorSummary> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let t = self.timeline_playhead_secs;
+
+        let mut any_enabled = false;
+        let mut any_disabled = false;
+        let eval_first = first.effective_blend_at(t);
+        let mut mode_is_mix = false;
+        let mut opacity_mix = false;
+
+        for clip in &clips {
+            if clip.blend.enabled {
+                any_enabled = true;
+            } else {
+                any_disabled = true;
+            }
+            let ev = clip.effective_blend_at(t);
+            if ev.mode != eval_first.mode {
+                mode_is_mix = true;
+            }
+            if (ev.opacity - eval_first.opacity).abs() > 0.5 {
+                opacity_mix = true;
+            }
+        }
+
+        let enabled_state = match (any_enabled, any_disabled) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+
+        let multi_select = clips.len() > 1;
+        let primary = self.selected_timeline_clip().unwrap_or(first);
+        let unlocked = !self.is_track_locked(primary.track_index);
+        let mut kf_opacity = self.keyframe_nav_for_clip(primary, TransformKeyframeGroup::Opacity);
+        if multi_select || !unlocked || enabled_state != UniformScaleCheckState::Checked {
+            kf_opacity.enabled = false;
+        }
+
+        Some(BlendInspectorSummary {
+            selected_count: clips.len(),
+            enabled_state,
+            mode: eval_first.mode,
+            mode_is_mix,
+            opacity: MixedScalar {
+                value: eval_first.opacity,
+                is_mix: opacity_mix,
+            },
+            kf_opacity,
+        })
+    }
+
+    /// Toggles `Blend` section enabled checkbox (`[✓] Blend`) across selected unlocked clips.
+    pub fn set_blend_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].blend.enabled = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Blend > Mode` across selected unlocked clips.
+    pub fn set_blend_mode(&mut self, mode: VideoBlendMode) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].blend.mode = mode;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Blend > Opacity` (`0.0..=100.0`) across selected unlocked clips (auto-keyframing if `KFTypeAlpha` is active).
+    pub fn set_blend_opacity(&mut self, opacity: f32, record_undo: bool) -> bool {
+        let clamped = opacity.clamp(0.0, 100.0).round();
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let t = self.timeline_playhead_secs;
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    write_clip_transform_channel(
+                        &mut self.timeline_clips[pos],
+                        TransformChannel::Opacity,
+                        clamped,
+                        t,
+                    );
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed && record_undo {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Resets `Blend` (`enabled = true`, `mode = Default`, `opacity = 100%`, clears `Opacity` keyframes)
+    /// across selected unlocked clips (`VideoBlendGroupView.qml` `resetBlendGroup()`).
+    pub fn reset_blend(&mut self) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].blend = VideoBlendSettings::default();
+                    self.timeline_clips[pos].transform_keyframes.opacity.clear();
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+}
+
+/// Snapshot of CapCut 10.0 `Video > Basic > Stabilize` state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StabilizeInspectorSummary {
+    pub enabled_state: UniformScaleCheckState,
+    pub level: VideoStabilizeLevel,
+    pub level_is_mix: bool,
+}
+
+impl EditorWorkspaceState {
+    /// Computes CapCut 10.0 `Video > Basic > Stabilize` state across selected timeline clips.
+    #[must_use]
+    pub fn stabilize_inspector_summary(&self) -> Option<StabilizeInspectorSummary> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let mut any_on = false;
+        let mut any_off = false;
+        let first_level = first.quick_tools.stabilize_level;
+        let mut level_is_mix = false;
+        for clip in &clips {
+            if clip.quick_tools.stabilize {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+            if clip.quick_tools.stabilize_level != first_level {
+                level_is_mix = true;
+            }
+        }
+        let enabled_state = match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+        Some(StabilizeInspectorSummary {
+            enabled_state,
+            level: first_level,
+            level_is_mix,
+        })
+    }
+
+    /// Toggles `Stabilize` checkbox across selected unlocked clips.
+    pub fn set_stabilize_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.stabilize = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Stabilize > Level` across selected unlocked clips.
+    pub fn set_stabilize_level(&mut self, level: VideoStabilizeLevel) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.stabilize_level = level;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Computes CapCut 10.0 `Video > Basic > Enhance quality` state across selected timeline clips.
+    #[must_use]
+    pub fn enhance_quality_inspector_summary(&self) -> Option<(UniformScaleCheckState, VideoEnhanceQualityLevel, bool)> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let mut any_on = false;
+        let mut any_off = false;
+        let first_level = first.quick_tools.enhance_quality_level;
+        let mut level_is_mix = false;
+        for clip in &clips {
+            if clip.quick_tools.enhance_quality {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+            if clip.quick_tools.enhance_quality_level != first_level {
+                level_is_mix = true;
+            }
+        }
+        let enabled_state = match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+        Some((enabled_state, first_level, level_is_mix))
+    }
+
+    /// Toggles `Enhance quality` checkbox across selected unlocked clips.
+    pub fn set_enhance_quality_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.enhance_quality = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Enhance quality > Level` across selected unlocked clips.
+    pub fn set_enhance_quality_level(&mut self, level: VideoEnhanceQualityLevel) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.enhance_quality_level = level;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Computes CapCut 10.0 `Video > Basic > Reduce image noise` state across selected timeline clips.
+    #[must_use]
+    pub fn reduce_image_noise_inspector_summary(
+        &self,
+    ) -> Option<(UniformScaleCheckState, VideoReduceNoiseLevel, bool)> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let mut any_on = false;
+        let mut any_off = false;
+        let first_level = first.quick_tools.reduce_image_noise_level;
+        let mut level_is_mix = false;
+        for clip in &clips {
+            if clip.quick_tools.reduce_image_noise {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+            if clip.quick_tools.reduce_image_noise_level != first_level {
+                level_is_mix = true;
+            }
+        }
+        let enabled_state = match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+        Some((enabled_state, first_level, level_is_mix))
+    }
+
+    /// Toggles `Reduce image noise` checkbox across selected unlocked clips.
+    pub fn set_reduce_image_noise_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.reduce_image_noise = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Reduce image noise > Level` across selected unlocked clips.
+    pub fn set_reduce_image_noise_level(&mut self, level: VideoReduceNoiseLevel) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.reduce_image_noise_level = level;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Computes CapCut 10.0 `Video > Basic > Optical flow` state across selected timeline clips.
+    #[must_use]
+    pub fn optical_flow_inspector_summary(
+        &self,
+    ) -> Option<(UniformScaleCheckState, VideoOpticalFlowFps, bool)> {
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        let clips: Vec<&TimelineClip> = sel_ids
+            .iter()
+            .filter_map(|id| self.timeline_clips.iter().find(|c| c.id == *id))
+            .collect();
+        let first = *clips.first()?;
+        let mut any_on = false;
+        let mut any_off = false;
+        let first_fps = first.quick_tools.optical_flow_fps;
+        let mut fps_is_mix = false;
+        for clip in &clips {
+            if clip.quick_tools.optical_flow {
+                any_on = true;
+            } else {
+                any_off = true;
+            }
+            if clip.quick_tools.optical_flow_fps != first_fps {
+                fps_is_mix = true;
+            }
+        }
+        let enabled_state = match (any_on, any_off) {
+            (true, false) => UniformScaleCheckState::Checked,
+            (false, true) => UniformScaleCheckState::Unchecked,
+            _ => UniformScaleCheckState::PartiallyChecked,
+        };
+        Some((enabled_state, first_fps, fps_is_mix))
+    }
+
+    /// Toggles `Optical flow` checkbox across selected unlocked clips.
+    pub fn set_optical_flow_enabled(&mut self, enabled: bool) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.optical_flow = enabled;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Sets `Optical flow > Frame rate` across selected unlocked clips.
+    pub fn set_optical_flow_fps(&mut self, fps: VideoOpticalFlowFps) -> bool {
+        let prev = self.timeline_clips.clone();
+        let sel_ids = self.selected_timeline_clip_ids_effective();
+        for id in sel_ids {
+            if let Some(pos) = self.timeline_clips.iter().position(|c| c.id == id) {
+                let track = self.timeline_clips[pos].track_index;
+                if !self.is_track_locked(track) {
+                    self.timeline_clips[pos].quick_tools.optical_flow_fps = fps;
+                }
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
+    }
+
+    /// Applies the primary selected clip's `Optical flow` settings to all unlocked video clips.
+    pub fn apply_optical_flow_to_all(&mut self) -> bool {
+        let Some(primary) = self.selected_timeline_clip() else {
+            return false;
+        };
+        let on = primary.quick_tools.optical_flow;
+        let fps = primary.quick_tools.optical_flow_fps;
+        let prev = self.timeline_clips.clone();
+        for idx in 0..self.timeline_clips.len() {
+            let track = self.timeline_clips[idx].track_index;
+            if !self.is_track_locked(track) && !crate::track::is_audio_track_index(track) {
+                self.timeline_clips[idx].quick_tools.optical_flow = on;
+                self.timeline_clips[idx].quick_tools.optical_flow_fps = fps;
+            }
+        }
+        let changed = self.timeline_clips != prev;
+        if changed {
+            self.record_timeline_undo_snapshot(prev);
+        }
+        changed
     }
 }
