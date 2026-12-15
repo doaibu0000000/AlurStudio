@@ -520,7 +520,23 @@ impl ExportAudioFormat {
     }
 }
 
-/// GIF export resolutions matching CapCut 10.0 exact 3-item list (`240P`, `320P [Pro]`, `640P [Pro]`).
+/// Exact CapCut 10.0 GIF export frame rate (`VECreator.dll` `VideoExportTask::generateExportConfig`
+/// `0x184c9f25c` -> `10.0 fps` and `ExportUtils::calculatedExportFileSize` `0x184634c29` -> `0xa`).
+pub const CAPCUT_GIF_FPS: u32 = 10;
+
+/// Exact CapCut 10.0 GIF palette size (`cccreator.dll` `0x184BBB9C0` `max_colors=256`).
+pub const CAPCUT_GIF_MAX_COLORS: u32 = 256;
+
+/// Exact CapCut 10.0 GIF export maximum timeline duration (`VECreator.dll` `0x184638980` +
+/// `0x18127e210` `export_gif.limittime`: `0x23c34600` us = `600.0` seconds / 10 minutes).
+/// Timelines with `duration_secs >= 600.0` disable GIF export (`cmp dur_us, 600_000_000; setl`).
+pub const CAPCUT_GIF_MAX_DURATION_SECS: f64 = 600.0;
+
+/// Exact CapCut 10.0 disabled GIF hover tooltip (`Resources/po/en.po` `pc_export_gif_unsupported`).
+pub const CAPCUT_GIF_UNSUPPORTED_TOOLTIP: &str = "Can't export. The video is too long.";
+
+/// GIF export resolutions matching CapCut 10.0 exact 3-item list (`240P`, `320P [Pro]`, `640P [Pro]`,
+/// `VECreator.dll` `GifExportViewModel` enum table `0x18ddaac20 = [240, 320, 640]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportGifResolution {
     P240,
@@ -549,10 +565,68 @@ impl ExportGifResolution {
         }
     }
 
+    /// Exact CapCut 10.0 GIF output frame rate (`10 fps`).
+    #[must_use]
+    pub const fn fps(self) -> u32 {
+        CAPCUT_GIF_FPS
+    }
+
+    /// Exact CapCut 10.0 GIF adaptive palette color count (`256`).
+    #[must_use]
+    pub const fn max_colors(self) -> u32 {
+        CAPCUT_GIF_MAX_COLORS
+    }
+
+    /// Computes exact CapCut 10.0 GIF `(width, height)` matching `VECreator.dll` `0x184634080`:
+    /// truncates `short_edge * ar` (landscape) or `short_edge / ar` (portrait) toward zero via
+    /// `cvttsd2si`, then rounds odd dimensions UP to even (`+1`), yielding exact CapCut sizes:
+    /// - 16:9: `240P -> 426×240`, `320P -> 568×320`, `640P -> 1138×640`
+    /// - 9:16: `240P -> 240×426`, `320P -> 320×568`, `640P -> 640×1138`
+    /// - 1:1:  `240P -> 240×240`, `320P -> 320×320`, `640P -> 640×640`
+    #[must_use]
+    pub fn output_dimensions(self, aspect_ratio: f32) -> (u32, u32) {
+        let ar = if aspect_ratio.is_finite() && aspect_ratio > 0.05 && aspect_ratio < 20.0 {
+            f64::from(aspect_ratio)
+        } else {
+            16.0 / 9.0
+        };
+        let target = self.short_edge();
+        let even_up = |v: u32| {
+            let v = v.max(2);
+            if v % 2 != 0 { v + 1 } else { v }
+        };
+        if (ar - 1.0).abs() < 1e-4 {
+            let s = even_up(target);
+            return (s, s);
+        }
+        let (raw_w, raw_h) = if ar > 1.0 {
+            (((f64::from(target) * ar).trunc() as u32), target)
+        } else {
+            (target, ((f64::from(target) / ar).trunc() as u32))
+        };
+        (even_up(raw_w), even_up(raw_h))
+    }
+
+    /// Estimated GIF byte rate (bytes/sec) at CapCut 10.0's exact `10 fps` and `(w, h)` dimensions,
+    /// scaling cleanly with resolution (`240P < 320P < 640P`) and aspect ratio.
+    #[must_use]
+    pub fn estimated_bytes_per_sec(self, aspect_ratio: f32) -> f64 {
+        let (w, h) = self.output_dimensions(aspect_ratio);
+        f64::from(w) * f64::from(h) * f64::from(CAPCUT_GIF_FPS) * 0.35
+    }
+
     #[must_use]
     pub const fn is_pro(self) -> bool {
         matches!(self, Self::P320 | Self::P640)
     }
+}
+
+/// Exact CapCut 10.0 `ExportUtils::canExportGif` (`VECreator.dll` `0x184638980`):
+/// returns `true` strictly when timeline duration is under `600.0` seconds (10 minutes).
+#[must_use]
+pub fn timeline_supports_gif_export(duration_secs: f64) -> bool {
+    let dur_us = (duration_secs.max(0.0) * 1_000_000.0).round() as u64;
+    dur_us < (CAPCUT_GIF_MAX_DURATION_SECS as u64) * 1_000_000
 }
 
 /// Caption export formats matching CapCut 10.0 (`SRT`, `TXT`).
@@ -810,6 +884,9 @@ pub struct ExportDialogState {
     /// (`VECreator.dll` `0x18463d860`): `true` only when the timeline contains at least one
     /// unmuted, non-zero-volume audio clip or video clip with an audio stream.
     pub audio_export_available: bool,
+    /// Matches CapCut 10.0 `GifExportViewModel` (`VECreator.dll` `0x184c4dbcd` -> `0x184638980`):
+    /// `true` only when timeline duration is strictly under `600.0` seconds (10 minutes).
+    pub gif_export_available: bool,
     resolution_user_modified: bool,
     title_user_modified: bool,
     last_export_duration_secs: f64,
@@ -834,6 +911,7 @@ impl Default for ExportDialogState {
             cover_texture: None,
             finish_share: ExportFinishShareState::default(),
             audio_export_available: true,
+            gif_export_available: true,
             resolution_user_modified: false,
             title_user_modified: false,
             last_export_duration_secs: 0.0,
@@ -888,6 +966,12 @@ impl ExportDialogState {
         self.audio_export_available = timeline_has_audible_audio(state);
         if !self.audio_export_available {
             self.settings.audio_enabled = false;
+        }
+        // CapCut 10.0 `GifExportViewModel` (`VECreator.dll` `0x184c4dbcd..0x184c4dce6`):
+        // disable & uncheck `Export GIF` whenever timeline duration reaches `>= 600.0` seconds (10m).
+        self.gif_export_available = timeline_supports_gif_export(state.timeline_duration_secs());
+        if !self.gif_export_available {
+            self.settings.gif_enabled = false;
         }
         apply_resolution_codec_guard(&mut self.settings);
         apply_on_frame_rate_selected(&mut self.settings, proj_fps);
@@ -1593,8 +1677,10 @@ pub fn estimate_export_size_bytes(settings: &ExportSettings, duration_secs: f64)
         bytes += settings.audio_format.estimated_bits_per_sec() / 8.0 * dur;
     }
     if settings.gif_enabled {
-        let scale = f64::from(settings.gif_resolution.short_edge()) / 320.0;
-        bytes += (scale * scale) * 420_000.0 * dur;
+        bytes += settings
+            .gif_resolution
+            .estimated_bytes_per_sec(settings.canvas_aspect_ratio)
+            * dur;
     }
     if settings.captions_enabled {
         bytes += 2048.0;
@@ -2212,17 +2298,25 @@ pub fn build_ffmpeg_audio_args(
     args
 }
 
-/// Builds the complete `ffmpeg` argument list for GIF export with palettegen/paletteuse.
+/// Builds the complete `ffmpeg` argument list for GIF export matching CapCut Desktop 10.0
+/// (`VECreator.dll` `0x184634080` + `0x184c9f25c` + `cccreator.dll` `0x184BBB9C0` + `0x180dd6c98`):
+/// - Exact CapCut output dimensions (`16:9` -> `426×240` / `568×320` / `1138×640`)
+/// - Exact `10 fps` frame rate (`CAPCUT_GIF_FPS`)
+/// - Full clip transform compositing (`scale`, `pos_x`/`pos_y`, `rotate_deg`, `mirror_h`)
+/// - Exact CapCut adaptive per-frame 256-color palette filtergraph:
+///   `palettegen=max_colors=256:reserve_transparent=1:stats_mode=single` +
+///   `paletteuse=new=1:dither=sierra2_4a:alpha_threshold=64`
+/// - Exact CapCut GIF encoder & muxer flags: `-c:v gif -gifflags transdiff -loop 0 -f gif`.
 #[must_use]
 pub fn build_ffmpeg_gif_args(
     snapshot: &ExportTimelineSnapshot,
     gif_res: ExportGifResolution,
     output_path: &Path,
 ) -> Vec<String> {
-    let (out_w, out_h) =
-        resolve_output_dimensions(gif_res.short_edge(), snapshot.canvas_aspect_ratio);
+    let (out_w, out_h) = gif_res.output_dimensions(snapshot.canvas_aspect_ratio);
     let total_dur = snapshot.total_duration_secs.max(0.1);
-    let fps = 15_u32;
+    let fps = gif_res.fps();
+    let max_colors = gif_res.max_colors();
     let mut args: Vec<String> = vec![
         "-y".to_owned(),
         "-v".to_owned(),
@@ -2238,7 +2332,7 @@ pub fn build_ffmpeg_gif_args(
         format!("color=c=black:s={out_w}x{out_h}:r={fps}"),
     ];
 
-    let mut filter_parts = vec!["[0:v]format=rgba[vbase]".to_owned()];
+    let mut filter_parts = vec!["[0:v]format=pix_fmts=rgba[vbase]".to_owned()];
     let mut v_chain = "[vbase]".to_owned();
     let mut next_input_idx: usize = 1;
 
@@ -2269,11 +2363,48 @@ pub fn build_ffmpeg_gif_args(
                 clip.path.to_string_lossy().into_owned(),
             ]);
         }
-        let mut vf = format!(
-            "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba"
-        );
+
+        let (mut vf, ox, oy) = if clip.source_w > 0 && clip.source_h > 0 {
+            let sx = (clip.transform.scale_x / 100.0).clamp(0.05, 8.0);
+            let sy = if clip.transform.uniform_scale {
+                sx
+            } else {
+                (clip.transform.scale_y / 100.0).clamp(0.05, 8.0)
+            };
+            let src_ar = (clip.source_w as f32) / (clip.source_h.max(1) as f32);
+            let out_ar = (out_w as f32) / (out_h as f32);
+            let (fit_w, fit_h) = if src_ar >= out_ar {
+                (out_w as f32, (out_w as f32) / src_ar)
+            } else {
+                ((out_h as f32) * src_ar, out_h as f32)
+            };
+            let scaled_w = (((fit_w * sx).round() as u32).clamp(2, out_w * 4) + 1) & !1;
+            let scaled_h = (((fit_h * sy).round() as u32).clamp(2, out_h * 4) + 1) & !1;
+            let unit = fit_w / (clip.source_w.max(1) as f32);
+            let ox = (clip.transform.pos_x * unit).round() as i32;
+            let oy = (-clip.transform.pos_y * unit).round() as i32;
+            (
+                format!("[{in_idx}:v]scale={scaled_w}:{scaled_h}:flags=lanczos,format=pix_fmts=rgba"),
+                ox,
+                oy,
+            )
+        } else {
+            (
+                format!(
+                    "[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,format=pix_fmts=rgba"
+                ),
+                0,
+                0,
+            )
+        };
         if clip.mirror_h {
             vf.push_str(",hflip");
+        }
+        if clip.transform.rotate_deg.abs() > 0.05 {
+            let rad = clip.transform.rotate_deg.to_radians();
+            vf.push_str(&format!(
+                ",rotate={rad:.6}:c=none:ow=rotw({rad:.6}):oh=roth({rad:.6})"
+            ));
         }
         vf.push_str(&format!(
             ",setpts=PTS-STARTPTS+{:.4}/TB[vc{idx}]",
@@ -2281,9 +2412,19 @@ pub fn build_ffmpeg_gif_args(
         ));
         filter_parts.push(vf);
 
+        let x_expr = if ox >= 0 {
+            format!("(W-w)/2+{ox}")
+        } else {
+            format!("(W-w)/2{ox}")
+        };
+        let y_expr = if oy >= 0 {
+            format!("(H-h)/2+{oy}")
+        } else {
+            format!("(H-h)/2{oy}")
+        };
         let next_v = format!("[vo{idx}]");
         filter_parts.push(format!(
-            "{v_chain}[vc{idx}]overlay=x=(W-w)/2:y=(H-h)/2:enable='between(t,{:.4},{:.4})':eof_action=pass{next_v}",
+            "{v_chain}[vc{idx}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{:.4},{:.4})':eof_action=pass:format=rgb{next_v}",
             clip.start_secs,
             clip.start_secs + clip.duration_secs
         ));
@@ -2291,7 +2432,7 @@ pub fn build_ffmpeg_gif_args(
     }
 
     filter_parts.push(format!(
-        "{v_chain}fps={fps},split[ga][gb];[ga]palettegen=stats_mode=diff[pal];[gb][pal]paletteuse=dither=bayer:bayer_scale=3[gout]"
+        "{v_chain}fps={fps},format=pix_fmts=rgba,split[ga][gb];[ga]palettegen=max_colors={max_colors}:reserve_transparent=1:stats_mode=single[pal];[gb][pal]paletteuse=new=1:dither=sierra2_4a:alpha_threshold=64[gout]"
     ));
     args.push("-filter_complex".to_owned());
     args.push(filter_parts.join(";"));
@@ -2300,8 +2441,14 @@ pub fn build_ffmpeg_gif_args(
         "[gout]".to_owned(),
         "-t".to_owned(),
         format!("{total_dur:.4}"),
+        "-c:v".to_owned(),
+        "gif".to_owned(),
+        "-gifflags".to_owned(),
+        "transdiff".to_owned(),
         "-loop".to_owned(),
         "0".to_owned(),
+        "-f".to_owned(),
+        "gif".to_owned(),
         output_path.to_string_lossy().into_owned(),
     ]);
     args
@@ -2521,7 +2668,12 @@ fn start_export_job(
         if settings.gif_enabled {
             let path = resolve_output_file_path(&target_dir_str, &settings.title, "gif");
             let args = build_ffmpeg_gif_args(&snapshot, settings.gif_resolution, &path);
-            tasks.push(("Exporting GIF", path, args));
+            let stage_lbl = if settings.video_enabled || settings.audio_enabled {
+                "Exporting GIF"
+            } else {
+                "Exporting"
+            };
+            tasks.push((stage_lbl, path, args));
         }
 
         let task_count = tasks.len().max(1);
@@ -3212,9 +3364,11 @@ pub fn show_export_dialog(
                     }
                 }
 
-                // Top-left `[✎ Edit cover]` dark pill (`ExportCoverPreview.qml:274-340`:
-                // `left: 8, top: 8, w: max(76, row), h: 20, r: 4, rgba(0,0,0,0.30)`, `14×14` `cover_edit_btn.svg`).
-                if matches!(dialog.stage, ExportUiStage::Home) && !audio_only {
+                // Top-left `[✎ Edit cover]` dark pill (`ExportCoverPreview.qml:274-340`,
+                // visibility L298: hidden when `!exportVideo && (exportAudio || exportSubtitle)`).
+                let show_edit_cover = dialog.settings.video_enabled
+                    || (!dialog.settings.audio_enabled && !dialog.settings.captions_enabled);
+                if matches!(dialog.stage, ExportUiStage::Home) && show_edit_cover {
                     let edit_lbl = "Edit cover";
                     let lbl_w = cleartype_text.measure_width(
                         ui,
@@ -3994,7 +4148,18 @@ pub fn show_export_dialog(
                                 ui.painter().rect_filled(d3, CornerRadius::ZERO, divider_c);
                                 ui.add_space(14.0);
 
-                                // === Section 4: [ ] Export GIF ▲ ===
+                                // === Section 4: [ ] Export GIF ▲ (`ExportGifOptionsPanel.qml`:
+                                // disabled & tooltip `"Can't export. The video is too long."` when `dur >= 600s`) ===
+                                let gif_avail = dialog.gif_export_available
+                                    && timeline_supports_gif_export(state.timeline_duration_secs());
+                                if !gif_avail {
+                                    dialog.settings.gif_enabled = false;
+                                    if dialog.open_combo == Some(ExportOpenCombo::GifResolution) {
+                                        dialog.open_combo = None;
+                                    }
+                                }
+                                let gif_sec_min_x = ui.cursor().min.x;
+                                let gif_sec_top = ui.cursor().min.y;
                                 let (g_toggled, g_exp) = paint_export_section_header(
                                     ui,
                                     avail_w,
@@ -4003,20 +4168,26 @@ pub fn show_export_dialog(
                                     dialog.settings.gif_enabled,
                                     dialog.settings.gif_expanded,
                                     None,
-                                    true,
-                                    true,
+                                    gif_avail,
+                                    gif_avail,
                                     modal_bg,
                                     cleartype_text,
                                 );
-                                if g_toggled {
+                                if g_toggled && gif_avail {
                                     dialog.settings.gif_enabled = !dialog.settings.gif_enabled;
+                                    if !dialog.settings.gif_enabled
+                                        && dialog.open_combo == Some(ExportOpenCombo::GifResolution)
+                                    {
+                                        dialog.open_combo = None;
+                                    }
                                     dialog.refresh_auto_title_dedup();
                                 }
-                                if g_exp {
+                                if g_exp && gif_avail {
                                     dialog.settings.gif_expanded = !dialog.settings.gif_expanded;
                                 }
                                 if dialog.settings.gif_expanded {
                                     ui.add_space(12.0);
+                                    let gif_res_en = gif_avail && dialog.settings.gif_enabled;
                                     let (gr_clicked, gr_rect) = paint_export_combo_row(
                                         ui,
                                         avail_w,
@@ -4024,13 +4195,13 @@ pub fn show_export_dialog(
                                         opt_field_w,
                                         "Resolution",
                                         dialog.settings.gif_resolution.label(),
-                                        dialog.settings.gif_enabled,
+                                        gif_res_en,
                                         dialog.open_combo == Some(ExportOpenCombo::GifResolution),
                                         "ed_exp_gif_res",
                                         modal_bg,
                                         cleartype_text,
                                     );
-                                    if gr_clicked {
+                                    if gr_clicked && gif_res_en {
                                         dialog.open_combo = toggle_combo(
                                             dialog.open_combo,
                                             ExportOpenCombo::GifResolution,
@@ -4039,6 +4210,20 @@ pub fn show_export_dialog(
                                     if dialog.open_combo == Some(ExportOpenCombo::GifResolution) {
                                         combo_anchor_rect =
                                             Some((ExportOpenCombo::GifResolution, gr_rect));
+                                    }
+                                }
+                                if !gif_avail {
+                                    let gif_sec_rect = Rect::from_min_max(
+                                        Pos2::new(gif_sec_min_x, gif_sec_top),
+                                        Pos2::new(gif_sec_min_x + avail_w, ui.cursor().min.y),
+                                    );
+                                    if let Some(p) = ui.ctx().pointer_hover_pos() {
+                                        if gif_sec_rect.contains(p) && ui.clip_rect().contains(p) {
+                                            pending_tooltip = Some((
+                                                Pos2::new(p.x, p.y + 12.0),
+                                                CAPCUT_GIF_UNSUPPORTED_TOOLTIP,
+                                            ));
+                                        }
                                     }
                                 }
 
@@ -4265,31 +4450,30 @@ pub fn show_export_dialog(
                         .rect_filled(card_rect, CornerRadius::same(8), card_bg);
                     let mut cy = card_rect.min.y + 18.0;
                     let heading = if error.is_some() {
-                        "Couldn't export"
+                        "Couldn't export".to_owned()
                     } else if dialog.settings.video_enabled {
-                        "Video exported"
-                    } else if dialog.settings.audio_enabled {
-                        "Audio exported"
-                    } else if dialog.settings.gif_enabled {
-                        "GIF exported"
+                        "Video exported".to_owned()
                     } else {
-                        "Captions exported"
+                        format_non_video_finish_heading(&dialog.settings)
                     };
                     let head_col = if error.is_some() {
                         Color32::from_rgb(0xFF, 0x6B, 0x73)
                     } else {
                         Color32::WHITE
                     };
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(card_rect.min.x + 16.0, cy),
-                        heading,
-                        15.0,
-                        CtWeight::SemiBold,
-                        head_col,
-                        card_bg,
-                    );
-                    cy += 26.0;
+                    for line in heading.lines() {
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(card_rect.min.x + 16.0, cy),
+                            line,
+                            15.0,
+                            CtWeight::SemiBold,
+                            head_col,
+                            card_bg,
+                        );
+                        cy += 22.0;
+                    }
+                    cy += 4.0;
                     if let Some(err) = error {
                         let clipped = elide_right_text(
                             ui,
@@ -4957,6 +5141,28 @@ fn show_export_combo_popup(
     }
 }
 
+/// Exact CapCut 10.0 `ExportFinishLocalRightPage.qml:28-32` non-video export finish heading:
+/// joins all enabled non-video outputs in order (`Audio exported`, `GIF exported`, `Captions exported`)
+/// separated by `\n`.
+#[must_use]
+pub fn format_non_video_finish_heading(settings: &ExportSettings) -> String {
+    let mut lines: Vec<&'static str> = Vec::new();
+    if settings.audio_enabled {
+        lines.push("Audio exported");
+    }
+    if settings.gif_enabled {
+        lines.push("GIF exported");
+    }
+    if settings.captions_enabled {
+        lines.push("Captions exported");
+    }
+    if lines.is_empty() {
+        "Exported".to_owned()
+    } else {
+        lines.join("\n")
+    }
+}
+
 fn build_export_summary_rows(
     settings: &ExportSettings,
     duration_secs: f64,
@@ -4965,6 +5171,10 @@ fn build_export_summary_rows(
     let audio_only = !settings.video_enabled
         && !settings.gif_enabled
         && settings.audio_enabled
+        && !settings.captions_enabled;
+    let gif_only = !settings.video_enabled
+        && !settings.audio_enabled
+        && settings.gif_enabled
         && !settings.captions_enabled;
     let name_key = if settings.video_enabled {
         "Video Name:"
@@ -5016,7 +5226,22 @@ fn build_export_summary_rows(
         rows.push((key.to_owned(), settings.audio_format.label().to_owned()));
     }
     if settings.gif_enabled {
-        rows.push(("GIF:".to_owned(), settings.gif_resolution.label().to_owned()));
+        if gif_only {
+            let (gw, gh) = settings
+                .gif_resolution
+                .output_dimensions(settings.canvas_aspect_ratio);
+            rows.push((
+                "Resolution:".to_owned(),
+                format!("{} ({gw}×{gh})", settings.gif_resolution.label()),
+            ));
+            rows.push(("Format:".to_owned(), "GIF".to_owned()));
+            rows.push((
+                "Frame rate:".to_owned(),
+                format!("{}fps", settings.gif_resolution.fps()),
+            ));
+        } else {
+            rows.push(("GIF:".to_owned(), settings.gif_resolution.label().to_owned()));
+        }
     }
     if settings.captions_enabled {
         rows.push((
@@ -7411,6 +7636,286 @@ mod tests {
                     assert_eq!(get_kv("format_name"), "flac");
                 }
             }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_export_gif_all_3_resolutions_rea_parity_and_ffmpeg_e2e() {
+        // 1. Exact CapCut 10.0 3-option GIF resolution list, Pro badges, defaults & 10fps/256-color spec.
+        assert_eq!(
+            ExportGifResolution::ALL,
+            [
+                ExportGifResolution::P240,
+                ExportGifResolution::P320,
+                ExportGifResolution::P640,
+            ]
+        );
+        assert_eq!(ExportSettings::default().gif_resolution, ExportGifResolution::P240);
+        assert!(!ExportSettings::default().gif_enabled);
+
+        let expected_res: &[(ExportGifResolution, &str, bool, (u32, u32), (u32, u32), (u32, u32), (u32, u32))] = &[
+            // (res, label, is_pro, 16:9, 9:16, 1:1, 4:3)
+            (ExportGifResolution::P240, "240P", false, (426, 240), (240, 426), (240, 240), (320, 240)),
+            (ExportGifResolution::P320, "320P", true,  (568, 320), (320, 568), (320, 320), (426, 320)),
+            (ExportGifResolution::P640, "640P", true,  (1138, 640), (640, 1138), (640, 640), (854, 640)),
+        ];
+        for &(res, lbl, is_pro, d16_9, d9_16, d1_1, d4_3) in expected_res {
+            assert_eq!(res.label(), lbl);
+            assert_eq!(res.is_pro(), is_pro);
+            assert_eq!(res.fps(), CAPCUT_GIF_FPS);
+            assert_eq!(res.fps(), 10);
+            assert_eq!(res.max_colors(), 256);
+            assert_eq!(res.output_dimensions(16.0 / 9.0), d16_9, "{res:?} 16:9 mismatch");
+            assert_eq!(res.output_dimensions(9.0 / 16.0), d9_16, "{res:?} 9:16 mismatch");
+            assert_eq!(res.output_dimensions(1.0), d1_1, "{res:?} 1:1 mismatch");
+            assert_eq!(res.output_dimensions(4.0 / 3.0), d4_3, "{res:?} 4:3 mismatch");
+        }
+
+        // 2. Exact CapCut 10.0 600s (10-minute) GIF duration gating (`VECreator.dll` `0x184638980`).
+        assert!(timeline_supports_gif_export(0.0));
+        assert!(timeline_supports_gif_export(53.6));
+        assert!(timeline_supports_gif_export(599.9));
+        assert!(!timeline_supports_gif_export(600.0));
+        assert!(!timeline_supports_gif_export(750.0));
+        assert_eq!(CAPCUT_GIF_UNSUPPORTED_TOOLTIP, "Can't export. The video is too long.");
+
+        let mut ws_short = EditorWorkspaceState::new_project("GifShort", "C:/tmp");
+        let short_id = ws_short.add_imported_media(
+            "C:/tmp/short_clip.mp4".to_owned(),
+            "short_clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            30.0,
+            1920,
+            1080,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        ws_short.add_media_to_timeline(short_id, 0.0, 1.0, "12:00:00".to_owned());
+        let mut dlg = ExportDialogState::default();
+        dlg.settings.gif_enabled = true;
+        dlg.open_for_project(&ws_short);
+        assert!(dlg.gif_export_available);
+        assert!(dlg.settings.gif_enabled);
+
+        let mut ws_long = EditorWorkspaceState::new_project("GifLong", "C:/tmp");
+        let long_id = ws_long.add_imported_media(
+            "C:/tmp/long_clip.mp4".to_owned(),
+            "long_clip.mp4".to_owned(),
+            MediaAssetKind::Video,
+            605.0,
+            1920,
+            1080,
+            30.0,
+            "12:00:01".to_owned(),
+        );
+        ws_long.add_media_to_timeline(long_id, 0.0, 1.0, "12:00:01".to_owned());
+        dlg.settings.gif_enabled = true;
+        dlg.open_for_project(&ws_long);
+        assert!(!dlg.gif_export_available);
+        assert!(
+            !dlg.settings.gif_enabled,
+            "opening export modal on >=600s timeline must force gif_enabled = false"
+        );
+
+        // 3. Monotonic estimated GIF file size (`240P < 320P < 640P`), Compiling 4-row summary,
+        //    Finish multi-line heading, and GIF-only summary rows.
+        let mut s = ExportSettings::default();
+        s.title = "1215".to_owned();
+        s.export_dir = "C:/Users/test/Downloads".to_owned();
+        s.video_enabled = false;
+        s.audio_enabled = false;
+        s.gif_enabled = true;
+        s.captions_enabled = false;
+        s.canvas_aspect_ratio = 16.0 / 9.0;
+
+        assert_eq!(s.primary_extension(), "gif");
+        assert!(!s.export_with_dir());
+        assert_eq!(s.display_export_path(), "C:/Users/test/Downloads/1215.gif");
+
+        s.gif_resolution = ExportGifResolution::P240;
+        let est_240 = estimate_export_size_bytes(&s, 20.0);
+        s.gif_resolution = ExportGifResolution::P320;
+        let est_320 = estimate_export_size_bytes(&s, 20.0);
+        s.gif_resolution = ExportGifResolution::P640;
+        let est_640 = estimate_export_size_bytes(&s, 20.0);
+        assert!(est_240 < est_320 && est_320 < est_640, "GIF size estimates must be monotonic: {est_240} < {est_320} < {est_640}");
+
+        // Exact CapCut 10.0 `ExportCompileRightPanelModel` (`0x1847def91`) 4 rows for GIF-only.
+        let comp_rows = finish_ui::build_compiling_summary_rows(&s, 53.6);
+        assert_eq!(comp_rows.len(), 4, "GIF-only compiling panel must have exact 4 rows");
+        assert_eq!(comp_rows[0], ("Name:".to_owned(), "1215".to_owned()));
+        assert_eq!(comp_rows[1], ("Duration:".to_owned(), "54s".to_owned()));
+        assert_eq!(comp_rows[2].0, "Size:");
+        assert!(comp_rows[2].1.ends_with("(Estimated)"));
+        assert_eq!(comp_rows[3], ("Format:".to_owned(), "GIF".to_owned()));
+
+        // Exact Finish summary rows for GIF-only (`640P (1138×640)`, `GIF`, `10fps`).
+        let fin_rows = build_export_summary_rows(&s, 53.6, None);
+        assert!(fin_rows.iter().any(|(k, v)| k == "Resolution:" && v == "640P (1138×640)"));
+        assert!(fin_rows.iter().any(|(k, v)| k == "Format:" && v == "GIF"));
+        assert!(fin_rows.iter().any(|(k, v)| k == "Frame rate:" && v == "10fps"));
+
+        // Exact CapCut `ExportFinishLocalRightPage.qml:28-32` multi-line non-video heading.
+        assert_eq!(format_non_video_finish_heading(&s), "GIF exported");
+        s.audio_enabled = true;
+        assert!(s.export_with_dir());
+        assert_eq!(s.display_export_path(), "C:/Users/test/Downloads/1215");
+        assert_eq!(format_non_video_finish_heading(&s), "Audio exported\nGIF exported");
+        s.captions_enabled = true;
+        assert_eq!(
+            format_non_video_finish_heading(&s),
+            "Audio exported\nGIF exported\nCaptions exported"
+        );
+        s.audio_enabled = false;
+        assert_eq!(format_non_video_finish_heading(&s), "GIF exported\nCaptions exported");
+
+        // Video + GIF compiling rows include `GIF: 640P`.
+        s.video_enabled = true;
+        s.captions_enabled = false;
+        let v_gif_rows = finish_ui::build_compiling_summary_rows(&s, 10.0);
+        assert!(v_gif_rows.iter().any(|(k, v)| k == "GIF:" && v == "640P"));
+
+        // 4. Auto-dedup for single `.gif` output (`Clip.gif` -> `Clip(1).gif`).
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_gif_3res_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create gif e2e tmp dir");
+        let dir_str = tmp_dir.to_string_lossy().replace('\\', "/");
+
+        let mut dedup_dlg = ExportDialogState::default();
+        dedup_dlg.project_title = "Clip".to_owned();
+        dedup_dlg.settings.export_dir = dir_str.clone();
+        dedup_dlg.settings.video_enabled = false;
+        dedup_dlg.settings.gif_enabled = true;
+        std::fs::write(tmp_dir.join("Clip.gif"), b"GIF89a").expect("seed gif");
+        dedup_dlg.refresh_auto_title_dedup();
+        assert_eq!(dedup_dlg.settings.title, "Clip(1)");
+        assert_eq!(dedup_dlg.settings.display_export_path(), format!("{dir_str}/Clip(1).gif"));
+
+        // 5. Real FFmpeg + `ffprobe` E2E verification across ALL 3 GIF resolutions (`240P`, `320P`, `640P`).
+        if hidden_command("ffmpeg").arg("-version").output().is_err()
+            || hidden_command("ffprobe").arg("-version").output().is_err()
+        {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+        let src_mp4 = tmp_dir.join("src_16x9.mp4");
+        let src_gen = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=1.0:size=1280x720:rate=30",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&src_mp4)
+            .output()
+            .expect("generate synthetic 16:9 mp4");
+        assert!(
+            src_gen.status.success(),
+            "synthetic 16:9 mp4 failed: {}",
+            String::from_utf8_lossy(&src_gen.stderr)
+        );
+
+        let snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: src_mp4.clone(),
+                kind: MediaAssetKind::Video,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 1.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1280,
+                source_h: 720,
+            }],
+            total_duration_secs: 1.0,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+
+        let mut prev_bytes = 0_u64;
+        for &(res, lbl, _, (exp_w, exp_h), _, _, _) in expected_res {
+            let out_gif = tmp_dir.join(format!("out_{lbl}.gif"));
+            let args = build_ffmpeg_gif_args(&snap, res, &out_gif);
+            let joined = args.join(" ");
+            assert!(
+                joined.contains("fps=10,format=pix_fmts=rgba,split[ga][gb];[ga]palettegen=max_colors=256:reserve_transparent=1:stats_mode=single[pal];[gb][pal]paletteuse=new=1:dither=sierra2_4a:alpha_threshold=64[gout]"),
+                "{res:?} missing exact CapCut palette filtergraph: {joined}"
+            );
+            assert!(
+                joined.contains("-c:v gif -gifflags transdiff -loop 0 -f gif"),
+                "{res:?} missing exact CapCut GIF encoder/muxer flags: {joined}"
+            );
+
+            let enc = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("run ffmpeg gif e2e");
+            assert!(
+                enc.status.success(),
+                "{res:?} ffmpeg gif export failed: {}",
+                String::from_utf8_lossy(&enc.stderr)
+            );
+            let bytes = std::fs::metadata(&out_gif).map(|m| m.len()).unwrap_or(0);
+            assert!(
+                bytes > 5_000,
+                "{res:?} GIF output unexpectedly small ({bytes} bytes)"
+            );
+            assert!(
+                bytes > prev_bytes,
+                "{res:?} GIF size should grow with resolution ({bytes} <= {prev_bytes})"
+            );
+            prev_bytes = bytes;
+
+            let probe = hidden_command("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-count_frames",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "format=format_name:stream=codec_name,width,height,avg_frame_rate,nb_read_frames",
+                    "-of",
+                    "default=nw=1",
+                ])
+                .arg(&out_gif)
+                .output()
+                .expect("ffprobe gif output");
+            assert!(probe.status.success());
+            let info = String::from_utf8_lossy(&probe.stdout);
+            let get_kv = |k: &str| -> String {
+                info.lines()
+                    .find_map(|l| l.trim().strip_prefix(&format!("{k}=")))
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            assert_eq!(get_kv("codec_name"), "gif", "{res:?} codec_name: {info}");
+            assert_eq!(get_kv("format_name"), "gif", "{res:?} format_name: {info}");
+            assert_eq!(get_kv("width"), exp_w.to_string(), "{res:?} width: {info}");
+            assert_eq!(get_kv("height"), exp_h.to_string(), "{res:?} height: {info}");
+            assert_eq!(get_kv("avg_frame_rate"), "10/1", "{res:?} avg_frame_rate: {info}");
+            let frames: u32 = get_kv("nb_read_frames").parse().unwrap_or(0);
+            assert!(
+                (9..=11).contains(&frames),
+                "{res:?} expected ~10 frames for 1s @ 10fps, got {frames}: {info}"
+            );
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
