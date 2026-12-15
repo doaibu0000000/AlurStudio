@@ -325,6 +325,19 @@ impl ExportFrameRate {
         }
     }
 
+    /// 5-second GOP (`maxGop`) for high-res HEVC (`keyint`) matching CapCut 10.0 (`maxGop=150` @ 30fps):
+    /// scales proportionally across all 7 frame rates (`120`, `125`, `150`, `150`, `250`, `300`, `300`).
+    #[must_use]
+    pub const fn hevc_gop_keyint(self) -> u32 {
+        match self {
+            Self::Fps24 => 120,
+            Self::Fps25 => 125,
+            Self::Fps2997 | Self::Fps30 => 150,
+            Self::Fps50 => 250,
+            Self::Fps5994 | Self::Fps60 => 300,
+        }
+    }
+
     /// Parses a project/draft frame-rate label (`"30.00fps"`, `"29.97 fps"`, `"24.00fps"`, etc.)
     /// matching CapCut 10.0 `ExportVideoOptionsPanelModel::defaultFrameRate` (`VECreator.dll`
     /// `0x1846f5e70`: exact `draft_->fps()` lookup with `30.0` fallback at `0x18859cb78`).
@@ -765,6 +778,7 @@ impl ExportDialogState {
         self.settings.color_space = normalize_color_space_label(&state.details.color_space);
         self.settings.canvas_aspect_ratio = aspect;
         apply_resolution_codec_guard(&mut self.settings);
+        apply_on_frame_rate_selected(&mut self.settings, proj_fps);
         self.settings.title = deduplicate_export_title_for_settings(
             &self.settings.export_dir,
             &self.project_title,
@@ -1201,6 +1215,19 @@ pub fn apply_on_bitrate_mode_selected(settings: &mut ExportSettings, mode: Expor
         };
         settings.custom_bitrate_kbps = target;
         settings.custom_bitrate_text = target.to_string();
+    }
+}
+
+/// Applies CapCut 10.0 `ExportVideoOptionsPanelModel::setFrameRate` (`VECreator.dll` `0x1846f59ca`):
+/// updates `frame_rate`, and when `custom_bitrate_user_modified == false`, refreshes untouched
+/// Custom Kbps (`custom_bitrate_kbps` / `custom_bitrate_text`) from `calcBitrate()` for the new
+/// `(resolution, codec, frame_rate)` while preserving any user-entered Custom Kbps.
+pub fn apply_on_frame_rate_selected(settings: &mut ExportSettings, frame_rate: ExportFrameRate) {
+    settings.frame_rate = frame_rate;
+    if !settings.custom_bitrate_user_modified {
+        let rec = recommended_video_bitrate_kbps(settings);
+        settings.custom_bitrate_kbps = rec;
+        settings.custom_bitrate_text = rec.to_string();
     }
 }
 
@@ -1806,6 +1833,10 @@ pub fn build_ffmpeg_video_args(
         "[aout]".to_owned(),
         "-t".to_owned(),
         format!("{total_dur:.4}"),
+        "-r".to_owned(),
+        fps_expr.to_owned(),
+        "-fps_mode".to_owned(),
+        "cfr".to_owned(),
         "-c:v".to_owned(),
         settings.codec.ffmpeg_encoder().to_owned(),
     ]);
@@ -1842,10 +1873,11 @@ pub fn build_ffmpeg_video_args(
             } else {
                 "veryfast"
             };
+            let keyint = settings.frame_rate.hevc_gop_keyint();
             let base_x265 = if short_edge >= 1440 {
-                "log-level=error:bframes=0:keyint=150"
+                format!("log-level=error:bframes=0:keyint={keyint}")
             } else {
-                "log-level=error"
+                "log-level=error".to_owned()
             };
             let x265_params = if is_cbr {
                 format!("{base_x265}:vbv-maxrate={kbps}:vbv-bufsize={kbps}:strict-cbr=1")
@@ -3603,15 +3635,20 @@ pub fn show_export_dialog(
                                         combo_anchor_rect =
                                             Some((ExportOpenCombo::FrameRate, fr_rect));
                                     }
-                                    // CapCut `ExportVideoOptionsPanel.qml:581-595` (`pc_frame_default_revise_different`):
-                                    // shown when selected export frame rate differs from `draft_->fps()`.
-                                    if en && dialog.settings.frame_rate != dialog.settings.project_fps
-                                    {
+                                    // CapCut `ExportVideoOptionsPanel.qml:68, 581-595` (`pc_frame_default_revise_different`):
+                                    // shown whenever selected export frame rate differs from `draft_->fps()`,
+                                    // dimming cleanly when `Video` is unchecked (`opacity: enabled ? 1 : 0.5`).
+                                    if dialog.settings.frame_rate != dialog.settings.project_fps {
                                         ui.add_space(6.0);
                                         let warn_lines = [
                                             "The current frame rate is the same as that of the project.",
                                             "Changing it may affect your video quality.",
                                         ];
+                                        let warn_col = if en {
+                                            Color32::from_rgb(0x88, 0x88, 0x90)
+                                        } else {
+                                            muted_c
+                                        };
                                         let (warn_r, _) = ui.allocate_exact_size(
                                             Vec2::new(avail_w, 30.0),
                                             Sense::hover(),
@@ -3626,7 +3663,7 @@ pub fn show_export_dialog(
                                                 line,
                                                 10.5,
                                                 CtWeight::Regular,
-                                                Color32::from_rgb(0x88, 0x88, 0x90),
+                                                warn_col,
                                                 modal_bg,
                                             );
                                         }
@@ -4720,7 +4757,9 @@ fn show_export_combo_popup(
                     dialog.refresh_auto_title_dedup();
                 }
             }
-            ExportOpenCombo::FrameRate => dialog.settings.frame_rate = ExportFrameRate::ALL[idx],
+            ExportOpenCombo::FrameRate => {
+                apply_on_frame_rate_selected(&mut dialog.settings, ExportFrameRate::ALL[idx]);
+            }
             ExportOpenCombo::AudioFormat => {
                 dialog.settings.audio_format = ExportAudioFormat::ALL[idx];
                 dialog.refresh_auto_title_dedup();
@@ -6531,6 +6570,246 @@ mod tests {
                     "{codec:?} {fmt:?} missing Rec.709 tv color metadata: {pout}"
                 );
             }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_all_seven_frame_rates_bitrate_gop_custom_sync_and_real_ffmpeg_cfr_e2e_match_rea() {
+        // 1. Exact CapCut 10.0 7-item `Frame rate` list (`ExportVideoOptionsPanel.qml:552-578`),
+        //    exact rational FFmpeg expressions, proportional 5-second HEVC GOP (`hevc_gop_keyint`),
+        //    and `from_project_label` round-trip.
+        let expected: &[(ExportFrameRate, &str, &str, &str, u32, &str)] = &[
+            (ExportFrameRate::Fps24, "24fps", "24", "24/1", 120, "24.00fps"),
+            (ExportFrameRate::Fps25, "25fps", "25", "25/1", 125, "25.00fps"),
+            (ExportFrameRate::Fps2997, "29.97fps", "30000/1001", "30000/1001", 150, "29.97 fps"),
+            (ExportFrameRate::Fps30, "30fps", "30", "30/1", 150, "30.00fps"),
+            (ExportFrameRate::Fps50, "50fps", "50", "50/1", 250, "50fps"),
+            (ExportFrameRate::Fps5994, "59.94fps", "60000/1001", "60000/1001", 300, "59.94 fps"),
+            (ExportFrameRate::Fps60, "60fps", "60", "60/1", 300, "60.00fps"),
+        ];
+        assert_eq!(ExportFrameRate::ALL.len(), expected.len());
+        for (idx, &(fps, label, rate_expr, _probe_rate, keyint, proj_label)) in
+            expected.iter().enumerate()
+        {
+            assert_eq!(ExportFrameRate::ALL[idx], fps);
+            assert_eq!(fps.label(), label);
+            assert_eq!(fps.ffmpeg_rate_expr(), rate_expr);
+            assert_eq!(fps.hevc_gop_keyint(), keyint);
+            assert_eq!(ExportFrameRate::from_project_label(proj_label), fps);
+            assert_eq!(ExportFrameRate::from_project_label(label), fps);
+        }
+
+        // 2. Exact 4-bucket bitrate parity (`MMKV/settings_json` `export_bit_rate` 70 entries):
+        //    `24 == 25 < 29.97 == 30 < 50 < 59.94 == 60`, plus untouched Custom Kbps sync
+        //    (`VECreator.dll` `0x1846f59ca`) and user-modified Custom Kbps preservation.
+        let mut s = ExportSettings::default();
+        s.resolution = ExportResolution::P1080;
+        s.codec = ExportVideoCodec::H264;
+        apply_on_bitrate_mode_selected(&mut s, ExportBitrateMode::Custom);
+        assert_eq!(s.custom_bitrate_kbps, 12_000);
+        assert!(!s.custom_bitrate_user_modified);
+
+        let expected_1080_h264: &[(ExportFrameRate, u32)] = &[
+            (ExportFrameRate::Fps24, 11_000),
+            (ExportFrameRate::Fps25, 11_000),
+            (ExportFrameRate::Fps2997, 12_000),
+            (ExportFrameRate::Fps30, 12_000),
+            (ExportFrameRate::Fps50, 16_000),
+            (ExportFrameRate::Fps5994, 18_000),
+            (ExportFrameRate::Fps60, 18_000),
+        ];
+        for &(fps, expected_kbps) in expected_1080_h264 {
+            apply_on_frame_rate_selected(&mut s, fps);
+            assert_eq!(recommended_video_bitrate_kbps(&s), expected_kbps);
+            assert_eq!(s.custom_bitrate_kbps, expected_kbps);
+            assert_eq!(s.custom_bitrate_text, expected_kbps.to_string());
+            let rows = build_compiling_summary_rows(&s, 10.0);
+            assert_eq!(rows[8], ("Frame rate:".to_owned(), fps.label().to_owned()));
+        }
+
+        // Once the user edits Custom Kbps manually, switching FPS preserves their typed value.
+        s.custom_bitrate_text = "15500".to_owned();
+        apply_custom_bitrate_text_edit(&mut s);
+        assert!(s.custom_bitrate_user_modified);
+        assert_eq!(s.custom_bitrate_kbps, 15_500);
+        apply_on_frame_rate_selected(&mut s, ExportFrameRate::Fps24);
+        assert_eq!(s.frame_rate, ExportFrameRate::Fps24);
+        assert_eq!(s.custom_bitrate_kbps, 15_500);
+        assert_eq!(s.custom_bitrate_text, "15500");
+
+        // 3. `build_ffmpeg_video_args` emits explicit `-r {fps_expr} -fps_mode cfr` and scaled 5s
+        //    HEVC `keyint` across all 7 FPS values.
+        let dummy_snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: PathBuf::from("C:/tmp/src.mp4"),
+                kind: MediaAssetKind::Video,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 1.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1920,
+                source_h: 1080,
+            }],
+            total_duration_secs: 1.0,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+        for &(fps, _label, rate_expr, _probe_rate, keyint, _proj_label) in expected {
+            let mut hs = ExportSettings::default();
+            hs.resolution = ExportResolution::K4;
+            hs.codec = ExportVideoCodec::Hevc;
+            hs.frame_rate = fps;
+            let joined = build_ffmpeg_video_args(
+                &dummy_snap,
+                &hs,
+                &[false],
+                Path::new("C:/tmp/fps_4k_hevc.mp4"),
+            )
+            .join(" ");
+            assert!(
+                joined.contains(&format!("-r {rate_expr} -fps_mode cfr")),
+                "{fps:?} missing explicit CFR args: {joined}"
+            );
+            assert!(
+                joined.contains(&format!("log-level=error:bframes=0:keyint={keyint}")),
+                "{fps:?} expected HEVC keyint={keyint}: {joined}"
+            );
+        }
+
+        // 4. Real FFmpeg + `ffprobe` E2E verifying exact CFR (`r_frame_rate == avg_frame_rate`)
+        //    for ALL 7 FPS values (`24`, `25`, `29.97`, `30`, `50`, `59.94`, `60`) on a real moving
+        //    24fps video clip, plus fractional NTSC (`29.97` / `59.94`) across `.mov` (`HEVC`/`RLE`)
+        //    and `.mp4` (`AV1`).
+        if hidden_command("ffmpeg").arg("-version").output().is_err()
+            || hidden_command("ffprobe").arg("-version").output().is_err()
+        {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_7fps_cfr_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_vid = tmp_dir.join("src24.mp4");
+        let gen_vid = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=320x180:r=24:d=0.6",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&src_vid)
+            .output()
+            .expect("generate 24fps test video");
+        assert!(gen_vid.status.success());
+
+        let vid_snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: src_vid,
+                kind: MediaAssetKind::Video,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 0.5,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 320,
+                source_h: 180,
+            }],
+            total_duration_secs: 0.5,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+
+        let probe_rates = |path: &Path| -> (String, String) {
+            let probe = hidden_command("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=r_frame_rate,avg_frame_rate",
+                    "-of",
+                    "default=noprint_wrappers=1:nokey=1",
+                ])
+                .arg(path)
+                .output()
+                .expect("ffprobe fps");
+            assert!(probe.status.success());
+            let lines: Vec<String> = String::from_utf8_lossy(&probe.stdout)
+                .lines()
+                .map(|l| l.trim().to_owned())
+                .filter(|l| !l.is_empty())
+                .collect();
+            assert_eq!(lines.len(), 2, "unexpected ffprobe lines: {lines:?}");
+            (lines[0].clone(), lines[1].clone())
+        };
+
+        for &(fps, _label, _rate_expr, expect_probe, _keyint, _proj_label) in expected {
+            let mut cs = ExportSettings::default();
+            cs.resolution = ExportResolution::P480;
+            cs.codec = ExportVideoCodec::H264;
+            cs.format = ExportVideoFormat::Mp4;
+            apply_on_frame_rate_selected(&mut cs, fps);
+            let out = tmp_dir.join(format!("e2e_{fps:?}.mp4"));
+            let args = build_ffmpeg_video_args(&vid_snap, &cs, &[false], &out);
+            let enc = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("encode cfr fps");
+            assert!(
+                enc.status.success(),
+                "{fps:?} H.264 mp4 failed: {}",
+                String::from_utf8_lossy(&enc.stderr)
+            );
+            let (r_rate, avg_rate) = probe_rates(&out);
+            assert_eq!(r_rate, expect_probe, "{fps:?} r_frame_rate mismatch");
+            assert_eq!(avg_rate, expect_probe, "{fps:?} avg_frame_rate mismatch");
+        }
+
+        // Spot-check fractional NTSC rates across `.mov` (`HEVC`, `RLE`) and `.mp4` (`AV1`).
+        let extra_cases: &[(ExportFrameRate, ExportVideoCodec, ExportVideoFormat, &str)] = &[
+            (ExportFrameRate::Fps2997, ExportVideoCodec::Hevc, ExportVideoFormat::Mov, "30000/1001"),
+            (ExportFrameRate::Fps5994, ExportVideoCodec::Av1, ExportVideoFormat::Mp4, "60000/1001"),
+            (ExportFrameRate::Fps2997, ExportVideoCodec::Rle, ExportVideoFormat::Mov, "30000/1001"),
+        ];
+        for &(fps, codec, fmt, expect_probe) in extra_cases {
+            let mut cs = ExportSettings::default();
+            cs.resolution = ExportResolution::P480;
+            cs.codec = codec;
+            cs.format = fmt;
+            apply_on_codec_selected(&mut cs);
+            apply_on_frame_rate_selected(&mut cs, fps);
+            let out = tmp_dir.join(format!("extra_{fps:?}_{codec:?}.{}", fmt.extension()));
+            let args = build_ffmpeg_video_args(&vid_snap, &cs, &[false], &out);
+            let enc = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("encode extra cfr case");
+            assert!(
+                enc.status.success(),
+                "{fps:?} {codec:?} {fmt:?} failed: {}",
+                String::from_utf8_lossy(&enc.stderr)
+            );
+            let (r_rate, avg_rate) = probe_rates(&out);
+            assert_eq!(r_rate, expect_probe, "{fps:?} {codec:?} r_frame_rate mismatch");
+            assert_eq!(avg_rate, expect_probe, "{fps:?} {codec:?} avg_frame_rate mismatch");
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
