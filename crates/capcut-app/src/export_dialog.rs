@@ -1004,8 +1004,11 @@ pub fn resolve_output_dimensions(short_edge: u32, aspect_ratio: f32) -> (u32, u3
     (even(w_f.round() as u32), even(h_f.round() as u32))
 }
 
-/// Enforces CapCut 10.0 resolution/codec/container compatibility rules
-/// (`VECreator.dll` `0x1846f6963`: 8K excludes `H.264` -> `HEVC`; `RLE` requires `.mov`).
+/// Enforces CapCut 10.0 resolution/codec/container/custom-bitrate compatibility rules:
+/// - `VECreator.dll` `0x1846f6963`: `8K` (> 4096px) excludes `H.264` -> `HEVC`.
+/// - `RLE` requires `.mov`.
+/// - `ExportVideoOptionsPanel.qml:365-379`: `bitRateInput.cleanInput()` clamps custom Kbps to
+///   `[1000, resolution.max_bitrate_kbps()]` whenever resolution changes.
 pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
     if settings.resolution == ExportResolution::K8 && settings.codec == ExportVideoCodec::H264 {
         settings.codec = ExportVideoCodec::Hevc;
@@ -1013,12 +1016,19 @@ pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
     if settings.codec == ExportVideoCodec::Rle {
         settings.format = ExportVideoFormat::Mov;
     }
+    let clamped = settings
+        .custom_bitrate_kbps
+        .clamp(1_000, settings.resolution.max_bitrate_kbps());
+    if clamped != settings.custom_bitrate_kbps {
+        settings.custom_bitrate_kbps = clamped;
+        settings.custom_bitrate_text = clamped.to_string();
+    }
 }
 
-/// Exact CapCut 10.0 `OnlineBitRateManager` local `[Lower, Recommended, Higher]` table in Mbps
-/// (`VECreator.dll` `0x1806c24cd..0x1806c371f`).
+/// Exact CapCut 10.0 `OnlineBitRateManager` local fallback `[Lower, Recommended, Higher]` Mbps table
+/// (`VECreator.dll` `0x1806c24cd..0x1806c371f`, used for `8K` and codecs absent from `export_bit_rate` such as `AV1`).
 #[must_use]
-fn capcut_online_bitrate_mbps_triple(
+fn capcut_local_bitrate_mbps_triple(
     resolution: ExportResolution,
     frame_rate: ExportFrameRate,
 ) -> [f64; 3] {
@@ -1093,8 +1103,87 @@ fn capcut_online_bitrate_mbps_triple(
     }
 }
 
+/// Exact CapCut 10.0 live `export_bit_rate` (`MMKV/settings_json` `use_codec: true`) Mbps triples
+/// for `H.264` and `HEVC` across `480P`..`4K`, falling back to `VECreator.dll` local table for `8K` & `AV1`.
+#[must_use]
+fn capcut_online_bitrate_mbps_triple(
+    resolution: ExportResolution,
+    codec: ExportVideoCodec,
+    frame_rate: ExportFrameRate,
+) -> [f64; 3] {
+    let fps = frame_rate.nominal_fps();
+    let is_hevc = codec == ExportVideoCodec::Hevc;
+    if !matches!(codec, ExportVideoCodec::H264 | ExportVideoCodec::Hevc)
+        || resolution == ExportResolution::K8
+    {
+        return capcut_local_bitrate_mbps_triple(resolution, frame_rate);
+    }
+    let [low, rec_h264, high] = match resolution {
+        ExportResolution::P480 => {
+            if fps <= 25.5 {
+                [1.2, 2.0, 4.0]
+            } else if fps <= 31.0 {
+                [1.6, 4.0, 6.0]
+            } else if fps <= 51.0 {
+                [2.8, 4.0, 8.0]
+            } else {
+                [3.2, 5.0, 9.0]
+            }
+        }
+        ExportResolution::P720 => {
+            if fps <= 25.5 {
+                [4.0, 9.0, 12.0]
+            } else if fps <= 31.0 {
+                [4.8, 10.0, 12.0]
+            } else if fps <= 51.0 {
+                [6.4, 12.0, 15.0]
+            } else {
+                [8.0, 14.0, 16.0]
+            }
+        }
+        ExportResolution::P1080 => {
+            if fps <= 25.5 {
+                [6.4, 11.0, 12.0]
+            } else if fps <= 31.0 {
+                [8.0, 12.0, 15.0]
+            } else if fps <= 51.0 {
+                [9.6, 16.0, 20.0]
+            } else {
+                [11.2, 18.0, 22.0]
+            }
+        }
+        ExportResolution::K2 => {
+            if fps <= 25.5 {
+                [10.4, 16.0, 23.0]
+            } else if fps <= 31.0 {
+                [12.0, 18.0, 25.0]
+            } else if fps <= 51.0 {
+                [14.4, 25.0, 32.0]
+            } else {
+                [16.8, 26.0, 35.0]
+            }
+        }
+        ExportResolution::K4 => {
+            if fps <= 25.5 {
+                [14.4, 24.0, 28.0]
+            } else if fps <= 31.0 {
+                [20.0, 28.0, 35.0]
+            } else if fps <= 51.0 {
+                [36.0, 48.0, 55.0]
+            } else {
+                [40.0, 50.0, 60.0]
+            }
+        }
+        ExportResolution::K8 => unreachable!(),
+    };
+    // In CapCut `export_bit_rate`, `H265` keeps identical `Lower` & `Higher` Mbps and scales `Recommended` by `0.85`.
+    let rec = if is_hevc { rec_h264 * 0.85 } else { rec_h264 };
+    [low, rec, high]
+}
+
 /// Computes effective video target bitrate in kbps matching CapCut Desktop 10.0
-/// `ExportUtils::calcBitRate` + `OnlineBitRateManager` (`VECreator.dll` `0x1806c24cd..0x1806c371f`).
+/// `ExportUtils::calcBitRate` + `OnlineBitRateManager` (`MMKV/settings_json` `export_bit_rate` &
+/// `VECreator.dll` `0x1806c24cd..0x1806c371f`).
 #[must_use]
 pub fn effective_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
     if settings.bitrate_mode == ExportBitrateMode::Custom {
@@ -1102,32 +1191,23 @@ pub fn effective_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
             .custom_bitrate_kbps
             .clamp(1_000, settings.resolution.max_bitrate_kbps());
     }
-    let [low, rec, high] =
-        capcut_online_bitrate_mbps_triple(settings.resolution, settings.frame_rate);
+    let [low, rec, high] = capcut_online_bitrate_mbps_triple(
+        settings.resolution,
+        settings.codec,
+        settings.frame_rate,
+    );
     let base_mbps = match settings.bitrate_mode {
         ExportBitrateMode::Lower => low,
         ExportBitrateMode::Recommended => rec,
         ExportBitrateMode::Higher => high,
         ExportBitrateMode::Custom => rec,
     };
-    // CapCut `OnlineBitRateManager::getBitRate` (`0x1847acbb8` `"%1 %2 %3fps"`):
-    // <= 4K scales HEVC (~0.85×) / AV1 (~0.80×) relative to H.264, whereas 8K excludes H.264
-    // so its `[70, 82, 94]` table is natively calibrated for HEVC (`82 Mbps` -> `308 MB` at 53.6s).
-    let codec_mul = if settings.resolution == ExportResolution::K8 {
-        match settings.codec {
-            ExportVideoCodec::H264 | ExportVideoCodec::Hevc => 1.0,
-            ExportVideoCodec::Av1 => 0.90,
-            ExportVideoCodec::Rle => 3.5,
-        }
+    let rle_mul = if settings.codec == ExportVideoCodec::Rle {
+        3.5
     } else {
-        match settings.codec {
-            ExportVideoCodec::H264 => 1.0,
-            ExportVideoCodec::Hevc => 0.85,
-            ExportVideoCodec::Av1 => 0.80,
-            ExportVideoCodec::Rle => 3.5,
-        }
+        1.0
     };
-    ((base_mbps * codec_mul * 1000.0).round() as u32)
+    ((base_mbps * rle_mul * 1000.0).round() as u32)
         .clamp(1_000, settings.resolution.max_bitrate_kbps())
 }
 
@@ -1505,10 +1585,12 @@ pub fn build_ffmpeg_video_args(
         settings.codec.ffmpeg_encoder().to_owned(),
     ]);
 
-    let is_uhd_4k_or_8k = out_w.max(out_h) >= 2160;
+    let short_edge = out_w.min(out_h);
     match settings.codec {
         ExportVideoCodec::H264 => {
-            let preset = if is_uhd_4k_or_8k {
+            let preset = if short_edge >= 2160 {
+                "ultrafast"
+            } else if short_edge >= 1440 {
                 "superfast"
             } else {
                 "veryfast"
@@ -1516,9 +1598,9 @@ pub fn build_ffmpeg_video_args(
             args.extend(["-preset".to_owned(), preset.to_owned()]);
         }
         ExportVideoCodec::Hevc => {
-            // CapCut 10.0 8K HEVC output metadata (`maxGop=150`, `hasBFrames=false`):
-            // `ultrafast` + `bframes=0:keyint=150` boosts 4K/8K CPU HEVC speed ~2.5× (~30fps).
-            if is_uhd_4k_or_8k {
+            // CapCut 10.0 high-res HEVC output metadata (`maxGop=150`, `hasBFrames=false`):
+            // `ultrafast` + `bframes=0:keyint=150` keeps 2K (~196fps), 4K (~104fps), and 8K (~30fps) fast on CPU.
+            if short_edge >= 1440 {
                 args.extend([
                     "-preset".to_owned(),
                     "ultrafast".to_owned(),
@@ -4178,14 +4260,22 @@ fn show_export_combo_popup(
         .interactable(true)
         .show(ui.ctx(), |ui| {
             let (mrect, _) = ui.allocate_exact_size(menu_rect.size(), Sense::hover());
-            let mbg = Color32::from_rgb(0x30, 0x30, 0x30);
-            paint_lv_menu_surface(ui.painter(), mrect, 8);
+            // CapCut `VEComboBox.qml:479-543` (`LVPopupWindow` + `backRect` 28px pill, radius 4, White0A hover).
+            let mbg = Color32::from_rgb(0x2C, 0x2C, 0x2E);
+            paint_lv_menu_surface(ui.painter(), mrect, 6);
+            ui.painter()
+                .rect_filled(mrect.shrink(1.0), CornerRadius::same(5), mbg);
             let mut ry = mrect.min.y + 6.0;
             for (idx, item) in items.iter().enumerate() {
                 let r = Rect::from_min_size(
                     Pos2::new(mrect.min.x + 6.0, ry),
                     Vec2::new(menu_w - 12.0, row_h),
                 );
+                let pill_r = if item.desc.is_some() {
+                    r.shrink2(Vec2::new(0.0, 2.0))
+                } else {
+                    Rect::from_center_size(r.center(), Vec2::new(r.width(), 28.0))
+                };
                 let resp = ui.interact(
                     r,
                     egui::Id::NULL.with(("ed_exp_cb_opt", which as u8, idx)),
@@ -4193,23 +4283,23 @@ fn show_export_combo_popup(
                 );
                 let rbg = if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    let h = Color32::from_rgb(0x42, 0x42, 0x45);
-                    ui.painter().rect_filled(r, CornerRadius::same(6), h);
+                    let h = Color32::from_rgb(0x3D, 0x3D, 0x41);
+                    ui.painter().rect_filled(pill_r, CornerRadius::same(4), h);
                     h
                 } else {
                     mbg
                 };
 
-                // CapCut `VEComboBox`: cyan checkmark `✓` on left, WHITE label text!
+                // CapCut `VEComboBox.qml:545-556`: cyan checkmark `✓` (`hook_28x28.svg`) on left, white label text.
                 if item.selected {
                     let ck = Pos2::new(r.min.x + 12.0, r.center().y.round());
                     ui.painter().line_segment(
-                        [Pos2::new(ck.x - 3.5, ck.y), Pos2::new(ck.x - 1.0, ck.y + 2.8)],
-                        Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                        [Pos2::new(ck.x - 3.5, ck.y), Pos2::new(ck.x - 1.0, ck.y + 2.6)],
+                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                     );
                     ui.painter().line_segment(
-                        [Pos2::new(ck.x - 1.0, ck.y + 2.8), Pos2::new(ck.x + 4.2, ck.y - 3.2)],
-                        Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
+                        [Pos2::new(ck.x - 1.0, ck.y + 2.6), Pos2::new(ck.x + 4.0, ck.y - 3.0)],
+                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                     );
                 }
 
@@ -4219,9 +4309,9 @@ fn show_export_combo_popup(
                         ui,
                         Pos2::new(tx, r.min.y + 13.0),
                         item.title,
-                        11.5,
+                        11.0,
                         CtWeight::SemiBold,
-                        Color32::from_rgb(0xF0, 0xF0, 0xF4),
+                        Color32::from_rgb(0xEC, 0xEC, 0xF0),
                         rbg,
                     );
                     cleartype_text.paint_left_center_w(
@@ -4247,18 +4337,18 @@ fn show_export_combo_popup(
                         ui,
                         Pos2::new(tx, r.center().y),
                         item.title,
-                        11.5,
-                        CtWeight::SemiBold,
-                        Color32::from_rgb(0xF0, 0xF0, 0xF4),
+                        11.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xEC, 0xEC, 0xF0),
                         rbg,
                     );
                     if item.is_pro {
                         let tw = cleartype_text.measure_width(
                             ui,
                             item.title,
-                            11.5,
-                            CtWeight::SemiBold,
-                            Color32::from_rgb(0xF0, 0xF0, 0xF4),
+                            11.0,
+                            CtWeight::Regular,
+                            Color32::from_rgb(0xEC, 0xEC, 0xF0),
                             rbg,
                         );
                         ui.painter().image(
@@ -5322,6 +5412,143 @@ mod tests {
         let joined_rot = args_rot.join(" ");
         assert!(joined_rot.contains("color=c=black:s=4320x4320:r=30"));
         assert!(joined_rot.contains("format=yuva420p"));
+    }
+
+    #[test]
+    fn capcut_10_all_six_resolutions_bitrate_size_dimensions_clamp_and_presets_match_rea() {
+        // 1. Exact CapCut 10.0 live `MMKV/settings_json` `export_bit_rate` + `VECreator.dll` local
+        //    fallback MB outputs across ALL 6 resolutions (`480P`, `720P`, `1080P`, `2K`, `4K`, `8K`)
+        //    for `53.6s @ 30fps` across `H.264`, `HEVC`, `AV1` and `Lower / Recommended / Higher`.
+        let expected_30fps_mb: &[(ExportResolution, ExportVideoCodec, [&str; 3])] = &[
+            (ExportResolution::P480, ExportVideoCodec::H264, ["8.1 MB", "19 MB", "27 MB"]),
+            (ExportResolution::P480, ExportVideoCodec::Hevc, ["6.9 MB", "14 MB", "23 MB"]),
+            (ExportResolution::P480, ExportVideoCodec::Av1, ["7.3 MB", "14 MB", "20 MB"]),
+            (ExportResolution::P720, ExportVideoCodec::H264, ["22 MB", "45 MB", "53 MB"]),
+            (ExportResolution::P720, ExportVideoCodec::Hevc, ["19 MB", "33 MB", "46 MB"]),
+            (ExportResolution::P720, ExportVideoCodec::Av1, ["20 MB", "33 MB", "40 MB"]),
+            (ExportResolution::P1080, ExportVideoCodec::H264, ["36 MB", "53 MB", "66 MB"]),
+            (ExportResolution::P1080, ExportVideoCodec::Hevc, ["31 MB", "39 MB", "57 MB"]),
+            (ExportResolution::P1080, ExportVideoCodec::Av1, ["33 MB", "40 MB", "50 MB"]),
+            (ExportResolution::K2, ExportVideoCodec::H264, ["53 MB", "79 MB", "110 MB"]),
+            (ExportResolution::K2, ExportVideoCodec::Hevc, ["46 MB", "58 MB", "95 MB"]),
+            (ExportResolution::K2, ExportVideoCodec::Av1, ["50 MB", "66 MB", "82 MB"]),
+            (ExportResolution::K4, ExportVideoCodec::H264, ["88 MB", "123 MB", "154 MB"]),
+            (ExportResolution::K4, ExportVideoCodec::Hevc, ["76 MB", "90 MB", "132 MB"]),
+            (ExportResolution::K4, ExportVideoCodec::Av1, ["82 MB", "99 MB", "115 MB"]),
+            (ExportResolution::K8, ExportVideoCodec::Hevc, ["263 MB", "308 MB", "353 MB"]),
+            (ExportResolution::K8, ExportVideoCodec::Av1, ["229 MB", "269 MB", "308 MB"]),
+        ];
+        let modes = [
+            ExportBitrateMode::Lower,
+            ExportBitrateMode::Recommended,
+            ExportBitrateMode::Higher,
+        ];
+        for &(res, codec, expected_labels) in expected_30fps_mb {
+            for (mi, &mode) in modes.iter().enumerate() {
+                let mut s = ExportSettings::default();
+                s.resolution = res;
+                s.codec = codec;
+                s.bitrate_mode = mode;
+                s.frame_rate = ExportFrameRate::Fps30;
+                assert_eq!(
+                    format_file_size(estimate_export_size_bytes(&s, 53.6)),
+                    expected_labels[mi],
+                    "mismatch for {:?} {:?} {:?}",
+                    res,
+                    codec,
+                    mode
+                );
+            }
+        }
+
+        // 2. Exact `export_bit_rate` kbps across non-30fps buckets (`24fps`, `50fps`, `60fps`).
+        let mut s_fps = ExportSettings::default();
+        s_fps.bitrate_mode = ExportBitrateMode::Recommended;
+        s_fps.codec = ExportVideoCodec::H264;
+        s_fps.resolution = ExportResolution::P480;
+        s_fps.frame_rate = ExportFrameRate::Fps50;
+        assert_eq!(effective_video_bitrate_kbps(&s_fps), 4_000);
+        s_fps.frame_rate = ExportFrameRate::Fps60;
+        assert_eq!(effective_video_bitrate_kbps(&s_fps), 5_000);
+        s_fps.resolution = ExportResolution::P1080;
+        s_fps.frame_rate = ExportFrameRate::Fps24;
+        assert_eq!(effective_video_bitrate_kbps(&s_fps), 11_000);
+        s_fps.codec = ExportVideoCodec::Hevc;
+        assert_eq!(effective_video_bitrate_kbps(&s_fps), 9_350);
+        s_fps.resolution = ExportResolution::K2;
+        s_fps.frame_rate = ExportFrameRate::Fps60;
+        assert_eq!(effective_video_bitrate_kbps(&s_fps), 22_100);
+        s_fps.resolution = ExportResolution::K4;
+        s_fps.frame_rate = ExportFrameRate::Fps60;
+        assert_eq!(effective_video_bitrate_kbps(&s_fps), 42_500);
+
+        // 3. Exact `resolve_output_dimensions` for all 6 resolutions (`16:9` & `1:1`).
+        let expected_dims: &[(ExportResolution, (u32, u32), (u32, u32))] = &[
+            (ExportResolution::P480, (854, 480), (480, 480)),
+            (ExportResolution::P720, (1280, 720), (720, 720)),
+            (ExportResolution::P1080, (1920, 1080), (1080, 1080)),
+            (ExportResolution::K2, (2560, 1440), (1440, 1440)),
+            (ExportResolution::K4, (3840, 2160), (2160, 2160)),
+            (ExportResolution::K8, (7680, 4320), (4320, 4320)),
+        ];
+        for &(res, d169, d11) in expected_dims {
+            assert_eq!(resolve_output_dimensions(res.short_edge(), 16.0 / 9.0), d169);
+            assert_eq!(resolve_output_dimensions(res.short_edge(), 1.0), d11);
+        }
+
+        // 4. `ExportVideoOptionsPanel.qml:365-379` custom bitrate auto-clamp on resolution downgrade.
+        let mut s_clamp = ExportSettings::default();
+        s_clamp.bitrate_mode = ExportBitrateMode::Custom;
+        s_clamp.resolution = ExportResolution::K4;
+        s_clamp.custom_bitrate_kbps = 120_000;
+        s_clamp.custom_bitrate_text = "120000".to_owned();
+        s_clamp.resolution = ExportResolution::P480;
+        apply_resolution_codec_guard(&mut s_clamp);
+        assert_eq!(s_clamp.custom_bitrate_kbps, 18_000);
+        assert_eq!(s_clamp.custom_bitrate_text, "18000");
+
+        // 5. Fast CPU FFmpeg encoder presets across all 6 resolution tiers (`480P..8K`).
+        let photo_169 = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: PathBuf::from("C:/tmp/frame.jpg"),
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 10.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1920,
+                source_h: 1080,
+            }],
+            total_duration_secs: 10.0,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+        let mut s_enc = ExportSettings::default();
+        for (res, codec, expect_preset) in [
+            (ExportResolution::P480, ExportVideoCodec::H264, "-preset veryfast"),
+            (ExportResolution::P720, ExportVideoCodec::H264, "-preset veryfast"),
+            (ExportResolution::P1080, ExportVideoCodec::H264, "-preset veryfast"),
+            (ExportResolution::K2, ExportVideoCodec::H264, "-preset superfast"),
+            (ExportResolution::K4, ExportVideoCodec::H264, "-preset ultrafast"),
+            (ExportResolution::P1080, ExportVideoCodec::Hevc, "-preset veryfast"),
+            (ExportResolution::K2, ExportVideoCodec::Hevc, "-preset ultrafast"),
+            (ExportResolution::K4, ExportVideoCodec::Hevc, "-preset ultrafast"),
+            (ExportResolution::K8, ExportVideoCodec::Hevc, "-preset ultrafast"),
+        ] {
+            s_enc.resolution = res;
+            s_enc.codec = codec;
+            let joined = build_ffmpeg_video_args(&photo_169, &s_enc, &[false], Path::new("C:/tmp/o.mp4")).join(" ");
+            assert!(
+                joined.contains(expect_preset),
+                "{:?} {:?} missing `{expect_preset}`",
+                res,
+                codec
+            );
+        }
     }
 
     #[test]
