@@ -1757,7 +1757,7 @@ fn detect_video_scenes_async(
 }
 
 #[cfg(target_os = "windows")]
-fn pick_single_file_win32(title_str: &str, filter_str: &str) -> Option<PathBuf> {
+pub(super) fn pick_single_file_win32(title_str: &str, filter_str: &str) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
 
@@ -1840,6 +1840,6 @@ fn pick_single_file_win32(title_str: &str, filter_str: &str) -> Option<PathBuf> 
 }
 
 #[cfg(not(target_os = "windows"))]
-fn pick_single_file_win32(_title_str: &str, _filter_str: &str) -> Option<PathBuf> {
+pub(super) fn pick_single_file_win32(_title_str: &str, _filter_str: &str) -> Option<PathBuf> {
     None
 }
