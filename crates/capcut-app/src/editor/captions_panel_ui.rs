@@ -691,7 +691,7 @@ pub(super) fn render_captions_panel_content(
     }
 }
 
-fn paint_chevron(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
+pub(super) fn paint_chevron(painter: &egui::Painter, center: Pos2, up: bool, color: Color32) {
     let st = Stroke::new(1.3, color);
     if up {
         painter.line_segment([Pos2::new(center.x - 3.2, center.y + 1.6), Pos2::new(center.x, center.y - 1.6)], st);
