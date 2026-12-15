@@ -1134,14 +1134,55 @@ pub(super) fn dispatch_editor_shortcuts(
         .any(|(_, ks)| ks.len() == 1 && ks[0] == "Backspace");
     let std_del_fallback = !sc.binding_for("ba_delete").is_empty()
         && ui.input(|i| {
-            !i.modifiers.any()
-                && ((!has_del_binding && i.key_pressed(egui::Key::Delete))
-                    || (!has_bs_binding && i.key_pressed(egui::Key::Backspace)))
+            i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if !modifiers.any()
+                        && ((!has_del_binding && *key == egui::Key::Delete)
+                            || (!has_bs_binding && *key == egui::Key::Backspace))
+                )
+            })
         });
-    if (pressed("ba_delete") || std_del_fallback)
-        && !state.selected_timeline_clip_ids_effective().is_empty()
-    {
-        edited |= state.delete_selected_timeline_clip();
+    let non_repeat_key_press = ui.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        })
+    });
+    if (pressed("ba_delete") && non_repeat_key_press) || std_del_fallback {
+        // CapCut 10.0 `NewMediaInspector.qml:1018-1034` (`ExclusiveEditorShortcut` `VEShortcut.del`
+        // -> `ShortcutDeleteManager::execute()` `VECreator.dll` `0x181903010`): when `Import -> Media`
+        // is visible and 1+ Media cards are selected, `D` / `Del` / `Backspace` exclusively deletes
+        // ALL selected Media items (immediately if unused on the Timeline, or via CapCut's
+        // `"Delete selected material?"` modal if any are currently used on the Timeline).
+        let media_targets = if state.active_media_tab == MediaMainTab::Media
+            && state.selected_tree_child == MediaTreeChild::Media
+            && !ui_state.media_marquee.as_ref().is_some_and(|m| m.active)
+        {
+            state.selected_media_ids_effective()
+        } else {
+            Vec::new()
+        };
+        if !media_targets.is_empty() {
+            if request_delete_media_items(state, ui_state, media_targets) {
+                ui_state.shuttle_speed = 0.0;
+                ui.ctx().request_repaint();
+            }
+        } else if !state.selected_timeline_clip_ids_effective().is_empty() {
+            edited |= state.delete_selected_timeline_clip();
+        }
     }
 
     if pressed("ba_reset") {
