@@ -85,8 +85,9 @@ impl ScrubCacheManager {
     }
 }
 
-/// Decoded single-frame result returned by `SeekFrameWorker::poll_result`.
+/// Decoded single-frame result returned by `SeekFrameWorker::poll_result` / `poll_results`.
 pub struct SeekResult {
+    pub slot_key: u64,
     pub asset_id: u64,
     pub mode: SeekMode,
     pub image: egui::ColorImage,
@@ -112,16 +113,57 @@ impl SeekFrameWorker {
             .request(asset_id, path, time_secs, target_phys, mode, ctx_notifier(ctx));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_for_slot(
+        &mut self,
+        slot_key: u64,
+        asset_id: u64,
+        path: String,
+        time_secs: f64,
+        target_phys: (u32, u32),
+        mode: SeekMode,
+        ctx: egui::Context,
+    ) {
+        self.inner.request_for_slot(
+            slot_key,
+            asset_id,
+            path,
+            time_secs,
+            target_phys,
+            mode,
+            ctx_notifier(ctx),
+        );
+    }
+
+    pub fn retain_slots(&mut self, active_slots: &[u64]) {
+        self.inner.retain_slots(active_slots);
+    }
+
     pub fn flush_and_cancel(&mut self) {
         self.inner.flush_and_cancel();
     }
 
+    #[allow(dead_code)]
     pub fn poll_result(&self) -> Option<SeekResult> {
         self.inner.poll_result().map(|r| SeekResult {
+            slot_key: r.slot_key,
             asset_id: r.asset_id,
             mode: r.mode,
             image: rgba_to_color_image(r.image),
         })
+    }
+
+    pub fn poll_results(&self) -> Vec<SeekResult> {
+        self.inner
+            .poll_results()
+            .into_iter()
+            .map(|r| SeekResult {
+                slot_key: r.slot_key,
+                asset_id: r.asset_id,
+                mode: r.mode,
+                image: rgba_to_color_image(r.image),
+            })
+            .collect()
     }
 }
 
@@ -304,18 +346,25 @@ impl Drop for VideoPlaybackEngine {
     }
 }
 
-/// Snapshot polled once per UI frame from `TimelinePlaybackEngine`.
-pub struct TimelinePlaybackUpdate {
-    pub current_time_secs: f64,
-    pub active_asset_id: Option<u64>,
+/// Per-layer video frame update polled from `TimelinePlaybackEngine` (bottom-to-top track order).
+pub struct TimelineVideoFrameUpdate {
+    pub clip_id: u64,
+    pub asset_id: u64,
     pub frame: Option<egui::ColorImage>,
-    pub audio_levels: [f32; 2],
-    pub finished: bool,
     pub using_bridge: bool,
 }
 
-/// Compositional multi-track Timeline playback coordinator combining `media::TimelineVideoSlot`
-/// (pre-warmed video switching) with `audio::run_timeline_audio_mixer_loop` (multi-track stereo mixing).
+/// Snapshot polled once per UI frame from `TimelinePlaybackEngine`.
+pub struct TimelinePlaybackUpdate {
+    pub current_time_secs: f64,
+    pub video_frames: Vec<TimelineVideoFrameUpdate>,
+    pub audio_levels: [f32; 2],
+    pub finished: bool,
+}
+
+/// Compositional multi-track Timeline playback coordinator combining concurrent
+/// `media::TimelineVideoSlot` decoders (simultaneous multi-layer playback + pre-warmed lookahead)
+/// with `audio::run_timeline_audio_mixer_loop` (multi-track stereo mixing).
 pub struct TimelinePlaybackEngine {
     timeline_start_secs: f64,
     total_duration_secs: f64,
@@ -325,8 +374,8 @@ pub struct TimelinePlaybackEngine {
     audio_children: Arc<Mutex<Vec<ChildHandle>>>,
     audio_shared: Arc<Mutex<TimelineAudioShared>>,
     audio_thread: Option<std::thread::JoinHandle<()>>,
-    active_video: Option<TimelineVideoSlot>,
-    prewarm_video: Option<TimelineVideoSlot>,
+    active_videos: Vec<TimelineVideoSlot>,
+    prewarm_videos: Vec<TimelineVideoSlot>,
 }
 
 impl TimelinePlaybackEngine {
@@ -334,8 +383,8 @@ impl TimelinePlaybackEngine {
         start_secs: f64,
         total_duration_secs: f64,
         audio_clips: Vec<TimelineAudioClipSpec>,
-        initial_video: Option<TimelineVideoClipSpec>,
-        next_video: Option<(f64, TimelineVideoClipSpec)>,
+        initial_videos: Vec<TimelineVideoClipSpec>,
+        upcoming_videos: Vec<(f64, TimelineVideoClipSpec)>,
         ctx: egui::Context,
     ) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -349,12 +398,20 @@ impl TimelinePlaybackEngine {
         let audio_shared = Arc::new(Mutex::new(TimelineAudioShared::default()));
         let notify = ctx_notifier(ctx);
 
-        let active_video = initial_video.map(|spec| {
-            TimelineVideoSlot::start(spec, start_secs, start_secs, started_at, Arc::clone(&notify))
-        });
-        let prewarm_video = next_video.map(|(next_t, spec)| {
-            TimelineVideoSlot::start(spec, next_t, start_secs, started_at, Arc::clone(&notify))
-        });
+        let active_videos: Vec<TimelineVideoSlot> = initial_videos
+            .into_iter()
+            .map(|spec| {
+                TimelineVideoSlot::start(spec, start_secs, start_secs, started_at, Arc::clone(&notify))
+            })
+            .collect();
+        let prewarm_videos: Vec<TimelineVideoSlot> = upcoming_videos
+            .into_iter()
+            .take(2)
+            .filter(|(_, spec)| !active_videos.iter().any(|s| s.spec.matches_slot(spec)))
+            .map(|(next_t, spec)| {
+                TimelineVideoSlot::start(spec, next_t, start_secs, started_at, Arc::clone(&notify))
+            })
+            .collect();
 
         let audio_thread = if !audio_clips.is_empty() {
             let a_stop = Arc::clone(&stop_flag);
@@ -388,8 +445,8 @@ impl TimelinePlaybackEngine {
             audio_children,
             audio_shared,
             audio_thread,
-            active_video,
-            prewarm_video,
+            active_videos,
+            prewarm_videos,
         }
     }
 
@@ -407,8 +464,8 @@ impl TimelinePlaybackEngine {
 
     pub fn sync_and_poll(
         &mut self,
-        active_video: Option<TimelineVideoClipSpec>,
-        next_video: Option<(f64, TimelineVideoClipSpec)>,
+        desired_active_videos: Vec<TimelineVideoClipSpec>,
+        upcoming_videos: Vec<(f64, TimelineVideoClipSpec)>,
         live_gains: &[(u64, f32)],
         ctx: &egui::Context,
     ) -> TimelinePlaybackUpdate {
@@ -422,76 +479,76 @@ impl TimelinePlaybackEngine {
         let now_secs = self.current_time_secs();
         let notify = ctx_notifier(ctx.clone());
 
-        match active_video {
-            None => {
-                if let Some(mut old) = self.active_video.take() {
-                    old.stop_nonblocking();
-                }
-            }
-            Some(spec) => {
-                let active_matches = self
-                    .active_video
-                    .as_ref()
-                    .is_some_and(|slot| slot.spec.matches_slot(&spec));
-                if !active_matches {
-                    let prewarm_matches = self
-                        .prewarm_video
-                        .as_ref()
-                        .is_some_and(|slot| slot.spec.matches_slot(&spec));
-                    if let Some(mut old) = self.active_video.take() {
-                        old.stop_nonblocking();
-                    }
-                    if prewarm_matches {
-                        self.active_video = self.prewarm_video.take();
-                    } else {
-                        self.active_video = Some(TimelineVideoSlot::start(
-                            spec,
-                            now_secs,
-                            self.timeline_start_secs,
-                            self.started_at,
-                            Arc::clone(&notify),
-                        ));
-                    }
-                }
+        // Reconcile active video slots (preserving running decoders, promoting prewarmed slots,
+        // and stopping slots for clips that left the playhead or were hidden).
+        let mut old_active = std::mem::take(&mut self.active_videos);
+        let mut new_active = Vec::with_capacity(desired_active_videos.len());
+        for spec in desired_active_videos {
+            if let Some(idx) = old_active.iter().position(|s| s.spec.matches_slot(&spec)) {
+                new_active.push(old_active.swap_remove(idx));
+            } else if let Some(idx) = self
+                .prewarm_videos
+                .iter()
+                .position(|s| s.spec.matches_slot(&spec))
+            {
+                new_active.push(self.prewarm_videos.swap_remove(idx));
+            } else {
+                new_active.push(TimelineVideoSlot::start(
+                    spec,
+                    now_secs,
+                    self.timeline_start_secs,
+                    self.started_at,
+                    Arc::clone(&notify),
+                ));
             }
         }
+        for mut stale in old_active {
+            stale.stop_nonblocking();
+        }
+        self.active_videos = new_active;
 
-        match next_video {
-            None => {
-                if let Some(mut old) = self.prewarm_video.take() {
-                    old.stop_nonblocking();
-                }
+        // Reconcile up to 2 lookahead pre-warm video slots.
+        let mut old_prewarm = std::mem::take(&mut self.prewarm_videos);
+        let mut new_prewarm = Vec::new();
+        for (next_t, spec) in upcoming_videos {
+            if new_prewarm.len() >= 2 {
+                break;
             }
-            Some((next_t, spec)) => {
-                let already_active = self
-                    .active_video
-                    .as_ref()
-                    .is_some_and(|slot| slot.spec.matches_slot(&spec));
-                let already_prewarming = self
-                    .prewarm_video
-                    .as_ref()
-                    .is_some_and(|slot| slot.spec.matches_slot(&spec));
-                if !already_active && !already_prewarming {
-                    if let Some(mut old) = self.prewarm_video.take() {
-                        old.stop_nonblocking();
-                    }
-                    self.prewarm_video = Some(TimelineVideoSlot::start(
-                        spec,
-                        next_t,
-                        self.timeline_start_secs,
-                        self.started_at,
-                        notify,
-                    ));
-                }
+            if self.active_videos.iter().any(|s| s.spec.matches_slot(&spec))
+                || new_prewarm.iter().any(|s: &TimelineVideoSlot| s.spec.matches_slot(&spec))
+            {
+                continue;
+            }
+            if let Some(idx) = old_prewarm.iter().position(|s| s.spec.matches_slot(&spec)) {
+                new_prewarm.push(old_prewarm.swap_remove(idx));
+            } else {
+                new_prewarm.push(TimelineVideoSlot::start(
+                    spec,
+                    next_t,
+                    self.timeline_start_secs,
+                    self.started_at,
+                    Arc::clone(&notify),
+                ));
             }
         }
+        for mut stale in old_prewarm {
+            stale.stop_nonblocking();
+        }
+        self.prewarm_videos = new_prewarm;
 
-        let (active_asset_id, frame, using_bridge) = if let Some(ref slot) = self.active_video {
-            let (img, ready) = slot.poll_frame();
-            (Some(slot.spec.asset_id), img.map(rgba_to_color_image), !ready)
-        } else {
-            (None, None, false)
-        };
+        let video_frames: Vec<TimelineVideoFrameUpdate> = self
+            .active_videos
+            .iter()
+            .map(|slot| {
+                let (img, ready) = slot.poll_frame();
+                TimelineVideoFrameUpdate {
+                    clip_id: slot.spec.clip_id,
+                    asset_id: slot.spec.asset_id,
+                    frame: img.map(rgba_to_color_image),
+                    using_bridge: !ready,
+                }
+            })
+            .collect();
 
         let audio_levels = self
             .audio_shared
@@ -500,20 +557,18 @@ impl TimelinePlaybackEngine {
 
         TimelinePlaybackUpdate {
             current_time_secs: now_secs,
-            active_asset_id,
-            frame,
+            video_frames,
             audio_levels,
             finished: now_secs >= self.total_duration_secs - 0.005,
-            using_bridge,
         }
     }
 
     pub fn stop_nonblocking(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
-        if let Some(mut slot) = self.active_video.take() {
+        for mut slot in self.active_videos.drain(..) {
             slot.stop_nonblocking();
         }
-        if let Some(mut slot) = self.prewarm_video.take() {
+        for mut slot in self.prewarm_videos.drain(..) {
             slot.stop_nonblocking();
         }
         if let Ok(children) = self.audio_children.lock() {

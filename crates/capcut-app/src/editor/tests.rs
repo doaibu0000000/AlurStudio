@@ -8368,3 +8368,403 @@ fn media_delete_shortcut_d_del_batch_and_confirm_e2e_rea() {
     assert_eq!(st.imported_media.len(), 1, "Hidden Media tab must not delete Media card");
     assert!(st.timeline_clips.is_empty(), "D on non-Media tab deletes selected Timeline clip");
 }
+
+#[test]
+fn player_multitrack_visual_compositing_z_order_editcontrol_preview_axis_and_export_rea() {
+    // Replicates the exact CapCut 10.0 3-track composition (`f_005 -> f_009 -> f_021 -> f_023`):
+    // - Track 0 (Main, `0.0..5.0s`): `1:1` Founders photo (`1000×1000`) -> establishes `1:1` canvas.
+    // - Track 1 (Overlay 1, `0.2..53.733s`): `9:16` Night-road video (`540×960`) -> centered over Track 0.
+    // - Track 2 (Overlay 2, `2.0..7.0s`): Wide Pixel-boy photo (`1000×880`) -> centered over Track 1 & Track 0.
+    let ctx = egui::Context::default();
+    let sidebar_icons = crate::svg_icons::SidebarIconTextures::load(&ctx);
+    let mut editor_icons = crate::editor_icons::EditorIconTextures::load(&ctx);
+    let mut ct_cache = crate::cleartype_text::ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1215", "08:57:00");
+    let mut ui_st = EditorUiState::default();
+
+    let founders_mid = st.add_imported_media(
+        "C:\\media\\founders_1x1.jpg".to_owned(),
+        "founders_1x1.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1000,
+        1000,
+        30.0,
+        "08:57:00".to_owned(),
+    );
+    let night_vid_mid = st.add_imported_media(
+        "C:\\media\\night_road_9x16.mp4".to_owned(),
+        "night_road_9x16.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.533,
+        540,
+        960,
+        30.0,
+        "08:57:01".to_owned(),
+    );
+    let pixel_boy_mid = st.add_imported_media(
+        "C:\\media\\pixel_boy.jpg".to_owned(),
+        "pixel_boy.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1000,
+        880,
+        30.0,
+        "08:57:02".to_owned(),
+    );
+
+    let c0 = st
+        .add_media_to_timeline(founders_mid, 0.0, 1.0, "08:57:03".to_owned())
+        .unwrap();
+    let c1 = st
+        .add_media_to_timeline_on_track(
+            night_vid_mid,
+            0.0,
+            1.0,
+            1,
+            0.2,
+            false,
+            "08:57:04".to_owned(),
+        )
+        .unwrap();
+    let c2 = st
+        .add_media_to_timeline_on_track(
+            pixel_boy_mid,
+            0.0,
+            1.0,
+            2,
+            2.0,
+            false,
+            "08:57:05".to_owned(),
+        )
+        .unwrap();
+    st.clear_media_selection();
+
+    let tex0 = ctx.load_texture(
+        "test_founders_1x1",
+        egui::ColorImage::filled([10, 10], Color32::WHITE),
+        egui::TextureOptions::LINEAR,
+    );
+    let tex1_live = ctx.load_texture(
+        "test_night_9x16_live",
+        egui::ColorImage::filled([9, 16], Color32::from_rgb(20, 30, 40)),
+        egui::TextureOptions::LINEAR,
+    );
+    let tex2 = ctx.load_texture(
+        "test_pixel_boy",
+        egui::ColorImage::filled([10, 9], Color32::from_rgb(120, 96, 130)),
+        egui::TextureOptions::LINEAR,
+    );
+    let tex0_id = tex0.id();
+    let tex1_id = tex1_live.id();
+    let tex2_id = tex2.id();
+    let rotate_icon_id = editor_icons.player_edit_rotate.id();
+    ui_st.media_textures.insert(founders_mid, tex0);
+    ui_st
+        .timeline_clip_textures
+        .insert(c1, (night_vid_mid, tex1_live));
+    ui_st.media_textures.insert(pixel_boy_mid, tex2);
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let mut t_ui = 1.0_f64;
+
+    let mut run_frame = |state: &mut EditorWorkspaceState,
+                         ui_state: &mut EditorUiState,
+                         events: Vec<egui::Event>|
+     -> (Vec<(egui::TextureId, Rect)>, Rect) {
+        t_ui += 0.05;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(win);
+        raw.time = Some(t_ui);
+        raw.events = events;
+        let m = EditorLayoutMetrics::OUTER_MARGIN;
+        let grid = Rect::from_min_max(
+            Pos2::new(win.min.x + m, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            Pos2::new(win.max.x - m, win.max.y - m),
+        );
+        let mut player_panel_rect = Rect::NOTHING;
+        let mut full = ctx.run_ui(raw, |ui| {
+            let rects = compute_panel_rects(grid, state);
+            player_panel_rect = rects.player;
+            let _ = show_editor_workspace(
+                ui,
+                state,
+                ui_state,
+                None,
+                &sidebar_icons,
+                &mut editor_icons,
+                &mut ct_cache,
+                false,
+            );
+        });
+        full.textures_delta.clear();
+
+        let mut draws: Vec<(egui::TextureId, Rect)> = Vec::new();
+        let collect_rect = if ui_state.player_fullscreen_active {
+            win
+        } else {
+            player_panel_rect
+        };
+        fn collect_shape(
+            shape: &egui::Shape,
+            clip: Rect,
+            target: Rect,
+            out: &mut Vec<(egui::TextureId, Rect)>,
+        ) {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    let b = mesh.calc_bounds();
+                    if target.intersects(b) && target.intersects(clip) {
+                        out.push((mesh.texture_id, b));
+                    }
+                }
+                egui::Shape::Rect(rs) => {
+                    let tid = rs.fill_texture_id();
+                    if tid != egui::TextureId::default()
+                        && target.intersects(rs.rect)
+                        && target.intersects(clip)
+                    {
+                        out.push((tid, rs.rect));
+                    }
+                }
+                egui::Shape::Vec(v) => {
+                    for child in v {
+                        collect_shape(child, clip, target, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for clipped in &full.shapes {
+            collect_shape(&clipped.shape, clipped.clip_rect, collect_rect, &mut draws);
+        }
+        (draws, player_panel_rect)
+    };
+
+    // 1. At `00:00:00:00` (`f_023` / Image 1): Track 2 is selected, but only Track 0 covers t=0.0.
+    //    Only `tex0` draws (`1:1` square) and NO EditControl rotate button renders for Track 2!
+    st.timeline_playhead_secs = 0.0;
+    st.select_single_timeline_clip(c2);
+    let (draws0, _) = run_frame(&mut st, &mut ui_st, vec![]);
+    let idx0 = draws0.iter().position(|(id, _)| *id == tex0_id);
+    assert!(idx0.is_some(), "Track 0 Founders photo must render at t=0.0");
+    assert!(
+        !draws0.iter().any(|(id, _)| *id == tex1_id || *id == tex2_id),
+        "Tracks 1 & 2 must NOT render before their start timestamps"
+    );
+    assert!(
+        !draws0.iter().any(|(id, _)| *id == rotate_icon_id),
+        "Selected Track 2 must NOT draw EditControl handles when inactive at t=0.0"
+    );
+    let base_rect_0 = draws0[idx0.unwrap()].1;
+    assert!(
+        (base_rect_0.width() - base_rect_0.height()).abs() <= 2.0,
+        "Main Track 1:1 photo establishes 1:1 square base_rect: {:?}",
+        base_rect_0
+    );
+
+    // 2. At `00:00:01:01` (`f_009` / Image 2): Track 0 (`1:1`) + Track 1 (`9:16`) composite together!
+    st.timeline_playhead_secs = 1.033;
+    st.select_single_timeline_clip(c1);
+    let (draws1, _) = run_frame(&mut st, &mut ui_st, vec![]);
+    let p0 = draws1
+        .iter()
+        .position(|(id, _)| *id == tex0_id)
+        .expect("Track 0 must remain visible behind Track 1");
+    let p1 = draws1
+        .iter()
+        .position(|(id, _)| *id == tex1_id)
+        .expect("Track 1 9:16 video must render on top of Track 0");
+    assert!(p0 < p1, "Bottom-to-top z-order violated: Track 0 must paint before Track 1");
+    assert!(!draws1.iter().any(|(id, _)| *id == tex2_id));
+    let r0 = draws1[p0].1;
+    let r1 = draws1[p1].1;
+    assert!(
+        r1.width() < r0.width() * 0.65 && (r1.height() - r0.height()).abs() <= 2.0,
+        "9:16 Track 1 must aspect-fit height centered inside 1:1 Track 0 (leaving left/right exposed): r0={:?}, r1={:?}",
+        r0,
+        r1
+    );
+    assert!(
+        (r1.center().x - r0.center().x).abs() <= 1.5,
+        "Track 1 must be centered horizontally inside Track 0"
+    );
+
+    // 3. At `00:00:02:29` (`f_021` / Image 3): ALL THREE layers composite bottom-to-top!
+    st.timeline_playhead_secs = 2.967;
+    st.select_single_timeline_clip(c2);
+    let (draws2, _) = run_frame(&mut st, &mut ui_st, vec![]);
+    let q0 = draws2
+        .iter()
+        .position(|(id, _)| *id == tex0_id)
+        .expect("Track 0 must paint at bottom of 3-layer stack");
+    let q1 = draws2
+        .iter()
+        .position(|(id, _)| *id == tex1_id)
+        .expect("Track 1 must paint in middle of 3-layer stack");
+    let q2 = draws2
+        .iter()
+        .position(|(id, _)| *id == tex2_id)
+        .expect("Track 2 must paint on top of 3-layer stack");
+    assert!(
+        q0 < q1 && q1 < q2,
+        "Strict bottom-to-top z-order required (Track 0 < Track 1 < Track 2): q0={q0}, q1={q1}, q2={q2}"
+    );
+    let r2 = draws2[q2].1;
+    assert!(
+        (r2.width() - r0.width()).abs() <= 2.0 && r2.height() < r0.height() * 0.92,
+        "Wide Track 2 (1000×880) must fit width and leave Track 1 & Track 0 peeking top/bottom: r0={:?}, r2={:?}",
+        r0,
+        r2
+    );
+
+    // 4. Real Timeline mouse hover activating yellow `preview_axis` (`f_016` / `f_021` vs `f_023`):
+    //    White playhead stays at 0.0s, Track 2 stays selected, hovering at t=3.0s on the Timeline
+    //    renders ALL 3 layers AND Track 2's EditControl rotate button live; moving off returns
+    //    cleanly to Track 0 only with no EditControl!
+    st.timeline_playhead_secs = 0.0;
+    st.select_single_timeline_clip(c2);
+    st.timeline.preview_axis = true;
+    ui_st.timeline_preview_axis_suppressed = false;
+    let m = EditorLayoutMetrics::OUTER_MARGIN;
+    let tl_rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(win.min.x + m, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            Pos2::new(win.max.x - m, win.max.y - m),
+        ),
+        &st,
+    );
+    let tb_rect = Rect::from_min_size(
+        tl_rects.timeline.min,
+        Vec2::new(tl_rects.timeline.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+    );
+    let tl_canvas = compute_timeline_canvas_layout_ex(
+        tl_rects.timeline,
+        tb_rect,
+        st.timeline.playhead_fraction,
+        ui_st.timeline_header_folded,
+        true,
+    );
+    let origin_x = tl_canvas.playhead_min_x - ui_st.timeline_scroll_x;
+    let pps = timeline_px_per_sec(st.timeline.zoom_level);
+    let track_y = tl_canvas.playhead_head.max.y + 40.0;
+    let tl_hover_pt = Pos2::new(origin_x + 3.0 * pps, track_y);
+    let (draws_hover, _) = run_frame(&mut st, &mut ui_st, vec![egui::Event::PointerMoved(tl_hover_pt)]);
+    let hover_t = ui_st
+        .preview_axis_hover_secs
+        .expect("Hovering Timeline at t=3.0s must activate yellow preview_axis");
+    assert!((hover_t - 3.0).abs() < 0.25);
+    assert!(draws_hover.iter().any(|(id, _)| *id == tex0_id));
+    assert!(draws_hover.iter().any(|(id, _)| *id == tex1_id));
+    assert!(draws_hover.iter().any(|(id, _)| *id == tex2_id));
+    assert!(
+        draws_hover.iter().any(|(id, _)| *id == rotate_icon_id),
+        "Preview axis hover over Track 2's active span must show Track 2 EditControl handles (f_016/f_021)"
+    );
+    let (draws_unhover, _) = run_frame(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::PointerMoved(Pos2::new(10.0, 10.0))],
+    );
+    assert!(ui_st.preview_axis_hover_secs.is_none());
+    assert!(draws_unhover.iter().any(|(id, _)| *id == tex0_id));
+    assert!(!draws_unhover.iter().any(|(id, _)| *id == tex2_id));
+    assert!(!draws_unhover.iter().any(|(id, _)| *id == rotate_icon_id));
+
+    // 5. Interactive multi-layer Player body click (`EditControl.qml:657` `panePressed`):
+    //    At t=1.033 (Track 0 + Track 1), start with Track 0 selected:
+    //    - Clicking center (visually covered by Track 1) selects Track 1!
+    //    - Clicking exposed left margin of Track 0 selects Track 0!
+    st.timeline_playhead_secs = 1.033;
+    st.select_single_timeline_clip(c0);
+    let click_at = |p: Pos2| {
+        vec![
+            egui::Event::PointerMoved(p),
+            egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    let release_at = |p: Pos2| {
+        vec![egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    let center_p = r1.center();
+    let _ = run_frame(&mut st, &mut ui_st, click_at(center_p));
+    let _ = run_frame(&mut st, &mut ui_st, release_at(center_p));
+    assert_eq!(
+        st.selected_timeline_clip_id,
+        Some(c1),
+        "Clicking center covered by Track 1 must select Track 1 even when Track 0 was selected"
+    );
+    let exposed_left_p = Pos2::new(r0.min.x + 12.0, r0.center().y);
+    assert!(!r1.contains(exposed_left_p));
+    let _ = run_frame(&mut st, &mut ui_st, click_at(exposed_left_p));
+    let _ = run_frame(&mut st, &mut ui_st, release_at(exposed_left_p));
+    assert_eq!(
+        st.selected_timeline_clip_id,
+        Some(c0),
+        "Clicking exposed left side of Track 0 outside Track 1 must select Track 0"
+    );
+
+    // 6. Hiding Track 1 at t=2.967 removes Track 1 from the composite stack while keeping Track 0 & Track 2!
+    st.timeline_playhead_secs = 2.967;
+    st.toggle_track_hidden(1);
+    let (draws_hidden, _) = run_frame(&mut st, &mut ui_st, vec![]);
+    let h0 = draws_hidden.iter().position(|(id, _)| *id == tex0_id);
+    let h1 = draws_hidden.iter().position(|(id, _)| *id == tex1_id);
+    let h2 = draws_hidden.iter().position(|(id, _)| *id == tex2_id);
+    assert!(h0.is_some() && h1.is_none() && h2.is_some() && h0.unwrap() < h2.unwrap());
+    st.toggle_track_hidden(1); // restore Track 1
+
+    // 7. Fullscreen Player renders all 3 layers in strict bottom-to-top z-order too!
+    ui_st.player_fullscreen_active = true;
+    let (draws_fs, _) = run_frame(&mut st, &mut ui_st, vec![]);
+    let f0 = draws_fs
+        .iter()
+        .position(|(id, _)| *id == tex0_id)
+        .expect("Fullscreen must render Track 0");
+    let f1 = draws_fs
+        .iter()
+        .position(|(id, _)| *id == tex1_id)
+        .expect("Fullscreen must render Track 1");
+    let f2 = draws_fs
+        .iter()
+        .position(|(id, _)| *id == tex2_id)
+        .expect("Fullscreen must render Track 2");
+    assert!(f0 < f1 && f1 < f2, "Fullscreen z-order must match Track 0 < Track 1 < Track 2");
+    ui_st.player_fullscreen_active = false;
+
+    // 8. FFmpeg export snapshot + filtergraph composites all 3 layers in exact bottom-to-top order!
+    let snap = crate::export_dialog::build_timeline_export_snapshot(&st);
+    assert_eq!(snap.clips.len(), 3);
+    assert_eq!(
+        snap.clips.iter().map(|c| c.track_index).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    let settings = crate::export_dialog::ExportSettings {
+        canvas_aspect_ratio: snap.canvas_aspect_ratio,
+        ..Default::default()
+    };
+    let args = crate::export_dialog::build_ffmpeg_video_args(
+        &snap,
+        &settings,
+        &[false, true, false],
+        std::path::Path::new("C:\\out\\test.mp4"),
+    );
+    let fc_idx = args.iter().position(|a| a == "-filter_complex").unwrap();
+    let fc = &args[fc_idx + 1];
+    assert!(
+        fc.contains("[vbase][vc0]overlay=")
+            && fc.contains("[vo0][vc1]overlay=")
+            && fc.contains("[vo1][vc2]overlay="),
+        "FFmpeg export filtergraph must chain Track 0 -> Track 1 -> Track 2 overlays: {fc}"
+    );
+}
