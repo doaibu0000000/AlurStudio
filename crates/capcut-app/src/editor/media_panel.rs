@@ -5527,8 +5527,10 @@ pub(super) fn show_media_panel(
             content_rect,
             state,
             ui_state,
+            editor_icons,
             cleartype_text,
             panel_bg,
+            uv,
             now,
         );
     } else if state.active_media_tab == MediaMainTab::Text {

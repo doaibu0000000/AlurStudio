@@ -279,15 +279,25 @@ pub(super) fn render_captions_panel_content(
         return;
     }
     if active_nav == 3 {
-        render_add_captions_import_dropzone(
+        let drop_rect = Rect::from_min_size(Pos2::new(left_x, (content_rect.min.y + 15.0).round()), Vec2::new(inner_w, 138.0));
+        if render_import_dropzone(
             ui,
-            Rect::from_min_size(Pos2::new(left_x, (content_rect.min.y + 15.0).round()), Vec2::new(inner_w, 138.0)),
-            ui_state,
+            drop_rect,
+            "ed_cap_import_dropzone",
+            "Import file",
+            "Supported file formats: SRT, LRC, and ASS",
             editor_icons,
             cleartype_text,
             uv,
-            now,
-        );
+        ) {
+            if let Some(path) = super::media_context_menu::pick_single_file_win32(
+                "Import caption file",
+                "Caption Files (*.srt;*.lrc;*.ass)\0*.srt;*.lrc;*.ass\0All Files (*.*)\0*.*\0\0",
+            ) {
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("captions");
+                ui_state.show_toast(format!("Imported caption file: {name}"), now);
+            }
+        }
         return;
     }
 
@@ -702,16 +712,19 @@ pub(super) fn paint_chevron(painter: &egui::Painter, center: Pos2, up: bool, col
     }
 }
 
-fn render_add_captions_import_dropzone(
+/// Renders the shared CapCut 10.0 dashed import dropzone card and returns `true` if clicked.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_import_dropzone(
     ui: &mut egui::Ui,
     drop_rect: Rect,
-    ui_state: &mut EditorUiState,
+    id_salt: &str,
+    title: &str,
+    subtitle: &str,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
-    now: f64,
-) {
-    let resp = ui.interact(drop_rect, egui::Id::NULL.with("ed_cap_import_dropzone"), Sense::click());
+) -> bool {
+    let resp = ui.interact(drop_rect, egui::Id::NULL.with(id_salt), Sense::click());
     let bg = if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         Color32::from_rgb(0x4F, 0x4F, 0x4F)
@@ -729,7 +742,6 @@ fn render_add_captions_import_dropzone(
         2.0,
     );
 
-    let title = "Import file";
     let title_fg = Color32::from_rgb(0xE0, 0xE0, 0xE0);
     let tw = cleartype_text.measure_width(ui, title, 14.0, CtWeight::SemiBold, title_fg, bg);
     let row_w = 18.0 + 9.0 + tw;
@@ -754,22 +766,14 @@ fn render_add_captions_import_dropzone(
     cleartype_text.paint_center_w(
         ui,
         Pos2::new(drop_rect.center().x.round(), (row_cy + 24.0).round()),
-        "Supported file formats: SRT, LRC, and ASS",
+        subtitle,
         11.0,
         CtWeight::Regular,
         Color32::from_rgb(0x94, 0x94, 0x94),
         bg,
     );
 
-    if resp.clicked() {
-        if let Some(path) = super::media_context_menu::pick_single_file_win32(
-            "Import caption file",
-            "Caption Files (*.srt;*.lrc;*.ass)\0*.srt;*.lrc;*.ass\0All Files (*.*)\0*.*\0\0",
-        ) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("captions");
-            ui_state.show_toast(format!("Imported caption file: {name}"), now);
-        }
-    }
+    resp.clicked()
 }
 
 #[cfg(test)]
