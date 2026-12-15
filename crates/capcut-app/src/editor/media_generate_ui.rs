@@ -1053,8 +1053,15 @@ pub(super) fn render_ai_video_generate_panel(
     let left_x = (body_rect.min.x + 14.0).round();
     let right_x = (body_rect.max.x - 14.0).round();
     let inner_w = (right_x - left_x).max(160.0);
-    let prompt_box_h = if expanded { 226.0 } else { 174.0 };
-    let total_h = 12.0 + 36.0 + prompt_box_h + 16.0 + 22.0 + 58.0 + 16.0 + 28.0 + 16.0;
+    let prompt_hdr_h = if mode == 2 { 22.0 } else { 0.0 };
+    let prompt_box_h = if mode == 2 {
+        if expanded { 176.0 } else { 118.0 }
+    } else if expanded {
+        226.0
+    } else {
+        174.0
+    };
+    let total_h = 12.0 + 38.0 + prompt_hdr_h + prompt_box_h + 16.0 + 22.0 + 58.0 + 16.0 + 28.0 + 16.0;
     let max_scroll = (total_h - body_rect.height()).max(0.0);
 
     if !model_open && !settings_open
@@ -1130,7 +1137,18 @@ pub(super) fn render_ai_video_generate_panel(
         }
         y += pill_h + 12.0;
 
-        // 2. Prompt card (`+` ref tile when mode != 2, multiline input, helper & expand buttons).
+        // 2. Optional `Prompt (i)` header (`Text to video`) + Prompt card.
+        let hdr_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
+        if mode == 2 {
+            let ph_cy = (y + 9.0).round();
+            let pw = cleartype_text.measure_width(ui, "Prompt", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, ph_cy), "Prompt", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            let pic = Pos2::new((left_x + pw + 11.0).round(), ph_cy);
+            ui.painter().circle_stroke(pic, 5.2, Stroke::new(1.0, Color32::from_rgb(0x76, 0x76, 0x7E)));
+            ui.painter().circle_filled(Pos2::new(pic.x, pic.y - 2.0), 0.85, Color32::from_rgb(0x76, 0x76, 0x7E));
+            ui.painter().line_segment([Pos2::new(pic.x, pic.y - 0.3), Pos2::new(pic.x, pic.y + 2.6)], Stroke::new(1.1, Color32::from_rgb(0x76, 0x76, 0x7E)));
+            y += 22.0;
+        }
         let p_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, prompt_box_h));
         let p_bg = Color32::from_rgb(0x23, 0x23, 0x26);
         ui.painter().rect_filled(p_rect, CornerRadius::same(8), p_bg);
@@ -1204,16 +1222,19 @@ pub(super) fn render_ai_video_generate_panel(
                 ui.visuals_mut().widgets.hovered.bg_fill = p_bg;
                 ui.visuals_mut().widgets.active.bg_fill = p_bg;
                 ui.visuals_mut().override_text_color = Some(Color32::from_rgb(0xE2, 0xE2, 0xE8));
+                let hint_str = if mode == 1 {
+                    "Reference up to 30 images, 10 videos, and 10 audio files. Use only media you have rights and consent for."
+                } else {
+                    "(Optional) Describe your video. Use only media you have rights and consent for."
+                };
                 let resp = ui.add_sized(
                     edit_r.size(),
                     egui::TextEdit::multiline(&mut prompt)
                         .frame(egui::Frame::NONE)
                         .hint_text(
-                            egui::RichText::new(
-                                "(Optional) Describe your video. Use only media you have rights and consent for.",
-                            )
-                            .size(11.5)
-                            .color(Color32::from_rgb(0x6E, 0x6E, 0x74)),
+                            egui::RichText::new(hint_str)
+                                .size(11.5)
+                                .color(Color32::from_rgb(0x6E, 0x6E, 0x74)),
                         ),
                 );
                 if resp.changed() {
@@ -1272,7 +1293,6 @@ pub(super) fn render_ai_video_generate_panel(
         y += prompt_box_h + 16.0;
 
         // 3. `Model` label + selector card.
-        let hdr_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
         cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (y + 9.0).round()), "Model", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
         y += 22.0;
 
