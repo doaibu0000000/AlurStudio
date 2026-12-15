@@ -161,6 +161,10 @@ pub fn render_adjust_inspector_tab(
         let lut_chk_id = egui::Id::NULL.with("ed_adj_lut_chk");
         let adj_exp_id = egui::Id::NULL.with("ed_adj_main_exp");
         let adj_chk_id = egui::Id::NULL.with("ed_adj_main_chk");
+        let auto_exp_id = egui::Id::NULL.with("ed_adj_auto_exp");
+        let match_exp_id = egui::Id::NULL.with("ed_adj_match_exp");
+        let match_ref_id = egui::Id::NULL.with("ed_adj_match_ref");
+        let corr_exp_id = egui::Id::NULL.with("ed_adj_corr_exp");
         let skin_id = egui::Id::NULL.with("ed_adj_skin_tone");
         let scroll_id = egui::Id::NULL.with("ed_adj_scroll_y");
 
@@ -168,6 +172,9 @@ pub fn render_adjust_inspector_tab(
         let mut lut_on = ui.ctx().data(|d| d.get_temp::<bool>(lut_chk_id)).unwrap_or(true);
         let mut adj_exp = ui.ctx().data(|d| d.get_temp::<bool>(adj_exp_id)).unwrap_or(true);
         let mut adj_on = ui.ctx().data(|d| d.get_temp::<bool>(adj_chk_id)).unwrap_or(true);
+        let auto_exp = ui.ctx().data(|d| d.get_temp::<bool>(auto_exp_id)).unwrap_or(false);
+        let match_exp = ui.ctx().data(|d| d.get_temp::<bool>(match_exp_id)).unwrap_or(false);
+        let corr_exp = ui.ctx().data(|d| d.get_temp::<bool>(corr_exp_id)).unwrap_or(false);
         let mut skin_on = ui.ctx().data(|d| d.get_temp::<bool>(skin_id)).unwrap_or(false);
         let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
 
@@ -183,7 +190,10 @@ pub fn render_adjust_inspector_tab(
         } else {
             42.0
         };
-        let total_h = (ADJUST_TOP_ROWS.len() as f32) * 44.0 + lut_h + 46.0 + sliders_h;
+        let auto_body_h = if auto_exp { 46.0 } else { 0.0 };
+        let match_body_h = if match_exp { 134.0 } else { 0.0 };
+        let corr_body_h = if corr_exp { 46.0 } else { 0.0 };
+        let total_h = (ADJUST_TOP_ROWS.len() as f32) * 44.0 + auto_body_h + match_body_h + corr_body_h + lut_h + 46.0 + sliders_h;
         let max_scroll = (total_h - scroll_rect.height()).max(0.0);
 
         if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
@@ -203,17 +213,49 @@ pub fn render_adjust_inspector_tab(
             ui.set_clip_rect(scroll_rect);
             let mut y = (scroll_rect.min.y - scroll_y).round();
 
-            // 2. Top 3 collapsed Pro rows: `Auto adjust`, `Color match`, `Color correction`.
+            // 2. Top 3 Pro rows: `Auto adjust` (expandable with `Intensity`), `Color match`, `Color correction`.
             for (idx, &label) in ADJUST_TOP_ROWS.iter().enumerate() {
                 let row_cy = (y + 22.0).round();
                 let cid = egui::Id::NULL.with(("ed_adj_top_chk", idx));
-                let mut checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
+                let was_checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
+                let mut checked = was_checked;
                 let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
                 paint_checkbox_hit(ui, &format!("ed_adj_tc_{idx}"), cr, scroll_rect, &mut checked);
                 ui.ctx().data_mut(|d| d.insert_temp(cid, checked));
+                if idx == 0 && !was_checked && checked {
+                    ui.ctx().data_mut(|d| d.insert_temp(auto_exp_id, true));
+                } else if idx == 1 && !was_checked && checked {
+                    ui.ctx().data_mut(|d| d.insert_temp(match_exp_id, true));
+                } else if idx == 2 && !was_checked && checked {
+                    ui.ctx().data_mut(|d| d.insert_temp(corr_exp_id, true));
+                }
 
                 let mut tx = (cr.max.x + 8.0).round();
                 let lw = cleartype_text.measure_width(ui, label, 11.5, CtWeight::Medium, text_primary, panel_bg);
+                let is_exp = match idx {
+                    0 => ui.ctx().data(|d| d.get_temp::<bool>(auto_exp_id)).unwrap_or(false),
+                    1 => ui.ctx().data(|d| d.get_temp::<bool>(match_exp_id)).unwrap_or(false),
+                    _ => ui.ctx().data(|d| d.get_temp::<bool>(corr_exp_id)).unwrap_or(false),
+                };
+                let exp_key = match idx {
+                    0 => auto_exp_id,
+                    1 => match_exp_id,
+                    _ => corr_exp_id,
+                };
+                let fold_r = Rect::from_min_size(
+                    Pos2::new(tx, row_cy - 11.0),
+                    Vec2::new(lw + 32.0, 22.0),
+                )
+                .intersect(scroll_rect);
+                if fold_r.is_positive() {
+                    let r = ui.interact(fold_r, egui::Id::NULL.with(("ed_adj_top_fold", idx)), Sense::click());
+                    if r.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if r.clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(exp_key, !is_exp));
+                    }
+                }
                 cleartype_text.paint_left_center_w(ui, Pos2::new(tx, row_cy), label, 11.5, CtWeight::Medium, text_primary, panel_bg);
                 tx += lw + 6.0;
                 ui.painter().image(
@@ -223,11 +265,36 @@ pub fn render_adjust_inspector_tab(
                     Color32::WHITE,
                 );
                 tx += 20.0;
-                paint_caret(ui.painter(), Pos2::new(tx, row_cy), false, Color32::from_rgb(0x98, 0x98, 0xA0));
+                paint_caret(ui.painter(), Pos2::new(tx, row_cy), is_exp, Color32::from_rgb(0x98, 0x98, 0xA0));
 
                 let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
                 paint_keyframe_cluster(ui.painter(), kfr);
                 let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
+                let r_hit = rr.intersect(scroll_rect);
+                if r_hit.is_positive() {
+                    let r_resp = ui.interact(r_hit, egui::Id::NULL.with(("ed_adj_top_rst", idx)), Sense::click());
+                    if r_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if r_resp.clicked() {
+                        ui.ctx().data_mut(|d| {
+                            match idx {
+                                0 => {
+                                    d.insert_temp(egui::Id::NULL.with("ed_adj_auto_int"), 52.0_f32);
+                                }
+                                1 => {
+                                    d.insert_temp(egui::Id::NULL.with("ed_adj_match_int"), 80.0_f32);
+                                    d.insert_temp(match_ref_id, false);
+                                }
+                                _ => {
+                                    d.insert_temp(egui::Id::NULL.with("ed_adj_corr_int"), 80.0_f32);
+                                }
+                            }
+                            d.insert_temp(cid, false);
+                        });
+                        checked = false;
+                    }
+                }
                 ui.painter().image(
                     editor_icons.insp_reset.id(),
                     rr,
@@ -236,6 +303,108 @@ pub fn render_adjust_inspector_tab(
                 );
 
                 y += 44.0;
+                if idx == 0 && is_exp {
+                    paint_adjust_slider(
+                        ui,
+                        "ed_adj_auto_int",
+                        "Intensity",
+                        0.0,
+                        100.0,
+                        52.0,
+                        None,
+                        checked,
+                        left_x,
+                        right_x,
+                        &mut y,
+                        scroll_rect,
+                        panel_bg,
+                        cleartype_text,
+                    );
+                    y += 4.0;
+                } else if idx == 1 && is_exp {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(left_x, y + 6.0),
+                        "Select a frame or import an image.",
+                        11.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xCC, 0xCC, 0xD2),
+                        panel_bg,
+                    );
+                    y += 22.0;
+
+                    let mut has_ref = ui.ctx().data(|d| d.get_temp::<bool>(match_ref_id)).unwrap_or(false);
+                    let plus_r = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::splat(54.0));
+                    let plus_hit = plus_r.intersect(scroll_rect);
+                    let plus_hov = if plus_hit.is_positive() {
+                        let p_resp = ui.interact(plus_hit, egui::Id::NULL.with("ed_adj_match_plus"), Sense::click());
+                        if p_resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if p_resp.clicked() {
+                            has_ref = !has_ref;
+                            ui.ctx().data_mut(|d| d.insert_temp(match_ref_id, has_ref));
+                        }
+                        p_resp.hovered()
+                    } else {
+                        false
+                    };
+                    let plus_bg = if plus_hov {
+                        Color32::from_rgb(0x4C, 0x4C, 0x52)
+                    } else {
+                        Color32::from_rgb(0x3E, 0x3E, 0x43)
+                    };
+                    ui.painter().rect_filled(plus_r, CornerRadius::same(8), plus_bg);
+                    if has_ref {
+                        ui.painter().rect_stroke(
+                            plus_r,
+                            CornerRadius::same(8),
+                            Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let pc = plus_r.center();
+                    let p_st = Stroke::new(2.2, Color32::from_rgb(0xB8, 0xB8, 0xC0));
+                    ui.painter().line_segment([Pos2::new(pc.x - 8.5, pc.y), Pos2::new(pc.x + 8.5, pc.y)], p_st);
+                    ui.painter().line_segment([Pos2::new(pc.x, pc.y - 8.5), Pos2::new(pc.x, pc.y + 8.5)], p_st);
+                    y += 66.0;
+
+                    paint_adjust_slider(
+                        ui,
+                        "ed_adj_match_int",
+                        "Intensity",
+                        0.0,
+                        100.0,
+                        80.0,
+                        None,
+                        checked && has_ref,
+                        left_x,
+                        right_x,
+                        &mut y,
+                        scroll_rect,
+                        panel_bg,
+                        cleartype_text,
+                    );
+                    y += 4.0;
+                } else if idx == 2 && is_exp {
+                    paint_adjust_slider(
+                        ui,
+                        "ed_adj_corr_int",
+                        "Intensity",
+                        0.0,
+                        100.0,
+                        80.0,
+                        None,
+                        checked,
+                        left_x,
+                        right_x,
+                        &mut y,
+                        scroll_rect,
+                        panel_bg,
+                        cleartype_text,
+                    );
+                    y += 4.0;
+                }
                 ui.painter().rect_filled(Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)), CornerRadius::ZERO, div_c);
             }
 
@@ -1373,6 +1542,9 @@ fn paint_adjust_slider(
         }
     }
 
+    let t = ((val - min_val) / (max_val - min_val).max(0.001)).clamp(0.0, 1.0);
+    let kx = track_min + t * (track_max - track_min);
+
     if let Some((c0, c1)) = grad {
         let tr = Rect::from_min_max(Pos2::new(track_min, sy - 1.5), Pos2::new(track_max, sy + 1.5));
         let mut mesh = egui::Mesh::default();
@@ -1385,29 +1557,72 @@ fn paint_adjust_slider(
         ui.painter().add(egui::Shape::mesh(mesh));
     } else {
         ui.painter().hline(track_min..=track_max, sy, Stroke::new(2.0, Color32::from_rgb(0x46, 0x46, 0x4A)));
+        let active_c = if enabled { Color32::from_rgb(0xE6, 0xE6, 0xE8) } else { Color32::from_rgb(0x6A, 0x6A, 0x70) };
+        let fill_start = if min_val < 0.0 {
+            let zero_t = ((0.0 - min_val) / (max_val - min_val).max(0.001)).clamp(0.0, 1.0);
+            track_min + zero_t * (track_max - track_min)
+        } else {
+            track_min
+        };
+        if (kx - fill_start).abs() > 0.5 {
+            ui.painter().hline(fill_start.min(kx)..=fill_start.max(kx), sy, Stroke::new(2.2, active_c));
+        }
     }
 
-    let t = ((val - min_val) / (max_val - min_val).max(0.001)).clamp(0.0, 1.0);
-    let kx = track_min + t * (track_max - track_min);
     let knob_c = if enabled { Color32::from_rgb(0xF0, 0xF0, 0xF4) } else { Color32::from_rgb(0x6A, 0x6A, 0x70) };
-    ui.painter().rect_filled(Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(7.0, 11.5)), CornerRadius::same(3), knob_c);
+    ui.painter().rect_filled(Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(7.0, 13.0)), CornerRadius::same(3), knob_c);
 
-    let box_bg = Color32::from_rgb(0x2E, 0x2E, 0x31);
-    ui.painter().rect_filled(box_rect, CornerRadius::same(4), box_bg);
-    let txt = format!("{:.0}", val);
-    cleartype_text.paint_center_w(ui, Pos2::new(box_rect.min.x + 22.0, box_rect.center().y.round()), &txt, 10.5, CtWeight::Regular, fg, box_bg);
-    ui.painter().rect_filled(
-        Rect::from_min_size(Pos2::new(box_rect.max.x - 14.0, box_rect.min.y), Vec2::new(14.0, box_rect.height())),
-        CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 },
-        Color32::from_rgb(0x36, 0x36, 0x3A),
+    // CapCut 10.0 split spinbox: `#18181A` value box + `3px` gap + `#3C3C40` `[↕]` arrow box.
+    let btn_w = 14.0;
+    let gap = 3.0;
+    let val_r = Rect::from_min_max(
+        box_rect.min,
+        Pos2::new((box_rect.max.x - btn_w - gap).round(), box_rect.max.y),
     );
-    let ax = box_rect.max.x - 7.0;
-    let ay = box_rect.center().y;
-    let sc = Color32::from_rgb(0xA0, 0xA0, 0xA6);
-    ui.painter().line_segment([Pos2::new(ax - 2.0, ay - 2.0), Pos2::new(ax, ay - 4.0)], Stroke::new(1.1, sc));
-    ui.painter().line_segment([Pos2::new(ax, ay - 4.0), Pos2::new(ax + 2.0, ay - 2.0)], Stroke::new(1.1, sc));
-    ui.painter().line_segment([Pos2::new(ax - 2.0, ay + 2.0), Pos2::new(ax, ay + 4.0)], Stroke::new(1.1, sc));
-    ui.painter().line_segment([Pos2::new(ax, ay + 4.0), Pos2::new(ax + 2.0, ay + 2.0)], Stroke::new(1.1, sc));
+    let btn_r = Rect::from_min_max(
+        Pos2::new((box_rect.max.x - btn_w).round(), box_rect.min.y),
+        box_rect.max,
+    );
+    let val_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
+    let btn_bg = if enabled {
+        Color32::from_rgb(0x3C, 0x3C, 0x40)
+    } else {
+        Color32::from_rgb(0x2B, 0x2B, 0x2E)
+    };
+    ui.painter().rect_filled(val_r, CornerRadius::same(4), val_bg);
+    ui.painter().rect_filled(btn_r, CornerRadius::same(4), btn_bg);
+    if enabled {
+        let btn_hit = btn_r.intersect(clip);
+        if btn_hit.is_positive() {
+            let b_resp = ui.interact(btn_hit, egui::Id::NULL.with((id_key, "spin")), Sense::click_and_drag());
+            if b_resp.hovered() || b_resp.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if b_resp.clicked() {
+                let cy = btn_r.center().y;
+                let pos_y = b_resp.interact_pointer_pos().map_or(cy, |p| p.y);
+                let delta = if pos_y < cy { 1.0 } else { -1.0 };
+                val = (val + delta).clamp(min_val, max_val);
+                ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
+            } else if b_resp.dragged() {
+                let dy = b_resp.drag_delta().y;
+                if dy.abs() > 0.5 {
+                    val = (val - dy * 0.5).round().clamp(min_val, max_val);
+                    ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
+                }
+            }
+        }
+    }
+    let txt = format!("{:.0}", val);
+    cleartype_text.paint_center_w(ui, val_r.center().round(), &txt, 10.5, CtWeight::Regular, fg, val_bg);
+    let ax = btn_r.center().x;
+    let ay = btn_r.center().y;
+    let sc = if enabled { Color32::from_rgb(0xE8, 0xE8, 0xEC) } else { Color32::from_rgb(0x78, 0x78, 0x80) };
+    let st = Stroke::new(1.35, sc);
+    ui.painter().line_segment([Pos2::new(ax - 2.3, ay - 2.2), Pos2::new(ax, ay - 4.4)], st);
+    ui.painter().line_segment([Pos2::new(ax, ay - 4.4), Pos2::new(ax + 2.3, ay - 2.2)], st);
+    ui.painter().line_segment([Pos2::new(ax - 2.3, ay + 2.2), Pos2::new(ax, ay + 4.4)], st);
+    ui.painter().line_segment([Pos2::new(ax, ay + 4.4), Pos2::new(ax + 2.3, ay + 2.2)], st);
 
     *y += 42.0;
 }
@@ -1451,17 +1666,20 @@ fn paint_chevron_down(painter: &egui::Painter, center: Pos2, color: Color32) {
 fn paint_keyframe_cluster(painter: &egui::Painter, rect: Rect) {
     let cy = rect.center().y.round();
     let cx = rect.center().x.round();
-    let stroke = Stroke::new(1.1, Color32::from_rgb(0x64, 0x64, 0x6C));
-    painter.line_segment([Pos2::new(cx - 10.0, cy - 3.0), Pos2::new(cx - 13.0, cy)], stroke);
-    painter.line_segment([Pos2::new(cx - 13.0, cy), Pos2::new(cx - 10.0, cy + 3.0)], stroke);
-    painter.line_segment([Pos2::new(cx + 10.0, cy - 3.0), Pos2::new(cx + 13.0, cy)], stroke);
-    painter.line_segment([Pos2::new(cx + 13.0, cy), Pos2::new(cx + 10.0, cy + 3.0)], stroke);
-    let d = 3.8;
-    let ds = Stroke::new(1.2, Color32::from_rgb(0xA4, 0xA4, 0xAE));
-    let pts = [Pos2::new(cx, cy - d), Pos2::new(cx + d, cy), Pos2::new(cx, cy + d), Pos2::new(cx - d, cy)];
-    for i in 0..4 {
-        painter.line_segment([pts[i], pts[(i + 1) % 4]], ds);
-    }
+    let stroke = Stroke::new(1.15, Color32::from_rgb(0x64, 0x64, 0x6C));
+    painter.line_segment([Pos2::new(cx - 10.5, cy - 3.2), Pos2::new(cx - 13.5, cy)], stroke);
+    painter.line_segment([Pos2::new(cx - 13.5, cy), Pos2::new(cx - 10.5, cy + 3.2)], stroke);
+    painter.line_segment([Pos2::new(cx + 10.5, cy - 3.2), Pos2::new(cx + 13.5, cy)], stroke);
+    painter.line_segment([Pos2::new(cx + 13.5, cy), Pos2::new(cx + 10.5, cy + 3.2)], stroke);
+    let d = 4.7;
+    let ds = Stroke::new(1.55, Color32::from_rgb(0xA4, 0xA4, 0xAE));
+    let pts = vec![
+        Pos2::new(cx, cy - d),
+        Pos2::new(cx + d, cy),
+        Pos2::new(cx, cy + d),
+        Pos2::new(cx - d, cy),
+    ];
+    painter.add(egui::Shape::closed_line(pts, ds));
 }
 
 #[cfg(test)]
