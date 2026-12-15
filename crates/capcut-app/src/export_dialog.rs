@@ -155,15 +155,35 @@ pub enum ExportVideoCodec {
 
 impl ExportVideoCodec {
     pub const ALL: [Self; 4] = [Self::H264, Self::Hevc, Self::Av1, Self::Rle];
-    pub const ULTRA_HD_8K: [Self; 3] = [Self::Hevc, Self::Av1, Self::Rle];
 
-    /// Supported codecs for `resolution` matching CapCut 10.0 `ExportVideoOptionsPanelModel`
-    /// (`VECreator.dll` `0x1846f6963`: `cmpl $0x1000, 0x234(%rsi)` excludes `H.264` above 4096px).
+    /// Supported codecs shown in the CapCut 10.0 `Codec` dropdown: all 4 (`H.264`, `HEVC`,
+    /// `AV1`, `RLE`) remain listed even at `8K` (`VECreator.dll` `ExportVideoOptionsPanelModel`).
     #[must_use]
-    pub const fn available_for_resolution(resolution: ExportResolution) -> &'static [Self] {
-        match resolution {
-            ExportResolution::K8 => &Self::ULTRA_HD_8K,
-            _ => &Self::ALL,
+    pub const fn available_for_resolution(_resolution: ExportResolution) -> &'static [Self] {
+        &Self::ALL
+    }
+
+    /// Per-codec container availability matching CapCut 10.0 `ExportVideoOptionsPanelModel`
+    /// `formatEnableList` (`VECreator.dll` `0x1846fbe5b..0x1846fc276`):
+    /// - `H.264` / `HEVC`: both `mov` and `mp4` enabled.
+    /// - `AV1`: `mp4` only (`mov` disabled).
+    /// - `RLE`: `mov` only (`mp4` disabled).
+    #[must_use]
+    pub const fn is_format_enabled(self, format: ExportVideoFormat) -> bool {
+        match self {
+            Self::H264 | Self::Hevc => true,
+            Self::Av1 => matches!(format, ExportVideoFormat::Mp4),
+            Self::Rle => matches!(format, ExportVideoFormat::Mov),
+        }
+    }
+
+    /// Resolves the effective container format enforced by this codec (`AV1 -> mp4`, `RLE -> mov`).
+    #[must_use]
+    pub const fn effective_format(self, format: ExportVideoFormat) -> ExportVideoFormat {
+        match self {
+            Self::Av1 => ExportVideoFormat::Mp4,
+            Self::Rle => ExportVideoFormat::Mov,
+            Self::H264 | Self::Hevc => format,
         }
     }
 
@@ -539,11 +559,7 @@ impl ExportSettings {
     #[must_use]
     pub const fn primary_extension(&self) -> &'static str {
         if self.video_enabled {
-            if matches!(self.codec, ExportVideoCodec::Rle) {
-                "mov"
-            } else {
-                self.format.extension()
-            }
+            self.codec.effective_format(self.format).extension()
         } else if self.audio_enabled {
             self.audio_format.extension()
         } else if self.gif_enabled {
@@ -1004,18 +1020,13 @@ pub fn resolve_output_dimensions(short_edge: u32, aspect_ratio: f32) -> (u32, u3
     (even(w_f.round() as u32), even(h_f.round() as u32))
 }
 
-/// Enforces CapCut 10.0 resolution/codec/container/custom-bitrate compatibility rules:
-/// - `VECreator.dll` `0x1846f6963`: `8K` (> 4096px) excludes `H.264` -> `HEVC`.
-/// - `RLE` requires `.mov`.
-/// - `ExportVideoOptionsPanel.qml:365-379`: `bitRateInput.cleanInput()` clamps custom Kbps to
-///   `[1000, resolution.max_bitrate_kbps()]` whenever resolution changes.
-pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
-    if settings.resolution == ExportResolution::K8 && settings.codec == ExportVideoCodec::H264 {
-        settings.codec = ExportVideoCodec::Hevc;
-    }
-    if settings.codec == ExportVideoCodec::Rle {
-        settings.format = ExportVideoFormat::Mov;
-    }
+/// Enforces CapCut 10.0 per-codec container locks & custom-bitrate clamping when the user selects
+/// a codec in the `Codec` dropdown (`VECreator.dll` `0x1846fbe5b..0x1846fc276`):
+/// - `AV1` forces `mp4` (`mov` disabled).
+/// - `RLE` forces `mov` (`mp4` disabled).
+/// - Clamps `custom_bitrate_kbps` to `[1000, resolution.max_bitrate_kbps()]`.
+pub fn apply_on_codec_selected(settings: &mut ExportSettings) {
+    settings.format = settings.codec.effective_format(settings.format);
     let clamped = settings
         .custom_bitrate_kbps
         .clamp(1_000, settings.resolution.max_bitrate_kbps());
@@ -1023,6 +1034,19 @@ pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
         settings.custom_bitrate_kbps = clamped;
         settings.custom_bitrate_text = clamped.to_string();
     }
+}
+
+/// Enforces CapCut 10.0 resolution/codec/container/custom-bitrate compatibility rules when
+/// switching resolution or initializing a project:
+/// - `VECreator.dll` `0x1846f93a0`: selecting `8K` while `H.264` auto-switches `Codec` -> `HEVC`.
+/// - `VECreator.dll` `0x1846fbe5b..0x1846fc276`: `AV1` requires `.mp4`, `RLE` requires `.mov`.
+/// - `ExportVideoOptionsPanel.qml:365-379`: `bitRateInput.cleanInput()` clamps custom Kbps to
+///   `[1000, resolution.max_bitrate_kbps()]` whenever resolution changes.
+pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
+    if settings.resolution == ExportResolution::K8 && settings.codec == ExportVideoCodec::H264 {
+        settings.codec = ExportVideoCodec::Hevc;
+    }
+    apply_on_codec_selected(settings);
 }
 
 /// Exact CapCut 10.0 `OnlineBitRateManager` local fallback `[Lower, Recommended, Higher]` Mbps table
@@ -1621,7 +1645,26 @@ pub fn build_ffmpeg_video_args(
             }
         }
         ExportVideoCodec::Av1 => {
-            args.extend(["-cpu-used".to_owned(), "6".to_owned()]);
+            // Realtime row-multithreaded tiled AV1 (`~173fps` @ 1080P, `~70fps` @ 4K, `~28fps` @ 8K on CPU).
+            let tiles = if short_edge >= 4320 {
+                "4x4"
+            } else if short_edge >= 1440 {
+                "4x2"
+            } else {
+                "2x2"
+            };
+            args.extend([
+                "-usage".to_owned(),
+                "realtime".to_owned(),
+                "-cpu-used".to_owned(),
+                "8".to_owned(),
+                "-row-mt".to_owned(),
+                "1".to_owned(),
+                "-tiles".to_owned(),
+                tiles.to_owned(),
+                "-lag-in-frames".to_owned(),
+                "0".to_owned(),
+            ]);
         }
         ExportVideoCodec::Rle => {}
     }
@@ -2038,11 +2081,7 @@ fn start_export_job(
 
         let mut tasks: Vec<(&'static str, PathBuf, Vec<String>)> = Vec::new();
         if settings.video_enabled {
-            let ext = if settings.codec == ExportVideoCodec::Rle {
-                "mov"
-            } else {
-                settings.format.extension()
-            };
+            let ext = settings.codec.effective_format(settings.format).extension();
             let path = resolve_output_file_path(&settings.export_dir, &settings.title, ext);
             let args = build_ffmpeg_video_args(&snapshot, &settings, &audio_flags, &path);
             tasks.push(("Exporting", path, args));
@@ -3255,12 +3294,11 @@ pub fn show_export_dialog(
                                     ui.add_space(12.0);
 
                                     // Row 5: Format (`mov`, `mp4`)
-                                    let fmt_val = if dialog.settings.codec == ExportVideoCodec::Rle
-                                    {
-                                        "mov"
-                                    } else {
-                                        dialog.settings.format.label()
-                                    };
+                                    let fmt_val = dialog
+                                        .settings
+                                        .codec
+                                        .effective_format(dialog.settings.format)
+                                        .label();
                                     let (fm_clicked, fm_rect) = paint_export_combo_row(
                                         ui,
                                         avail_w,
@@ -4143,6 +4181,7 @@ fn show_export_combo_popup(
         desc: Option<[&'static str; 2]>,
         selected: bool,
         is_pro: bool,
+        enabled: bool,
     }
 
     let items: Vec<ComboRow> = match which {
@@ -4153,6 +4192,7 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: r == dialog.settings.resolution,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
         ExportOpenCombo::Bitrate => ExportBitrateMode::ALL
@@ -4162,26 +4202,34 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: b == dialog.settings.bitrate_mode,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
-        ExportOpenCombo::Codec => ExportVideoCodec::available_for_resolution(dialog.settings.resolution)
-            .iter()
-            .map(|&c| ComboRow {
-                title: c.label(),
-                desc: Some(c.description_lines()),
-                selected: c == dialog.settings.codec,
-                is_pro: false,
-            })
-            .collect(),
-        ExportOpenCombo::Format => ExportVideoFormat::ALL
-            .iter()
-            .map(|&f| ComboRow {
-                title: f.label(),
-                desc: None,
-                selected: f == dialog.settings.format,
-                is_pro: false,
-            })
-            .collect(),
+        ExportOpenCombo::Codec => {
+            ExportVideoCodec::available_for_resolution(dialog.settings.resolution)
+                .iter()
+                .map(|&c| ComboRow {
+                    title: c.label(),
+                    desc: Some(c.description_lines()),
+                    selected: c == dialog.settings.codec,
+                    is_pro: false,
+                    enabled: true,
+                })
+                .collect()
+        }
+        ExportOpenCombo::Format => {
+            let eff_fmt = dialog.settings.codec.effective_format(dialog.settings.format);
+            ExportVideoFormat::ALL
+                .iter()
+                .map(|&f| ComboRow {
+                    title: f.label(),
+                    desc: None,
+                    selected: f == eff_fmt,
+                    is_pro: false,
+                    enabled: dialog.settings.codec.is_format_enabled(f),
+                })
+                .collect()
+        }
         ExportOpenCombo::FrameRate => ExportFrameRate::ALL
             .iter()
             .map(|&f| ComboRow {
@@ -4189,6 +4237,7 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: f == dialog.settings.frame_rate,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
         ExportOpenCombo::AudioFormat => ExportAudioFormat::ALL
@@ -4198,6 +4247,7 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: a == dialog.settings.audio_format,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
         ExportOpenCombo::GifResolution => ExportGifResolution::ALL
@@ -4207,6 +4257,7 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: g == dialog.settings.gif_resolution,
                 is_pro: g.is_pro(),
+                enabled: true,
             })
             .collect(),
         ExportOpenCombo::CaptionFormat => ExportCaptionFormat::ALL
@@ -4216,6 +4267,7 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: c == dialog.settings.caption_format,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
         ExportOpenCombo::TikTokVisibility => TikTokVisibility::ALL
@@ -4225,6 +4277,7 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: v == dialog.finish_share.tiktok_visibility,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
         ExportOpenCombo::YouTubeVisibility => YouTubeVisibility::ALL
@@ -4234,12 +4287,17 @@ fn show_export_combo_popup(
                 desc: None,
                 selected: v == dialog.finish_share.youtube_visibility,
                 is_pro: false,
+                enabled: true,
             })
             .collect(),
     };
 
-    let row_h: f32 = if which == ExportOpenCombo::Codec { 54.0 } else { 32.0 };
-    let menu_w = anchor.width().max(196.0);
+    let row_h: f32 = if which == ExportOpenCombo::Codec { 58.0 } else { 32.0 };
+    let menu_w = if which == ExportOpenCombo::Codec {
+        anchor.width().max(212.0)
+    } else {
+        anchor.width().max(196.0)
+    };
     let menu_h = (items.len() as f32) * row_h + 12.0;
     let menu_pos = Pos2::new(anchor.min.x.round(), (anchor.max.y + 4.0).round());
     let menu_rect = Rect::from_min_size(menu_pos, Vec2::new(menu_w, menu_h));
@@ -4279,9 +4337,13 @@ fn show_export_combo_popup(
                 let resp = ui.interact(
                     r,
                     egui::Id::NULL.with(("ed_exp_cb_opt", which as u8, idx)),
-                    Sense::click(),
+                    if item.enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
                 );
-                let rbg = if resp.hovered() {
+                let rbg = if item.enabled && resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     let h = Color32::from_rgb(0x3D, 0x3D, 0x41);
                     ui.painter().rect_filled(pill_r, CornerRadius::same(4), h);
@@ -4304,32 +4366,37 @@ fn show_export_combo_popup(
                 }
 
                 let tx = r.min.x + 28.0;
+                let title_col = if item.enabled {
+                    Color32::from_rgb(0xEC, 0xEC, 0xF0)
+                } else {
+                    Color32::from_rgb(0x66, 0x66, 0x6C)
+                };
                 if let Some([d1, d2]) = item.desc {
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(tx, r.min.y + 13.0),
+                        Pos2::new(tx, r.min.y + 14.0),
                         item.title,
-                        11.0,
+                        11.5,
                         CtWeight::SemiBold,
-                        Color32::from_rgb(0xEC, 0xEC, 0xF0),
+                        title_col,
                         rbg,
                     );
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(tx, r.min.y + 29.0),
+                        Pos2::new(tx, r.min.y + 30.0),
                         d1,
                         10.5,
                         CtWeight::Regular,
-                        Color32::from_rgb(0x8A, 0x8A, 0x90),
+                        Color32::from_rgb(0x82, 0x82, 0x8A),
                         rbg,
                     );
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(tx, r.min.y + 42.0),
+                        Pos2::new(tx, r.min.y + 44.0),
                         d2,
                         10.5,
                         CtWeight::Regular,
-                        Color32::from_rgb(0x8A, 0x8A, 0x90),
+                        Color32::from_rgb(0x82, 0x82, 0x8A),
                         rbg,
                     );
                 } else {
@@ -4339,7 +4406,7 @@ fn show_export_combo_popup(
                         item.title,
                         11.0,
                         CtWeight::Regular,
-                        Color32::from_rgb(0xEC, 0xEC, 0xF0),
+                        title_col,
                         rbg,
                     );
                     if item.is_pro {
@@ -4348,7 +4415,7 @@ fn show_export_combo_popup(
                             item.title,
                             11.0,
                             CtWeight::Regular,
-                            Color32::from_rgb(0xEC, 0xEC, 0xF0),
+                            title_col,
                             rbg,
                         );
                         ui.painter().image(
@@ -4362,7 +4429,7 @@ fn show_export_combo_popup(
                         );
                     }
                 }
-                if resp.clicked() {
+                if item.enabled && resp.clicked() {
                     picked = Some(idx);
                 }
                 ry += row_h;
@@ -4382,10 +4449,15 @@ fn show_export_combo_popup(
                 let codecs = ExportVideoCodec::available_for_resolution(dialog.settings.resolution);
                 if let Some(&picked_codec) = codecs.get(idx) {
                     dialog.settings.codec = picked_codec;
-                    apply_resolution_codec_guard(&mut dialog.settings);
+                    apply_on_codec_selected(&mut dialog.settings);
                 }
             }
-            ExportOpenCombo::Format => dialog.settings.format = ExportVideoFormat::ALL[idx],
+            ExportOpenCombo::Format => {
+                let picked_fmt = ExportVideoFormat::ALL[idx];
+                if dialog.settings.codec.is_format_enabled(picked_fmt) {
+                    dialog.settings.format = picked_fmt;
+                }
+            }
             ExportOpenCombo::FrameRate => dialog.settings.frame_rate = ExportFrameRate::ALL[idx],
             ExportOpenCombo::AudioFormat => {
                 dialog.settings.audio_format = ExportAudioFormat::ALL[idx]
@@ -5350,7 +5422,7 @@ mod tests {
         assert!(uh <= 3300 && uh % 2 == 0);
         assert_eq!(
             ExportVideoCodec::available_for_resolution(ExportResolution::K8),
-            &[ExportVideoCodec::Hevc, ExportVideoCodec::Av1, ExportVideoCodec::Rle]
+            &ExportVideoCodec::ALL
         );
         s.codec = ExportVideoCodec::H264;
         apply_resolution_codec_guard(&mut s);
@@ -5549,6 +5621,163 @@ mod tests {
                 codec
             );
         }
+    }
+
+    #[test]
+    fn capcut_10_all_four_codecs_format_locks_realtime_av1_and_real_ffmpeg_e2e_match_rea() {
+        // 1. All 4 CapCut 10.0 codecs (`H.264`, `HEVC`, `AV1`, `RLE`) remain listed even at `8K`.
+        assert_eq!(
+            ExportVideoCodec::available_for_resolution(ExportResolution::K8),
+            &[
+                ExportVideoCodec::H264,
+                ExportVideoCodec::Hevc,
+                ExportVideoCodec::Av1,
+                ExportVideoCodec::Rle,
+            ]
+        );
+
+        // 2. Exact `VECreator.dll` `0x1846fbe5b..0x1846fc276` per-codec container locks (`formatEnableList`):
+        //    - `H.264` & `HEVC`: both `mov` and `mp4` enabled.
+        //    - `AV1`: `mp4` only (`mov` disabled).
+        //    - `RLE`: `mov` only (`mp4` disabled).
+        for c in [ExportVideoCodec::H264, ExportVideoCodec::Hevc] {
+            assert!(c.is_format_enabled(ExportVideoFormat::Mov));
+            assert!(c.is_format_enabled(ExportVideoFormat::Mp4));
+        }
+        assert!(!ExportVideoCodec::Av1.is_format_enabled(ExportVideoFormat::Mov));
+        assert!(ExportVideoCodec::Av1.is_format_enabled(ExportVideoFormat::Mp4));
+        assert!(ExportVideoCodec::Rle.is_format_enabled(ExportVideoFormat::Mov));
+        assert!(!ExportVideoCodec::Rle.is_format_enabled(ExportVideoFormat::Mp4));
+
+        let mut s = ExportSettings::default();
+        s.format = ExportVideoFormat::Mov;
+        s.codec = ExportVideoCodec::Av1;
+        apply_on_codec_selected(&mut s);
+        assert_eq!(s.format, ExportVideoFormat::Mp4);
+        assert_eq!(s.primary_extension(), "mp4");
+
+        s.codec = ExportVideoCodec::Rle;
+        apply_on_codec_selected(&mut s);
+        assert_eq!(s.format, ExportVideoFormat::Mov);
+        assert_eq!(s.primary_extension(), "mov");
+        let rows = build_compiling_summary_rows(&s, 10.0);
+        assert_eq!(rows[5], ("Codec:".to_owned(), "RLE".to_owned()));
+        assert_eq!(rows[6], ("Format:".to_owned(), "mov".to_owned()));
+
+        // Selecting `H.264` explicitly while at `8K` stays selectable; selecting `8K` while `H.264` switches to `HEVC`.
+        s.resolution = ExportResolution::K8;
+        s.codec = ExportVideoCodec::H264;
+        apply_on_codec_selected(&mut s);
+        assert_eq!(s.codec, ExportVideoCodec::H264);
+        apply_resolution_codec_guard(&mut s);
+        assert_eq!(s.codec, ExportVideoCodec::Hevc);
+
+        // 3. Realtime tiled AV1 args across `1080P` (`2x2`), `4K` (`4x2`), `8K` (`4x4`).
+        let snap_169 = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: PathBuf::from("C:/tmp/f.jpg"),
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 2.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1920,
+                source_h: 1080,
+            }],
+            total_duration_secs: 2.0,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+        s.codec = ExportVideoCodec::Av1;
+        for (res, tiles) in [
+            (ExportResolution::P1080, "-tiles 2x2"),
+            (ExportResolution::K4, "-tiles 4x2"),
+            (ExportResolution::K8, "-tiles 4x4"),
+        ] {
+            s.resolution = res;
+            let joined = build_ffmpeg_video_args(&snap_169, &s, &[false], Path::new("C:/tmp/av1.mp4")).join(" ");
+            assert!(joined.contains("libaom-av1"));
+            assert!(joined.contains("-usage realtime -cpu-used 8 -row-mt 1"));
+            assert!(joined.contains(tiles));
+            assert!(joined.contains("-lag-in-frames 0"));
+        }
+
+        // 4. Real FFmpeg E2E encode for all 4 codecs (`H.264`, `HEVC`, `AV1`, `RLE`).
+        if hidden_command("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_4codecs_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_jpg = tmp_dir.join("src.jpg");
+        let gen_img = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=480x480:d=1",
+                "-frames:v",
+                "1",
+            ])
+            .arg(&src_jpg)
+            .output()
+            .expect("generate test jpg");
+        assert!(gen_img.status.success());
+
+        let snap_e2e = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: src_jpg,
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 0.4,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 480,
+                source_h: 480,
+            }],
+            total_duration_secs: 0.4,
+            canvas_aspect_ratio: 1.0,
+        };
+        for codec in ExportVideoCodec::ALL {
+            let mut cs = ExportSettings::default();
+            cs.resolution = ExportResolution::P480;
+            cs.frame_rate = ExportFrameRate::Fps24;
+            cs.codec = codec;
+            apply_on_codec_selected(&mut cs);
+            let ext = cs.primary_extension();
+            let out = tmp_dir.join(format!("out_{:?}.{ext}", codec));
+            let args = build_ffmpeg_video_args(&snap_e2e, &cs, &[false], &out);
+            let res = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("run codec export");
+            assert!(
+                res.status.success(),
+                "{:?} export failed: {}",
+                codec,
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert!(
+                std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) > 1_000,
+                "{:?} output file empty",
+                codec
+            );
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

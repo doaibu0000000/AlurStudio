@@ -755,7 +755,14 @@ pub fn build_compiling_summary_rows(
         rows.push(("Resolution:".to_owned(), settings.resolution.label().to_owned()));
         rows.push(("Bitrate:".to_owned(), settings.bitrate_mode.label().to_owned()));
         rows.push(("Codec:".to_owned(), settings.codec.label().to_owned()));
-        rows.push(("Format:".to_owned(), settings.format.label().to_owned()));
+        rows.push((
+            "Format:".to_owned(),
+            settings
+                .codec
+                .effective_format(settings.format)
+                .label()
+                .to_owned(),
+        ));
         rows.push(("Color space:".to_owned(), settings.color_space.clone()));
         rows.push(("Frame rate:".to_owned(), settings.frame_rate.label().to_owned()));
     }
