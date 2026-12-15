@@ -200,3 +200,244 @@ impl TimelineClip {
         }
     }
 }
+
+/// A timed caption/subtitle segment on the Timeline (`LVColor.Track_Brown` `#9C4937` bar,
+/// matching CapCut 10.0 `Auto captions` / `Auto lyrics` / `Local captions`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionClip {
+    pub id: u64,
+    /// Caption lane (`0` = primary subtitle track above video tracks; `1+` stacked lanes).
+    pub lane_index: usize,
+    pub start_secs: f64,
+    pub end_secs: f64,
+    /// Primary caption line (recognized speech or imported subtitle text).
+    pub text: String,
+    /// Optional translated second subtitle line when `Bilingual captions` is active.
+    pub bilingual_text: Option<String>,
+    /// Filler words detected in `text` when `Identify filler words` is enabled.
+    pub filler_words: Vec<String>,
+    /// Spoken language label used during recognition or import (e.g., `"Auto detect"`, `"English"`).
+    pub spoken_language: String,
+    pub hidden: bool,
+}
+
+impl CaptionClip {
+    #[must_use]
+    pub fn duration_secs(&self) -> f64 {
+        (self.end_secs - self.start_secs).max(0.1)
+    }
+
+    #[must_use]
+    pub fn contains_time(&self, timeline_secs: f64) -> bool {
+        !self.hidden && timeline_secs >= self.start_secs - 1e-6 && timeline_secs < self.end_secs
+    }
+}
+
+/// Formats seconds into SRT timestamp `HH:MM:SS,mmm`.
+#[must_use]
+pub fn format_srt_timestamp(secs: f64) -> String {
+    let total_ms = (secs.max(0.0) * 1000.0).round() as u64;
+    let h = total_ms / 3_600_000;
+    let m = (total_ms % 3_600_000) / 60_000;
+    let s = (total_ms % 60_000) / 1_000;
+    let ms = total_ms % 1_000;
+    format!("{h:02}:{m:02}:{s:02},{ms:03}")
+}
+
+/// Formats timeline caption clips as standard UTF-8 `.srt` subtitle content.
+#[must_use]
+pub fn format_captions_as_srt(clips: &[CaptionClip]) -> String {
+    let mut sorted: Vec<&CaptionClip> = clips.iter().filter(|c| !c.hidden).collect();
+    sorted.sort_by(|a, b| {
+        a.start_secs
+            .total_cmp(&b.start_secs)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut out = String::new();
+    for (idx, clip) in sorted.iter().enumerate() {
+        let start = format_srt_timestamp(clip.start_secs);
+        let end = format_srt_timestamp(clip.end_secs.max(clip.start_secs + 0.1));
+        out.push_str(&format!("{}\n{start} --> {end}\n{}\n", idx + 1, clip.text));
+        if let Some(bi) = &clip.bilingual_text {
+            if !bi.trim().is_empty() {
+                out.push_str(bi.trim());
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Formats timeline caption clips as plain `.txt` lines (one block per caption).
+#[must_use]
+pub fn format_captions_as_txt(clips: &[CaptionClip]) -> String {
+    let mut sorted: Vec<&CaptionClip> = clips.iter().filter(|c| !c.hidden).collect();
+    sorted.sort_by(|a, b| {
+        a.start_secs
+            .total_cmp(&b.start_secs)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut out = String::new();
+    for clip in sorted {
+        out.push_str(&clip.text);
+        out.push('\n');
+        if let Some(bi) = &clip.bilingual_text {
+            if !bi.trim().is_empty() {
+                out.push_str(bi.trim());
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Parses `.srt`, `.lrc`, or `.ass` caption files into timed [`CaptionClip`] entries.
+#[must_use]
+pub fn parse_subtitle_file_content(ext_lower: &str, raw: &str) -> Vec<CaptionClip> {
+    let content = raw.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    match ext_lower {
+        "lrc" => parse_lrc_captions(&content),
+        "ass" | "ssa" => parse_ass_captions(&content),
+        _ => parse_srt_captions(&content),
+    }
+}
+
+fn parse_hms_timestamp(token: &str) -> Option<f64> {
+    let clean = token.trim().replace(',', ".");
+    let mut parts = clean.split(':');
+    let h: f64 = parts.next()?.trim().parse().ok()?;
+    let m: f64 = parts.next()?.trim().parse().ok()?;
+    let s: f64 = parts.next()?.trim().parse().ok()?;
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+fn parse_srt_captions(content: &str) -> Vec<CaptionClip> {
+    let mut out = Vec::new();
+    for block in content.split("\n\n") {
+        let lines: Vec<&str> = block.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let Some(ts_idx) = lines.iter().position(|l| l.contains("-->")) else {
+            continue;
+        };
+        let mut sides = lines[ts_idx].split("-->");
+        let Some(start) = sides.next().and_then(parse_hms_timestamp) else {
+            continue;
+        };
+        let Some(end) = sides.next().and_then(|s| parse_hms_timestamp(s.split_whitespace().next().unwrap_or(""))) else {
+            continue;
+        };
+        let text_lines = &lines[ts_idx + 1..];
+        if text_lines.is_empty() {
+            continue;
+        }
+        let primary = text_lines[0].to_owned();
+        let bilingual = if text_lines.len() > 1 {
+            Some(text_lines[1..].join(" "))
+        } else {
+            None
+        };
+        out.push(CaptionClip {
+            id: 0,
+            lane_index: 0,
+            start_secs: start.max(0.0),
+            end_secs: end.max(start + 0.2),
+            text: primary,
+            bilingual_text: bilingual,
+            filler_words: Vec::new(),
+            spoken_language: "Imported".to_owned(),
+            hidden: false,
+        });
+    }
+    out
+}
+
+fn parse_lrc_captions(content: &str) -> Vec<CaptionClip> {
+    let mut rows: Vec<(f64, String)> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('[') else {
+            continue;
+        };
+        let Some((ts, body)) = rest.split_once(']') else {
+            continue;
+        };
+        let Some((m_str, s_str)) = ts.split_once(':') else {
+            continue;
+        };
+        let (Ok(m), Ok(s)) = (m_str.trim().parse::<f64>(), s_str.trim().parse::<f64>()) else {
+            continue;
+        };
+        let text = body.trim();
+        if !text.is_empty() {
+            rows.push(((m * 60.0 + s).max(0.0), text.to_owned()));
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::with_capacity(rows.len());
+    for (idx, (start, text)) in rows.iter().enumerate() {
+        let next_start = rows.get(idx + 1).map(|(t, _)| *t).unwrap_or(*start + 2.5);
+        let end = next_start.clamp(*start + 0.4, *start + 5.0);
+        out.push(CaptionClip {
+            id: 0,
+            lane_index: 0,
+            start_secs: *start,
+            end_secs: end,
+            text: text.clone(),
+            bilingual_text: None,
+            filler_words: Vec::new(),
+            spoken_language: "Imported".to_owned(),
+            hidden: false,
+        });
+    }
+    out
+}
+
+fn parse_ass_captions(content: &str) -> Vec<CaptionClip> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let Some(body) = line.trim().strip_prefix("Dialogue:") else {
+            continue;
+        };
+        let fields: Vec<&str> = body.splitn(10, ',').collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        let Some(start) = parse_hms_timestamp(fields[1]) else {
+            continue;
+        };
+        let Some(end) = parse_hms_timestamp(fields[2]) else {
+            continue;
+        };
+        let raw_text = fields[9].replace("\\N", "\n").replace("\\n", "\n");
+        let mut cleaned = String::with_capacity(raw_text.len());
+        let mut in_tag = false;
+        for ch in raw_text.chars() {
+            match ch {
+                '{' => in_tag = true,
+                '}' => in_tag = false,
+                _ if !in_tag => cleaned.push(ch),
+                _ => {}
+            }
+        }
+        let mut lines = cleaned.lines().map(str::trim).filter(|l| !l.is_empty());
+        let Some(primary) = lines.next() else {
+            continue;
+        };
+        let rest: Vec<&str> = lines.collect();
+        out.push(CaptionClip {
+            id: 0,
+            lane_index: 0,
+            start_secs: start.max(0.0),
+            end_secs: end.max(start + 0.2),
+            text: primary.to_owned(),
+            bilingual_text: if rest.is_empty() { None } else { Some(rest.join(" ")) },
+            filler_words: Vec::new(),
+            spoken_language: "Imported".to_owned(),
+            hidden: false,
+        });
+    }
+    out
+}

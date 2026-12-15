@@ -37,6 +37,7 @@ use crate::video_inspector;
 
 
 mod adjustment_panel_ui;
+mod auto_captions_engine;
 mod captions_panel_ui;
 mod media_context_menu;
 mod media_generate_ui;
@@ -455,6 +456,10 @@ pub struct EditorUiState {
     pub credits_popup_close_at: Option<f64>,
     pub credits_usage_dialog_open: bool,
     pub export_dialog: crate::export_dialog::ExportDialogState,
+    /// Active background `Auto captions` / `Auto lyrics` recognition job (`Generating captions...`).
+    auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
+    /// Active inline caption text editor modal `(caption_clip_id, primary_text, bilingual_text)`.
+    editing_caption_clip: Option<(u64, String, String)>,
     /// CapCut 10.0 `LVModalDialog` (`NativePopupViewModel`, `280×220`) shown when Export/Share
     /// is triggered with an empty timeline (`pc_Can't_export_timeline_is_empty`).
     pub empty_export_alert_open: bool,
@@ -1392,6 +1397,8 @@ pub fn show_editor_workspace(
         || ui_state.media_ctx_menu.open
         || ui_state.media_rename_dialog.open
         || ui_state.media_delete_confirm.open
+        || ui_state.auto_caption_job.is_some()
+        || ui_state.editing_caption_clip.is_some()
         || pointer_over_voiceover;
 
     let mut command: Option<EditorCommand> = None;
@@ -1692,6 +1699,7 @@ pub fn show_editor_workspace(
     }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
+    captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
     show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);

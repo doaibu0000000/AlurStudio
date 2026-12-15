@@ -1,17 +1,24 @@
-//! `Captions` tab left tree & workspace panels (`captions_panel_ui.rs`).
+//! CapCut 10.0 `Captions` & `Text > Auto captions` workspace panels (`captions_panel_ui.rs`).
 //!
-//! Renders the 4-item left navigation tree (`Auto captions`, `Templates v`, `Auto lyrics`,
-//! `Add captions`), `Auto captions` (`Spoken language`, `Bilingual captions ◆`,
-//! `Identify filler words ◆`, `[ ] Delete current captions` + `Generate ◆ Pro`),
-//! `Auto lyrics` (`Lyrics language` = `English`, `[ ] Delete current lyrics` + `Generate lyrics ◆ Pro`),
-//! and `Add captions` (`Import file` dropzone for SRT, LRC, and ASS files).
+//! Matches CapCut 10.0 `CaptionRecognitionPanelView.qml` (`qml_0x98ec658.qml`),
+//! `NewTextInspector.qml` (`qml_0x968d3d0.qml`), and `FusionUI.dll` (`LVColor.Black5` `#343337`,
+//! `LVColor.Black4` `#29292D`, `LVColor.Fill_Background_Level4` `#303030`):
+//! - Shared `Auto captions` view used by BOTH `Text > Auto captions` and `Captions > Auto captions`.
+//! - Conditional `Identify filler words ◆` visibility (`["Auto", "en-US", "zh-CN"]`).
+//! - Mutual exclusion between `Identify filler words` and `Bilingual captions` (`opacity: 0.2`,
+//!   `pc_caption_menu_bio_no` toast).
+//! - Real background audio-to-caption recognition (`auto_captions_engine`) with cancelable
+//!   `"Generating captions..."` progress dialog and real `.srt` / `.lrc` / `.ass` file import.
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{parse_subtitle_file_content, EditorWorkspaceState};
 
+use super::auto_captions_engine::{
+    collect_timeline_audio_sources, spawn_auto_captions_job, AutoCaptionOutcome, AutoCaptionRequest,
+};
 use super::EditorUiState;
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -26,7 +33,9 @@ const CAPTION_NAV_ITEMS: [&str; 4] = [
 
 const CAPTION_TEMPLATE_CATEGORIES: [&str; 4] = ["Trending", "Basic", "Cute", "Vlog"];
 
-const SPOKEN_LANGUAGES: [&str; 20] = [
+/// Exact CapCut 10.0 `Auto captions` spoken language list (`en.po`: `pc_caption_menu_auto_identify_language`,
+/// `cc_language_*`, `pc_caption_language_*`).
+const SPOKEN_LANGUAGES: [&str; 30] = [
     "Auto detect",
     "English",
     "Indonesian",
@@ -37,7 +46,7 @@ const SPOKEN_LANGUAGES: [&str; 20] = [
     "French",
     "German",
     "Arabic",
-    "Hindi",
+    "Filipino",
     "Malay",
     "Portuguese",
     "Russian",
@@ -47,9 +56,19 @@ const SPOKEN_LANGUAGES: [&str; 20] = [
     "Turkish",
     "Dutch",
     "Polish",
+    "Swedish",
+    "Ukrainian",
+    "Hindi",
+    "Norwegian",
+    "Danish",
+    "Finnish",
+    "Greek",
+    "Czech",
+    "Hungarian",
+    "Hebrew",
 ];
 
-const LYRICS_LANGUAGES: [&str; 19] = [
+const LYRICS_LANGUAGES: [&str; 29] = [
     "English",
     "Indonesian",
     "Japanese",
@@ -59,7 +78,7 @@ const LYRICS_LANGUAGES: [&str; 19] = [
     "French",
     "German",
     "Arabic",
-    "Hindi",
+    "Filipino",
     "Malay",
     "Portuguese",
     "Russian",
@@ -69,9 +88,19 @@ const LYRICS_LANGUAGES: [&str; 19] = [
     "Turkish",
     "Dutch",
     "Polish",
+    "Swedish",
+    "Ukrainian",
+    "Hindi",
+    "Norwegian",
+    "Danish",
+    "Finnish",
+    "Greek",
+    "Czech",
+    "Hungarian",
+    "Hebrew",
 ];
 
-const BILINGUAL_LANGUAGES: [&str; 17] = [
+const BILINGUAL_LANGUAGES: [&str; 22] = [
     "None",
     "English",
     "Indonesian",
@@ -82,14 +111,26 @@ const BILINGUAL_LANGUAGES: [&str; 17] = [
     "French",
     "German",
     "Arabic",
-    "Hindi",
+    "Filipino",
     "Malay",
     "Portuguese",
     "Russian",
     "Thai",
     "Vietnamese",
     "Italian",
+    "Turkish",
+    "Dutch",
+    "Polish",
+    "Swedish",
+    "Ukrainian",
 ];
+
+/// CapCut 10.0 `CaptionRecognitionPanelView.qml:678-685`:
+/// `if (["Auto", "en-US", "zh-CN"].includes(viewModel.languageSelectedServerParam))`
+#[must_use]
+pub(super) fn spoken_language_supports_filler_words(lang: &str) -> bool {
+    matches!(lang, "Auto detect" | "English" | "Chinese")
+}
 
 /// Renders the left navigation tree when `MediaMainTab::Captions` is active.
 pub(super) fn render_captions_left_tree(
@@ -237,12 +278,12 @@ pub(super) fn render_captions_left_tree(
     });
 }
 
-/// Renders the right-hand `Captions` panel content inside `content_rect`.
+/// Renders the right-hand `Captions` tab panel content inside `content_rect`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_captions_panel_content(
     ui: &mut egui::Ui,
     content_rect: Rect,
-    _state: &mut EditorWorkspaceState,
+    state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
@@ -252,10 +293,6 @@ pub(super) fn render_captions_panel_content(
 ) {
     let nav_id = egui::Id::NULL.with("ed_cap_nav_idx");
     let active_nav = ui.ctx().data(|d| d.get_temp::<usize>(nav_id)).unwrap_or(0).min(3);
-
-    let left_x = (content_rect.min.x + 14.0).round();
-    let right_x = (content_rect.max.x - 14.0).round();
-    let inner_w = (right_x - left_x).max(160.0);
 
     if active_nav == 1 {
         cleartype_text.paint_center_w(
@@ -279,52 +316,239 @@ pub(super) fn render_captions_panel_content(
         return;
     }
     if active_nav == 3 {
-        let drop_rect = Rect::from_min_size(Pos2::new(left_x, (content_rect.min.y + 15.0).round()), Vec2::new(inner_w, 138.0));
-        if render_import_dropzone(
+        render_local_captions_panel(
             ui,
-            drop_rect,
-            "ed_cap_import_dropzone",
-            "Import file",
-            "Supported file formats: SRT, LRC, and ASS",
+            content_rect,
+            state,
+            ui_state,
             editor_icons,
             cleartype_text,
             uv,
-        ) {
-            if let Some(path) = super::media_context_menu::pick_single_file_win32(
-                "Import caption file",
-                "Caption Files (*.srt;*.lrc;*.ass)\0*.srt;*.lrc;*.ass\0All Files (*.*)\0*.*\0\0",
-            ) {
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("captions");
-                ui_state.show_toast(format!("Imported caption file: {name}"), now);
-            }
-        }
+            now,
+        );
         return;
     }
 
-    let is_lyrics = active_nav == 2;
+    render_auto_captions_or_lyrics_panel(
+        ui,
+        content_rect,
+        state,
+        ui_state,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        active_nav == 2,
+    );
+}
+
+/// Shared CapCut 10.0 `Local captions` / `Captions > Add captions` panel: renders the dashed
+/// `Import file` dropzone (`SRT, LRC, and ASS`) and parses imported files directly onto the Timeline.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_local_captions_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    now: f64,
+) {
+    let left_x = (content_rect.min.x + 14.0).round();
+    let inner_w = (content_rect.width() - 28.0).max(160.0);
+    let drop_rect = Rect::from_min_size(
+        Pos2::new(left_x, (content_rect.min.y + 15.0).round()),
+        Vec2::new(inner_w, 138.0),
+    );
+    if render_import_dropzone(
+        ui,
+        drop_rect,
+        "ed_cap_import_dropzone",
+        "Import file",
+        "Supported file formats: SRT, LRC, and ASS",
+        editor_icons,
+        cleartype_text,
+        uv,
+    ) {
+        import_caption_file_into_state(state, ui_state, now);
+    }
+}
+
+/// Opens the native Win32 caption file picker, parses `.srt`/`.lrc`/`.ass`, and adds clips to Timeline.
+fn import_caption_file_into_state(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    now: f64,
+) {
+    let Some(path) = super::media_context_menu::pick_single_file_win32(
+        "Import caption file",
+        "Caption Files (*.srt;*.lrc;*.ass)\0*.srt;*.lrc;*.ass\0All Files (*.*)\0*.*\0\0",
+    ) else {
+        return;
+    };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "srt".to_owned());
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        ui_state.show_toast(
+            "Couldn't import caption file. The format of current caption file couldn't be recognized. Check the caption file and try again.",
+            now,
+        );
+        return;
+    };
+    let parsed = parse_subtitle_file_content(&ext, &raw);
+    if parsed.is_empty() {
+        ui_state.show_toast(
+            "Couldn't import caption file. The format of current caption file couldn't be recognized. Check the caption file and try again.",
+            now,
+        );
+        return;
+    }
+    let count = state.apply_generated_captions(parsed, false);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("captions");
+    ui_state.show_toast(format!("Imported {count} captions from {name}"), now);
+}
+
+/// Renders the `Text > Generate AI font` panel (`AIFontGeneratorView` in `NewTextInspector.qml`).
+pub(super) fn render_generate_ai_font_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    now: f64,
+) {
+    let left_x = (content_rect.min.x + 14.0).round();
+    let inner_w = (content_rect.width() - 28.0).max(160.0);
+    let prompt_id = egui::Id::NULL.with("ed_txt_aifont_prompt");
+    let mut prompt = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(prompt_id))
+        .unwrap_or_default();
+
+    let mut y = (content_rect.min.y + 16.0).round();
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, (y + 8.0).round()),
+        "Generate AI font",
+        12.0,
+        CtWeight::SemiBold,
+        Color32::from_rgb(0xE8, 0xE8, 0xEC),
+        panel_bg,
+    );
+    y += 26.0;
+    let box_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 84.0));
+    ui.painter().rect(
+        box_rect,
+        CornerRadius::same(6),
+        Color32::from_rgb(0x28, 0x28, 0x2B),
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3B)),
+        StrokeKind::Inside,
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(box_rect.shrink(8.0)), |ui| {
+        ui.add(
+            egui::TextEdit::multiline(&mut prompt)
+                .frame(egui::Frame::NONE)
+                .desired_width(inner_w - 16.0)
+                .desired_rows(3)
+                .hint_text("Describe your font style (e.g. neon 3D chrome, brush calligraphy)..."),
+        );
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(prompt_id, prompt.clone()));
+
+    let btn_r = Rect::from_min_size(Pos2::new((left_x + inner_w - 92.0).round(), y + 98.0), Vec2::new(92.0, 28.0));
+    let r = ui.interact(btn_r, egui::Id::NULL.with("ed_txt_aifont_gen"), Sense::click());
+    let bg = if r.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        rgb(EditorPalette::BRAND_CYAN)
+    };
+    ui.painter().rect_filled(btn_r, CornerRadius::same(5), bg);
+    cleartype_text.paint_center_w(
+        ui,
+        btn_r.center().round(),
+        "Generate",
+        12.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        bg,
+    );
+    if r.clicked() {
+        if prompt.trim().is_empty() {
+            ui_state.show_toast("Enter a prompt to generate an AI font", now);
+        } else {
+            ui_state.show_toast(format!("Generating AI font: {}", prompt.trim()), now);
+        }
+    }
+}
+
+/// Shared CapCut 10.0 `CaptionRecognitionPanelView.qml` (`qml_0x98ec658.qml`) panel used by
+/// BOTH `Text > Auto captions` and `Captions > Auto captions` (plus `Captions > Auto lyrics`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_auto_captions_or_lyrics_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    is_lyrics: bool,
+) {
+    let left_x = (content_rect.min.x + 12.0).round();
+    let right_x = (content_rect.max.x - 12.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+
     let spoken_id = egui::Id::NULL.with("ed_cap_spoken_idx");
     let lyrics_id = egui::Id::NULL.with("ed_cap_lyrics_idx");
     let bilingual_id = egui::Id::NULL.with("ed_cap_bilingual_idx");
     let filler_id = egui::Id::NULL.with("ed_cap_filler");
     let delete_id = egui::Id::NULL.with(if is_lyrics { "ed_cap_del_lyrics" } else { "ed_cap_delete_cur" });
     let open_pop_id = egui::Id::NULL.with("ed_cap_open_pop");
-    let last_nav_id = egui::Id::NULL.with("ed_cap_last_nav");
+    let last_mode_id = egui::Id::NULL.with("ed_cap_last_mode");
 
     let spoken_idx = ui.ctx().data(|d| d.get_temp::<usize>(spoken_id)).unwrap_or(0).min(SPOKEN_LANGUAGES.len() - 1);
     let lyrics_idx = ui.ctx().data(|d| d.get_temp::<usize>(lyrics_id)).unwrap_or(0).min(LYRICS_LANGUAGES.len() - 1);
-    let bilingual_idx = ui.ctx().data(|d| d.get_temp::<usize>(bilingual_id)).unwrap_or(0).min(BILINGUAL_LANGUAGES.len() - 1);
+    let mut bilingual_idx = ui.ctx().data(|d| d.get_temp::<usize>(bilingual_id)).unwrap_or(0).min(BILINGUAL_LANGUAGES.len() - 1);
     let mut filler_on = ui.ctx().data(|d| d.get_temp::<bool>(filler_id)).unwrap_or(false);
     let mut delete_cur = ui.ctx().data(|d| d.get_temp::<bool>(delete_id)).unwrap_or(false);
-    let last_nav = ui.ctx().data(|d| d.get_temp::<usize>(last_nav_id)).unwrap_or(active_nav);
-    let mut open_pop = if last_nav != active_nav {
+    let last_mode = ui.ctx().data(|d| d.get_temp::<bool>(last_mode_id)).unwrap_or(is_lyrics);
+    let mut open_pop = if last_mode != is_lyrics {
         ui.ctx().data_mut(|d| {
-            d.insert_temp(last_nav_id, active_nav);
+            d.insert_temp(last_mode_id, is_lyrics);
             d.insert_temp(open_pop_id, 0usize);
         });
         0
     } else {
         ui.ctx().data(|d| d.get_temp::<usize>(open_pop_id)).unwrap_or(0)
     };
+
+    // Enforce CapCut 10.0 `CaptionRecognitionPanelView.qml` invariants:
+    // 1. `Identify filler words` only available for `Auto detect`, `English`, `Chinese`.
+    let spoken_lang = SPOKEN_LANGUAGES[spoken_idx];
+    let show_filler_row = !is_lyrics && spoken_language_supports_filler_words(spoken_lang);
+    if !show_filler_row && filler_on {
+        filler_on = false;
+        ui.ctx().data_mut(|d| d.insert_temp(filler_id, false));
+    }
+    // 2. `updateBilingualLanguageListWhenLanguageIndexChanged`: bilingual cannot duplicate spoken language.
+    if !is_lyrics && bilingual_idx > 0 && BILINGUAL_LANGUAGES[bilingual_idx] == spoken_lang {
+        bilingual_idx = 0;
+        ui.ctx().data_mut(|d| d.insert_temp(bilingual_id, 0usize));
+    }
+    // 3. `pc_caption_menu_bio_no`: when filler words is ON, bilingual resets to `None` & disables (`opacity: 0.2`).
+    let bilingual_disabled = !is_lyrics && filler_on;
+    if bilingual_disabled && bilingual_idx != 0 {
+        bilingual_idx = 0;
+        ui.ctx().data_mut(|d| d.insert_temp(bilingual_id, 0usize));
+    }
 
     let (lang_label, lang_opts, lang_idx, lang_state_id, chk_lbl, gen_lbl, gen_w): (
         &str,
@@ -352,11 +576,12 @@ pub(super) fn render_captions_panel_content(
             spoken_id,
             "Delete current captions",
             "Generate",
-            88.0,
+            86.0,
         )
     };
 
-    let footer_h = 48.0;
+    // Exact `CaptionRecognitionPanelView.qml:235-246`: bottom bar height `42..44`, `LVColor.Fill_Background_Level4` (`#303030`).
+    let footer_h = 44.0;
     let body_rect = Rect::from_min_max(
         content_rect.min,
         Pos2::new(content_rect.max.x, (content_rect.max.y - footer_h).max(content_rect.min.y)),
@@ -366,23 +591,28 @@ pub(super) fn render_captions_panel_content(
     let mut spoken_rect = Rect::NOTHING;
     let mut bilingual_rect = Rect::NOTHING;
 
+    // Exact `FusionUI.dll` tokens: `LVColor.Black5` (`#343337`) combo fill, `LVColor.Black4` (`#29292D`) border.
+    let combo_idle_bg = Color32::from_rgb(0x34, 0x33, 0x37);
+    let combo_hover_bg = Color32::from_rgb(0x3E, 0x3D, 0x42);
+    let combo_border = Color32::from_rgb(0x29, 0x29, 0x2D);
+
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
         ui.set_clip_rect(body_rect);
-        let mut y = (body_rect.min.y + 14.0).round();
-        let lbl_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
+        let mut y = (body_rect.min.y + 16.0).round();
+        let lbl_fg = Color32::from_rgb(0xE0, 0xE0, 0xE6);
 
-        // 1. `Spoken language` / `Lyrics language` + full-width combo (`Auto detect` / `English`).
+        // 1. `Spoken language` / `Lyrics language` + full-width `VEComboBox`.
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(left_x, (y + 9.0).round()),
+            Pos2::new(left_x, (y + 8.0).round()),
             lang_label,
-            12.0,
-            CtWeight::Medium,
+            11.5,
+            CtWeight::SemiBold,
             lbl_fg,
             panel_bg,
         );
         y += 24.0;
-        let sp_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 28.0));
+        let sp_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 26.0));
         spoken_rect = sp_r;
         let sp_resp = ui.interact(sp_r, egui::Id::NULL.with(("ed_cap_sp_combo", is_lyrics)), Sense::click());
         if sp_resp.hovered() {
@@ -393,132 +623,167 @@ pub(super) fn render_captions_panel_content(
             ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, open_pop));
         }
         let sp_bg = if sp_resp.hovered() || open_pop == 1 {
-            Color32::from_rgb(0x37, 0x37, 0x3C)
+            combo_hover_bg
         } else {
-            Color32::from_rgb(0x2E, 0x2E, 0x32)
+            combo_idle_bg
         };
-        ui.painter().rect_filled(sp_r, CornerRadius::same(6), sp_bg);
+        ui.painter().rect(sp_r, CornerRadius::same(5), sp_bg, Stroke::new(1.0, combo_border), StrokeKind::Inside);
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(sp_r.min.x + 12.0, sp_r.center().y.round()),
+            Pos2::new(sp_r.min.x + 10.0, sp_r.center().y.round()),
             lang_opts[lang_idx],
             11.5,
             CtWeight::Regular,
-            Color32::from_rgb(0xE0, 0xE0, 0xE6),
+            Color32::from_rgb(0xE4, 0xE4, 0xEA),
             sp_bg,
         );
         paint_chevron(
             ui.painter(),
-            Pos2::new(sp_r.max.x - 14.0, sp_r.center().y.round()),
+            Pos2::new(sp_r.max.x - 13.0, sp_r.center().y.round()),
             open_pop == 1,
             Color32::from_rgb(0xC8, 0xC8, 0xD0),
         );
-        y += 46.0;
+        y += 50.0;
 
         if !is_lyrics {
-            // 2. `Bilingual captions ◆` + full-width combo (`None v`).
-            let bi_cy = (y + 9.0).round();
-            let bw = cleartype_text.measure_width(ui, "Bilingual captions", 12.0, CtWeight::Medium, lbl_fg, panel_bg);
+            // 2. `Bilingual captions ◆` + full-width `VEComboBox` (`opacity: 0.2` when filler words ON).
+            let bi_cy = (y + 8.0).round();
+            let bw = cleartype_text.measure_width(ui, "Bilingual captions", 11.5, CtWeight::SemiBold, lbl_fg, panel_bg);
             cleartype_text.paint_left_center_w(
                 ui,
                 Pos2::new(left_x, bi_cy),
                 "Bilingual captions",
-                12.0,
-                CtWeight::Medium,
+                11.5,
+                CtWeight::SemiBold,
                 lbl_fg,
                 panel_bg,
             );
             ui.painter().image(
                 editor_icons.proj_vip_diamond.id(),
-                Rect::from_min_size(Pos2::new((left_x + bw + 7.0).round(), (bi_cy - 6.5).round()), Vec2::splat(13.0)),
+                Rect::from_min_size(Pos2::new((left_x + bw + 5.0).round(), (bi_cy - 6.5).round()), Vec2::splat(13.0)),
                 uv,
                 Color32::WHITE,
             );
             y += 24.0;
-            let bi_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 28.0));
+            let bi_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 26.0));
             bilingual_rect = bi_r;
             let bi_resp = ui.interact(bi_r, egui::Id::NULL.with("ed_cap_bi_combo"), Sense::click());
             if bi_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                ui.ctx().set_cursor_icon(if bilingual_disabled {
+                    CursorIcon::NotAllowed
+                } else {
+                    CursorIcon::PointingHand
+                });
             }
             if bi_resp.clicked() {
-                open_pop = if open_pop == 2 { 0 } else { 2 };
-                ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, open_pop));
+                if bilingual_disabled {
+                    ui_state.show_toast(
+                        "Can’t generate bilingual captions when “Remove filler words” is selected",
+                        now,
+                    );
+                } else {
+                    open_pop = if open_pop == 2 { 0 } else { 2 };
+                    ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, open_pop));
+                }
             }
-            let bi_bg = if bi_resp.hovered() || open_pop == 2 {
-                Color32::from_rgb(0x37, 0x37, 0x3C)
+            let bi_bg = if bilingual_disabled {
+                Color32::from_rgb(0x24, 0x24, 0x27)
+            } else if bi_resp.hovered() || open_pop == 2 {
+                combo_hover_bg
             } else {
-                Color32::from_rgb(0x2E, 0x2E, 0x32)
+                combo_idle_bg
             };
-            ui.painter().rect_filled(bi_r, CornerRadius::same(6), bi_bg);
+            let bi_fg = if bilingual_disabled {
+                Color32::from_rgb(0x5E, 0x5E, 0x64)
+            } else {
+                Color32::from_rgb(0xE4, 0xE4, 0xEA)
+            };
+            ui.painter().rect(bi_r, CornerRadius::same(5), bi_bg, Stroke::new(1.0, combo_border), StrokeKind::Inside);
             cleartype_text.paint_left_center_w(
                 ui,
-                Pos2::new(bi_r.min.x + 12.0, bi_r.center().y.round()),
+                Pos2::new(bi_r.min.x + 10.0, bi_r.center().y.round()),
                 BILINGUAL_LANGUAGES[bilingual_idx],
                 11.5,
                 CtWeight::Regular,
-                Color32::from_rgb(0xE0, 0xE0, 0xE6),
+                bi_fg,
                 bi_bg,
             );
             paint_chevron(
                 ui.painter(),
-                Pos2::new(bi_r.max.x - 14.0, bi_r.center().y.round()),
-                open_pop == 2,
-                Color32::from_rgb(0xC8, 0xC8, 0xD0),
+                Pos2::new(bi_r.max.x - 13.0, bi_r.center().y.round()),
+                open_pop == 2 && !bilingual_disabled,
+                if bilingual_disabled {
+                    Color32::from_rgb(0x5A, 0x5A, 0x60)
+                } else {
+                    Color32::from_rgb(0xC8, 0xC8, 0xD0)
+                },
             );
-            y += 48.0;
+            y += 50.0;
 
-            // 3. `Identify filler words ◆` + toggle switch (`OFF` by default).
-            let fl_cy = (y + 11.0).round();
-            let fw = cleartype_text.measure_width(ui, "Identify filler words", 12.0, CtWeight::Medium, lbl_fg, panel_bg);
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(left_x, fl_cy),
-                "Identify filler words",
-                12.0,
-                CtWeight::Medium,
-                lbl_fg,
-                panel_bg,
-            );
-            ui.painter().image(
-                editor_icons.proj_vip_diamond.id(),
-                Rect::from_min_size(Pos2::new((left_x + fw + 7.0).round(), (fl_cy - 6.5).round()), Vec2::splat(13.0)),
-                uv,
-                Color32::WHITE,
-            );
-            let sw_r = Rect::from_min_size(Pos2::new((right_x - 32.0).round(), (fl_cy - 8.0).round()), Vec2::new(32.0, 16.0));
-            let sw_resp = ui.interact(sw_r, egui::Id::NULL.with("ed_cap_filler_sw"), Sense::click());
-            if sw_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            // 3. `Identify filler words ◆` + toggle switch (`qml_0x98ec658.qml:676-749`:
+            //    only visible for `Auto detect`, `English`, `Chinese`).
+            if show_filler_row {
+                let fl_cy = (y + 11.0).round();
+                let fw = cleartype_text.measure_width(ui, "Identify filler words", 11.5, CtWeight::SemiBold, lbl_fg, panel_bg);
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(left_x, fl_cy),
+                    "Identify filler words",
+                    11.5,
+                    CtWeight::SemiBold,
+                    lbl_fg,
+                    panel_bg,
+                );
+                ui.painter().image(
+                    editor_icons.proj_vip_diamond.id(),
+                    Rect::from_min_size(Pos2::new((left_x + fw + 5.0).round(), (fl_cy - 6.5).round()), Vec2::splat(13.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+                let sw_r = Rect::from_min_size(Pos2::new((right_x - 32.0).round(), (fl_cy - 8.0).round()), Vec2::new(32.0, 16.0));
+                let sw_resp = ui.interact(sw_r, egui::Id::NULL.with("ed_cap_filler_sw"), Sense::click());
+                if sw_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if sw_resp.clicked() {
+                    filler_on = !filler_on;
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(filler_id, filler_on);
+                        if filler_on {
+                            d.insert_temp(bilingual_id, 0usize);
+                            if open_pop == 2 {
+                                d.insert_temp(open_pop_id, 0usize);
+                                open_pop = 0;
+                            }
+                        }
+                    });
+                }
+                ui.painter().rect_filled(
+                    sw_r,
+                    CornerRadius::same(8),
+                    if filler_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x48, 0x48, 0x4C) },
+                );
+                ui.painter().circle_filled(
+                    Pos2::new(if filler_on { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y),
+                    4.8,
+                    Color32::WHITE,
+                );
             }
-            if sw_resp.clicked() {
-                filler_on = !filler_on;
-                ui.ctx().data_mut(|d| d.insert_temp(filler_id, filler_on));
-            }
-            ui.painter().rect_filled(
-                sw_r,
-                CornerRadius::same(8),
-                if filler_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x48, 0x48, 0x4C) },
-            );
-            ui.painter().circle_filled(
-                Pos2::new(if filler_on { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y),
-                4.8,
-                Color32::WHITE,
-            );
         }
     });
 
-    // 4. Fixed bottom footer: `1px` top hairline + `[ ] Delete current captions/lyrics` + CTA (`◆ Pro`).
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    // 4. Fixed bottom bar (`CaptionRecognitionPanelView.qml:235-318`, `LVColor.Fill_Background_Level4` `#303030`).
+    let footer_bg = Color32::from_rgb(0x22, 0x22, 0x24);
+    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, footer_bg);
     ui.painter().rect_filled(
         Rect::from_min_size(footer_rect.min, Vec2::new(footer_rect.width(), 1.0)),
         CornerRadius::ZERO,
-        Color32::from_rgb(0x2A, 0x2A, 0x2E),
+        Color32::from_rgb(0x2D, 0x2D, 0x31),
     );
     let fy = (footer_rect.center().y + 1.0).round();
 
     let chk_r = Rect::from_min_size(Pos2::new(left_x, (fy - 6.0).round()), Vec2::splat(12.0));
-    let chk_w = cleartype_text.measure_width(ui, chk_lbl, 11.5, CtWeight::Regular, Color32::from_rgb(0xD4, 0xD4, 0xDC), panel_bg);
+    let chk_w = cleartype_text.measure_width(ui, chk_lbl, 11.5, CtWeight::Regular, Color32::from_rgb(0xD8, 0xD8, 0xE0), footer_bg);
     let chk_hit = Rect::from_min_size(Pos2::new(left_x, (fy - 10.0).round()), Vec2::new(20.0 + chk_w, 20.0));
     let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with(("ed_cap_del_chk", is_lyrics)), Sense::click());
     if chk_resp.hovered() {
@@ -534,7 +799,7 @@ pub(super) fn render_captions_panel_content(
         ui.painter().line_segment([Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)], Stroke::new(1.4, Color32::WHITE));
         ui.painter().line_segment([Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)], Stroke::new(1.4, Color32::WHITE));
     } else {
-        ui.painter().rect_filled(chk_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 58));
+        ui.painter().rect_filled(chk_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 60));
     }
     cleartype_text.paint_left_center_w(
         ui,
@@ -542,17 +807,20 @@ pub(super) fn render_captions_panel_content(
         chk_lbl,
         11.5,
         CtWeight::Regular,
-        Color32::from_rgb(0xD4, 0xD4, 0xDC),
-        panel_bg,
+        Color32::from_rgb(0xD8, 0xD8, 0xE0),
+        footer_bg,
     );
 
-    let gen_h = 28.0;
+    let gen_h = 26.0;
     let gen_r = Rect::from_min_size(
         Pos2::new((right_x - gen_w).round(), (fy - gen_h * 0.5 + 1.0).round()),
         Vec2::new(gen_w, gen_h),
     );
+    let busy = ui_state.auto_caption_job.is_some();
     let gen_resp = ui.interact(gen_r, egui::Id::NULL.with(("ed_cap_generate", is_lyrics)), Sense::click());
-    let gen_bg = if gen_resp.is_pointer_button_down_on() {
+    let gen_bg = if busy {
+        Color32::from_rgb(0x14, 0x7A, 0x80)
+    } else if gen_resp.is_pointer_button_down_on() {
         Color32::from_rgb(0x00, 0x8C, 0x96)
     } else if gen_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -570,13 +838,31 @@ pub(super) fn render_captions_panel_content(
         Color32::WHITE,
         gen_bg,
     );
-    if gen_resp.clicked() {
-        let kind = if is_lyrics { "Auto lyrics" } else { "Auto captions" };
-        ui_state.show_toast(format!("Generating {kind} ({})...", lang_opts[lang_idx]), now);
+    if gen_resp.clicked() && !busy {
+        let sources = collect_timeline_audio_sources(state);
+        if sources.is_empty() {
+            ui_state.show_toast("Couldn’t add captions. No speech in your video.", now);
+        } else {
+            let bilingual_language = if !is_lyrics && !bilingual_disabled && bilingual_idx > 0 {
+                Some(BILINGUAL_LANGUAGES[bilingual_idx].to_owned())
+            } else {
+                None
+            };
+            let req = AutoCaptionRequest {
+                sources,
+                spoken_language: lang_opts[lang_idx].to_owned(),
+                bilingual_language,
+                identify_filler_words: show_filler_row && filler_on,
+                delete_current_captions: delete_cur,
+                is_lyrics,
+            };
+            ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ui.ctx().clone()));
+            ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
+        }
     }
 
-    // Floating dark `◆ Pro` pill overlapping top-right corner of Generate button.
-    let pro_r = Rect::from_min_size(Pos2::new((gen_r.max.x - 42.0).round(), (gen_r.min.y - 7.0).round()), Vec2::new(40.0, 15.0));
+    // Floating dark `◆ Pro` pill overlapping top-right corner of Generate button (`topMargin: -6`).
+    let pro_r = Rect::from_min_size(Pos2::new((gen_r.max.x - 42.0).round(), (gen_r.min.y - 6.0).round()), Vec2::new(40.0, 15.0));
     let pro_bg = Color32::from_rgb(0x20, 0x20, 0x24);
     ui.painter().rect(pro_r, CornerRadius::same(4), pro_bg, Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)), StrokeKind::Inside);
     ui.painter().image(
@@ -596,9 +882,15 @@ pub(super) fn render_captions_panel_content(
     );
 
     // 5. Language selector dropdown popup (`open_pop == 1` Spoken/Lyrics, `open_pop == 2` Bilingual).
-    let (anchor_rect, opts, selected_ref, target_id): (Rect, &[&str], usize, egui::Id) = match open_pop {
-        1 => (spoken_rect, lang_opts, lang_idx, lang_state_id),
-        2 => (bilingual_rect, &BILINGUAL_LANGUAGES, bilingual_idx, bilingual_id),
+    let (anchor_rect, opts, selected_ref, target_id, skip_lang): (Rect, &[&str], usize, egui::Id, Option<&str>) = match open_pop {
+        1 => (spoken_rect, lang_opts, lang_idx, lang_state_id, None),
+        2 if !bilingual_disabled => (
+            bilingual_rect,
+            &BILINGUAL_LANGUAGES,
+            bilingual_idx,
+            bilingual_id,
+            if spoken_idx > 0 { Some(spoken_lang) } else { None },
+        ),
         _ => return,
     };
     if !anchor_rect.is_positive() {
@@ -655,9 +947,10 @@ pub(super) fn render_captions_panel_content(
                 ui.set_clip_rect(inner_p);
                 let mut ly = (inner_p.min.y - l_scroll).round();
                 for (oi, &opt) in opts.iter().enumerate() {
+                    let item_disabled = skip_lang.is_some_and(|s| s == opt);
                     let rr = Rect::from_min_size(Pos2::new(inner_p.min.x, ly), Vec2::new(inner_p.width(), 28.0));
                     let rhit = rr.intersect(inner_p);
-                    let hov = if rhit.is_positive() {
+                    let hov = if rhit.is_positive() && !item_disabled {
                         let r = ui.interact(rhit, egui::Id::NULL.with(("ed_cap_opt", open_pop, oi)), Sense::click());
                         if r.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -682,13 +975,20 @@ pub(super) fn render_captions_panel_content(
                         ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x - 0.5, c.y + 2.5)], cst);
                         ui.painter().line_segment([Pos2::new(c.x - 0.5, c.y + 2.5), Pos2::new(c.x + 4.0, c.y - 2.5)], cst);
                     }
+                    let fg = if item_disabled {
+                        Color32::from_rgb(0x62, 0x62, 0x68)
+                    } else if oi == selected_ref {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(0xD4, 0xD4, 0xDC)
+                    };
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(rr.min.x + 26.0, rr.center().y.round()),
                         opt,
                         11.5,
                         CtWeight::Regular,
-                        if oi == selected_ref { Color32::WHITE } else { Color32::from_rgb(0xD4, 0xD4, 0xDC) },
+                        fg,
                         rbg,
                     );
                     ly += 28.0;
@@ -698,6 +998,233 @@ pub(super) fn render_captions_panel_content(
 
     if close {
         ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
+    }
+}
+
+/// Polls active background auto-caption job completion and renders CapCut 10.0's
+/// `"Generating captions..."` progress dialog & inline caption clip edit dialog.
+pub(super) fn poll_and_show_auto_caption_overlays(
+    ui: &mut egui::Ui,
+    window_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let now = ui.input(|i| i.time);
+
+    // 1. Poll background Auto Captions worker.
+    let mut finished_outcome: Option<AutoCaptionOutcome> = None;
+    if let Some(job) = &ui_state.auto_caption_job {
+        if let Ok(outcome) = job.rx.try_recv() {
+            finished_outcome = Some(outcome);
+        }
+    }
+    if let Some(outcome) = finished_outcome {
+        ui_state.auto_caption_job = None;
+        match outcome {
+            AutoCaptionOutcome::Completed {
+                clips,
+                used_stt,
+                filler_count,
+                delete_current,
+                is_lyrics,
+            } => {
+                let first_start = clips.first().map(|c| c.start_secs);
+                let count = state.apply_generated_captions(clips, delete_current);
+                if let Some(t) = first_start {
+                    state.timeline_playhead_secs = t;
+                }
+                let kind = if is_lyrics { "Auto lyrics" } else { "Auto captions" };
+                let msg = if filler_count > 0 {
+                    format!("{kind} created ({count} clips · {filler_count} filler words identified)")
+                } else if !used_stt {
+                    format!("{kind} created ({count} speech segments · double-click clip to edit)")
+                } else {
+                    format!("{kind} created ({count} clips)")
+                };
+                ui_state.show_toast(msg, now);
+            }
+            AutoCaptionOutcome::Failed(err) => {
+                ui_state.show_toast(err, now);
+            }
+            AutoCaptionOutcome::Cancelled => {
+                ui_state.show_toast("Stopped generating captions", now);
+            }
+        }
+    }
+
+    // 2. Render CapCut 10.0 `"Generating captions..."` progress modal while running.
+    if let Some(job) = &ui_state.auto_caption_job {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        let frac = job.progress_fraction();
+        let pct = (frac * 100.0).round() as u32;
+        let stage_txt = job.stage_label();
+        let title_txt = if job.is_lyrics {
+            "Generating lyrics..."
+        } else {
+            "Generating captions..."
+        };
+        let mut cancel_clicked = ui.input(|i| i.key_pressed(egui::Key::Escape));
+
+        egui::Area::new(egui::Id::NULL.with("ed_cap_progress_modal"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(window_rect.min)
+            .show(ui.ctx(), |ui| {
+                let (bg_r, _) = ui.allocate_exact_size(window_rect.size(), Sense::click());
+                ui.painter().rect_filled(bg_r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 125));
+
+                let card = Rect::from_center_size(window_rect.center().round(), Vec2::new(324.0, 128.0));
+                let card_bg = Color32::from_rgb(0x26, 0x26, 0x29);
+                ui.painter().add(
+                    egui::Shadow {
+                        offset: [0, 10],
+                        blur: 28,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 165),
+                    }
+                    .as_shape(card, CornerRadius::same(8)),
+                );
+                ui.painter().rect(card, CornerRadius::same(8), card_bg, Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)), StrokeKind::Inside);
+
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(card.min.x + 18.0, card.min.y + 24.0),
+                    title_txt,
+                    13.0,
+                    CtWeight::SemiBold,
+                    Color32::WHITE,
+                    card_bg,
+                );
+                let pct_str = format!("{pct}%");
+                let pct_w = cleartype_text.measure_width(ui, &pct_str, 11.5, CtWeight::Medium, rgb(EditorPalette::BRAND_CYAN), card_bg);
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(card.max.x - 18.0 - pct_w, card.min.y + 24.0),
+                    &pct_str,
+                    11.5,
+                    CtWeight::Medium,
+                    rgb(EditorPalette::BRAND_CYAN),
+                    card_bg,
+                );
+
+                // Linear cyan progress bar.
+                let bar = Rect::from_min_size(Pos2::new(card.min.x + 18.0, card.min.y + 50.0), Vec2::new(card.width() - 36.0, 5.0));
+                ui.painter().rect_filled(bar, CornerRadius::same(3), Color32::from_rgb(0x3A, 0x3A, 0x40));
+                let fill_w = (bar.width() * frac).max(6.0).min(bar.width());
+                ui.painter().rect_filled(
+                    Rect::from_min_size(bar.min, Vec2::new(fill_w, bar.height())),
+                    CornerRadius::same(3),
+                    rgb(EditorPalette::BRAND_CYAN),
+                );
+
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(card.min.x + 18.0, card.min.y + 72.0),
+                    &stage_txt,
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xA4, 0xA4, 0xAE),
+                    card_bg,
+                );
+
+                let c_btn = Rect::from_min_size(Pos2::new(card.max.x - 86.0, card.max.y - 38.0), Vec2::new(68.0, 24.0));
+                let cr = ui.interact(c_btn, egui::Id::NULL.with("ed_cap_prog_cancel"), Sense::click());
+                let cbg = if cr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    Color32::from_rgb(0x46, 0x46, 0x4C)
+                } else {
+                    Color32::from_rgb(0x38, 0x38, 0x3D)
+                };
+                ui.painter().rect_filled(c_btn, CornerRadius::same(4), cbg);
+                cleartype_text.paint_center_w(ui, c_btn.center().round(), "Cancel", 11.5, CtWeight::Medium, Color32::WHITE, cbg);
+                if cr.clicked() {
+                    cancel_clicked = true;
+                }
+            });
+
+        if cancel_clicked {
+            if let Some(job) = &ui_state.auto_caption_job {
+                job.cancel();
+            }
+        }
+    }
+
+    // 3. Inline Caption Clip Text Editor Modal (opened via double-click on a Timeline caption clip).
+    if let Some((clip_id, mut primary, mut bilingual)) = ui_state.editing_caption_clip.take() {
+        let mut keep_open = true;
+        let mut save = false;
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            keep_open = false;
+        }
+        egui::Area::new(egui::Id::NULL.with("ed_cap_edit_modal"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(window_rect.min)
+            .show(ui.ctx(), |ui| {
+                let (bg_r, _) = ui.allocate_exact_size(window_rect.size(), Sense::click());
+                ui.painter().rect_filled(bg_r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 115));
+
+                let card = Rect::from_center_size(window_rect.center().round(), Vec2::new(360.0, 196.0));
+                let card_bg = Color32::from_rgb(0x26, 0x26, 0x29);
+                ui.painter().rect(card, CornerRadius::same(8), card_bg, Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)), StrokeKind::Inside);
+
+                cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 18.0, card.min.y + 22.0), "Edit caption", 13.0, CtWeight::SemiBold, Color32::WHITE, card_bg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 18.0, card.min.y + 48.0), "Caption text", 11.0, CtWeight::Regular, Color32::from_rgb(0xAE, 0xAE, 0xB6), card_bg);
+                let r1 = Rect::from_min_size(Pos2::new(card.min.x + 18.0, card.min.y + 58.0), Vec2::new(card.width() - 36.0, 28.0));
+                ui.painter().rect(r1, CornerRadius::same(4), Color32::from_rgb(0x1C, 0x1C, 0x1F), Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)), StrokeKind::Inside);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r1.shrink2(Vec2::new(8.0, 4.0))), |ui| {
+                    let resp = ui.add(egui::TextEdit::singleline(&mut primary).frame(egui::Frame::NONE).desired_width(r1.width() - 16.0));
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        save = true;
+                        keep_open = false;
+                    }
+                });
+
+                cleartype_text.paint_left_center_w(ui, Pos2::new(card.min.x + 18.0, card.min.y + 104.0), "Bilingual line (optional)", 11.0, CtWeight::Regular, Color32::from_rgb(0xAE, 0xAE, 0xB6), card_bg);
+                let r2 = Rect::from_min_size(Pos2::new(card.min.x + 18.0, card.min.y + 114.0), Vec2::new(card.width() - 36.0, 28.0));
+                ui.painter().rect(r2, CornerRadius::same(4), Color32::from_rgb(0x1C, 0x1C, 0x1F), Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)), StrokeKind::Inside);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(r2.shrink2(Vec2::new(8.0, 4.0))), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut bilingual).frame(egui::Frame::NONE).desired_width(r2.width() - 16.0));
+                });
+
+                let cancel_r = Rect::from_min_size(Pos2::new(card.max.x - 162.0, card.max.y - 38.0), Vec2::new(68.0, 24.0));
+                let cr = ui.interact(cancel_r, egui::Id::NULL.with("ed_cap_ed_cancel"), Sense::click());
+                let cbg = if cr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    Color32::from_rgb(0x46, 0x46, 0x4C)
+                } else {
+                    Color32::from_rgb(0x38, 0x38, 0x3D)
+                };
+                ui.painter().rect_filled(cancel_r, CornerRadius::same(4), cbg);
+                cleartype_text.paint_center_w(ui, cancel_r.center().round(), "Cancel", 11.5, CtWeight::Medium, Color32::WHITE, cbg);
+                if cr.clicked() {
+                    keep_open = false;
+                }
+
+                let save_r = Rect::from_min_size(Pos2::new(card.max.x - 86.0, card.max.y - 38.0), Vec2::new(68.0, 24.0));
+                let sr = ui.interact(save_r, egui::Id::NULL.with("ed_cap_ed_save"), Sense::click());
+                let sbg = if sr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().rect_filled(save_r, CornerRadius::same(4), sbg);
+                cleartype_text.paint_center_w(ui, save_r.center().round(), "Save", 11.5, CtWeight::SemiBold, Color32::WHITE, sbg);
+                if sr.clicked() {
+                    save = true;
+                    keep_open = false;
+                }
+            });
+
+        if save {
+            let trimmed = primary.trim().to_owned();
+            if !trimmed.is_empty() {
+                state.update_caption_clip_text(clip_id, trimmed, Some(bilingual.trim().to_owned()));
+                ui_state.show_toast("Caption updated", now);
+            }
+        } else if keep_open {
+            ui_state.editing_caption_clip = Some((clip_id, primary, bilingual));
+        }
     }
 }
 
@@ -786,5 +1313,11 @@ mod tests {
         assert_eq!(SPOKEN_LANGUAGES[0], "Auto detect");
         assert_eq!(LYRICS_LANGUAGES[0], "English");
         assert_eq!(BILINGUAL_LANGUAGES[0], "None");
+        // CapCut 10.0 `CaptionRecognitionPanelView.qml:678-685` filler-word language guard.
+        assert!(spoken_language_supports_filler_words("Auto detect"));
+        assert!(spoken_language_supports_filler_words("English"));
+        assert!(spoken_language_supports_filler_words("Chinese"));
+        assert!(!spoken_language_supports_filler_words("Indonesian"));
+        assert!(!spoken_language_supports_filler_words("Japanese"));
     }
 }

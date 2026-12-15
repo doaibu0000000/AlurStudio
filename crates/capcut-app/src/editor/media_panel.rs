@@ -5968,6 +5968,42 @@ pub(super) fn show_text_panel_content(
                 panel_bg,
             );
         }
+        TextTreeSelection::AutoCaptions => {
+            super::captions_panel_ui::render_auto_captions_or_lyrics_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+                false,
+            );
+        }
+        TextTreeSelection::LocalCaptions => {
+            super::captions_panel_ui::render_local_captions_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                uv,
+                now,
+            );
+        }
+        TextTreeSelection::GenerateAiFont => {
+            super::captions_panel_ui::render_generate_ai_font_panel(
+                ui,
+                content_rect,
+                ui_state,
+                cleartype_text,
+                panel_bg,
+                now,
+            );
+        }
         other => {
             let heading = format!("Text · {}", other.display_label());
             cleartype_text.paint_center_w(
