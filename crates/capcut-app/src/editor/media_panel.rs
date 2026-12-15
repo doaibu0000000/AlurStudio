@@ -5478,6 +5478,20 @@ pub(super) fn show_media_panel(
             uv,
             now,
         );
+    } else if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::AiVideo
+    {
+        super::media_generate_ui::render_ai_video_generate_panel(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+        );
     } else if state.active_media_tab == MediaMainTab::Text {
         show_text_panel_content(
             ui,
