@@ -27,6 +27,17 @@ use crate::cover_selector::{
 use crate::editor::{paint_instant_lv_tooltip, paint_lv_menu_surface};
 use crate::editor_icons::EditorIconTextures;
 
+#[path = "export_finish_ui.rs"]
+mod finish_ui;
+
+pub use finish_ui::{
+    ExportFinishShareState, ExportSharePlatform, TikTokVisibility, YouTubeVisibility,
+};
+#[cfg(test)]
+pub use finish_ui::{
+    build_compiling_summary_rows, format_capcut_compact_duration, needs_smart_crop_9_16,
+};
+
 /// Video export resolution presets matching CapCut 10.0 (`480P`, `720P`, `1080P`, `2K`, `4K`, `8K`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportResolution {
@@ -431,6 +442,8 @@ pub enum ExportOpenCombo {
     AudioFormat,
     GifResolution,
     CaptionFormat,
+    TikTokVisibility,
+    YouTubeVisibility,
 }
 
 /// Complete user-configurable settings inside the CapCut 10.0 Export modal.
@@ -535,10 +548,13 @@ impl ExportSettings {
         resolve_output_file_path(&self.export_dir, &self.title, self.primary_extension())
     }
 
-    /// Forward-slash display path matching CapCut Desktop Windows (`C:/Users/...`).
+    /// Forward-slash display path matching CapCut Desktop Windows `ExportFileSelectorPanel.qml:15`
+    /// (`C:/Users/.../<title>.<ext>`).
     #[must_use]
     pub fn display_export_path(&self) -> String {
-        self.export_dir.replace('\\', "/")
+        self.primary_output_path()
+            .to_string_lossy()
+            .replace('\\', "/")
     }
 }
 
@@ -587,13 +603,16 @@ enum ExportWorkerEvent {
 pub struct ExportDialogState {
     pub open: bool,
     pub stage: ExportUiStage,
+    pub project_title: String,
     pub settings: ExportSettings,
     pub open_combo: Option<ExportOpenCombo>,
     pub cover_selector: CoverSelectorState,
     pub cover_time_secs: f64,
     pub custom_cover_path: Option<String>,
     pub cover_texture: Option<egui::TextureHandle>,
+    pub finish_share: ExportFinishShareState,
     resolution_user_modified: bool,
+    last_export_duration_secs: f64,
     cover_rx: Option<mpsc::Receiver<egui::ColorImage>>,
     folder_rx: Option<mpsc::Receiver<String>>,
     worker_rx: Option<mpsc::Receiver<ExportWorkerEvent>>,
@@ -606,13 +625,16 @@ impl Default for ExportDialogState {
         Self {
             open: false,
             stage: ExportUiStage::Home,
+            project_title: String::new(),
             settings: ExportSettings::default(),
             open_combo: None,
             cover_selector: CoverSelectorState::default(),
             cover_time_secs: 0.0,
             custom_cover_path: None,
             cover_texture: None,
+            finish_share: ExportFinishShareState::default(),
             resolution_user_modified: false,
+            last_export_duration_secs: 0.0,
             cover_rx: None,
             folder_rx: None,
             worker_rx: None,
@@ -624,7 +646,12 @@ impl Default for ExportDialogState {
 
 impl ExportDialogState {
     /// Initializes and opens the Export modal from the current `EditorWorkspaceState`.
+    /// If a background export (`Back to home`) is still compiling, brings it back cleanly.
     pub fn open_for_project(&mut self, state: &EditorWorkspaceState) {
+        if matches!(self.stage, ExportUiStage::Compiling { .. }) && self.worker_rx.is_some() {
+            self.open = true;
+            return;
+        }
         let proj_res = ExportResolution::from_project_label(&state.details.resolution);
         let proj_fps = ExportFrameRate::from_project_label(&state.details.frame_rate);
         let aspect = resolve_project_aspect_ratio(state);
@@ -634,14 +661,17 @@ impl ExportDialogState {
             self.settings.export_dir.clone()
         };
         let sanitized_name = sanitize_export_title(&state.details.name);
-        let title = if sanitized_name.is_empty() {
+        let base_title = if sanitized_name.is_empty() {
             "Export".to_owned()
         } else {
             sanitized_name
         };
+        let dedup_title =
+            deduplicate_export_title(&dir, &base_title, self.settings.primary_extension());
 
+        self.project_title = base_title;
         self.settings.timeline_name = "Timeline 01".to_owned();
-        self.settings.title = title;
+        self.settings.title = dedup_title;
         self.settings.export_dir = dir;
         // CapCut 10.0 `ExportVideoOptionsPanelModel` (`VECreator.dll`):
         // - `calcDefaultResolution` (`0x1846f4290`): saved `Resolution` (initial default `1080P` at `0x1885858f4`).
@@ -657,6 +687,7 @@ impl ExportDialogState {
         self.stage = ExportUiStage::Home;
         self.open_combo = None;
         self.cover_selector.close();
+        self.finish_share.reset_for_new_export(&self.settings.title);
         self.cover_time_secs = state
             .timeline_playhead_secs
             .clamp(0.0, state.timeline_duration_secs());
@@ -666,11 +697,45 @@ impl ExportDialogState {
         self.open = true;
     }
 
+    /// Hides the Export modal (`Back to home` on `ExportCompileBottom.qml`) while keeping any
+    /// active FFmpeg worker running in the background.
+    pub fn hide_to_background(&mut self) {
+        self.open = false;
+        self.open_combo = None;
+        self.cover_selector.close();
+    }
+
+    /// Returns `true` when an FFmpeg export is actively running in the background.
+    #[must_use]
+    pub fn is_compiling_in_background(&self) -> bool {
+        !self.open && matches!(self.stage, ExportUiStage::Compiling { .. })
+    }
+
+    /// Polls background FFmpeg export completion while the modal is hidden (`Back to home`).
+    pub fn poll_background_completion(&mut self, ctx: &egui::Context) -> Option<String> {
+        if self.open || self.worker_rx.is_none() {
+            return None;
+        }
+        let was_compiling = matches!(self.stage, ExportUiStage::Compiling { .. });
+        self.poll_async(ctx);
+        if was_compiling {
+            if let ExportUiStage::Finished { ref error, .. } = self.stage {
+                return Some(if let Some(err) = error {
+                    format!("Export failed: {err}")
+                } else {
+                    format!("Exported {} successfully", self.settings.title)
+                });
+            }
+        }
+        None
+    }
+
     /// Cancels any active FFmpeg child process and closes the Export dialog cleanly.
     pub fn cancel_and_close(&mut self) {
         if let Some(flag) = self.cancel_flag.take() {
             flag.store(true, Ordering::SeqCst);
         }
+        self.finish_share.cancel_smart_crop();
         self.worker_rx = None;
         self.started_at = None;
         self.open_combo = None;
@@ -680,10 +745,23 @@ impl ExportDialogState {
     }
 
     fn poll_async(&mut self, ctx: &egui::Context) {
+        self.finish_share.poll_smart_crop(ctx);
         if let Some(ref rx) = self.folder_rx {
             if let Ok(picked) = rx.try_recv() {
                 if !picked.trim().is_empty() {
                     self.settings.export_dir = picked.replace('\\', "/");
+                    let base = if !self.project_title.is_empty()
+                        && self.settings.title.starts_with(&self.project_title)
+                    {
+                        self.project_title.clone()
+                    } else {
+                        self.settings.title.clone()
+                    };
+                    self.settings.title = deduplicate_export_title(
+                        &self.settings.export_dir,
+                        &base,
+                        self.settings.primary_extension(),
+                    );
                 }
                 self.folder_rx = None;
             }
@@ -720,6 +798,16 @@ impl ExportDialogState {
                         elapsed_secs,
                         error,
                     } => {
+                        if error.is_none() && self.settings.video_enabled {
+                            if let Some(first_video) = exported_paths.first() {
+                                self.finish_share.ensure_smart_crop_started(
+                                    first_video,
+                                    self.settings.canvas_aspect_ratio,
+                                    self.last_export_duration_secs,
+                                    ctx.clone(),
+                                );
+                            }
+                        }
                         self.stage = ExportUiStage::Finished {
                             exported_paths,
                             total_bytes,
@@ -799,6 +887,26 @@ pub fn resolve_output_file_path(export_dir: &str, title: &str, ext: &str) -> Pat
     let base = clean_export_title_on_blur(title);
     let file_name = format!("{base}.{ext}");
     PathBuf::from(export_dir).join(file_name)
+}
+
+/// Auto-deduplicates export filename matching CapCut 10.0 (`1215` -> `1215(1)` -> `1215(2)` when
+/// `<export_dir>/<base>.<ext>` already exists on disk).
+#[must_use]
+pub fn deduplicate_export_title(export_dir: &str, base_title: &str, ext: &str) -> String {
+    let base = clean_export_title_on_blur(base_title);
+    if !resolve_output_file_path(export_dir, &base, ext).exists() {
+        return base;
+    }
+    for n in 1..=999_u32 {
+        let suffix = format!("({n})");
+        let max_prefix = 50_usize.saturating_sub(suffix.len());
+        let prefix: String = base.chars().take(max_prefix).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !resolve_output_file_path(export_dir, &candidate, ext).exists() {
+            return candidate;
+        }
+    }
+    base
 }
 
 /// Default Windows user Videos folder (`C:/Users/<user>/Videos`), formatted with forward slashes.
@@ -1098,7 +1206,10 @@ pub fn build_ffmpeg_video_args(
         "anullsrc=r=48000:cl=stereo".to_owned(),
     ]);
 
-    let mut filter_parts: Vec<String> = vec!["[0:v]format=rgba[vbase]".to_owned()];
+    let use_rle_rgba = settings.codec == ExportVideoCodec::Rle;
+    let base_fmt = if use_rle_rgba { "rgba" } else { "yuv420p" };
+    let clip_fmt = if use_rle_rgba { "rgba" } else { "yuva420p" };
+    let mut filter_parts: Vec<String> = vec![format!("[0:v]format={base_fmt}[vbase]")];
     let mut v_chain = "[vbase]".to_owned();
     let mut a_labels: Vec<String> = vec!["[1:a]".to_owned()];
     let mut next_input_idx: usize = 2;
@@ -1113,7 +1224,11 @@ pub fn build_ffmpeg_video_args(
         next_input_idx += 1;
 
         if clip.kind == MediaAssetKind::Photo {
+            // `-framerate 1` avoids decoding & scaling static photos at 25fps before overlay/fps,
+            // cutting photo-slideshow export time ~3× while keeping exact frame timing.
             args.extend([
+                "-framerate".to_owned(),
+                "1".to_owned(),
                 "-loop".to_owned(),
                 "1".to_owned(),
                 "-t".to_owned(),
@@ -1153,7 +1268,7 @@ pub fn build_ffmpeg_video_args(
             let oy = (-clip.transform.pos_y * unit).round() as i32;
 
             let mut vf =
-                format!("[{in_idx}:v]scale={scaled_w}:{scaled_h}:flags=lanczos,format=rgba");
+                format!("[{in_idx}:v]scale={scaled_w}:{scaled_h}:flags=lanczos,format={clip_fmt}");
             if clip.mirror_h {
                 vf.push_str(",hflip");
             }
@@ -1182,8 +1297,9 @@ pub fn build_ffmpeg_video_args(
             } else {
                 format!("(H-h)/2{oy}")
             };
+            let overlay_fmt = if use_rle_rgba { ":format=rgb" } else { ":format=auto" };
             filter_parts.push(format!(
-                "{v_chain}[vc{idx}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start:.4},{end:.4})':eof_action=pass{next_v}"
+                "{v_chain}[vc{idx}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start:.4},{end:.4})':eof_action=pass{overlay_fmt}{next_v}"
             ));
             v_chain = next_v;
         }
@@ -1227,12 +1343,12 @@ pub fn build_ffmpeg_video_args(
 
     match settings.codec {
         ExportVideoCodec::H264 => {
-            args.extend(["-preset".to_owned(), "medium".to_owned()]);
+            args.extend(["-preset".to_owned(), "veryfast".to_owned()]);
         }
         ExportVideoCodec::Hevc => {
             args.extend([
                 "-preset".to_owned(),
-                "medium".to_owned(),
+                "veryfast".to_owned(),
                 "-tag:v".to_owned(),
                 "hvc1".to_owned(),
             ]);
@@ -1412,6 +1528,8 @@ pub fn build_ffmpeg_gif_args(
         next_input_idx += 1;
         if clip.kind == MediaAssetKind::Photo {
             args.extend([
+                "-framerate".to_owned(),
+                "1".to_owned(),
                 "-loop".to_owned(),
                 "1".to_owned(),
                 "-t".to_owned(),
@@ -1617,8 +1735,10 @@ fn start_export_job(
     dialog.worker_rx = Some(rx);
     dialog.cancel_flag = Some(cancel_flag);
     dialog.started_at = Some(started_at);
+    dialog.last_export_duration_secs = snapshot.total_duration_secs;
     dialog.open_combo = None;
     dialog.cover_selector.close();
+    dialog.finish_share.reset_for_new_export(&dialog.settings.title);
     dialog.stage = ExportUiStage::Compiling {
         progress: 0.0,
         elapsed_secs: 0.0,
@@ -2083,12 +2203,8 @@ pub fn show_export_dialog(
         });
 
     let modal_w = 720.0_f32.min((parent_rect.width() - 24.0).max(560.0));
-    let modal_h = match dialog.stage {
-        ExportUiStage::Home => 667.0_f32.min((parent_rect.height() - 24.0).max(420.0)),
-        ExportUiStage::Compiling { .. } | ExportUiStage::Finished { .. } => {
-            436.0_f32.min((parent_rect.height() - 24.0).max(380.0))
-        }
-    };
+    // CapCut 10.0 `ExportWindow.qml`: consistent full modal height across Home, Compiling & Finished!
+    let modal_h = 640.0_f32.min((parent_rect.height() - 24.0).max(420.0));
     let modal_pos = Pos2::new(
         (parent_rect.center().x - modal_w * 0.5).round(),
         (parent_rect.center().y - modal_h * 0.5).round(),
@@ -2102,7 +2218,10 @@ pub fn show_export_dialog(
 
     let mut trigger_export = false;
     let mut close_modal = false;
+    let mut hide_to_bg = false;
     let mut open_folder_clicked = false;
+    let mut share_clicked = false;
+    let mut open_cover_selector = false;
     let mut combo_anchor_rect: Option<(ExportOpenCombo, Rect)> = None;
     let mut pending_tooltip: Option<(Pos2, &'static str)> = None;
 
@@ -2128,13 +2247,18 @@ pub fn show_export_dialog(
                 StrokeKind::Inside,
             );
 
-            // 1. Modal Title Bar (`36px`, `Export-<Name>`, NO `×` button — matches CapCut 10.0).
+            // 1. Modal Title Bar (`36px`, `Export-<ProjectName>`, NO `×` button — matches CapCut 10.0).
             let title_h = 36.0;
             let title_rect = Rect::from_min_size(rect.min, Vec2::new(modal_w, title_h));
-            let win_title = if dialog.settings.title.trim().is_empty() {
+            let title_source = if !dialog.project_title.trim().is_empty() {
+                dialog.project_title.trim()
+            } else {
+                dialog.settings.title.trim()
+            };
+            let win_title = if title_source.is_empty() {
                 "Export".to_owned()
             } else {
-                format!("Export-{}", dialog.settings.title)
+                format!("Export-{title_source}")
             };
             cleartype_text.paint_left_center_w(
                 ui,
@@ -2166,49 +2290,26 @@ pub fn show_export_dialog(
                 content_rect.max,
             );
 
-            // --- LEFT PANEL: ExportCoverPreview (`320×320` aspect-fitted rounded cover directly on `#262626`) ---
-            let cover_bounds = Rect::from_min_size(
-                left_rect.min,
-                Vec2::new(left_w, 320.0_f32.min(left_rect.height())),
-            );
-            let audio_only = !dialog.settings.video_enabled
-                && !dialog.settings.gif_enabled
-                && (dialog.settings.audio_enabled || dialog.settings.captions_enabled);
-
-            let drawn_cover_rect = if audio_only {
-                let box_r = Rect::from_center_size(
-                    Pos2::new(cover_bounds.center().x, cover_bounds.min.y + 120.0),
-                    Vec2::splat(200.0),
-                );
-                ui.painter()
-                    .rect_filled(box_r, CornerRadius::same(8), Color32::from_rgb(0x1B, 0x1B, 0x1E));
-                let c = box_r.center();
-                ui.painter()
-                    .circle_filled(c, 32.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
-                for (i, h) in [12.0_f32, 24.0, 32.0, 20.0, 28.0, 14.0].iter().enumerate() {
-                    let bx = c.x - 15.0 + (i as f32) * 6.0;
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(Pos2::new(bx, c.y), Vec2::new(3.0, *h)),
-                        CornerRadius::same(1),
-                        rgb(EditorPalette::BRAND_CYAN),
-                    );
+            // --- LEFT PANEL: ExportCoverPreview (Home/Compiling) or ExportAICropPlayer (Finished Video) ---
+            let show_finish_ai_crop = matches!(dialog.stage, ExportUiStage::Finished { error: None, .. })
+                && dialog.settings.video_enabled;
+            if show_finish_ai_crop {
+                if !dialog.finish_share.smart_crop_started {
+                    if let ExportUiStage::Finished {
+                        ref exported_paths, ..
+                    } = dialog.stage
+                    {
+                        if let Some(first_path) = exported_paths.first().cloned() {
+                            let dur = state.timeline_duration_secs();
+                            dialog.finish_share.ensure_smart_crop_started(
+                                &first_path,
+                                dialog.settings.canvas_aspect_ratio,
+                                dur,
+                                ui.ctx().clone(),
+                            );
+                        }
+                    }
                 }
-                let badge_lbl = if dialog.settings.audio_enabled {
-                    dialog.settings.audio_format.label()
-                } else {
-                    dialog.settings.caption_format.label()
-                };
-                cleartype_text.paint_center_w(
-                    ui,
-                    Pos2::new(c.x, c.y + 52.0),
-                    badge_lbl,
-                    12.0,
-                    CtWeight::SemiBold,
-                    Color32::from_rgb(0xD4, 0xD4, 0xDA),
-                    Color32::from_rgb(0x1B, 0x1B, 0x1E),
-                );
-                box_r
-            } else {
                 let cover_tex = dialog
                     .cover_texture
                     .as_ref()
@@ -2219,133 +2320,213 @@ pub fn show_export_dialog(
                             .iter()
                             .find_map(|c| media_textures.get(&c.media_id))
                     });
-                let ar = cover_tex
-                    .map(|t| {
-                        let sz = t.resolution_vec2();
-                        if sz.y > 0.0 { sz.x / sz.y } else { dialog.settings.canvas_aspect_ratio }
-                    })
-                    .unwrap_or(dialog.settings.canvas_aspect_ratio);
-                let fit = fit_cover_top_centered(cover_bounds, ar);
+                let cover_tex_cloned = cover_tex.cloned();
+                if finish_ui::paint_export_finish_left_ai_crop_panel(
+                    ui,
+                    left_rect,
+                    dialog,
+                    state.timeline_duration_secs(),
+                    cover_tex_cloned.as_ref(),
+                    editor_icons,
+                    cleartype_text,
+                ) {
+                    open_cover_selector = true;
+                }
+            } else {
+                let cover_bounds = Rect::from_min_size(
+                    left_rect.min,
+                    Vec2::new(left_w, 320.0_f32.min(left_rect.height())),
+                );
+                let audio_only = !dialog.settings.video_enabled
+                    && !dialog.settings.gif_enabled
+                    && (dialog.settings.audio_enabled || dialog.settings.captions_enabled);
 
-                if let Some(tex) = cover_tex {
-                    // Paint rounded-8 cover image directly onto `#262626` (no surrounding dark square).
-                    ui.painter().add(egui::Shape::Rect(
-                        egui::epaint::RectShape::filled(
+                let drawn_cover_rect = if audio_only {
+                    let box_r = Rect::from_center_size(
+                        Pos2::new(cover_bounds.center().x, cover_bounds.min.y + 120.0),
+                        Vec2::splat(200.0),
+                    );
+                    ui.painter().rect_filled(
+                        box_r,
+                        CornerRadius::same(8),
+                        Color32::from_rgb(0x1B, 0x1B, 0x1E),
+                    );
+                    let c = box_r.center();
+                    ui.painter()
+                        .circle_filled(c, 32.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
+                    for (i, h) in [12.0_f32, 24.0, 32.0, 20.0, 28.0, 14.0].iter().enumerate() {
+                        let bx = c.x - 15.0 + (i as f32) * 6.0;
+                        ui.painter().rect_filled(
+                            Rect::from_center_size(Pos2::new(bx, c.y), Vec2::new(3.0, *h)),
+                            CornerRadius::same(1),
+                            rgb(EditorPalette::BRAND_CYAN),
+                        );
+                    }
+                    let badge_lbl = if dialog.settings.audio_enabled {
+                        dialog.settings.audio_format.label()
+                    } else {
+                        dialog.settings.caption_format.label()
+                    };
+                    cleartype_text.paint_center_w(
+                        ui,
+                        Pos2::new(c.x, c.y + 52.0),
+                        badge_lbl,
+                        12.0,
+                        CtWeight::SemiBold,
+                        Color32::from_rgb(0xD4, 0xD4, 0xDA),
+                        Color32::from_rgb(0x1B, 0x1B, 0x1E),
+                    );
+                    box_r
+                } else {
+                    let cover_tex = dialog
+                        .cover_texture
+                        .as_ref()
+                        .or_else(|| player_live_texture.map(|(_, t)| t))
+                        .or_else(|| {
+                            state
+                                .timeline_clips
+                                .iter()
+                                .find_map(|c| media_textures.get(&c.media_id))
+                        });
+                    let ar = cover_tex
+                        .map(|t| {
+                            let sz = t.resolution_vec2();
+                            if sz.y > 0.0 {
+                                sz.x / sz.y
+                            } else {
+                                dialog.settings.canvas_aspect_ratio
+                            }
+                        })
+                        .unwrap_or(dialog.settings.canvas_aspect_ratio);
+                    let fit = fit_cover_top_centered(cover_bounds, ar);
+
+                    if let Some(tex) = cover_tex {
+                        // Paint rounded-8 cover image directly onto `#262626` (no surrounding dark square).
+                        ui.painter().add(egui::Shape::Rect(
+                            egui::epaint::RectShape::filled(
+                                fit,
+                                CornerRadius::same(8),
+                                Color32::WHITE,
+                            )
+                            .with_texture(tex.id(), uv),
+                        ));
+                    } else {
+                        ui.painter().rect_filled(
                             fit,
                             CornerRadius::same(8),
-                            Color32::WHITE,
-                        )
-                        .with_texture(tex.id(), uv),
-                    ));
-                } else {
-                    ui.painter()
-                        .rect_filled(fit, CornerRadius::same(8), Color32::from_rgb(0x18, 0x18, 0x1B));
-                    cleartype_text.paint_center_w(
-                        ui,
-                        fit.center(),
-                        "No preview frame",
-                        11.0,
-                        CtWeight::Regular,
-                        muted_c,
-                        Color32::from_rgb(0x18, 0x18, 0x1B),
-                    );
-                }
-                fit
-            };
-
-            // Status badge on cover when Finished
-            if let ExportUiStage::Finished { ref error, .. } = dialog.stage {
-                let badge_c = Pos2::new(drawn_cover_rect.max.x - 16.0, drawn_cover_rect.min.y + 16.0);
-                if error.is_none() {
-                    ui.painter().circle_filled(badge_c, 11.0, rgb(EditorPalette::BRAND_CYAN));
-                    ui.painter().line_segment(
-                        [Pos2::new(badge_c.x - 4.5, badge_c.y), Pos2::new(badge_c.x - 1.0, badge_c.y + 3.5)],
-                        Stroke::new(1.8, Color32::WHITE),
-                    );
-                    ui.painter().line_segment(
-                        [Pos2::new(badge_c.x - 1.0, badge_c.y + 3.5), Pos2::new(badge_c.x + 5.0, badge_c.y - 3.5)],
-                        Stroke::new(1.8, Color32::WHITE),
-                    );
-                } else {
-                    ui.painter().circle_filled(badge_c, 11.0, Color32::from_rgb(0xE0, 0x48, 0x52));
-                    cleartype_text.paint_center_w(
-                        ui,
-                        badge_c,
-                        "!",
-                        12.0,
-                        CtWeight::Bold,
-                        Color32::WHITE,
-                        Color32::from_rgb(0xE0, 0x48, 0x52),
-                    );
-                }
-            }
-
-            // Top-left `[✎ Edit cover]` dark pill (`ExportCoverPreview.qml:274-340`:
-            // `left: 8, top: 8, w: max(76, row), h: 20, r: 4, rgba(0,0,0,0.30)`, `14×14` `cover_edit_btn.svg`).
-            if matches!(dialog.stage, ExportUiStage::Home) && !audio_only {
-                let edit_lbl = "Edit cover";
-                let lbl_w = cleartype_text.measure_width(
-                    ui,
-                    edit_lbl,
-                    11.0,
-                    CtWeight::SemiBold,
-                    Color32::from_rgb(0xEA, 0xEA, 0xEF),
-                    Color32::from_rgb(0x28, 0x28, 0x2C),
-                );
-                let pill_w = (3.0 + 14.0 + 3.0 + lbl_w + 5.0).max(76.0).round();
-                let edit_btn_rect = Rect::from_min_size(
-                    Pos2::new(
-                        (drawn_cover_rect.min.x + 8.0).round(),
-                        (drawn_cover_rect.min.y + 8.0).round(),
-                    ),
-                    Vec2::new(pill_w, 20.0),
-                );
-                let edit_resp = ui.interact(
-                    edit_btn_rect,
-                    egui::Id::NULL.with("ed_export_edit_cover"),
-                    Sense::click(),
-                );
-                let edit_bg = if edit_resp.is_pointer_button_down_on() {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 140)
-                } else if edit_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 115)
-                } else {
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 77)
+                            Color32::from_rgb(0x18, 0x18, 0x1B),
+                        );
+                        cleartype_text.paint_center_w(
+                            ui,
+                            fit.center(),
+                            "No preview frame",
+                            11.0,
+                            CtWeight::Regular,
+                            muted_c,
+                            Color32::from_rgb(0x18, 0x18, 0x1B),
+                        );
+                    }
+                    fit
                 };
-                ui.painter()
-                    .rect_filled(edit_btn_rect, CornerRadius::same(4), edit_bg);
-                ui.painter().image(
-                    editor_icons.export_cover_pencil.id(),
-                    Rect::from_min_size(
-                        Pos2::new(
-                            edit_btn_rect.min.x + 3.0,
-                            (edit_btn_rect.center().y - 7.0).round(),
-                        ),
-                        Vec2::splat(14.0),
-                    ),
-                    uv,
-                    Color32::WHITE,
-                );
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(edit_btn_rect.min.x + 20.0, edit_btn_rect.center().y),
-                    edit_lbl,
-                    11.0,
-                    CtWeight::SemiBold,
-                    Color32::from_rgb(0xEA, 0xEA, 0xEF),
-                    Color32::from_rgb(0x28, 0x28, 0x2C),
-                );
-                if edit_resp.clicked() {
-                    dialog.open_combo = None;
-                    dialog.cover_selector.open_for_timeline(
-                        state,
-                        dialog.cover_time_secs,
-                        dialog.settings.canvas_aspect_ratio,
-                        dialog.settings.project_fps.nominal_fps(),
-                        dialog.custom_cover_path.as_deref(),
-                        Some(ui.ctx()),
+
+                // Status badge on cover when Finished (non-video or error)
+                if let ExportUiStage::Finished { ref error, .. } = dialog.stage {
+                    let badge_c =
+                        Pos2::new(drawn_cover_rect.max.x - 16.0, drawn_cover_rect.min.y + 16.0);
+                    if error.is_none() {
+                        ui.painter()
+                            .circle_filled(badge_c, 11.0, rgb(EditorPalette::BRAND_CYAN));
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(badge_c.x - 4.5, badge_c.y),
+                                Pos2::new(badge_c.x - 1.0, badge_c.y + 3.5),
+                            ],
+                            Stroke::new(1.8, Color32::WHITE),
+                        );
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(badge_c.x - 1.0, badge_c.y + 3.5),
+                                Pos2::new(badge_c.x + 5.0, badge_c.y - 3.5),
+                            ],
+                            Stroke::new(1.8, Color32::WHITE),
+                        );
+                    } else {
+                        ui.painter().circle_filled(
+                            badge_c,
+                            11.0,
+                            Color32::from_rgb(0xE0, 0x48, 0x52),
+                        );
+                        cleartype_text.paint_center_w(
+                            ui,
+                            badge_c,
+                            "!",
+                            12.0,
+                            CtWeight::Bold,
+                            Color32::WHITE,
+                            Color32::from_rgb(0xE0, 0x48, 0x52),
+                        );
+                    }
+                }
+
+                // Top-left `[✎ Edit cover]` dark pill (`ExportCoverPreview.qml:274-340`:
+                // `left: 8, top: 8, w: max(76, row), h: 20, r: 4, rgba(0,0,0,0.30)`, `14×14` `cover_edit_btn.svg`).
+                if matches!(dialog.stage, ExportUiStage::Home) && !audio_only {
+                    let edit_lbl = "Edit cover";
+                    let lbl_w = cleartype_text.measure_width(
+                        ui,
+                        edit_lbl,
+                        11.0,
+                        CtWeight::SemiBold,
+                        Color32::from_rgb(0xEA, 0xEA, 0xEF),
+                        Color32::from_rgb(0x28, 0x28, 0x2C),
                     );
+                    let pill_w = (3.0 + 14.0 + 3.0 + lbl_w + 5.0).max(76.0).round();
+                    let edit_btn_rect = Rect::from_min_size(
+                        Pos2::new(
+                            (drawn_cover_rect.min.x + 8.0).round(),
+                            (drawn_cover_rect.min.y + 8.0).round(),
+                        ),
+                        Vec2::new(pill_w, 20.0),
+                    );
+                    let edit_resp = ui.interact(
+                        edit_btn_rect,
+                        egui::Id::NULL.with("ed_export_edit_cover"),
+                        Sense::click(),
+                    );
+                    let edit_bg = if edit_resp.is_pointer_button_down_on() {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 140)
+                    } else if edit_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 115)
+                    } else {
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 77)
+                    };
+                    ui.painter()
+                        .rect_filled(edit_btn_rect, CornerRadius::same(4), edit_bg);
+                    ui.painter().image(
+                        editor_icons.export_cover_pencil.id(),
+                        Rect::from_min_size(
+                            Pos2::new(
+                                edit_btn_rect.min.x + 3.0,
+                                (edit_btn_rect.center().y - 7.0).round(),
+                            ),
+                            Vec2::splat(14.0),
+                        ),
+                        uv,
+                        Color32::WHITE,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(edit_btn_rect.min.x + 20.0, edit_btn_rect.center().y),
+                        edit_lbl,
+                        11.0,
+                        CtWeight::SemiBold,
+                        Color32::from_rgb(0xEA, 0xEA, 0xEF),
+                        Color32::from_rgb(0x28, 0x28, 0x2C),
+                    );
+                    if edit_resp.clicked() {
+                        open_cover_selector = true;
+                    }
                 }
             }
 
@@ -3252,34 +3433,34 @@ pub fn show_export_dialog(
                     });
                 }
                 ExportUiStage::Compiling { stage_label, .. } => {
-                    let card_bg = Color32::from_rgb(0x1E, 0x1E, 0x20);
-                    let card_rect = Rect::from_min_size(
-                        right_rect.min,
-                        Vec2::new(right_rect.width(), right_rect.height().min(294.0)),
-                    );
-                    ui.painter()
-                        .rect_filled(card_rect, CornerRadius::same(8), card_bg);
-                    let mut cy = card_rect.min.y + 18.0;
-                    cleartype_text.paint_left_center_w(
+                    let stage_txt = stage_label.clone();
+                    if finish_ui::paint_export_compiling_right_panel(
                         ui,
-                        Pos2::new(card_rect.min.x + 16.0, cy),
-                        stage_label,
-                        15.0,
-                        CtWeight::SemiBold,
-                        Color32::WHITE,
-                        card_bg,
-                    );
-                    cy += 28.0;
-                    let summary_rows = build_export_summary_rows(
+                        right_rect,
+                        &stage_txt,
                         &dialog.settings,
                         state.timeline_duration_secs(),
-                        None,
+                        editor_icons,
+                        cleartype_text,
+                    ) {
+                        toast = Some("AlurStudio Pro features are unlocked locally".to_owned());
+                    }
+                }
+                ExportUiStage::Finished { error: None, .. } if dialog.settings.video_enabled => {
+                    let out = finish_ui::paint_export_finish_right_share_panel(
+                        ui,
+                        right_rect,
+                        dialog,
+                        cleartype_text,
                     );
-                    for (k, v) in summary_rows {
-                        if cy + 14.0 <= card_rect.max.y - 6.0 {
-                            paint_summary_kv_row(ui, card_rect, cy, &k, &v, card_bg, cleartype_text);
-                            cy += 22.0;
-                        }
+                    if let Some(ca) = out.combo_anchor {
+                        combo_anchor_rect = Some(ca);
+                    }
+                    if let Some(tp) = out.tooltip {
+                        pending_tooltip = Some(tp);
+                    }
+                    if let Some(msg) = out.toast {
+                        toast = Some(msg);
                     }
                 }
                 ExportUiStage::Finished {
@@ -3512,139 +3693,50 @@ pub fn show_export_dialog(
                         close_modal = true;
                     }
                 }
-                ExportUiStage::Compiling {
-                    progress,
-                    elapsed_secs,
-                    ..
-                } => {
-                    let bar_cy = (footer_top + 26.0).round();
-                    let pct_str = format!("{:.1}%", (progress.clamp(0.0, 1.0) * 100.0));
-                    let time_str = format_hms(*elapsed_secs);
-                    cleartype_text.paint_left_center_w(
+                ExportUiStage::Compiling { progress, .. } => {
+                    match finish_ui::paint_export_compiling_footer(
                         ui,
-                        Pos2::new(rect.min.x + 16.0, bar_cy),
-                        &format!("{pct_str}  |  {time_str}"),
-                        10.5,
-                        CtWeight::Regular,
-                        Color32::WHITE,
+                        rect,
+                        footer_top,
+                        *progress,
                         modal_bg,
-                    );
-                    let bar_l = rect.min.x + 126.0;
-                    let bar_r = rect.max.x - 16.0;
-                    let bar_w = (bar_r - bar_l).max(60.0);
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(Pos2::new(bar_l, bar_cy - 1.0), Vec2::new(bar_w, 2.0)),
-                        CornerRadius::same(1),
-                        Color32::from_rgb(0x3A, 0x3A, 0x3E),
-                    );
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(bar_l, bar_cy - 1.0),
-                            Vec2::new(bar_w * progress.clamp(0.0, 1.0), 2.0),
-                        ),
-                        CornerRadius::same(1),
-                        rgb(EditorPalette::BRAND_CYAN),
-                    );
-
-                    let cancel_rect = Rect::from_min_size(
-                        Pos2::new(rect.max.x - 16.0 - 72.0, (footer_top + 42.0).round()),
-                        Vec2::new(72.0, 24.0),
-                    );
-                    let cancel_resp = ui.interact(
-                        cancel_rect,
-                        egui::Id::NULL.with("ed_export_cancel_run"),
-                        Sense::click(),
-                    );
-                    let cbg = if cancel_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0x5E, 0x5E, 0x62)
-                    } else {
-                        Color32::from_rgb(0x4F, 0x4F, 0x52)
-                    };
-                    ui.painter()
-                        .rect_filled(cancel_rect, CornerRadius::same(4), cbg);
-                    cleartype_text.paint_center_w(
-                        ui,
-                        cancel_rect.center(),
-                        "Cancel",
-                        11.0,
-                        CtWeight::SemiBold,
-                        Color32::WHITE,
-                        cbg,
-                    );
-                    if cancel_resp.clicked() {
-                        close_modal = true;
-                        toast = Some("Export canceled".to_owned());
+                        cleartype_text,
+                    ) {
+                        finish_ui::CompileFooterAction::None => {}
+                        finish_ui::CompileFooterAction::BackToHome => {
+                            hide_to_bg = true;
+                            toast = Some("Exporting in background...".to_owned());
+                        }
+                        finish_ui::CompileFooterAction::Cancel => {
+                            close_modal = true;
+                            toast = Some("Export canceled".to_owned());
+                        }
                     }
                 }
                 ExportUiStage::Finished { error, .. } => {
-                    let ok_rect = Rect::from_min_size(
-                        Pos2::new(rect.max.x - 16.0 - 72.0, (foot_cy - 14.0).round()),
-                        Vec2::new(72.0, 28.0),
-                    );
-                    let primary_rect = Rect::from_min_size(
-                        Pos2::new(ok_rect.min.x - 8.0 - 94.0, (foot_cy - 14.0).round()),
-                        Vec2::new(94.0, 28.0),
-                    );
-                    let primary_label = if error.is_some() {
-                        "Retry"
-                    } else {
-                        "Open folder"
-                    };
-                    let p_resp = ui.interact(
-                        primary_rect,
-                        egui::Id::NULL.with("ed_export_open_folder"),
-                        Sense::click(),
-                    );
-                    let p_bg = if p_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        rgb(EditorPalette::BRAND_CYAN_HOVER)
-                    } else {
-                        rgb(EditorPalette::BRAND_CYAN)
-                    };
-                    ui.painter()
-                        .rect_filled(primary_rect, CornerRadius::same(4), p_bg);
-                    cleartype_text.paint_center_w(
+                    match finish_ui::paint_export_finish_footer(
                         ui,
-                        primary_rect.center(),
-                        primary_label,
-                        11.5,
-                        CtWeight::SemiBold,
-                        Color32::WHITE,
-                        p_bg,
-                    );
-                    if p_resp.clicked() {
-                        if error.is_some() {
-                            trigger_export = true;
-                        } else {
+                        rect,
+                        foot_cy,
+                        error.is_some(),
+                        dialog.settings.video_enabled,
+                        editor_icons,
+                        cleartype_text,
+                        &mut pending_tooltip,
+                    ) {
+                        finish_ui::FinishFooterAction::None => {}
+                        finish_ui::FinishFooterAction::OpenFolder => {
                             open_folder_clicked = true;
                         }
-                    }
-
-                    let ok_resp = ui.interact(
-                        ok_rect,
-                        egui::Id::NULL.with("ed_export_finish_ok"),
-                        Sense::click(),
-                    );
-                    let ok_bg = if ok_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        Color32::from_rgb(0x5E, 0x5E, 0x62)
-                    } else {
-                        Color32::from_rgb(0x4F, 0x4F, 0x52)
-                    };
-                    ui.painter()
-                        .rect_filled(ok_rect, CornerRadius::same(4), ok_bg);
-                    cleartype_text.paint_center_w(
-                        ui,
-                        ok_rect.center(),
-                        "OK",
-                        11.5,
-                        CtWeight::SemiBold,
-                        Color32::WHITE,
-                        ok_bg,
-                    );
-                    if ok_resp.clicked() {
-                        close_modal = true;
+                        finish_ui::FinishFooterAction::Share => {
+                            share_clicked = true;
+                        }
+                        finish_ui::FinishFooterAction::Retry => {
+                            trigger_export = true;
+                        }
+                        finish_ui::FinishFooterAction::Close => {
+                            close_modal = true;
+                        }
                     }
                 }
             }
@@ -3709,6 +3801,17 @@ pub fn show_export_dialog(
         }
     }
 
+    if open_cover_selector {
+        dialog.open_combo = None;
+        dialog.cover_selector.open_for_timeline(
+            state,
+            dialog.cover_time_secs,
+            dialog.settings.canvas_aspect_ratio,
+            dialog.settings.project_fps.nominal_fps(),
+            dialog.custom_cover_path.as_deref(),
+            Some(ui.ctx()),
+        );
+    }
     if open_folder_clicked {
         if let ExportUiStage::Finished {
             ref exported_paths, ..
@@ -3719,10 +3822,20 @@ pub fn show_export_dialog(
             }
         }
     }
+    if share_clicked {
+        let (url, platform_name) = match dialog.finish_share.platform {
+            ExportSharePlatform::TikTok => ("https://www.tiktok.com/tiktokstudio/upload", "TikTok"),
+            ExportSharePlatform::YouTube => ("https://studio.youtube.com/", "YouTube"),
+        };
+        let _ = finish_ui::open_external_url(url);
+        toast = Some(format!("Opening {platform_name} upload page..."));
+    }
     if trigger_export {
         start_export_job(dialog, state, ui.ctx().clone());
     }
-    if close_modal {
+    if hide_to_bg {
+        dialog.hide_to_background();
+    } else if close_modal {
         dialog.cancel_and_close();
     }
     toast
@@ -3821,6 +3934,24 @@ fn show_export_combo_popup(
                 title: c.label(),
                 desc: None,
                 selected: c == dialog.settings.caption_format,
+                is_pro: false,
+            })
+            .collect(),
+        ExportOpenCombo::TikTokVisibility => TikTokVisibility::ALL
+            .iter()
+            .map(|&v| ComboRow {
+                title: v.label(),
+                desc: None,
+                selected: v == dialog.finish_share.tiktok_visibility,
+                is_pro: false,
+            })
+            .collect(),
+        ExportOpenCombo::YouTubeVisibility => YouTubeVisibility::ALL
+            .iter()
+            .map(|&v| ComboRow {
+                title: v.label(),
+                desc: None,
+                selected: v == dialog.finish_share.youtube_visibility,
                 is_pro: false,
             })
             .collect(),
@@ -3980,6 +4111,12 @@ fn show_export_combo_popup(
             }
             ExportOpenCombo::CaptionFormat => {
                 dialog.settings.caption_format = ExportCaptionFormat::ALL[idx]
+            }
+            ExportOpenCombo::TikTokVisibility => {
+                dialog.finish_share.tiktok_visibility = TikTokVisibility::ALL[idx]
+            }
+            ExportOpenCombo::YouTubeVisibility => {
+                dialog.finish_share.youtube_visibility = YouTubeVisibility::ALL[idx]
             }
         }
         dialog.open_combo = None;
@@ -4782,5 +4919,101 @@ mod tests {
         assert!(std::fs::metadata(&out_gif).map(|m| m.len()).unwrap_or(0) > 500);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_export_dedup_full_path_compiling_rows_smart_crop_and_fast_photo_ffmpeg_match_rea() {
+        // 1. Auto-dedup filename (`1215` -> `1215(1)` -> `1215(2)`) & full `Export to` file path (`f_006`).
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_export_dedup_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp dedup dir");
+        let dir_str = tmp_dir.to_string_lossy().replace('\\', "/");
+
+        assert_eq!(deduplicate_export_title(&dir_str, "1215", "mp4"), "1215");
+        std::fs::write(tmp_dir.join("1215.mp4"), b"dummy").expect("seed 1215.mp4");
+        assert_eq!(deduplicate_export_title(&dir_str, "1215", "mp4"), "1215(1)");
+        std::fs::write(tmp_dir.join("1215(1).mp4"), b"dummy").expect("seed 1215(1).mp4");
+        assert_eq!(deduplicate_export_title(&dir_str, "1215", "mp4"), "1215(2)");
+
+        // Modal title keeps `project_title` (`1215`) while `Name` and `Export to` show `1215(2)` & full `.mp4`.
+        let ws = EditorWorkspaceState::new_project("1215", "C:/Projects");
+        let mut dlg = ExportDialogState::default();
+        dlg.settings.export_dir = dir_str.clone();
+        dlg.open_for_project(&ws);
+        assert_eq!(dlg.project_title, "1215");
+        assert_eq!(dlg.settings.title, "1215(2)");
+        assert_eq!(
+            dlg.settings.display_export_path(),
+            format!("{dir_str}/1215(2).mp4")
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 2. Exact 9 CapCut `Exporting` summary rows (`ExportCompileRightPanel.qml`, `f_018.png`).
+        let mut settings = ExportSettings::default();
+        settings.title = "1215(1)".to_owned();
+        let rows = build_compiling_summary_rows(&settings, 54.0);
+        let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "Video Name:",
+                "Duration:",
+                "Size:",
+                "Resolution:",
+                "Bitrate:",
+                "Codec:",
+                "Format:",
+                "Color space:",
+                "Frame rate:",
+            ]
+        );
+        assert_eq!(rows[0].1, "1215(1)");
+        assert_eq!(rows[1].1, "54s");
+        assert!(rows[2].1.ends_with("(Estimated)"));
+        assert_eq!(rows[3].1, "1080P");
+        assert_eq!(rows[4].1, "Recommended");
+        assert_eq!(rows[5].1, "H.264");
+        assert_eq!(rows[6].1, "mp4");
+        assert_eq!(rows[7].1, "Rec. 709 SDR");
+        assert_eq!(rows[8].1, "30fps");
+        assert_eq!(format_capcut_compact_duration(54.0), "54s");
+        assert_eq!(format_capcut_compact_duration(80.0), "1m 20s");
+
+        // 3. Smart-Crop 9:16 trigger (`ExportAICropPlayer.qml:35`: only when aspect != 9:16).
+        assert!(needs_smart_crop_9_16(1.0));
+        assert!(needs_smart_crop_9_16(16.0 / 9.0));
+        assert!(!needs_smart_crop_9_16(9.0 / 16.0));
+
+        // 4. Optimized photo FFmpeg args (`-framerate 1 -loop 1`, `yuva420p`, `veryfast`).
+        let photo_snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: PathBuf::from("C:/tmp/cover.jpg"),
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 54.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1080,
+                source_h: 1080,
+            }],
+            total_duration_secs: 54.0,
+            canvas_aspect_ratio: 1.0,
+        };
+        let v_args = build_ffmpeg_video_args(&photo_snap, &settings, &[false], Path::new("C:/tmp/out.mp4"));
+        let joined = v_args.join(" ");
+        assert!(joined.contains("-framerate 1 -loop 1"));
+        assert!(joined.contains("-preset veryfast"));
+        assert!(joined.contains("[0:v]format=yuv420p[vbase]"));
+        assert!(joined.contains("format=yuva420p"));
+        assert!(joined.contains(":format=auto"));
     }
 }

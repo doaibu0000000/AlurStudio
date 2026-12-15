@@ -1684,6 +1684,8 @@ pub fn show_editor_workspace(
         ) {
             ui_state.show_toast(msg, ui.input(|i| i.time));
         }
+    } else if let Some(msg) = ui_state.export_dialog.poll_background_completion(ui.ctx()) {
+        ui_state.show_toast(msg, ui.input(|i| i.time));
     }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);

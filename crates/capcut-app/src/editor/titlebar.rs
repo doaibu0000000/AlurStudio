@@ -58,6 +58,11 @@ pub(super) fn trigger_open_export_dialog(
     ui_state.pro_popup_open = false;
     ui_state.share_dialog_open = false;
     ui_state.credits_usage_dialog_open = false;
+    if ui_state.export_dialog.is_compiling_in_background() {
+        ui_state.empty_export_alert_open = false;
+        ui_state.export_dialog.open = true;
+        return;
+    }
     if state.timeline_clips.is_empty() {
         ui_state.empty_export_alert_open = true;
         return;
