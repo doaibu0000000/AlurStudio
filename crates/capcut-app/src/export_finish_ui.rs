@@ -739,8 +739,10 @@ pub fn format_capcut_compact_duration(duration_secs: f64) -> String {
 /// Builds the exact CapCut 10.0 `ExportCompileRightPanel.qml` metadata rows
 /// (`VECreator.dll` `ExportCompileRightPanelModel` `0x1847de601..0x1847dfac1`):
 /// - Video mode (`video_enabled`): 9 rows (`Video Name`, `Duration`, `Size`, `Resolution`, `Bitrate`, `Codec`, `Format`, `Color space`, `Frame rate`).
-/// - Audio-only mode (`!video_enabled && audio_enabled && !gif_enabled && !captions_enabled`, `0x1847def91`):
+/// - Audio-only mode (`!video_enabled && audio_enabled && !gif_enabled && !captions_enabled`, `type == 2`, `0x1847def91`):
 ///   exact 4 rows (`Name`, `Duration`, `Size`, `Format` -> `MP3`/`WAV`/`AAC`/`FLAC`).
+/// - GIF-only mode (`!video_enabled && !audio_enabled && gif_enabled && !captions_enabled`, `type == 3`, `0x1847def91`):
+///   exact 4 rows (`Name`, `Duration`, `Size`, `Format` -> `GIF`).
 #[must_use]
 pub fn build_compiling_summary_rows(
     settings: &ExportSettings,
@@ -751,7 +753,16 @@ pub fn build_compiling_summary_rows(
         && !settings.gif_enabled
         && settings.audio_enabled
         && !settings.captions_enabled;
-    if audio_only {
+    let gif_only = !settings.video_enabled
+        && !settings.audio_enabled
+        && settings.gif_enabled
+        && !settings.captions_enabled;
+    if audio_only || gif_only {
+        let fmt_val = if audio_only {
+            settings.audio_format.label().to_owned()
+        } else {
+            "GIF".to_owned()
+        };
         return vec![
             ("Name:".to_owned(), settings.title.clone()),
             (
@@ -762,7 +773,7 @@ pub fn build_compiling_summary_rows(
                 "Size:".to_owned(),
                 format!("{}(Estimated)", format_file_size(est)),
             ),
-            ("Format:".to_owned(), settings.audio_format.label().to_owned()),
+            ("Format:".to_owned(), fmt_val),
         ];
     }
     let name_key = if settings.video_enabled {
