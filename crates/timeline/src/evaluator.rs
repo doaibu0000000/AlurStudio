@@ -452,6 +452,54 @@ impl EditorWorkspaceState {
         Some((clip, asset))
     }
 
+    /// Resolves ALL visible visual (`Video` / `Photo`) Timeline clips covering `time_secs`,
+    /// ordered strictly bottom-to-top by `(track_index, id)` (Main Track `0` at bottom ->
+    /// Overlay `1` -> Overlay `2` -> ...), matching CapCut 10.0's `render_index_track_mode_on`
+    /// multi-track layer compositing (`videoeditor.dll` `0x3369140`).
+    ///
+    /// Returns an empty `Vec` inside empty gaps or when all covering tracks are hidden, holding
+    /// all ending visual layers' last frames only when parked at the end of the Timeline
+    /// (`time_secs >= timeline_duration_secs() - 0.05`).
+    #[must_use]
+    pub fn active_visible_video_clips_at(
+        &self,
+        time_secs: f64,
+    ) -> Vec<(&TimelineClip, &ImportedMediaAsset)> {
+        let mut layers: Vec<(&TimelineClip, &ImportedMediaAsset)> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+            .filter(|c| !c.quick_tools.is_extracted_audio)
+            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
+            .filter_map(|c| {
+                let asset = self.media_by_id(c.media_id)?;
+                matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                    .then_some((c, asset))
+            })
+            .collect();
+
+        if layers.is_empty() {
+            let total = self.timeline_duration_secs();
+            if total > 0.0 && time_secs >= total - 0.05 {
+                layers = self
+                    .timeline_clips
+                    .iter()
+                    .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
+                    .filter(|c| !c.quick_tools.is_extracted_audio)
+                    .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
+                    .filter_map(|c| {
+                        let asset = self.media_by_id(c.media_id)?;
+                        matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                            .then_some((c, asset))
+                    })
+                    .collect();
+            }
+        }
+
+        layers.sort_by_key(|(c, _)| (c.track_index, c.id));
+        layers
+    }
+
     /// Resolves the topmost visible visual (`Video` / `Photo`) Timeline clip covering `time_secs`.
     /// Unlike `active_timeline_clip_at`, returns `None` inside empty gaps or when all covering
     /// tracks are hidden, holding the ending clip's last frame only when parked at the end of the
@@ -461,34 +509,41 @@ impl EditorWorkspaceState {
         &self,
         time_secs: f64,
     ) -> Option<(&TimelineClip, &ImportedMediaAsset)> {
-        let is_visual = |c: &&TimelineClip| {
-            !c.quick_tools.is_extracted_audio
-                && self
-                    .media_by_id(c.media_id)
-                    .is_some_and(|a| matches!(a.kind, MediaAssetKind::Video | MediaAssetKind::Photo))
-        };
-        let clip = self
+        self.active_visible_video_clips_at(time_secs)
+            .into_iter()
+            .last()
+    }
+
+    /// Collects all visible `Video` clips starting within `(time_secs, time_secs + lookahead_secs]`
+    /// that are not already active at `time_secs`, ordered by `(start_secs, track_index, id)`,
+    /// so `TimelinePlaybackEngine` can pre-warm multi-track video decoders with 0ms latency.
+    #[must_use]
+    pub fn upcoming_visible_video_clips_after(
+        &self,
+        time_secs: f64,
+        lookahead_secs: f64,
+    ) -> Vec<(f64, &TimelineClip, &ImportedMediaAsset)> {
+        if lookahead_secs <= 0.0 {
+            return Vec::new();
+        }
+        let horizon = time_secs + lookahead_secs;
+        let mut upcoming: Vec<(f64, &TimelineClip, &ImportedMediaAsset)> = self
             .timeline_clips
             .iter()
             .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
-            .filter(is_visual)
-            .filter(|c| time_secs >= c.start_secs && time_secs < c.end_secs())
-            .max_by_key(|c| (c.track_index, c.id))
-            .or_else(|| {
-                let total = self.timeline_duration_secs();
-                if total > 0.0 && time_secs >= total - 0.05 {
-                    self.timeline_clips
-                        .iter()
-                        .filter(|c| !c.disabled && !self.is_track_hidden(c.track_index))
-                        .filter(is_visual)
-                        .filter(|c| (time_secs - c.end_secs()).abs() <= 0.05)
-                        .max_by_key(|c| (c.track_index, c.id))
-                } else {
-                    None
-                }
-            })?;
-        let asset = self.media_by_id(clip.media_id)?;
-        Some((clip, asset))
+            .filter(|c| !c.quick_tools.is_extracted_audio)
+            .filter(|c| c.start_secs > time_secs + 1e-4 && c.start_secs <= horizon)
+            .filter_map(|c| {
+                let asset = self.media_by_id(c.media_id)?;
+                (asset.kind == MediaAssetKind::Video).then_some((c.start_secs, c, asset))
+            })
+            .collect();
+        upcoming.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.track_index.cmp(&b.1.track_index))
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        upcoming
     }
 
     /// Looks ahead up to `lookahead_secs` after `time_secs` for the earliest visible video clip

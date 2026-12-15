@@ -153,10 +153,11 @@ fn seek_worker_coalesces_latest_and_flush_discards_stale_results() {
     worker.enqueue_without_spawn_for_test(1, 4.5, SeekMode::FastScrub);
     worker.enqueue_without_spawn_for_test(1, 7.2, SeekMode::Exact);
 
-    // Latest-wins: only the newest seek (`7.2s`, `Exact`) remains queued.
+    // Latest-wins: only the newest seek (`7.2s`, `Exact`) remains queued for slot 0.
     {
         let g = worker.state.0.lock().unwrap();
-        let req = g.pending.as_ref().expect("pending seek present");
+        assert_eq!(g.pending.len(), 1);
+        let req = &g.pending[0];
         assert!((req.time_secs - 7.2).abs() < 1e-6);
         assert_eq!(req.mode, SeekMode::Exact);
     }
@@ -164,10 +165,11 @@ fn seek_worker_coalesces_latest_and_flush_discards_stale_results() {
     // Simulate a completed frame from generation 1, then FlushSeekCmd (`flush_and_cancel`).
     let gen_before = worker.generation.load(Ordering::Acquire);
     {
-        let mut out = worker.latest_result.lock().unwrap();
-        *out = Some((
+        let mut out = worker.latest_results.lock().unwrap();
+        out.push((
             gen_before,
             SeekResult {
+                slot_key: 0,
                 asset_id: 1,
                 mode: SeekMode::Exact,
                 image: RgbaFrame::from_rgba(2, 2, vec![0; 16]),
@@ -175,9 +177,66 @@ fn seek_worker_coalesces_latest_and_flush_discards_stale_results() {
         ));
     }
     worker.flush_and_cancel();
-    assert!(worker.state.0.lock().unwrap().pending.is_none());
+    assert!(worker.state.0.lock().unwrap().pending.is_empty());
     assert!(worker.poll_result().is_none());
     assert!(worker.generation.load(Ordering::Acquire) > gen_before);
+}
+
+#[test]
+fn seek_worker_multi_slot_coalesces_per_layer_without_dropping_siblings() {
+    let mut worker = SeekFrameWorker::default();
+    worker.enqueue_slot_without_spawn_for_test(10, 1, 1.0, SeekMode::FastScrub);
+    worker.enqueue_slot_without_spawn_for_test(11, 2, 2.0, SeekMode::FastScrub);
+    // Repeated update for slot 10 overwrites slot 10 in-place while preserving slot 11!
+    worker.enqueue_slot_without_spawn_for_test(10, 1, 3.5, SeekMode::Exact);
+
+    {
+        let g = worker.state.0.lock().unwrap();
+        assert_eq!(g.pending.len(), 2);
+        let s10 = g.pending.iter().find(|r| r.slot_key == 10).unwrap();
+        let s11 = g.pending.iter().find(|r| r.slot_key == 11).unwrap();
+        assert!((s10.time_secs - 3.5).abs() < 1e-6);
+        assert_eq!(s10.mode, SeekMode::Exact);
+        assert!((s11.time_secs - 2.0).abs() < 1e-6);
+        assert_eq!(s11.mode, SeekMode::FastScrub);
+    }
+
+    // `retain_slots` drops inactive layers while keeping active sibling slots queued.
+    worker.retain_slots(&[11]);
+    {
+        let g = worker.state.0.lock().unwrap();
+        assert_eq!(g.pending.len(), 1);
+        assert_eq!(g.pending[0].slot_key, 11);
+    }
+
+    // Completed results from multiple overlapping layers drain together via `poll_results`.
+    let cur_gen = worker.generation.load(Ordering::Acquire);
+    {
+        let mut out = worker.latest_results.lock().unwrap();
+        out.push((
+            cur_gen,
+            SeekResult {
+                slot_key: 10,
+                asset_id: 1,
+                mode: SeekMode::Exact,
+                image: RgbaFrame::from_rgba(2, 2, vec![0; 16]),
+            },
+        ));
+        out.push((
+            cur_gen,
+            SeekResult {
+                slot_key: 11,
+                asset_id: 2,
+                mode: SeekMode::Exact,
+                image: RgbaFrame::from_rgba(2, 2, vec![255; 16]),
+            },
+        ));
+    }
+    let drained = worker.poll_results();
+    assert_eq!(drained.len(), 2);
+    assert_eq!(drained[0].slot_key, 10);
+    assert_eq!(drained[1].slot_key, 11);
+    assert!(worker.poll_results().is_empty());
 }
 
 

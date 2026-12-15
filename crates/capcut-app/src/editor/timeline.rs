@@ -1619,28 +1619,24 @@ pub(super) fn show_timeline_panel(
                 .preview_axis_last_audio_secs
                 .is_none_or(|prev| (prev - hover_t).abs() >= 0.04);
             if audio_ok && moved_enough && (now - ui_state.preview_axis_last_audio_at) >= 0.055 {
-                if let Some((clip, asset)) = state.active_timeline_clip_at(hover_t) {
-                    if matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio)
-                        && !clip.disabled
-                        && !state.is_track_audio_silenced(clip.track_index)
-                    {
-                        let gain = clip.volume_linear_gain();
-                        if gain > 1e-4 {
-                            let src_t = timeline_clip_source_secs(
-                                clip.start_secs,
-                                clip.trim_in_secs,
-                                clip.trim_out_secs,
-                                hover_t,
-                            );
-                            ui_state.audio_scrub_worker.request_grain(
-                                asset.path.clone(),
-                                src_t,
-                                gain,
-                            );
-                            ui_state.preview_axis_last_audio_secs = Some(hover_t);
-                            ui_state.preview_axis_last_audio_at = now;
-                        }
-                    }
+                let audible = state
+                    .active_audio_clips_at(hover_t)
+                    .into_iter()
+                    .rev()
+                    .find(|(clip, _)| {
+                        !state.is_track_audio_silenced(clip.track_index)
+                            && clip.volume_linear_gain() > 1e-4
+                    });
+                if let Some((clip, asset)) = audible {
+                    let gain = clip.volume_linear_gain();
+                    let src_t = timeline_clip_effective_source_secs(clip, hover_t);
+                    ui_state.audio_scrub_worker.request_grain(
+                        asset.path.clone(),
+                        src_t,
+                        gain,
+                    );
+                    ui_state.preview_axis_last_audio_secs = Some(hover_t);
+                    ui_state.preview_axis_last_audio_at = now;
                 }
             }
         }

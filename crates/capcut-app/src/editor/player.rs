@@ -642,11 +642,16 @@ pub(super) fn show_player_panel(
         .map(|(_, sample)| sample)
         .or(ui_state.preview_axis_hover_secs)
         .unwrap_or(state.timeline_playhead_secs);
-    let active_timeline = selected_asset.is_none().then(|| {
+    let active_layers: Vec<(TimelineClip, ImportedMediaAsset)> = if selected_asset.is_none() {
         state
-            .active_visible_video_clip_at(display_timeline_sample_secs)
+            .active_visible_video_clips_at(display_timeline_sample_secs)
+            .into_iter()
             .map(|(c, a)| (c.clone(), a.clone()))
-    }).flatten();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut active_timeline = active_layers.last().cloned();
     let has_timeline = !state.timeline_clips.is_empty();
     let zoom_factor = ui_state.player_zoom.factor();
     if zoom_factor <= 1.0 + 1e-4 {
@@ -772,19 +777,25 @@ pub(super) fn show_player_panel(
         }
     } else if has_timeline {
         let canvas_dims = state.timeline_canvas_dimensions().or_else(|| {
-            active_timeline.as_ref().and_then(|(_, a)| {
+            active_layers.first().and_then(|(_, a)| {
                 (a.width > 0 && a.height > 0).then_some((a.width, a.height))
             })
         });
         let (canvas_w, canvas_h) = canvas_dims.map_or_else(
             || {
-                active_timeline
-                    .as_ref()
-                    .and_then(|(_, a)| {
+                active_layers
+                    .first()
+                    .and_then(|(c, a)| {
                         ui_state
-                            .player_live_texture
-                            .as_ref()
+                            .timeline_clip_textures
+                            .get(&c.id)
                             .and_then(|(id, tex)| (*id == a.id).then_some(tex))
+                            .or_else(|| {
+                                ui_state
+                                    .player_live_texture
+                                    .as_ref()
+                                    .and_then(|(id, tex)| (*id == a.id).then_some(tex))
+                            })
                             .or_else(|| ui_state.media_textures.get(&a.id))
                             .map(|tex| {
                                 let ts = tex.resolution_vec2();
@@ -815,7 +826,7 @@ pub(super) fn show_player_panel(
 
             // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: process direct canvas transform
             // interactions (move, corner scale, rotate, top-left delete, click-to-select) BEFORE
-            // painting the video frame so both video and selection handles move with zero-frame lag.
+            // painting the video frames so every layer and selection handle moves with 0-frame lag.
             let minimap_rect = (zoom_factor > 1.0 + 1e-4)
                 .then(|| {
                     compute_player_minimap_layout(
@@ -838,112 +849,32 @@ pub(super) fn show_player_panel(
                 ui_state,
             );
 
-            // Re-read the active visible video clip after interactive transform / delete updates.
-            let active_timeline = state
-                .active_visible_video_clip_at(display_timeline_sample_secs)
-                .map(|(c, a)| (c.clone(), a.clone()));
+            // Re-read ALL visible visual layers (bottom-to-top: Main Track 0 -> Overlay 1 -> 2 -> ...)
+            // after interactive transform / delete updates.
+            let active_layers: Vec<(TimelineClip, ImportedMediaAsset)> = state
+                .active_visible_video_clips_at(display_timeline_sample_secs)
+                .into_iter()
+                .map(|(c, a)| (c.clone(), a.clone()))
+                .collect();
+            active_timeline = active_layers.last().cloned();
 
-            // Black composition viewport canvas (`base_rect`), shown even in empty gaps or when hidden.
+            // Black composition viewport canvas (`base_rect`), shown behind Track 0 and in empty gaps.
             let canvas_painter = ui.painter().with_clip_rect(canvas_rect);
             canvas_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
 
-            if let Some((ref clip, ref asset)) = active_timeline {
-                let src_w = if asset.width > 0 { asset.width as f32 } else { canvas_w };
-                let src_h = if asset.height > 0 { asset.height as f32 } else { canvas_h };
-                let src_time = timeline_clip_effective_source_secs(clip, display_timeline_sample_secs);
-                if asset.kind == MediaAssetKind::Video {
-                    ui_state
-                        .scrub_cache
-                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
-                }
-                if asset.kind == MediaAssetKind::Video && !state.is_playing {
-                    let target_phys = media_playback::compute_viewport_playback_dimensions(
-                        asset.width,
-                        asset.height,
-                        frame_phys.0,
-                        frame_phys.1,
-                    );
-                    if ui_state.playhead_scrubbing || preview_hovering || trim_previewing {
-                        // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
-                        // 0ms synchronous GPU texture swap from `ScrubCacheManager`, falling back
-                        // to ONE coalesced `FastScrub` worker only before the cache covers `src_time`.
-                        ui_state.timeline_still_key = None;
-                        ui_state.timeline_seek_dirty = false;
-                        if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, src_time, 0.35) {
-                            let bucket = (src_time * 30.0).round() as i64;
-                            if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
-                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
-                                ui_state.seek_worker.request(
-                                    asset.id,
-                                    asset.path.clone(),
-                                    src_time,
-                                    target_phys,
-                                    SeekMode::FastScrub,
-                                    ui.ctx().clone(),
-                                );
-                            }
-                        }
-                    } else {
-                        let src_ms = (src_time * 1000.0).round() as i64;
-                        let req_key = (clip.id, target_phys.0, target_phys.1, src_ms);
-                        if ui_state.timeline_still_key != Some(req_key) {
-                            ui_state.timeline_still_key = Some(req_key);
-                            ui_state.last_fast_scrub_key = None;
-                            // On direct ruler jumps (or when no live texture exists for this asset),
-                            // swap in the nearest cached frame synchronously before Exact Lanczos-3 arrives.
-                            let needs_instant_preview = ui_state.timeline_seek_dirty
-                                || ui_state
-                                    .player_live_texture
-                                    .as_ref()
-                                    .is_none_or(|(id, _)| *id != asset.id);
-                            if needs_instant_preview {
-                                let _ = ui_state.apply_cached_scrub_frame(
-                                    ui.ctx(),
-                                    asset.id,
-                                    src_time,
-                                    0.35,
-                                );
-                            }
-                            ui_state.timeline_seek_dirty = false;
-                            ui_state.seek_worker.request(
-                                asset.id,
-                                asset.path.clone(),
-                                src_time,
-                                target_phys,
-                                SeekMode::Exact,
-                                ui.ctx().clone(),
-                            );
-                        }
-                    }
-                }
-
-                let preview_tex = ui_state
-                    .player_live_texture
-                    .as_ref()
-                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                    .or_else(|| ui_state.media_textures.get(&asset.id));
-                let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-                let eff_tf = clip.effective_transform_at(display_timeline_sample_secs);
-                let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
-                if let Some(tex) = preview_tex {
-                    if visible_canvas_clip.is_positive() {
-                        let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
-                        if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
-                            clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
-                        } else {
-                            paint_rotated_image_mirrored(
-                                &clip_painter,
-                                tex.id(),
-                                draw_rect.center(),
-                                draw_rect.size(),
-                                eff_tf.rotate_deg.to_radians(),
-                                clip.quick_tools.mirror_h,
-                                Color32::WHITE,
-                            );
-                        }
-                    }
-                }
-            }
+            paint_timeline_composited_layers(
+                ui,
+                state,
+                ui_state,
+                &active_layers,
+                display_timeline_sample_secs,
+                base_rect,
+                visible_canvas_clip,
+                canvas_w,
+                canvas_h,
+                frame_phys,
+                ui_state.playhead_scrubbing || preview_hovering || trim_previewing,
+            );
 
             // CapCut `PlayerSafeArea.qml`: operator 5%/10% safe frame and `9:16` social-media HUD mask.
             let active_social = if timeline_canvas_safe_area_valid {
@@ -972,6 +903,7 @@ pub(super) fn show_player_panel(
                 base_rect,
                 canvas_w,
                 canvas_h,
+                display_timeline_sample_secs,
                 state,
                 ui_state,
                 edit_hovered_corner,
@@ -2565,38 +2497,217 @@ pub(super) fn format_capcut_player_rotation(deg: f32) -> String {
     }
 }
 
-/// Collects visible visual (`Video`/`Photo`) Timeline clips spanning the current playhead, ordered
-/// topmost-track first (Audio clips are excluded so they never draw a transform box on the black canvas).
-pub(super) fn active_visible_clips_at_playhead(state: &EditorWorkspaceState) -> Vec<u64> {
-    let total = state.timeline_duration_secs();
-    let mut clips: Vec<(usize, u64)> = state
-        .timeline_clips
+/// Composites ALL active visible visual (`Video` / `Photo`) Timeline layers bottom-to-top
+/// (`Track 0 -> Track 1 -> Track 2 -> ...`) inside `base_rect` (strictly clipped to
+/// `visible_canvas_clip`), matching CapCut 10.0 `render_index_track_mode_on` multi-layer
+/// compositing (`videoeditor.dll` `0x3369140`). Each layer independently fits inside `base_rect`,
+/// applies its own Transform (`Scale` / `Position` / `Rotate` / `Mirror`), and requests its own
+/// per-clip `ScrubCacheManager` / `SeekFrameWorker` slot when paused or scrubbing.
+#[allow(clippy::too_many_arguments)]
+fn paint_timeline_composited_layers(
+    ui: &egui::Ui,
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    active_layers: &[(TimelineClip, ImportedMediaAsset)],
+    display_sample_secs: f64,
+    base_rect: Rect,
+    visible_canvas_clip: Rect,
+    canvas_w: f32,
+    canvas_h: f32,
+    frame_phys: (u32, u32),
+    scrubbing_now: bool,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    ui_state.prune_dead_timeline_clip_caches(state);
+
+    if scrubbing_now {
+        ui_state.clear_timeline_still_keys();
+        ui_state.timeline_seek_dirty = false;
+    } else if !state.is_playing && ui_state.timeline_still_key.is_none() {
+        // Any external invalidation (`timeline_still_key = None`) refreshes all active video layers.
+        ui_state.timeline_clip_still_keys.clear();
+    }
+
+    let topmost_video_clip_id = active_layers
         .iter()
-        .filter(|c| !c.disabled && !state.is_track_hidden(c.track_index))
-        .filter(|c| {
-            matches!(
-                state.effective_clip_kind(c),
-                Some(MediaAssetKind::Video | MediaAssetKind::Photo)
-            )
-        })
-        .filter(|c| {
-            (state.timeline_playhead_secs >= c.start_secs
-                && state.timeline_playhead_secs < c.end_secs())
-                || (total > 0.0
-                    && state.timeline_playhead_secs >= total - 0.05
-                    && (state.timeline_playhead_secs - c.end_secs()).abs() <= 0.05)
-        })
-        .map(|c| (c.track_index, c.id))
-        .collect();
-    clips.sort_by(|a, b| b.cmp(a));
-    clips.into_iter().map(|(_, id)| id).collect()
+        .rev()
+        .find(|(_, a)| a.kind == MediaAssetKind::Video)
+        .map(|(c, _)| c.id);
+    let mut active_video_slots: Vec<u64> = Vec::new();
+    let mut topmost_still_key: Option<(u64, u32, u32, i64)> = None;
+
+    for (clip, asset) in active_layers {
+        let src_time = timeline_clip_effective_source_secs(clip, display_sample_secs);
+        let mirror_primary = topmost_video_clip_id == Some(clip.id);
+
+        if asset.kind == MediaAssetKind::Video {
+            active_video_slots.push(clip.id);
+            ui_state
+                .scrub_cache
+                .ensure_cached(asset, frame_phys, ui.ctx().clone());
+            if !state.is_playing {
+                let target_phys = media_playback::compute_viewport_playback_dimensions(
+                    asset.width,
+                    asset.height,
+                    frame_phys.0,
+                    frame_phys.1,
+                );
+                if scrubbing_now {
+                    // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
+                    // 0ms synchronous GPU texture swap per layer, falling back to per-slot
+                    // coalesced `FastScrub` only before `ScrubCacheManager` covers `src_time`.
+                    if !ui_state.apply_cached_scrub_frame_for_clip(
+                        ui.ctx(),
+                        clip.id,
+                        asset.id,
+                        src_time,
+                        0.35,
+                        mirror_primary,
+                    ) {
+                        let bucket = (src_time * 30.0).round() as i64;
+                        if ui_state.timeline_clip_fast_scrub_keys.get(&clip.id) != Some(&bucket) {
+                            ui_state.timeline_clip_fast_scrub_keys.insert(clip.id, bucket);
+                            if mirror_primary {
+                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
+                            }
+                            ui_state.seek_worker.request_for_slot(
+                                clip.id,
+                                asset.id,
+                                asset.path.clone(),
+                                src_time,
+                                target_phys,
+                                SeekMode::FastScrub,
+                                ui.ctx().clone(),
+                            );
+                        }
+                    }
+                } else {
+                    let src_ms = (src_time * 1000.0).round() as i64;
+                    let per_clip_key = (target_phys.0, target_phys.1, src_ms);
+                    if mirror_primary {
+                        topmost_still_key = Some((clip.id, target_phys.0, target_phys.1, src_ms));
+                    }
+                    if ui_state.timeline_clip_still_keys.get(&clip.id) != Some(&per_clip_key) {
+                        ui_state
+                            .timeline_clip_still_keys
+                            .insert(clip.id, per_clip_key);
+                        ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+                        if mirror_primary {
+                            ui_state.last_fast_scrub_key = None;
+                        }
+                        let needs_instant_preview = ui_state.timeline_seek_dirty
+                            || ui_state
+                                .timeline_clip_textures
+                                .get(&clip.id)
+                                .is_none_or(|(id, _)| *id != asset.id);
+                        if needs_instant_preview {
+                            let _ = ui_state.apply_cached_scrub_frame_for_clip(
+                                ui.ctx(),
+                                clip.id,
+                                asset.id,
+                                src_time,
+                                0.35,
+                                mirror_primary,
+                            );
+                        }
+                        ui_state.seek_worker.request_for_slot(
+                            clip.id,
+                            asset.id,
+                            asset.path.clone(),
+                            src_time,
+                            target_phys,
+                            SeekMode::Exact,
+                            ui.ctx().clone(),
+                        );
+                    }
+                }
+            }
+        }
+
+        let preview_tex = if asset.kind == MediaAssetKind::Photo {
+            ui_state.media_textures.get(&asset.id)
+        } else {
+            ui_state
+                .timeline_clip_textures
+                .get(&clip.id)
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .or_else(|| {
+                    ui_state
+                        .player_live_texture
+                        .as_ref()
+                        .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                })
+                .or_else(|| ui_state.media_textures.get(&asset.id))
+        };
+
+        let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
+            (asset.width as f32, asset.height as f32)
+        } else if let Some(tex) = preview_tex {
+            let ts = tex.resolution_vec2();
+            if ts.x > 0.0 && ts.y > 0.0 {
+                (ts.x, ts.y)
+            } else {
+                (canvas_w, canvas_h)
+            }
+        } else {
+            (canvas_w, canvas_h)
+        };
+
+        let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
+        let eff_tf = clip.effective_transform_at(display_sample_secs);
+        let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
+        if let Some(tex) = preview_tex {
+            if visible_canvas_clip.is_positive() {
+                let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
+                if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
+                    clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                } else {
+                    paint_rotated_image_mirrored(
+                        &clip_painter,
+                        tex.id(),
+                        draw_rect.center(),
+                        draw_rect.size(),
+                        eff_tf.rotate_deg.to_radians(),
+                        clip.quick_tools.mirror_h,
+                        Color32::WHITE,
+                    );
+                }
+            }
+        }
+    }
+
+    if !state.is_playing {
+        ui_state.seek_worker.retain_slots(&active_video_slots);
+        if !scrubbing_now {
+            ui_state.timeline_seek_dirty = false;
+            ui_state.timeline_still_key = topmost_still_key;
+        }
+    }
 }
 
-/// Resolves a clip's `(src_w, media_fit, draw_rect, geometry)` on the Player canvas at the
-/// current playhead time (evaluating any active Transform keyframes).
+/// Collects visible visual (`Video`/`Photo`) Timeline clips spanning `sample_secs`, ordered
+/// topmost-track first (Audio clips are excluded so they never draw a transform box on the canvas).
+pub(super) fn active_visible_clips_at(state: &EditorWorkspaceState, sample_secs: f64) -> Vec<u64> {
+    state
+        .active_visible_video_clips_at(sample_secs)
+        .into_iter()
+        .rev()
+        .map(|(c, _)| c.id)
+        .collect()
+}
+
+/// Collects visible visual (`Video`/`Photo`) Timeline clips spanning the current playhead, ordered
+/// topmost-track first.
+pub(super) fn active_visible_clips_at_playhead(state: &EditorWorkspaceState) -> Vec<u64> {
+    active_visible_clips_at(state, state.timeline_playhead_secs)
+}
+
+/// Resolves a clip's `(src_w, media_fit, draw_rect, geometry)` on the Player canvas at
+/// `sample_secs` (evaluating any active Transform keyframes).
 pub(super) fn resolve_clip_edit_layout(
     state: &EditorWorkspaceState,
     clip: &TimelineClip,
+    sample_secs: f64,
     base_rect: Rect,
     canvas_w: f32,
     canvas_h: f32,
@@ -2606,7 +2717,7 @@ pub(super) fn resolve_clip_edit_layout(
         .filter(|a| a.width > 0 && a.height > 0)
         .map_or((canvas_w, canvas_h), |a| (a.width as f32, a.height as f32));
     let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-    let eff_tf = clip.effective_transform_at(state.timeline_playhead_secs);
+    let eff_tf = clip.effective_transform_at(sample_secs);
     let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
     let geom = compute_player_edit_geometry(draw_rect, eff_tf.rotate_deg);
     (src_w, media_fit, draw_rect, geom)
@@ -2670,8 +2781,14 @@ pub(super) fn update_player_edit_control_interaction(
             if let Some(clip_snap) = clip_snapshot {
                 let playhead_t = state.timeline_playhead_secs;
                 let eff_tf = clip_snap.effective_transform_at(playhead_t);
-                let (src_w, media_fit, draw_rect, _) =
-                    resolve_clip_edit_layout(state, &clip_snap, base_rect, canvas_w, canvas_h);
+                let (src_w, media_fit, draw_rect, _) = resolve_clip_edit_layout(
+                    state,
+                    &clip_snap,
+                    playhead_t,
+                    base_rect,
+                    canvas_w,
+                    canvas_h,
+                );
                 let unit = (media_fit.width() / src_w.max(1.0)).max(1e-5);
                 let uniform_scale = eff_tf.uniform_scale;
                 let cur_rot = eff_tf.rotate_deg;
@@ -2867,8 +2984,14 @@ pub(super) fn update_player_edit_control_interaction(
     let mut hovered_corner: Option<(PlayerEditCorner, f32)> = None;
     if let Some(ref sel) = selected_clip {
         if !state.is_track_locked(sel.track_index) {
-            let (_, _, _, geom) =
-                resolve_clip_edit_layout(state, sel, base_rect, canvas_w, canvas_h);
+            let (_, _, _, geom) = resolve_clip_edit_layout(
+                state,
+                sel,
+                state.timeline_playhead_secs,
+                base_rect,
+                canvas_w,
+                canvas_h,
+            );
             if geom.dots_visible && pos.distance(geom.lt) > close_hit_r {
                 for corner in [
                     PlayerEditCorner::Rb,
@@ -2897,9 +3020,17 @@ pub(super) fn update_player_edit_control_interaction(
         }
     };
 
-    // Priority 1–4: active selected clip's `dotLT` (delete), scale corners, `rotationBtn`, or body.
+    // Priority 1–3: active selected clip's handles (`dotLT` delete, scale corners, `rotationBtn`).
+    // Handles float above all video layers (`EditControl.qml:1546-1902`).
     if let Some(ref sel) = selected_clip {
-        let (_, _, _, geom) = resolve_clip_edit_layout(state, sel, base_rect, canvas_w, canvas_h);
+        let (_, _, _, geom) = resolve_clip_edit_layout(
+            state,
+            sel,
+            state.timeline_playhead_secs,
+            base_rect,
+            canvas_w,
+            canvas_h,
+        );
         let locked = state.is_track_locked(sel.track_index);
 
         if !locked && pos.distance(geom.lt) <= close_hit_r {
@@ -2908,7 +3039,7 @@ pub(super) fn update_player_edit_control_interaction(
                 if state.timeline_clips.is_empty() {
                     pause_playback(state, ui_state);
                 }
-                ui_state.timeline_still_key = None;
+                ui_state.clear_timeline_still_keys();
                 ui.ctx().request_repaint();
             }
             return None;
@@ -2974,33 +3105,23 @@ pub(super) fn update_player_edit_control_interaction(
             ui.ctx().request_repaint();
             return None;
         }
-
-        if point_in_rotated_box(pos, geom.center, geom.size, geom.rotation_deg) {
-            if !locked {
-                pause_playback(state, ui_state);
-                ui_state.player_edit_drag = Some(PlayerEditDragState {
-                    clip_id: sel.id,
-                    undo_snapshot: state.timeline_clips.clone(),
-                    mode: PlayerEditDragMode::Move {
-                        grab_offset: pos - geom.center,
-                        press_pos: pos,
-                        moved: false,
-                    },
-                    guides: PlayerEditSnapGuides::default(),
-                });
-                ui.ctx().request_repaint();
-            }
-            return None;
-        }
     }
 
-    // Priority 5: click an unselected visible clip at the playhead to select & immediately drag it,
-    // or click empty canvas space outside all clips to deselect (`EditControl.qml:657-660`).
+    // Priority 4: top-to-bottom body hit-test across all visible layers at the playhead
+    // (`EditControl.qml:657` `panelViewModel.panePressed`): clicking an upper overlay selects &
+    // drags it even if a lower track was previously selected; clicking an exposed lower-track
+    // area selects & drags that lower layer; clicking empty canvas space deselects.
     let mut hit_clip: Option<(u64, Pos2, bool)> = None;
     for cid in active_ids {
         if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) {
-            let (_, _, _, geom) =
-                resolve_clip_edit_layout(state, clip, base_rect, canvas_w, canvas_h);
+            let (_, _, _, geom) = resolve_clip_edit_layout(
+                state,
+                clip,
+                state.timeline_playhead_secs,
+                base_rect,
+                canvas_w,
+                canvas_h,
+            );
             if point_in_rotated_box(pos, geom.center, geom.size, geom.rotation_deg) {
                 hit_clip = Some((cid, geom.center, state.is_track_locked(clip.track_index)));
                 break;
@@ -3043,6 +3164,7 @@ pub(super) fn paint_player_edit_control_overlay(
     base_rect: Rect,
     canvas_w: f32,
     canvas_h: f32,
+    sample_secs: f64,
     state: &EditorWorkspaceState,
     ui_state: &EditorUiState,
     hovered_corner: Option<(PlayerEditCorner, f32)>,
@@ -3116,8 +3238,10 @@ pub(super) fn paint_player_edit_control_overlay(
         }
     }
 
-    // 2. Active selected visible clip bounding frame & handles (`EditControl.qml:1003-1908`).
-    let active_ids = active_visible_clips_at_playhead(state);
+    // 2. Active selected visible clip bounding frame & handles (`EditControl.qml:1003-1908`),
+    // evaluated at `sample_secs` so yellow `preview_axis` hover shows the box live over active
+    // spans (`f_009`, `f_016`, `f_021`) and hides it when leaving back to inactive spans (`f_023`).
+    let active_ids = active_visible_clips_at(state, sample_secs);
     let selected_clip = active_ids
         .iter()
         .copied()
@@ -3128,7 +3252,7 @@ pub(super) fn paint_player_edit_control_overlay(
         return;
     };
     let (_, _, draw_rect, geom) =
-        resolve_clip_edit_layout(state, sel, base_rect, canvas_w, canvas_h);
+        resolve_clip_edit_layout(state, sel, sample_secs, base_rect, canvas_w, canvas_h);
     let rot_rad = geom.rotation_deg.to_radians();
 
     if geom.rotation_deg.abs() < 1e-4 {
@@ -3808,11 +3932,16 @@ pub(super) fn show_player_fullscreen_overlay(
     let display_timeline_secs = ui_state
         .preview_axis_hover_secs
         .unwrap_or(state.timeline_playhead_secs);
-    let active_timeline = selected_asset.is_none().then(|| {
+    let active_layers: Vec<(TimelineClip, ImportedMediaAsset)> = if selected_asset.is_none() {
         state
-            .active_visible_video_clip_at(display_timeline_secs)
+            .active_visible_video_clips_at(display_timeline_secs)
+            .into_iter()
             .map(|(c, a)| (c.clone(), a.clone()))
-    }).flatten();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let active_timeline = active_layers.last().cloned();
 
     // CapCut `FullScreenToolBar.qml:180-278` shortcuts (`Esc`, `Ctrl+Shift+F`, `Ctrl+F`,
     // `Space`, `Left`/`Right`, `J`/`K`/`L`).
@@ -3987,8 +4116,8 @@ pub(super) fn show_player_fullscreen_overlay(
         }
     } else if has_timeline {
         let canvas_dims = state.timeline_canvas_dimensions().or_else(|| {
-            active_timeline
-                .as_ref()
+            active_layers
+                .first()
                 .and_then(|(_, a)| (a.width > 0 && a.height > 0).then_some((a.width, a.height)))
         });
         let (canvas_w, canvas_h) = canvas_dims.map_or((0.0, 0.0), |(w, h)| (w as f32, h as f32));
@@ -4003,98 +4132,19 @@ pub(super) fn show_player_fullscreen_overlay(
             let stage_painter = ui.painter().with_clip_rect(full);
             stage_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::BLACK);
 
-            if let Some((ref clip, ref asset)) = active_timeline {
-                let src_w = if asset.width > 0 { asset.width as f32 } else { canvas_w };
-                let src_h = if asset.height > 0 { asset.height as f32 } else { canvas_h };
-                let src_time =
-                    timeline_clip_effective_source_secs(clip, state.timeline_playhead_secs);
-                if asset.kind == MediaAssetKind::Video {
-                    ui_state
-                        .scrub_cache
-                        .ensure_cached(asset, frame_phys, ui.ctx().clone());
-                }
-                if asset.kind == MediaAssetKind::Video && !state.is_playing {
-                    let target_phys = media_playback::compute_viewport_playback_dimensions(
-                        asset.width,
-                        asset.height,
-                        frame_phys.0,
-                        frame_phys.1,
-                    );
-                    if ui_state.player_fullscreen_seeking {
-                        ui_state.timeline_still_key = None;
-                        ui_state.timeline_seek_dirty = false;
-                        if !ui_state.apply_cached_scrub_frame(ui.ctx(), asset.id, src_time, 0.35) {
-                            let bucket = (src_time * 30.0).round() as i64;
-                            if ui_state.last_fast_scrub_key != Some((asset.id, bucket)) {
-                                ui_state.last_fast_scrub_key = Some((asset.id, bucket));
-                                ui_state.seek_worker.request(
-                                    asset.id,
-                                    asset.path.clone(),
-                                    src_time,
-                                    target_phys,
-                                    SeekMode::FastScrub,
-                                    ui.ctx().clone(),
-                                );
-                            }
-                        }
-                    } else {
-                        let src_ms = (src_time * 1000.0).round() as i64;
-                        let req_key = (clip.id, target_phys.0, target_phys.1, src_ms);
-                        if ui_state.timeline_still_key != Some(req_key) {
-                            ui_state.timeline_still_key = Some(req_key);
-                            ui_state.last_fast_scrub_key = None;
-                            if ui_state.timeline_seek_dirty
-                                || ui_state
-                                    .player_live_texture
-                                    .as_ref()
-                                    .is_none_or(|(id, _)| *id != asset.id)
-                            {
-                                let _ = ui_state.apply_cached_scrub_frame(
-                                    ui.ctx(),
-                                    asset.id,
-                                    src_time,
-                                    0.35,
-                                );
-                            }
-                            ui_state.timeline_seek_dirty = false;
-                            ui_state.seek_worker.request(
-                                asset.id,
-                                asset.path.clone(),
-                                src_time,
-                                target_phys,
-                                SeekMode::Exact,
-                                ui.ctx().clone(),
-                            );
-                        }
-                    }
-                }
-                let preview_tex = ui_state
-                    .player_live_texture
-                    .as_ref()
-                    .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
-                    .or_else(|| ui_state.media_textures.get(&asset.id));
-                let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-                let eff_tf = clip.effective_transform_at(state.timeline_playhead_secs);
-                let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
-                if let Some(tex) = preview_tex {
-                    if visible_clip.is_positive() {
-                        let clip_painter = ui.painter().with_clip_rect(visible_clip);
-                        if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
-                            clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
-                        } else {
-                            paint_rotated_image_mirrored(
-                                &clip_painter,
-                                tex.id(),
-                                draw_rect.center(),
-                                draw_rect.size(),
-                                eff_tf.rotate_deg.to_radians(),
-                                clip.quick_tools.mirror_h,
-                                Color32::WHITE,
-                            );
-                        }
-                    }
-                }
-            }
+            paint_timeline_composited_layers(
+                ui,
+                state,
+                ui_state,
+                &active_layers,
+                display_timeline_secs,
+                base_rect,
+                visible_clip,
+                canvas_w,
+                canvas_h,
+                frame_phys,
+                ui_state.player_fullscreen_seeking,
+            );
             let active_social = if safe_area_valid {
                 ui_state.player_safe_area
             } else {

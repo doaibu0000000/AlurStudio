@@ -536,6 +536,15 @@ pub struct EditorUiState {
     pub media_filmstrips: HashMap<u64, egui::TextureHandle>,
     pub media_trim_ranges: HashMap<u64, (f32, f32)>,
     pub player_live_texture: Option<(u64, egui::TextureHandle)>,
+    /// Per-Timeline-clip live video frame textures (`clip_id -> (asset_id, TextureHandle)`)
+    /// so overlapping multi-track Video layers composite simultaneously with independent timestamps.
+    pub timeline_clip_textures: HashMap<u64, (u64, egui::TextureHandle)>,
+    /// Per-Timeline-clip last requested paused Exact still decode (`clip_id -> (phys_w, phys_h, src_ms)`).
+    pub timeline_clip_still_keys: HashMap<u64, (u32, u32, i64)>,
+    /// Per-Timeline-clip last uploaded scrub-cache frame (`clip_id -> (asset_id, cache_gen, frame_idx)`).
+    pub timeline_clip_scrub_keys: HashMap<u64, (u64, u64, usize)>,
+    /// Per-Timeline-clip last submitted `FastScrub` bucket (`clip_id -> frame_bucket`).
+    pub timeline_clip_fast_scrub_keys: HashMap<u64, i64>,
     pub player_target_phys_size: (u32, u32),
     /// Physical pixel bounds of the Player canvas (`canvas_rect * ppp`), updated every frame even when empty.
     pub player_canvas_phys_size: (u32, u32),
@@ -929,6 +938,38 @@ impl EditorUiState {
         }
     }
 
+    /// Uploads a decoded frame into a specific Timeline clip's live texture slot, reusing its GPU
+    /// texture handle in-place. When `mirror_to_primary` is true, clones the cheap `Arc`-backed
+    /// handle into `player_live_texture` with zero extra GPU upload for cover/export consumers.
+    pub(super) fn upload_timeline_clip_frame(
+        &mut self,
+        ctx: &egui::Context,
+        clip_id: u64,
+        asset_id: u64,
+        frame_img: egui::ColorImage,
+        mirror_to_primary: bool,
+    ) {
+        let handle = match self.timeline_clip_textures.get_mut(&clip_id) {
+            Some((id, tex)) if *id == asset_id => {
+                tex.set(frame_img, egui::TextureOptions::LINEAR);
+                tex.clone()
+            }
+            _ => {
+                let tex = ctx.load_texture(
+                    format!("ed_tl_clip_live_{clip_id}"),
+                    frame_img,
+                    egui::TextureOptions::LINEAR,
+                );
+                let cloned = tex.clone();
+                self.timeline_clip_textures.insert(clip_id, (asset_id, tex));
+                cloned
+            }
+        };
+        if mirror_to_primary {
+            self.player_live_texture = Some((asset_id, handle));
+        }
+    }
+
     /// Ensures `asset` has a 1:1 physical-pixel Lanczos-3 scrub cache matching the Player canvas.
     fn ensure_asset_scrub_cache(&mut self, asset: &ImportedMediaAsset, ctx: egui::Context) {
         let target_phys = if self.player_canvas_phys_size.0 >= 2 && self.player_canvas_phys_size.1 >= 2 {
@@ -975,12 +1016,86 @@ impl EditorUiState {
         false
     }
 
+    /// Synchronously swaps in the nearest cached scrub frame for one Timeline clip layer
+    /// (`clip_id`, `asset_id`) at `target_secs`, avoiding redundant GPU uploads across sibling layers.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_cached_scrub_frame_for_clip(
+        &mut self,
+        ctx: &egui::Context,
+        clip_id: u64,
+        asset_id: u64,
+        target_secs: f64,
+        max_delta_secs: f64,
+        mirror_to_primary: bool,
+    ) -> bool {
+        let Some((cache_gen, frame_idx)) = self
+            .scrub_cache
+            .lookup_nearest_key(asset_id, target_secs, max_delta_secs)
+        else {
+            return false;
+        };
+        let same_frame_loaded = self.timeline_clip_scrub_keys.get(&clip_id)
+            == Some(&(asset_id, cache_gen, frame_idx))
+            && self
+                .timeline_clip_textures
+                .get(&clip_id)
+                .is_some_and(|(id, _)| *id == asset_id);
+        if same_frame_loaded {
+            if mirror_to_primary {
+                if let Some((id, tex)) = self.timeline_clip_textures.get(&clip_id) {
+                    self.player_live_texture = Some((*id, tex.clone()));
+                }
+            }
+            return true;
+        }
+        if let Some(img) = self.scrub_cache.frame_image(asset_id, cache_gen, frame_idx) {
+            self.upload_timeline_clip_frame(ctx, clip_id, asset_id, img, mirror_to_primary);
+            self.timeline_clip_scrub_keys
+                .insert(clip_id, (asset_id, cache_gen, frame_idx));
+            if mirror_to_primary {
+                self.last_scrub_frame_key = Some((asset_id, cache_gen, frame_idx));
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Invalidates all paused Timeline still-frame decode keys across all visual layers.
+    pub(super) fn clear_timeline_still_keys(&mut self) {
+        self.timeline_still_key = None;
+        self.timeline_clip_still_keys.clear();
+    }
+
+    /// Prunes per-clip GPU texture/key entries for Timeline clips that have been deleted.
+    pub(super) fn prune_dead_timeline_clip_caches(&mut self, state: &EditorWorkspaceState) {
+        if self.timeline_clip_textures.len() > state.timeline_clips.len() {
+            self.timeline_clip_textures
+                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        }
+        if self.timeline_clip_still_keys.len() > state.timeline_clips.len() {
+            self.timeline_clip_still_keys
+                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        }
+        if self.timeline_clip_scrub_keys.len() > state.timeline_clips.len() {
+            self.timeline_clip_scrub_keys
+                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        }
+        if self.timeline_clip_fast_scrub_keys.len() > state.timeline_clips.len() {
+            self.timeline_clip_fast_scrub_keys
+                .retain(|cid, _| state.timeline_clips.iter().any(|c| c.id == *cid));
+        }
+    }
+
     /// Drops any running playback engine and cached Player frames so the Player re-decodes cleanly.
     fn reset_player_cache(&mut self) {
         self.stop_playback();
         self.seek_worker.flush_and_cancel();
         self.scrub_cache.set_playback_active(false);
         self.player_live_texture = None;
+        self.timeline_clip_textures.clear();
+        self.timeline_clip_still_keys.clear();
+        self.timeline_clip_scrub_keys.clear();
+        self.timeline_clip_fast_scrub_keys.clear();
         self.player_still_req_key = None;
         self.media_preview_axis_hover = None;
         self.media_preview_ended_by_hover = false;

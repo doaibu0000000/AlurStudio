@@ -2003,3 +2003,130 @@ fn select_all_timeline_clips_matches_capcut_10_rea() {
     assert!(!st.select_all_timeline_clips());
     assert!(st.selected_timeline_clip_ids_effective().is_empty());
 }
+
+#[test]
+fn active_visible_video_clips_at_orders_bottom_to_top_and_handles_hide_disable_end_hold() {
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    let founders_id = st.add_imported_media(
+        "C:/Media/founders.jpg".to_owned(),
+        "founders.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1000,
+        1000,
+        30.0,
+        "08:57:00".to_owned(),
+    );
+    let night_vid_id = st.add_imported_media(
+        "C:/Media/night_road.mp4".to_owned(),
+        "night_road.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.533,
+        540,
+        960,
+        30.0,
+        "08:57:01".to_owned(),
+    );
+    let pixel_boy_id = st.add_imported_media(
+        "C:/Media/download_5.jpg".to_owned(),
+        "download_5.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1000,
+        880,
+        30.0,
+        "08:57:02".to_owned(),
+    );
+    let audio_id = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        53.6,
+        0,
+        0,
+        30.0,
+        "08:57:03".to_owned(),
+    );
+
+    // Track 0 (Main): 0.0..5.0; Track 1 (Overlay 1): 0.2..53.733; Track 2 (Overlay 2): 2.0..7.0; Audio: 0.0..53.6.
+    let c0 = st
+        .add_media_to_timeline(founders_id, 0.0, 1.0, "08:57:04".to_owned())
+        .unwrap();
+    let c1 = st
+        .add_media_to_timeline_on_track(night_vid_id, 0.0, 1.0, 1, 0.2, false, "08:57:05".to_owned())
+        .unwrap();
+    let c2 = st
+        .add_media_to_timeline_on_track(pixel_boy_id, 0.0, 1.0, 2, 2.0, false, "08:57:06".to_owned())
+        .unwrap();
+    let _ca = st
+        .add_media_to_timeline(audio_id, 0.0, 1.0, "08:57:07".to_owned())
+        .unwrap();
+
+    let ids_at = |state: &EditorWorkspaceState, t: f64| -> Vec<u64> {
+        state
+            .active_visible_video_clips_at(t)
+            .into_iter()
+            .map(|(c, _)| c.id)
+            .collect()
+    };
+
+    // 00:00:00:00 -> only Track 0 (`founders.jpg`).
+    assert_eq!(ids_at(&st, 0.0), vec![c0]);
+    // 00:00:01:01 -> Track 0 underneath Track 1 (`founders` -> `night_road`), excluding Audio track.
+    assert_eq!(ids_at(&st, 1.033), vec![c0, c1]);
+    // 00:00:02:29 -> all 3 visual layers bottom-to-top (`Track 0 -> Track 1 -> Track 2`).
+    assert_eq!(ids_at(&st, 2.967), vec![c0, c1, c2]);
+    // 00:00:06:00 -> Track 0 ended; Track 1 underneath Track 2.
+    assert_eq!(ids_at(&st, 6.0), vec![c1, c2]);
+    // Topmost single helper stays strictly consistent with last element of stack.
+    assert_eq!(
+        st.active_visible_video_clip_at(2.967).map(|(c, _)| c.id),
+        Some(c2)
+    );
+
+    // Upcoming video prewarm lookahead finds Track 1 Video (not Photo clips) before t=0.2.
+    let upcoming: Vec<u64> = st
+        .upcoming_visible_video_clips_after(0.0, 0.65)
+        .into_iter()
+        .map(|(_, c, _)| c.id)
+        .collect();
+    assert_eq!(upcoming, vec![c1]);
+
+    // Hiding Track 1 exposes Track 0 beneath Track 2 without hiding sibling tracks.
+    st.toggle_track_hidden(1);
+    assert_eq!(ids_at(&st, 2.967), vec![c0, c2]);
+
+    // Disabling Track 2 leaves only Track 0 visible at t=2.967.
+    st.timeline_clips.iter_mut().find(|c| c.id == c2).unwrap().disabled = true;
+    assert_eq!(ids_at(&st, 2.967), vec![c0]);
+
+    // End-of-timeline hold preserves all ending visual tracks bottom-to-top.
+    let mut end_st = EditorWorkspaceState::new_project("EndHold", "C:/Drafts");
+    let p1 = end_st.add_imported_media(
+        "C:/Media/a.jpg".to_owned(),
+        "a.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1000,
+        1000,
+        30.0,
+        "08:57:10".to_owned(),
+    );
+    let p2 = end_st.add_imported_media(
+        "C:/Media/b.jpg".to_owned(),
+        "b.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        800,
+        600,
+        30.0,
+        "08:57:11".to_owned(),
+    );
+    let e0 = end_st
+        .add_media_to_timeline(p1, 0.0, 1.0, "08:57:12".to_owned())
+        .unwrap();
+    let e1 = end_st
+        .add_media_to_timeline_on_track(p2, 0.0, 1.0, 1, 0.0, false, "08:57:13".to_owned())
+        .unwrap();
+    assert_eq!(ids_at(&end_st, 5.0), vec![e0, e1]);
+}
