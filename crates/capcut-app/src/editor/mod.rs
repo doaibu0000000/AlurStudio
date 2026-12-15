@@ -2328,7 +2328,7 @@ fn collect_dashed_rounded_rect_primitives(
 }
 
 /// Paints a clean dashed rounded rectangle matching Qt `QUIShapeRectangle` `ShapePath.DashLine`.
-fn paint_dashed_rounded_rect(
+pub(super) fn paint_dashed_rounded_rect(
     painter: &egui::Painter,
     rect: Rect,
     radius: f32,
