@@ -753,7 +753,7 @@ pub fn build_compiling_summary_rows(
     ];
     if settings.video_enabled {
         rows.push(("Resolution:".to_owned(), settings.resolution.label().to_owned()));
-        rows.push(("Bitrate:".to_owned(), settings.bitrate_mode.label().to_owned()));
+        rows.push(("Bitrate:".to_owned(), format_capcut_compiling_bitrate(settings)));
         rows.push(("Codec:".to_owned(), settings.codec.label().to_owned()));
         rows.push((
             "Format:".to_owned(),

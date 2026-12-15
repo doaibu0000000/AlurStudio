@@ -84,7 +84,7 @@ impl ExportResolution {
     }
 
     /// Exact CapCut 10.0 `ExportUtils::maxBitrate` (`VECreator.dll` `0x1846342f0..0x1846343b9`):
-    /// `480P=18_000`, `720P=30_000`, `1080P=50_000`, `2K=100_000`, `4K=160_000`, `8K=480_000`.
+    /// `480P=18_000`, `720P=30_000`, `1080P=50_000`, `2K=100_000`, `4K=160_000` (non-H.264), `8K=480_000`.
     #[must_use]
     pub const fn max_bitrate_kbps(self) -> u32 {
         match self {
@@ -94,6 +94,18 @@ impl ExportResolution {
             Self::K2 => 100_000,
             Self::K4 => 160_000,
             Self::K8 => 480_000,
+        }
+    }
+
+    /// Exact CapCut 10.0 `ExportUtils::maxBitrate(resolution, codec)` (`VECreator.dll`
+    /// `0x1846342f0..0x1846343b9`): at `4K` (`2160`), `H.264` (`codec == 0`) permits up to
+    /// `240_000` Kbps (`0x3a980`) while `HEVC`/`AV1`/`RLE` cap at `160_000` Kbps (`0x27100`).
+    #[must_use]
+    pub const fn max_bitrate_kbps_for_codec(self, codec: ExportVideoCodec) -> u32 {
+        if matches!(self, Self::K4) && matches!(codec, ExportVideoCodec::H264) {
+            240_000
+        } else {
+            self.max_bitrate_kbps()
         }
     }
 
@@ -492,6 +504,7 @@ pub struct ExportSettings {
     pub bitrate_mode: ExportBitrateMode,
     pub custom_bitrate_kbps: u32,
     pub custom_bitrate_text: String,
+    pub custom_bitrate_user_modified: bool,
     pub custom_vbr: bool,
     pub codec: ExportVideoCodec,
     pub format: ExportVideoFormat,
@@ -524,9 +537,12 @@ impl Default for ExportSettings {
             remove_watermark: true,
             resolution: ExportResolution::P1080,
             bitrate_mode: ExportBitrateMode::Recommended,
-            custom_bitrate_kbps: 8_000,
-            custom_bitrate_text: "8000".to_owned(),
-            custom_vbr: false,
+            custom_bitrate_kbps: 12_000,
+            custom_bitrate_text: "12000".to_owned(),
+            custom_bitrate_user_modified: false,
+            // CapCut 10.0 `ExportVideoOptionsPanelModel::isVBR` (`VECreator.dll` `0x1846f7ad9`):
+            // `"vbr"` setting defaults to `true` (`VBR (Variable Bit Rate)`) on Windows.
+            custom_vbr: true,
             codec: ExportVideoCodec::H264,
             format: ExportVideoFormat::Mp4,
             frame_rate: ExportFrameRate::Fps30,
@@ -550,6 +566,12 @@ impl Default for ExportSettings {
 }
 
 impl ExportSettings {
+    /// Exact CapCut 10.0 maximum allowed custom bitrate in Kbps for the current `(resolution, codec)`.
+    #[must_use]
+    pub const fn max_bitrate_kbps(&self) -> u32 {
+        self.resolution.max_bitrate_kbps_for_codec(self.codec)
+    }
+
     #[must_use]
     pub fn any_output_enabled(&self) -> bool {
         self.video_enabled || self.audio_enabled || self.gif_enabled || self.captions_enabled
@@ -1020,17 +1042,106 @@ pub fn resolve_output_dimensions(short_edge: u32, aspect_ratio: f32) -> (u32, u3
     (even(w_f.round() as u32), even(h_f.round() as u32))
 }
 
+/// Exact CapCut 10.0 `ExportVideoOptionsPanelModel::isVBR()` (`VECreator.dll` `0x1846f7940..0x1846f7ba5`):
+/// preset modes (`Lower`, `Recommended`, `Higher`) always encode as VBR; `Custom` follows the user's
+/// `CBR (Static Bit Rate)` / `VBR (Variable Bit Rate)` radio selection (defaulting to `true` / VBR).
+#[must_use]
+pub const fn effective_is_vbr(settings: &ExportSettings) -> bool {
+    match settings.bitrate_mode {
+        ExportBitrateMode::Custom => settings.custom_vbr,
+        ExportBitrateMode::Lower | ExportBitrateMode::Recommended | ExportBitrateMode::Higher => {
+            true
+        }
+    }
+}
+
+/// Computes the `Recommended` video bitrate in Kbps for the current `(resolution, codec, frame_rate)`,
+/// matching CapCut 10.0 `ExportVideoOptionsPanelModel::calcBitrate` (`VECreator.dll` `0x1846f59ca..0x1846f5a99`).
+#[must_use]
+pub fn recommended_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
+    let [_, rec, _] = capcut_online_bitrate_mbps_triple(
+        settings.resolution,
+        settings.codec,
+        settings.frame_rate,
+    );
+    let rle_mul = if settings.codec == ExportVideoCodec::Rle {
+        3.5
+    } else {
+        1.0
+    };
+    ((rec * rle_mul * 1000.0).round() as u32).clamp(1_000, settings.max_bitrate_kbps())
+}
+
+/// Exact CapCut 10.0 `ExportCompileRightPanel` `Bitrate:` value formatter (`VECreator.dll`
+/// `0x1846f4130..0x1846f41fc`): presets display `"Lower"` / `"Recommended"` / `"Higher"`, while
+/// `Custom` displays `"{kbps}Kbps"` (no space, e.g. `"12000Kbps"`).
+#[must_use]
+pub fn format_capcut_compiling_bitrate(settings: &ExportSettings) -> String {
+    if settings.bitrate_mode == ExportBitrateMode::Custom {
+        format!("{}Kbps", effective_video_bitrate_kbps(settings))
+    } else {
+        settings.bitrate_mode.label().to_owned()
+    }
+}
+
+/// Applies CapCut 10.0 `ExportVideoOptionsPanel.qml:365-371` `bitRateInput.cleanInput()`:
+/// clamps `custom_bitrate_text` / `custom_bitrate_kbps` into `[1000, settings.max_bitrate_kbps()]`.
+pub fn clean_custom_bitrate_input(settings: &mut ExportSettings) {
+    let max_kbps = settings.max_bitrate_kbps();
+    let parsed = settings.custom_bitrate_text.parse::<u32>().unwrap_or(0);
+    let clamped = parsed.clamp(1_000, max_kbps);
+    settings.custom_bitrate_kbps = clamped;
+    settings.custom_bitrate_text = clamped.to_string();
+}
+
+/// Applies CapCut 10.0 `ExportVideoOptionsPanel.qml:405-416` `bitRateInput.onTextEdited`:
+/// strips non-digits, immediately runs `cleanInput()` when `text.len() > 4`, and updates
+/// `custom_bitrate_kbps` whenever the typed value is `>= 1000` (`VECreator.dll` `0x1846f7e80`).
+pub fn apply_custom_bitrate_text_edit(settings: &mut ExportSettings) {
+    settings.custom_bitrate_text.retain(|c| c.is_ascii_digit());
+    settings.custom_bitrate_user_modified = true;
+    if settings.custom_bitrate_text.len() > 4 {
+        clean_custom_bitrate_input(settings);
+    } else if let Ok(v) = settings.custom_bitrate_text.parse::<u32>() {
+        if v >= 1_000 {
+            settings.custom_bitrate_kbps = v.clamp(1_000, settings.max_bitrate_kbps());
+        }
+    }
+}
+
+/// Applies CapCut 10.0 `ExportVideoOptionsPanelModel::setBitrate` + `customBitrate()`
+/// (`VECreator.dll` `0x1846f5860..0x1846f5b2d`, `0x1846f7be0`): when entering `Custom` for the first
+/// time, initializes the custom Kbps box from the current `Recommended` bitrate (`calcBitrate()`);
+/// otherwise clamps the existing custom Kbps to `[1000, max_bitrate_kbps()]`.
+pub fn apply_on_bitrate_mode_selected(settings: &mut ExportSettings, mode: ExportBitrateMode) {
+    settings.bitrate_mode = mode;
+    if mode == ExportBitrateMode::Custom {
+        let target = if settings.custom_bitrate_user_modified {
+            settings
+                .custom_bitrate_kbps
+                .clamp(1_000, settings.max_bitrate_kbps())
+        } else {
+            recommended_video_bitrate_kbps(settings)
+        };
+        settings.custom_bitrate_kbps = target;
+        settings.custom_bitrate_text = target.to_string();
+    }
+}
+
 /// Enforces CapCut 10.0 per-codec container locks & custom-bitrate clamping when the user selects
-/// a codec in the `Codec` dropdown (`VECreator.dll` `0x1846fbe5b..0x1846fc276`):
+/// a codec in the `Codec` dropdown (`VECreator.dll` `0x1846fbe5b..0x1846fc276`, `0x1846342f0`):
 /// - `AV1` forces `mp4` (`mov` disabled).
 /// - `RLE` forces `mov` (`mp4` disabled).
-/// - Clamps `custom_bitrate_kbps` to `[1000, resolution.max_bitrate_kbps()]`.
+/// - Clamps `custom_bitrate_kbps` to `[1000, max_bitrate_kbps(resolution, codec)]`.
 pub fn apply_on_codec_selected(settings: &mut ExportSettings) {
     settings.format = settings.codec.effective_format(settings.format);
     let clamped = settings
         .custom_bitrate_kbps
-        .clamp(1_000, settings.resolution.max_bitrate_kbps());
-    if clamped != settings.custom_bitrate_kbps {
+        .clamp(1_000, settings.max_bitrate_kbps());
+    if clamped != settings.custom_bitrate_kbps
+        || (settings.bitrate_mode == ExportBitrateMode::Custom
+            && settings.custom_bitrate_text.parse::<u32>().ok() != Some(clamped))
+    {
         settings.custom_bitrate_kbps = clamped;
         settings.custom_bitrate_text = clamped.to_string();
     }
@@ -1041,7 +1152,7 @@ pub fn apply_on_codec_selected(settings: &mut ExportSettings) {
 /// - `VECreator.dll` `0x1846f93a0`: selecting `8K` while `H.264` auto-switches `Codec` -> `HEVC`.
 /// - `VECreator.dll` `0x1846fbe5b..0x1846fc276`: `AV1` requires `.mp4`, `RLE` requires `.mov`.
 /// - `ExportVideoOptionsPanel.qml:365-379`: `bitRateInput.cleanInput()` clamps custom Kbps to
-///   `[1000, resolution.max_bitrate_kbps()]` whenever resolution changes.
+///   `[1000, max_bitrate_kbps(resolution, codec)]` whenever resolution changes.
 pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
     if settings.resolution == ExportResolution::K8 && settings.codec == ExportVideoCodec::H264 {
         settings.codec = ExportVideoCodec::Hevc;
@@ -1210,10 +1321,9 @@ fn capcut_online_bitrate_mbps_triple(
 /// `VECreator.dll` `0x1806c24cd..0x1806c371f`).
 #[must_use]
 pub fn effective_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
+    let max_kbps = settings.max_bitrate_kbps();
     if settings.bitrate_mode == ExportBitrateMode::Custom {
-        return settings
-            .custom_bitrate_kbps
-            .clamp(1_000, settings.resolution.max_bitrate_kbps());
+        return settings.custom_bitrate_kbps.clamp(1_000, max_kbps);
     }
     let [low, rec, high] = capcut_online_bitrate_mbps_triple(
         settings.resolution,
@@ -1231,25 +1341,31 @@ pub fn effective_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
     } else {
         1.0
     };
-    ((base_mbps * rle_mul * 1000.0).round() as u32)
-        .clamp(1_000, settings.resolution.max_bitrate_kbps())
+    ((base_mbps * rle_mul * 1000.0).round() as u32).clamp(1_000, max_kbps)
 }
 
 /// Estimates combined output byte size dynamically matching CapCut Desktop 10.0
 /// `ExportUtils::calculatedExportClipsFileSize` (`VECreator.dll` `0x184634620..0x18463480a`):
-/// `size_mb = (video_mbps + 0.25) * duration_secs * 0.125 * codec_size_factor`
-/// with exact binary codec factors (`H.264 = 0.65`, `HEVC = 0.559` (`0x3f0f1aa0`), `AV1 = 0.4875`).
+/// - When VBR (`0x130(%r15) != 0`, i.e. `Lower`/`Recommended`/`Higher` or `Custom + VBR`):
+///   `size_mb = (video_mbps + 0.25) * duration_secs * 0.125 * codec_size_factor`
+///   with exact binary codec factors (`H.264 = 0.65`, `HEVC = 0.559` (`0x3f0f1aa0`), `AV1 = 0.4875`).
+/// - When CBR (`0x130(%r15) == 0`, i.e. `Custom + CBR`):
+///   skips `codec_size_factor` (`factor = 1.0`, full static bitrate fill).
 #[must_use]
 pub fn estimate_export_size_bytes(settings: &ExportSettings, duration_secs: f64) -> u64 {
     let dur = duration_secs.max(0.1);
     let mut bytes = 0.0_f64;
     if settings.video_enabled {
         let v_mbps = f64::from(effective_video_bitrate_kbps(settings)) / 1000.0;
-        let codec_size_factor = match settings.codec {
-            ExportVideoCodec::H264 => 0.65,
-            ExportVideoCodec::Hevc => 0.559,
-            ExportVideoCodec::Av1 => 0.4875,
-            ExportVideoCodec::Rle => 1.0,
+        let codec_size_factor = if effective_is_vbr(settings) {
+            match settings.codec {
+                ExportVideoCodec::H264 => 0.65,
+                ExportVideoCodec::Hevc => 0.559,
+                ExportVideoCodec::Av1 => 0.4875,
+                ExportVideoCodec::Rle => 1.0,
+            }
+        } else {
+            1.0
         };
         let size_mb = (v_mbps + 0.25) * dur * 0.125 * codec_size_factor;
         // Scale by `1024 * 1024` so `format_file_size()` renders CapCut's exact decimal MB integer
@@ -1610,6 +1726,11 @@ pub fn build_ffmpeg_video_args(
     ]);
 
     let short_edge = out_w.min(out_h);
+    let kbps = effective_video_bitrate_kbps(settings);
+    let is_cbr = !effective_is_vbr(settings);
+    let max_vbr_kbps = ((f64::from(kbps) * 1.4).round() as u32).max(kbps);
+    let buf_vbr_kbps = kbps.saturating_mul(2);
+
     match settings.codec {
         ExportVideoCodec::H264 => {
             let preset = if short_edge >= 2160 {
@@ -1620,29 +1741,40 @@ pub fn build_ffmpeg_video_args(
                 "veryfast"
             };
             args.extend(["-preset".to_owned(), preset.to_owned()]);
+            if is_cbr {
+                args.extend([
+                    "-x264-params".to_owned(),
+                    "nal-hrd=cbr:force-cfr=1".to_owned(),
+                ]);
+            }
         }
         ExportVideoCodec::Hevc => {
             // CapCut 10.0 high-res HEVC output metadata (`maxGop=150`, `hasBFrames=false`):
             // `ultrafast` + `bframes=0:keyint=150` keeps 2K (~196fps), 4K (~104fps), and 8K (~30fps) fast on CPU.
-            if short_edge >= 1440 {
-                args.extend([
-                    "-preset".to_owned(),
-                    "ultrafast".to_owned(),
-                    "-x265-params".to_owned(),
-                    "log-level=error:bframes=0:keyint=150".to_owned(),
-                    "-tag:v".to_owned(),
-                    "hvc1".to_owned(),
-                ]);
+            // Pass VBV + `strict-cbr=1` directly via `-x265-params` so `libx265` enforces CBR vs VBR cleanly.
+            let preset = if short_edge >= 1440 {
+                "ultrafast"
             } else {
-                args.extend([
-                    "-preset".to_owned(),
-                    "veryfast".to_owned(),
-                    "-x265-params".to_owned(),
-                    "log-level=error".to_owned(),
-                    "-tag:v".to_owned(),
-                    "hvc1".to_owned(),
-                ]);
-            }
+                "veryfast"
+            };
+            let base_x265 = if short_edge >= 1440 {
+                "log-level=error:bframes=0:keyint=150"
+            } else {
+                "log-level=error"
+            };
+            let x265_params = if is_cbr {
+                format!("{base_x265}:vbv-maxrate={kbps}:vbv-bufsize={kbps}:strict-cbr=1")
+            } else {
+                format!("{base_x265}:vbv-maxrate={max_vbr_kbps}:vbv-bufsize={buf_vbr_kbps}")
+            };
+            args.extend([
+                "-preset".to_owned(),
+                preset.to_owned(),
+                "-x265-params".to_owned(),
+                x265_params,
+                "-tag:v".to_owned(),
+                "hvc1".to_owned(),
+            ]);
         }
         ExportVideoCodec::Av1 => {
             // Realtime row-multithreaded tiled AV1 (`~173fps` @ 1080P, `~70fps` @ 4K, `~28fps` @ 8K on CPU).
@@ -1670,23 +1802,22 @@ pub fn build_ffmpeg_video_args(
     }
 
     if settings.codec != ExportVideoCodec::Rle {
-        let kbps = effective_video_bitrate_kbps(settings);
         args.extend(["-b:v".to_owned(), format!("{kbps}k")]);
-        if settings.bitrate_mode == ExportBitrateMode::Custom && !settings.custom_vbr {
+        if is_cbr {
             args.extend([
                 "-minrate".to_owned(),
                 format!("{kbps}k"),
                 "-maxrate".to_owned(),
                 format!("{kbps}k"),
                 "-bufsize".to_owned(),
-                format!("{}k", kbps.saturating_mul(2)),
+                format!("{kbps}k"),
             ]);
         } else {
             args.extend([
                 "-maxrate".to_owned(),
-                format!("{}k", ((f64::from(kbps) * 1.4).round() as u32).max(kbps)),
+                format!("{max_vbr_kbps}k"),
                 "-bufsize".to_owned(),
-                format!("{}k", kbps.saturating_mul(2)),
+                format!("{buf_vbr_kbps}k"),
             ]);
         }
     }
@@ -3144,6 +3275,39 @@ pub fn show_export_dialog(
                                         modal_bg,
                                         cleartype_text,
                                     );
+                                    // CapCut `ExportVideoOptionsPanel.qml:281-285` (`pc_bit_rate_details`):
+                                    // show `(?)` info icon next to `"Bit rate"` when `Custom` is selected.
+                                    if dialog.settings.bitrate_mode == ExportBitrateMode::Custom {
+                                        let br_lbl_col = if en {
+                                            Color32::from_rgb(0xD4, 0xD4, 0xDA)
+                                        } else {
+                                            Color32::from_rgb(0x52, 0x52, 0x58)
+                                        };
+                                        let br_lbl_w = cleartype_text.measure_width(
+                                            ui,
+                                            "Bit rate",
+                                            11.5,
+                                            CtWeight::Regular,
+                                            br_lbl_col,
+                                            modal_bg,
+                                        );
+                                        let br_q_c = Pos2::new(
+                                            (br_rect.min.x - row_label_w) + br_lbl_w + 11.0,
+                                            br_rect.center().y,
+                                        );
+                                        if paint_question_info_icon(
+                                            ui,
+                                            br_q_c,
+                                            "ed_exp_br_q",
+                                            modal_bg,
+                                            cleartype_text,
+                                        ) {
+                                            pending_tooltip = Some((
+                                                Pos2::new(br_q_c.x, br_q_c.y + 8.0),
+                                                "Bit rate determines the quality of images. Higher quality will keep more image details. Lower quality could reduce video size.",
+                                            ));
+                                        }
+                                    }
                                     if br_clicked {
                                         dialog.open_combo =
                                             toggle_combo(dialog.open_combo, ExportOpenCombo::Bitrate);
@@ -3153,16 +3317,16 @@ pub fn show_export_dialog(
                                             Some((ExportOpenCombo::Bitrate, br_rect));
                                     }
 
-                                    // Custom Kbps + CBR/VBR (`ExportVideoOptionsPanel.qml:353-470`)
+                                    // Custom Kbps + CBR/VBR (`ExportVideoOptionsPanel.qml:327-470`)
                                     if dialog.settings.bitrate_mode == ExportBitrateMode::Custom {
-                                        ui.add_space(10.0);
+                                        ui.add_space(8.0);
                                         let (kb_row, _) = ui.allocate_exact_size(
                                             Vec2::new(avail_w, 24.0),
                                             Sense::hover(),
                                         );
                                         let inp_rect = Rect::from_min_size(
                                             Pos2::new(kb_row.min.x + row_label_w, kb_row.min.y),
-                                            Vec2::new(116.0, 24.0),
+                                            Vec2::new(120.0, 24.0),
                                         );
                                         ui.painter()
                                             .rect_filled(inp_rect, CornerRadius::same(4), field_bg);
@@ -3189,50 +3353,33 @@ pub fn show_export_dialog(
                                             )
                                             .inner;
                                         if kr.changed() {
-                                            dialog
-                                                .settings
-                                                .custom_bitrate_text
-                                                .retain(|c| c.is_ascii_digit());
-                                            if let Ok(v) =
-                                                dialog.settings.custom_bitrate_text.parse::<u32>()
-                                            {
-                                                dialog.settings.custom_bitrate_kbps = v.clamp(
-                                                    1_000,
-                                                    dialog.settings.resolution.max_bitrate_kbps(),
-                                                );
-                                            }
+                                            apply_custom_bitrate_text_edit(&mut dialog.settings);
                                         }
                                         if kr.lost_focus() {
-                                            let clamped = dialog
-                                                .settings
-                                                .custom_bitrate_text
-                                                .parse::<u32>()
-                                                .unwrap_or(dialog.settings.custom_bitrate_kbps)
-                                                .clamp(
-                                                    1_000,
-                                                    dialog.settings.resolution.max_bitrate_kbps(),
-                                                );
-                                            dialog.settings.custom_bitrate_kbps = clamped;
-                                            dialog.settings.custom_bitrate_text =
-                                                clamped.to_string();
+                                            clean_custom_bitrate_input(&mut dialog.settings);
                                         }
+                                        let kbps_col = if en {
+                                            Color32::from_rgb(0xEC, 0xEC, 0xF0)
+                                        } else {
+                                            muted_c
+                                        };
                                         cleartype_text.paint_left_center_w(
                                             ui,
-                                            Pos2::new(inp_rect.max.x + 8.0, inp_rect.center().y),
+                                            Pos2::new(inp_rect.max.x + 10.0, inp_rect.center().y),
                                             "Kbps",
                                             11.0,
                                             CtWeight::Regular,
-                                            label_c,
+                                            kbps_col,
                                             modal_bg,
                                         );
-                                        ui.add_space(8.0);
+                                        ui.add_space(16.0);
                                         let (cbr_row, _) = ui.allocate_exact_size(
-                                            Vec2::new(avail_w, 18.0),
+                                            Vec2::new(avail_w, 16.0),
                                             Sense::hover(),
                                         );
                                         let cbr_r = Rect::from_min_size(
                                             Pos2::new(cbr_row.min.x + row_label_w, cbr_row.min.y),
-                                            Vec2::new(opt_field_w, 18.0),
+                                            Vec2::new(opt_field_w, 16.0),
                                         );
                                         if paint_capcut_radio(
                                             ui,
@@ -3246,14 +3393,14 @@ pub fn show_export_dialog(
                                         ) {
                                             dialog.settings.custom_vbr = false;
                                         }
-                                        ui.add_space(6.0);
+                                        ui.add_space(8.0);
                                         let (vbr_row, _) = ui.allocate_exact_size(
-                                            Vec2::new(avail_w, 18.0),
+                                            Vec2::new(avail_w, 16.0),
                                             Sense::hover(),
                                         );
                                         let vbr_r = Rect::from_min_size(
                                             Pos2::new(vbr_row.min.x + row_label_w, vbr_row.min.y),
-                                            Vec2::new(opt_field_w, 18.0),
+                                            Vec2::new(opt_field_w, 16.0),
                                         );
                                         if paint_capcut_radio(
                                             ui,
@@ -4444,7 +4591,9 @@ fn show_export_combo_popup(
                 dialog.resolution_user_modified = true;
                 apply_resolution_codec_guard(&mut dialog.settings);
             }
-            ExportOpenCombo::Bitrate => dialog.settings.bitrate_mode = ExportBitrateMode::ALL[idx],
+            ExportOpenCombo::Bitrate => {
+                apply_on_bitrate_mode_selected(&mut dialog.settings, ExportBitrateMode::ALL[idx]);
+            }
             ExportOpenCombo::Codec => {
                 let codecs = ExportVideoCodec::available_for_resolution(dialog.settings.resolution);
                 if let Some(&picked_codec) = codecs.get(idx) {
@@ -4510,14 +4659,17 @@ fn build_export_summary_rows(
         ));
         rows.push((
             "Bit rate:".to_owned(),
-            format!(
-                "{} ({} kbps)",
-                settings.bitrate_mode.label(),
-                effective_video_bitrate_kbps(settings)
-            ),
+            format_capcut_compiling_bitrate(settings),
         ));
         rows.push(("Codec:".to_owned(), settings.codec.label().to_owned()));
-        rows.push(("Format:".to_owned(), settings.format.label().to_owned()));
+        rows.push((
+            "Format:".to_owned(),
+            settings
+                .codec
+                .effective_format(settings.format)
+                .label()
+                .to_owned(),
+        ));
         rows.push((
             "Frame rate:".to_owned(),
             settings.frame_rate.label().to_owned(),
@@ -5896,6 +6048,191 @@ mod tests {
         dlg.cancel_and_close();
         assert!(!dlg.open);
         assert!(!dlg.finish_share.is_original_audio_engine_running());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_all_four_bitrate_modes_custom_cbr_vbr_and_real_ffmpeg_e2e_match_rea() {
+        // 1. Exact `VECreator.dll` `ExportUtils::maxBitRate(res, codec)` (`0x1846342f0..0x1846343b9`):
+        //    `4K H.264` allows `240_000` Kbps while `4K HEVC/AV1/RLE` cap at `160_000` Kbps.
+        assert_eq!(
+            ExportResolution::K4.max_bitrate_kbps_for_codec(ExportVideoCodec::H264),
+            240_000
+        );
+        assert_eq!(
+            ExportResolution::K4.max_bitrate_kbps_for_codec(ExportVideoCodec::Hevc),
+            160_000
+        );
+        assert_eq!(
+            ExportResolution::K4.max_bitrate_kbps_for_codec(ExportVideoCodec::Av1),
+            160_000
+        );
+        assert_eq!(
+            ExportResolution::K8.max_bitrate_kbps_for_codec(ExportVideoCodec::Hevc),
+            480_000
+        );
+
+        // 2. Exact `ExportVideoOptionsPanelModel::isVBR()` (`0x1846f7ad9`) & `customBitrate()` (`0x1846f59ca`):
+        //    `Custom` defaults to `VBR (Variable Bit Rate)` and initializes Kbps from `Recommended`.
+        let mut s = ExportSettings::default();
+        assert!(s.custom_vbr);
+        assert!(effective_is_vbr(&s));
+        apply_on_bitrate_mode_selected(&mut s, ExportBitrateMode::Custom);
+        assert_eq!(s.custom_bitrate_kbps, 12_000);
+        assert_eq!(s.custom_bitrate_text, "12000");
+
+        let mut s_8k = ExportSettings::default();
+        s_8k.resolution = ExportResolution::K8;
+        s_8k.codec = ExportVideoCodec::Hevc;
+        s_8k.frame_rate = ExportFrameRate::Fps30;
+        apply_on_bitrate_mode_selected(&mut s_8k, ExportBitrateMode::Custom);
+        assert_eq!(s_8k.custom_bitrate_kbps, 82_000);
+        assert_eq!(s_8k.custom_bitrate_text, "82000");
+
+        // 3. Exact `ExportVideoOptionsPanel.qml:365-416` live typing + `len > 4` + blur clamping,
+        //    plus `4K H.264 (200000)` -> `4K HEVC (160000)` auto-clamp on codec switch.
+        let mut s_edit = ExportSettings::default();
+        s_edit.resolution = ExportResolution::P1080;
+        apply_on_bitrate_mode_selected(&mut s_edit, ExportBitrateMode::Custom);
+        s_edit.custom_bitrate_text = "50a0".to_owned();
+        apply_custom_bitrate_text_edit(&mut s_edit);
+        assert_eq!(s_edit.custom_bitrate_text, "500"); // `len <= 4`: user can keep typing 4th digit
+        assert_eq!(s_edit.custom_bitrate_kbps, 12_000); // `< 1000` ignored until cleanInput
+        clean_custom_bitrate_input(&mut s_edit);
+        assert_eq!(s_edit.custom_bitrate_kbps, 1_000);
+        assert_eq!(s_edit.custom_bitrate_text, "1000");
+
+        s_edit.custom_bitrate_text = "99999".to_owned();
+        apply_custom_bitrate_text_edit(&mut s_edit);
+        assert_eq!(s_edit.custom_bitrate_kbps, 50_000);
+        assert_eq!(s_edit.custom_bitrate_text, "50000");
+
+        s_edit.resolution = ExportResolution::K4;
+        s_edit.codec = ExportVideoCodec::H264;
+        s_edit.custom_bitrate_text = "200000".to_owned();
+        apply_custom_bitrate_text_edit(&mut s_edit);
+        assert_eq!(s_edit.custom_bitrate_kbps, 200_000);
+        s_edit.codec = ExportVideoCodec::Hevc;
+        apply_on_codec_selected(&mut s_edit);
+        assert_eq!(s_edit.custom_bitrate_kbps, 160_000);
+        assert_eq!(s_edit.custom_bitrate_text, "160000");
+
+        // 4. Exact `VECreator.dll` `0x18463465d` `CBR` (`1.0x`) vs `VBR` (`codec_size_factor`) size estimate
+        //    and `0x1846f4130` `Exporting` card `Bitrate:` formatting (`"12000Kbps"`, no space).
+        let mut s_sz = ExportSettings::default();
+        s_sz.resolution = ExportResolution::P1080;
+        s_sz.codec = ExportVideoCodec::H264;
+        s_sz.frame_rate = ExportFrameRate::Fps30;
+        apply_on_bitrate_mode_selected(&mut s_sz, ExportBitrateMode::Custom);
+        assert!(s_sz.custom_vbr);
+        assert_eq!(format_file_size(estimate_export_size_bytes(&s_sz, 53.6)), "53 MB");
+        assert_eq!(format_capcut_compiling_bitrate(&s_sz), "12000Kbps");
+        let rows_custom = build_compiling_summary_rows(&s_sz, 53.6);
+        assert_eq!(rows_custom[4], ("Bitrate:".to_owned(), "12000Kbps".to_owned()));
+
+        s_sz.custom_vbr = false;
+        assert!(!effective_is_vbr(&s_sz));
+        assert_eq!(format_file_size(estimate_export_size_bytes(&s_sz, 53.6)), "82 MB");
+
+        // 5. Real FFmpeg E2E across `Lower`, `Recommended`, `Higher`, `Custom VBR`, `Custom CBR`
+        //    verifying `H.264` (`nal-hrd=cbr`), `HEVC` (`strict-cbr=1`), and `AV1` succeed cleanly
+        //    and CBR genuinely enforces constant bitrate fill vs VBR on static frames.
+        if hidden_command("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_bitrate_modes_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let src_jpg = tmp_dir.join("solid.jpg");
+        let gen_img = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=320x180:d=1",
+                "-frames:v",
+                "1",
+            ])
+            .arg(&src_jpg)
+            .output()
+            .expect("generate solid test jpg");
+        assert!(gen_img.status.success());
+
+        let snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: src_jpg,
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 1.0,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 320,
+                source_h: 180,
+            }],
+            total_duration_secs: 1.0,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+
+        let run_mode = |codec: ExportVideoCodec, mode: ExportBitrateMode, vbr: bool, name: &str| -> u64 {
+            let mut cs = ExportSettings::default();
+            cs.resolution = ExportResolution::P480;
+            cs.frame_rate = ExportFrameRate::Fps24;
+            cs.codec = codec;
+            cs.bitrate_mode = mode;
+            cs.custom_bitrate_kbps = 3_000;
+            cs.custom_bitrate_text = "3000".to_owned();
+            cs.custom_vbr = vbr;
+            apply_on_codec_selected(&mut cs);
+            let out = tmp_dir.join(format!("{name}.mp4"));
+            let args = build_ffmpeg_video_args(&snap, &cs, &[false], &out);
+            let res = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("run bitrate mode ffmpeg");
+            assert!(
+                res.status.success(),
+                "{name} failed: {}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0)
+        };
+
+        for mode in [
+            ExportBitrateMode::Lower,
+            ExportBitrateMode::Recommended,
+            ExportBitrateMode::Higher,
+        ] {
+            let sz = run_mode(ExportVideoCodec::H264, mode, true, &format!("h264_{mode:?}"));
+            assert!(sz > 1_000, "{mode:?} output empty");
+        }
+        let h264_vbr = run_mode(ExportVideoCodec::H264, ExportBitrateMode::Custom, true, "h264_vbr");
+        let h264_cbr = run_mode(ExportVideoCodec::H264, ExportBitrateMode::Custom, false, "h264_cbr");
+        assert!(
+            h264_cbr > h264_vbr * 4,
+            "H.264 CBR ({h264_cbr}B) should fill constant bitrate vs VBR ({h264_vbr}B)"
+        );
+
+        let hevc_vbr = run_mode(ExportVideoCodec::Hevc, ExportBitrateMode::Custom, true, "hevc_vbr");
+        let hevc_cbr = run_mode(ExportVideoCodec::Hevc, ExportBitrateMode::Custom, false, "hevc_cbr");
+        assert!(
+            hevc_cbr > hevc_vbr * 4,
+            "HEVC strict-cbr ({hevc_cbr}B) should fill constant bitrate vs VBR ({hevc_vbr}B)"
+        );
+
+        let av1_vbr = run_mode(ExportVideoCodec::Av1, ExportBitrateMode::Custom, true, "av1_vbr");
+        let av1_cbr = run_mode(ExportVideoCodec::Av1, ExportBitrateMode::Custom, false, "av1_cbr");
+        assert!(av1_vbr > 1_000 && av1_cbr > 1_000);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
