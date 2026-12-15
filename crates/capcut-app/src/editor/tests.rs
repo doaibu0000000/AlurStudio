@@ -8768,3 +8768,126 @@ fn player_multitrack_visual_compositing_z_order_editcontrol_preview_axis_and_exp
         "FFmpeg export filtergraph must chain Track 0 -> Track 1 -> Track 2 overlays: {fc}"
     );
 }
+
+#[test]
+fn capcut_10_export_compiling_back_to_home_and_finish_smart_crop_share_ui_e2e_match_rea() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Projects");
+    st.details.aspect_ratio = "1:1".to_owned();
+    let photo_id = st.add_imported_media(
+        "C:/tmp/square.jpg".to_owned(),
+        "square.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        54.0,
+        1080,
+        1080,
+        30.0,
+        "09:35:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline(photo_id, 0.0, 1.0, "09:35:01".to_owned());
+
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let mut raw = egui::RawInput {
+        screen_rect: Some(win),
+        ..Default::default()
+    };
+
+    // 1. Open Export modal (`Home`), then transition to `Compiling` and verify `Back to home` hides
+    // the modal without cancelling the active compile stage, and titlebar Export reopens it cleanly.
+    ui_st.export_dialog.open_for_project(&st);
+    assert!(ui_st.export_dialog.open);
+    assert_eq!(ui_st.export_dialog.project_title, "1215");
+    ui_st.export_dialog.stage = crate::export_dialog::ExportUiStage::Compiling {
+        progress: 0.62,
+        elapsed_secs: 2.1,
+        stage_label: "Exporting".to_owned(),
+    };
+
+    raw.time = Some(1.0);
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        let _ = crate::export_dialog::show_export_dialog(
+            ui,
+            win,
+            &st,
+            &mut ui_st.export_dialog,
+            &ui_st.media_textures,
+            ui_st.player_live_texture.as_ref(),
+            &icons,
+            &mut ct,
+        );
+    });
+    out.textures_delta.clear();
+
+    // Hide to background (`Back to home`) -> still compiling in background, titlebar Export restores it!
+    ui_st.export_dialog.hide_to_background();
+    assert!(!ui_st.export_dialog.open);
+    assert!(ui_st.export_dialog.is_compiling_in_background());
+    trigger_open_export_dialog(&mut st, &mut ui_st, 1.5);
+    assert!(ui_st.export_dialog.open);
+    assert!(matches!(
+        ui_st.export_dialog.stage,
+        crate::export_dialog::ExportUiStage::Compiling { .. }
+    ));
+
+    // 2. Export Finish page: Original + 9:16 Smart-Crop generating -> finished, plus TikTok & YouTube Share tabs!
+    ui_st.export_dialog.stage = crate::export_dialog::ExportUiStage::Finished {
+        exported_paths: vec![std::path::PathBuf::from("C:/tmp/nonexistent_1215_1.mp4")],
+        total_bytes: 53 * 1024 * 1024,
+        elapsed_secs: 3.4,
+        error: None,
+    };
+    ui_st.export_dialog.finish_share.smart_crop_progress_pct = 34;
+    ui_st.export_dialog.finish_share.smart_crop_finished = false;
+    assert_eq!(
+        ui_st.export_dialog.finish_share.platform,
+        crate::export_dialog::ExportSharePlatform::TikTok
+    );
+    assert!(ui_st.export_dialog.finish_share.select_original);
+
+    // Frame A: 9:16 generating (`Generating... 34 %`) + TikTok Visibility combo open.
+    ui_st.export_dialog.open_combo = Some(crate::export_dialog::ExportOpenCombo::TikTokVisibility);
+    raw.time = Some(2.0);
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        let _ = crate::export_dialog::show_export_dialog(
+            ui,
+            win,
+            &st,
+            &mut ui_st.export_dialog,
+            &ui_st.media_textures,
+            ui_st.player_live_texture.as_ref(),
+            &icons,
+            &mut ct,
+        );
+    });
+    out.textures_delta.clear();
+
+    // Frame B: 9:16 Smart-Crop finished -> switch radio to 9:16, toggle TikTok switches, switch to YouTube tab & combo.
+    ui_st.export_dialog.finish_share.smart_crop_progress_pct = 100;
+    ui_st.export_dialog.finish_share.smart_crop_finished = true;
+    ui_st.export_dialog.finish_share.select_original = false;
+    ui_st.export_dialog.finish_share.tiktok_allow_comment = true;
+    ui_st.export_dialog.finish_share.tiktok_copyright_check = true;
+    ui_st.export_dialog.finish_share.platform = crate::export_dialog::ExportSharePlatform::YouTube;
+    ui_st.export_dialog.open_combo = Some(crate::export_dialog::ExportOpenCombo::YouTubeVisibility);
+    raw.time = Some(2.5);
+    let mut out = ctx.run_ui(raw, |ui| {
+        let _ = crate::export_dialog::show_export_dialog(
+            ui,
+            win,
+            &st,
+            &mut ui_st.export_dialog,
+            &ui_st.media_textures,
+            ui_st.player_live_texture.as_ref(),
+            &icons,
+            &mut ct,
+        );
+    });
+    out.textures_delta.clear();
+
+    ui_st.export_dialog.cancel_and_close();
+    assert!(!ui_st.export_dialog.open);
+    assert!(!ui_st.export_dialog.is_compiling_in_background());
+}
