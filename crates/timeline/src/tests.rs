@@ -2276,4 +2276,73 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
     st.toggle_caption_clip_selected(id2);
     assert!(st.delete_selected_caption_clip());
     assert!(st.caption_clips.is_empty());
+
+    // Mixed selection (video + captions via marquee / Ctrl+A / Ctrl+Click) deletes BOTH together
+    // and `shift_caption_clips` moves selected captions together without crossing `< 0.0s`.
+    let mid = st.add_imported_media(
+        "C:/Videos/short.mp4".to_owned(),
+        "short.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1080,
+        1920,
+        30.0,
+        "23:20:00".to_owned(),
+    );
+    let vid_id = st.add_media_to_timeline(mid, 0.0, 1.0, "23:20:01".to_owned()).unwrap();
+    st.apply_generated_captions(
+        vec![
+            CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: 0.5,
+                end_secs: 2.0,
+                text: "baris satu".to_owned(),
+                bilingual_text: None,
+                filler_words: Vec::new(),
+                spoken_language: "Indonesian".to_owned(),
+                hidden: false,
+            },
+            CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: 2.0,
+                end_secs: 3.5,
+                text: "baris dua".to_owned(),
+                bilingual_text: None,
+                filler_words: Vec::new(),
+                spoken_language: "Indonesian".to_owned(),
+                hidden: false,
+            },
+        ],
+        false,
+    );
+    let c1 = st.caption_clips[0].id;
+    let c2 = st.caption_clips[1].id;
+    st.clear_timeline_selection();
+
+    // `Ctrl+A` selects unlocked video + unlocked captions simultaneously.
+    assert!(st.select_all_timeline_clips());
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![vid_id]);
+    assert_eq!(st.selected_caption_clip_ids_effective(), vec![c1, c2]);
+
+    // Locked caption track skips captions on `Ctrl+A`.
+    st.caption_track_locked = true;
+    st.clear_timeline_selection();
+    assert!(st.select_all_timeline_clips());
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![vid_id]);
+    assert!(st.selected_caption_clip_ids_effective().is_empty());
+    st.caption_track_locked = false;
+
+    // Horizontal shift moves both caption clips together cleanly.
+    assert!(st.shift_caption_clips(&[c1, c2], 1.5));
+    assert!((st.caption_clips[0].start_secs - 2.0).abs() < 1e-6);
+    assert!((st.caption_clips[1].start_secs - 3.5).abs() < 1e-6);
+
+    // Mixed selection delete removes BOTH selected video clip AND selected caption clips.
+    st.set_timeline_clip_selection(vec![vid_id]);
+    st.set_caption_clip_selection(vec![c1, c2]);
+    assert!(st.delete_selected_timeline_clip());
+    assert!(st.timeline_clips.is_empty());
+    assert!(st.caption_clips.is_empty());
 }
