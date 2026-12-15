@@ -1692,6 +1692,15 @@ pub fn show_editor_workspace(
     show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
+    if let Some(msg) = project_inspector::show_select_source_frame_dialog(
+        ui,
+        full,
+        state,
+        ui_state,
+        cleartype_text,
+    ) {
+        ui_state.show_toast(msg, ui.input(|i| i.time));
+    }
     show_credits_usage_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if ui_state.shortcuts_dialog_open {
         let sc_now = ui.input(|i| i.time);
