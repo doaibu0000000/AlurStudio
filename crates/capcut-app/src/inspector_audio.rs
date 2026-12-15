@@ -14,6 +14,7 @@ use timeline::EditorWorkspaceState;
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
+use crate::video_blend_ui::{paint_capcut_combo, paint_four_point_sparkle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AudioBadge {
@@ -705,7 +706,23 @@ fn render_audio_basic_scroll_body(
     let mut basic_on = ui.ctx().data(|d| d.get_temp::<bool>(basic_chk_id)).unwrap_or(true);
     let mut basic_exp = ui.ctx().data(|d| d.get_temp::<bool>(basic_exp_id)).unwrap_or(true);
 
-    let total_h = 12.0 + if basic_exp { 166.0 } else { 36.0 } + 76.0 + (AUDIO_SECTIONS.len() as f32) * 46.0 + 12.0;
+    let enhv_exp_id = egui::Id::NULL.with("ed_audio_enhv_exp");
+    let enhv_exp = ui.ctx().data(|d| d.get_temp::<bool>(enhv_exp_id)).unwrap_or(false);
+    let vtrans_exp_id = egui::Id::NULL.with("ed_audio_vtrans_exp");
+    let vtrans_exp = ui.ctx().data(|d| d.get_temp::<bool>(vtrans_exp_id)).unwrap_or(false);
+    let iso_exp_id = egui::Id::NULL.with("ed_audio_iso_exp");
+    let iso_exp = ui.ctx().data(|d| d.get_temp::<bool>(iso_exp_id)).unwrap_or(false);
+    let fill_exp_id = egui::Id::NULL.with("ed_audio_fill_exp");
+    let fill_exp = ui.ctx().data(|d| d.get_temp::<bool>(fill_exp_id)).unwrap_or(false);
+    let total_h = 12.0
+        + if basic_exp { 166.0 } else { 36.0 }
+        + 76.0
+        + (AUDIO_SECTIONS.len() as f32) * 46.0
+        + if enhv_exp { 48.0 } else { 0.0 }
+        + if vtrans_exp { 172.0 } else { 0.0 }
+        + if iso_exp { 36.0 } else { 0.0 }
+        + if fill_exp { 36.0 } else { 0.0 }
+        + 12.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -839,10 +856,23 @@ fn render_audio_basic_scroll_body(
             ui.painter().rect_filled(Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)), CornerRadius::ZERO, div_color);
             let row_cy = (y + 23.0).round();
             let cid = egui::Id::NULL.with(("ed_audio_sec_chk", idx));
-            let mut checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
+            let prev_checked = ui.ctx().data(|d| d.get_temp::<bool>(cid)).unwrap_or(false);
+            let mut checked = prev_checked;
             let cr = Rect::from_min_size(Pos2::new(left_x, (row_cy - 6.0).round()), Vec2::splat(12.0));
             paint_checkbox_hit(ui, &format!("ed_audio_s_{idx}"), cr, scroll_rect, &mut checked);
             ui.ctx().data_mut(|d| d.insert_temp(cid, checked));
+            if idx == 0 && checked && !prev_checked {
+                ui.ctx().data_mut(|d| d.insert_temp(enhv_exp_id, true));
+            }
+            if idx == 1 && checked && !prev_checked {
+                ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, true));
+            }
+            if idx == 3 && checked && !prev_checked {
+                ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, true));
+            }
+            if idx == 4 && checked && !prev_checked {
+                ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, true));
+            }
 
             let mut tx = (cr.max.x + 8.0).round();
             let lw = cleartype_text.measure_width(ui, sec.label, 11.5, CtWeight::Medium, rgb(EditorPalette::TEXT_PRIMARY), panel_bg);
@@ -884,19 +914,200 @@ fn render_audio_basic_scroll_body(
             match sec.right {
                 AudioRight::None => {}
                 AudioRight::ResetMuted => {
-                    let rr = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
-                    let tint = if checked { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) };
+                    let rr = Rect::from_min_size(Pos2::new((right_x - 18.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
+                    let rhit = rr.intersect(scroll_rect);
+                    let rresp = if rhit.is_positive() {
+                        Some(ui.interact(rhit, egui::Id::NULL.with(("ed_audio_sec_rst", idx)), Sense::click()).on_hover_text("Reset"))
+                    } else {
+                        None
+                    };
+                    let tint = if rresp.as_ref().is_some_and(egui::Response::hovered) {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::WHITE
+                    } else if checked {
+                        Color32::from_rgb(0xDC, 0xDC, 0xE2)
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95)
+                    };
                     ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
+                    if rresp.is_some_and(|r| r.clicked()) {
+                        if idx == 0 {
+                            let int_id = egui::Id::NULL.with("ed_audio_enhv_int");
+                            ui.ctx().data_mut(|d| d.insert_temp(int_id, 75.0_f32));
+                        } else if idx == 1 {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::NULL.with("ed_audio_vt_src"), 0usize);
+                                d.insert_temp(egui::Id::NULL.with("ed_audio_vt_tgt"), None::<usize>);
+                                d.insert_temp(egui::Id::NULL.with("ed_audio_vt_ls"), true);
+                            });
+                        }
+                    }
                 }
                 AudioRight::ResetAndKeyframe => {
                     let kfr = Rect::from_min_size(Pos2::new(right_x - kf_w, (row_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
                     paint_keyframe_cluster(ui.painter(), kfr);
                     let rr = Rect::from_min_size(Pos2::new((kfr.min.x - 24.0).round(), (row_cy - 9.0).round()), Vec2::splat(18.0));
-                    let tint = if checked { Color32::from_rgb(0xC8, 0xC8, 0xCE) } else { Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95) };
+                    let rhit = rr.intersect(scroll_rect);
+                    let rresp = if rhit.is_positive() {
+                        Some(ui.interact(rhit, egui::Id::NULL.with(("ed_audio_sec_rst_kf", idx)), Sense::click()).on_hover_text("Reset"))
+                    } else {
+                        None
+                    };
+                    let tint = if rresp.as_ref().is_some_and(egui::Response::hovered) {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        Color32::WHITE
+                    } else if checked {
+                        Color32::from_rgb(0xDC, 0xDC, 0xE2)
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xCE, 95)
+                    };
                     ui.painter().image(editor_icons.insp_reset.id(), rr, uv, tint);
+                    if idx == 4 && rresp.is_some_and(|r| r.clicked()) {
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_audio_fill_mode"), 0usize));
+                    }
                 }
             }
-            y += 46.0;
+            if idx == 0 || idx == 1 || idx == 3 || idx == 4 {
+                let fold_hit = Rect::from_min_size(Pos2::new(cr.max.x + 6.0, y + 6.0), Vec2::new(140.0, 34.0)).intersect(scroll_rect);
+                if fold_hit.is_positive() {
+                    let fr = ui.interact(fold_hit, egui::Id::NULL.with(("ed_audio_fold", idx)), Sense::click());
+                    if fr.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if fr.clicked() {
+                        if idx == 0 {
+                            ui.ctx().data_mut(|d| d.insert_temp(enhv_exp_id, !enhv_exp));
+                        } else if idx == 1 {
+                            ui.ctx().data_mut(|d| d.insert_temp(vtrans_exp_id, !vtrans_exp));
+                        } else if idx == 3 {
+                            ui.ctx().data_mut(|d| d.insert_temp(iso_exp_id, !iso_exp));
+                        } else {
+                            ui.ctx().data_mut(|d| d.insert_temp(fill_exp_id, !fill_exp));
+                        }
+                    }
+                }
+            }
+            if idx == 0 && enhv_exp {
+                y += 40.0;
+                let int_id = egui::Id::NULL.with("ed_audio_enhv_int");
+                let mut intensity = ui.ctx().data(|d| d.get_temp::<f32>(int_id)).unwrap_or(75.0);
+                let fg = if checked {
+                    rgb(EditorPalette::TEXT_PRIMARY)
+                } else {
+                    Color32::from_rgba_unmultiplied(0xE8, 0xE8, 0xEC, 90)
+                };
+                let sy = y.round();
+                cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (sy + 6.0).round()), "Intensity", 11.0, CtWeight::Regular, fg, panel_bg);
+                let row_y = (sy + 18.0).round();
+                let box_w = 70.0;
+                let box_rect = Rect::from_min_size(Pos2::new((right_x - box_w).round(), row_y), Vec2::new(box_w, 22.0));
+                if checked {
+                    let gap = 3.0;
+                    let stepper_x = box_rect.max.x - 18.0;
+                    let val_rect = Rect::from_min_max(box_rect.min, Pos2::new(stepper_x - gap, box_rect.max.y));
+                    let step_rect = Rect::from_min_max(Pos2::new(stepper_x, box_rect.min.y), box_rect.max);
+                    let sb_resp = ui.interact(box_rect, egui::Id::NULL.with("ed_audio_enhv_int_sb"), Sense::click_and_drag());
+                    let on_stepper = sb_resp.hover_pos().is_some_and(|p| p.x >= stepper_x);
+                    if sb_resp.hovered() || sb_resp.dragged() {
+                        ui.ctx().set_cursor_icon(if on_stepper { CursorIcon::PointingHand } else { CursorIcon::ResizeHorizontal });
+                    }
+                    if sb_resp.dragged() {
+                        intensity = (intensity + sb_resp.drag_delta().x * 0.4).round().clamp(0.0, 100.0);
+                    }
+                    if sb_resp.clicked() && on_stepper {
+                        if let Some(p) = sb_resp.interact_pointer_pos() {
+                            let delta = if p.y < step_rect.center().y { 1.0 } else { -1.0 };
+                            intensity = (intensity + delta).clamp(0.0, 100.0);
+                        }
+                    }
+                    let val_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
+                    let step_bg = if on_stepper { Color32::from_rgb(0x48, 0x48, 0x4E) } else { Color32::from_rgb(0x3C, 0x3C, 0x40) };
+                    ui.painter().rect_filled(val_rect, CornerRadius::same(4), val_bg);
+                    ui.painter().rect_filled(step_rect, CornerRadius::same(4), step_bg);
+                    let txt = format!("{}", intensity.round() as i32);
+                    let tw = cleartype_text.measure_width(ui, &txt, 11.0, CtWeight::Regular, fg, val_bg);
+                    cleartype_text.paint_left_center_w(ui, Pos2::new((val_rect.center().x - tw * 0.5).round(), val_rect.center().y.round()), &txt, 11.0, CtWeight::Regular, fg, val_bg);
+                    let scx = step_rect.center().x;
+                    let scy = step_rect.center().y;
+                    let cst = Stroke::new(1.5, Color32::from_rgb(0xEA, 0xEA, 0xEE));
+                    ui.painter().line_segment([Pos2::new(scx - 2.8, scy - 2.3), Pos2::new(scx, scy - 5.0)], cst);
+                    ui.painter().line_segment([Pos2::new(scx, scy - 5.0), Pos2::new(scx + 2.8, scy - 2.3)], cst);
+                    ui.painter().line_segment([Pos2::new(scx - 2.8, scy + 2.3), Pos2::new(scx, scy + 5.0)], cst);
+                    ui.painter().line_segment([Pos2::new(scx, scy + 5.0), Pos2::new(scx + 2.8, scy + 2.3)], cst);
+                } else {
+                    ui.painter().rect_filled(box_rect, CornerRadius::same(4), Color32::from_rgb(0x18, 0x18, 0x1A));
+                }
+                let slider_rect = Rect::from_min_size(Pos2::new(left_x, row_y), Vec2::new((box_rect.min.x - 14.0 - left_x).max(40.0), 22.0));
+                if checked {
+                    let shit = slider_rect.intersect(scroll_rect);
+                    if shit.is_positive() {
+                        let sr = ui.interact(shit, egui::Id::NULL.with("ed_audio_enhv_sl"), Sense::click_and_drag());
+                        if sr.hovered() || sr.dragged() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if sr.clicked() || sr.dragged() {
+                            if let Some(p) = sr.interact_pointer_pos() {
+                                let t = ((p.x - (slider_rect.min.x + 5.0)) / (slider_rect.width() - 10.0).max(1.0)).clamp(0.0, 1.0);
+                                intensity = (t * 100.0).round();
+                            }
+                        }
+                    }
+                }
+                let cy = slider_rect.center().y.round();
+                let track = Rect::from_min_size(Pos2::new(slider_rect.min.x + 5.0, cy - 1.0), Vec2::new((slider_rect.width() - 10.0).max(20.0), 2.0));
+                ui.painter().rect_filled(track, CornerRadius::same(1), Color32::from_rgb(0x46, 0x46, 0x4A));
+                let frac = (intensity / 100.0).clamp(0.0, 1.0);
+                let kx = (track.min.x + frac * track.width()).round();
+                ui.painter().rect_filled(Rect::from_min_max(track.min, Pos2::new(kx, track.max.y)), CornerRadius::same(1), Color32::from_rgb(0xD8, 0xD8, 0xDE));
+                // 5 vertical tick marks (`0%, 25%, 50%, 75%, 100%`)
+                for step in 0..=4 {
+                    let tx_tick = (track.min.x + (step as f32 / 4.0) * track.width()).round();
+                    ui.painter().line_segment(
+                        [Pos2::new(tx_tick, cy - 4.0), Pos2::new(tx_tick, cy + 4.0)],
+                        Stroke::new(1.1, Color32::from_rgb(0xB4, 0xB4, 0xBC)),
+                    );
+                }
+                ui.painter().rect_filled(Rect::from_center_size(Pos2::new(kx, cy), Vec2::new(7.0, 13.0)), CornerRadius::same(3), Color32::WHITE);
+                ui.ctx().data_mut(|d| d.insert_temp(int_id, intensity));
+                y += 54.0;
+            } else if idx == 1 && vtrans_exp {
+                y += 40.0;
+                render_video_translator_body(ui, scroll_rect, left_x, right_x, content_w, &mut y, panel_bg, editor_icons, cleartype_text, uv, checked);
+            } else if idx == 3 && iso_exp {
+                y += 40.0;
+                let iso_mode_id = egui::Id::NULL.with("ed_audio_iso_mode");
+                let iso_mode = ui.ctx().data(|d| d.get_temp::<usize>(iso_mode_id)).unwrap_or(1usize);
+                let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+                let fg = if checked {
+                    text_primary
+                } else {
+                    Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
+                };
+                let combo_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 26.0));
+                if let Some(nm) = paint_capcut_combo(ui, "ed_audio_iso_cb", scroll_rect, combo_rect, checked, iso_mode, false, &[0usize, 1], |i| if i == 0 { "Remove vocal" } else { "Keep vocal" }, fg, text_primary, cleartype_text) {
+                    ui.ctx().data_mut(|d| d.insert_temp(iso_mode_id, nm));
+                }
+                y += 40.0;
+            } else if idx == 4 && fill_exp {
+                y += 40.0;
+                let fill_mode_id = egui::Id::NULL.with("ed_audio_fill_mode");
+                let fill_mode = ui.ctx().data(|d| d.get_temp::<usize>(fill_mode_id)).unwrap_or(0usize);
+                let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+                let fg = if checked {
+                    text_primary
+                } else {
+                    Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
+                };
+                let combo_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 26.0));
+                if let Some(nm) = paint_capcut_combo(ui, "ed_audio_fill_cb", scroll_rect, combo_rect, checked, fill_mode, false, &[0usize, 1, 2], |i| match i {
+                    0 => "None", 1 => "Fill right with left", _ => "Fill left with right"
+                }, fg, text_primary, cleartype_text) {
+                    ui.ctx().data_mut(|d| d.insert_temp(fill_mode_id, nm));
+                }
+                y += 40.0;
+            } else {
+                y += 46.0;
+            }
         }
 
         // Floating right-edge overlay scrollbar when content overflows.
@@ -913,6 +1124,271 @@ fn render_audio_basic_scroll_body(
             );
         }
     });
+}
+
+const VIDEO_TRANSLATOR_LANGUAGES: [&str; 99] = [
+    "Detect source language", "Afrikaans", "Amharic", "Arabic", "Armenian", "Assamese",
+    "Asturian", "Azerbaijani", "Belarusian", "Bengali", "Bosnian", "Bulgarian", "Burmese",
+    "Cantonese", "Catalan", "Cebuano", "Chinese", "Chichewa", "Croatian", "Czech", "Danish",
+    "Dutch", "English", "Estonian", "Finnish", "Filipino", "Fulah", "French", "Ganda",
+    "German", "Georgian", "Greek", "Galician", "Gujarati", "Hausa", "Hebrew", "Hindi",
+    "Hungarian", "Icelandic", "Indonesian", "Igbo", "Irish", "Italian", "Japanese",
+    "Javanese", "Kabuverdianu", "Kannada", "Kazakh", "Khmer", "Korean", "Kurdish", "Kyrgyz",
+    "Luxembourgish", "Lao", "Lingala", "Lithuanian", "Luo", "Latvian", "Macedonian",
+    "Malayalam", "Mongolian", "Māori", "Marathi", "Malay", "Maltese", "Nepali", "Norwegian",
+    "Northern Sotho", "Occitan", "Odia", "Punjabi", "Persian", "Polish", "Pashto",
+    "Portuguese (Brazil)", "Romanian", "Russian", "Sindhi", "Shona", "Somali", "Serbian",
+    "Slovak", "Slovenian", "Swahili", "Swedish", "Tamil", "Tajik", "Telugu", "Thai",
+    "Turkish", "Ukrainian", "Umbundu", "Urdu", "Uzbek", "Vietnamese", "Welsh", "Wolof",
+    "Xhosa", "Zulu",
+];
+
+#[allow(clippy::too_many_arguments)]
+fn render_video_translator_body(
+    ui: &mut egui::Ui,
+    scroll_rect: Rect,
+    left_x: f32,
+    right_x: f32,
+    content_w: f32,
+    y: &mut f32,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    enabled: bool,
+) {
+    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+    let fg = if enabled {
+        text_primary
+    } else {
+        Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
+    };
+    let muted_fg = Color32::from_rgb(0x88, 0x88, 0x90);
+
+    let src_id = egui::Id::NULL.with("ed_audio_vt_src");
+    let tgt_id = egui::Id::NULL.with("ed_audio_vt_tgt");
+    let ls_id = egui::Id::NULL.with("ed_audio_vt_ls");
+    let mut src_idx = ui.ctx().data(|d| d.get_temp::<usize>(src_id)).unwrap_or(0usize);
+    let mut tgt_idx = ui.ctx().data(|d| d.get_temp::<Option<usize>>(tgt_id)).flatten();
+    let mut lip_sync = ui.ctx().data(|d| d.get_temp::<bool>(ls_id)).unwrap_or(true);
+
+    // --- 1. `Language` + inline `Detect source language ∨` ---
+    let r1_cy = (*y + 11.0).round();
+    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r1_cy), "Language", 11.0, CtWeight::Regular, fg, panel_bg);
+    let src_rect = Rect::from_min_size(Pos2::new(left_x + 76.0, *y), Vec2::new((right_x - left_x - 76.0).max(120.0), 22.0));
+    let src_open_id = egui::Id::NULL.with("ed_audio_vt_src_open");
+    let mut src_open = enabled && ui.ctx().data(|d| d.get_temp::<bool>(src_open_id)).unwrap_or(false);
+    let shit = src_rect.intersect(scroll_rect);
+    let sresp = if enabled && shit.is_positive() {
+        Some(ui.interact(shit, egui::Id::NULL.with("ed_audio_vt_src_btn"), Sense::click()))
+    } else {
+        None
+    };
+    if sresp.as_ref().is_some_and(egui::Response::hovered) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if sresp.as_ref().is_some_and(egui::Response::clicked) {
+        src_open = !src_open;
+        ui.ctx().data_mut(|d| d.insert_temp(src_open_id, src_open));
+    }
+    let src_lbl = VIDEO_TRANSLATOR_LANGUAGES[src_idx.min(VIDEO_TRANSLATOR_LANGUAGES.len() - 1)];
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(src_rect.min.x + 8.0, r1_cy),
+        src_lbl,
+        11.0,
+        CtWeight::Regular,
+        if src_idx == 0 { muted_fg } else { fg },
+        panel_bg,
+    );
+    let scx = src_rect.max.x - 10.0;
+    let cst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xC6));
+    if src_open {
+        ui.painter().line_segment([Pos2::new(scx - 3.2, r1_cy + 1.5), Pos2::new(scx, r1_cy - 1.8)], cst);
+        ui.painter().line_segment([Pos2::new(scx, r1_cy - 1.8), Pos2::new(scx + 3.2, r1_cy + 1.5)], cst);
+        if let Some(picked) = paint_lang_scroll_popup(ui, "ed_audio_vt_src_pop", src_rect, src_open_id, 0, Some(src_idx), text_primary, cleartype_text) {
+            src_idx = picked;
+            ui.ctx().data_mut(|d| d.insert_temp(src_id, src_idx));
+        }
+    } else {
+        ui.painter().line_segment([Pos2::new(scx - 3.2, r1_cy - 1.5), Pos2::new(scx, r1_cy + 1.8)], cst);
+        ui.painter().line_segment([Pos2::new(scx, r1_cy + 1.8), Pos2::new(scx + 3.2, r1_cy - 1.5)], cst);
+    }
+    *y += 30.0;
+
+    // --- 2. Full-width `Select target language` combo ---
+    let tgt_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 26.0));
+    let tgt_open_id = egui::Id::NULL.with("ed_audio_vt_tgt_open");
+    let mut tgt_open = enabled && ui.ctx().data(|d| d.get_temp::<bool>(tgt_open_id)).unwrap_or(false);
+    let thit = tgt_rect.intersect(scroll_rect);
+    let tresp = if enabled && thit.is_positive() {
+        Some(ui.interact(thit, egui::Id::NULL.with("ed_audio_vt_tgt_btn"), Sense::click()))
+    } else {
+        None
+    };
+    if tresp.as_ref().is_some_and(egui::Response::hovered) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if tresp.as_ref().is_some_and(egui::Response::clicked) {
+        tgt_open = !tgt_open;
+        ui.ctx().data_mut(|d| d.insert_temp(tgt_open_id, tgt_open));
+    }
+    let tbg = if tgt_open || tresp.as_ref().is_some_and(egui::Response::hovered) {
+        Color32::from_rgb(0x3B, 0x3B, 0x40)
+    } else {
+        Color32::from_rgb(0x33, 0x33, 0x37)
+    };
+    ui.painter().rect_filled(tgt_rect, CornerRadius::same(4), tbg);
+    let tgt_lbl = tgt_idx.map_or("Select target language", |i| VIDEO_TRANSLATOR_LANGUAGES[i.min(VIDEO_TRANSLATOR_LANGUAGES.len() - 1)]);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(tgt_rect.min.x + 10.0, tgt_rect.center().y.round()),
+        tgt_lbl,
+        11.0,
+        CtWeight::Regular,
+        if tgt_idx.is_none() { muted_fg } else { fg },
+        tbg,
+    );
+    let tcy = tgt_rect.center().y;
+    if tgt_open {
+        ui.painter().line_segment([Pos2::new(scx - 3.2, tcy + 1.5), Pos2::new(scx, tcy - 1.8)], cst);
+        ui.painter().line_segment([Pos2::new(scx, tcy - 1.8), Pos2::new(scx + 3.2, tcy + 1.5)], cst);
+        if let Some(picked) = paint_lang_scroll_popup(ui, "ed_audio_vt_tgt_pop", tgt_rect, tgt_open_id, 1, tgt_idx, text_primary, cleartype_text) {
+            tgt_idx = Some(picked);
+            ui.ctx().data_mut(|d| d.insert_temp(tgt_id, tgt_idx));
+        }
+    } else {
+        ui.painter().line_segment([Pos2::new(scx - 3.2, tcy - 1.5), Pos2::new(scx, tcy + 1.8)], cst);
+        ui.painter().line_segment([Pos2::new(scx, tcy + 1.8), Pos2::new(scx + 3.2, tcy - 1.5)], cst);
+    }
+    *y += 38.0;
+
+    // --- 3. `Lip sync ?` toggle ---
+    let ls_cy = (*y + 10.0).round();
+    let lsw = cleartype_text.measure_width(ui, "Lip sync", 11.0, CtWeight::Regular, fg, panel_bg);
+    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, ls_cy), "Lip sync", 11.0, CtWeight::Regular, fg, panel_bg);
+    ui.painter().image(editor_icons.help_tip.id(), Rect::from_min_size(Pos2::new((left_x + lsw + 5.0).round(), (ls_cy - 5.0).round()), Vec2::splat(10.0)), uv, muted_fg);
+    let sw_r = Rect::from_min_size(Pos2::new((right_x - 30.0).round(), (ls_cy - 8.0).round()), Vec2::new(30.0, 16.0));
+    let swhit = sw_r.intersect(scroll_rect);
+    let swresp = if enabled && swhit.is_positive() {
+        Some(ui.interact(swhit, egui::Id::NULL.with("ed_audio_vt_ls_sw"), Sense::click()))
+    } else {
+        None
+    };
+    if swresp.as_ref().is_some_and(egui::Response::hovered) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().rect_filled(sw_r, CornerRadius::same(8), if lip_sync { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x4A, 0x4A, 0x50) });
+    ui.painter().circle_filled(Pos2::new(if lip_sync { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y), 5.5, Color32::WHITE);
+    if swresp.is_some_and(|r| r.clicked()) {
+        lip_sync = !lip_sync;
+        ui.ctx().data_mut(|d| d.insert_temp(ls_id, lip_sync));
+    }
+    *y += 30.0;
+
+    // --- 4. Credits row: `Estimated credits needed ✦ 0 69 ⓘ` ... `Credits left 500 >` ---
+    let cred_cy = (*y + 10.0).round();
+    let est = "Estimated credits needed";
+    let est_w = cleartype_text.measure_width(ui, est, 11.0, CtWeight::Regular, fg, panel_bg);
+    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cred_cy), est, 11.0, CtWeight::Regular, fg, panel_bg);
+    let sp_x = (left_x + est_w + 10.0).round();
+    paint_four_point_sparkle(ui.painter(), Pos2::new(sp_x, cred_cy), 4.5, rgb(EditorPalette::BRAND_CYAN));
+    cleartype_text.paint_left_center_w(ui, Pos2::new(sp_x + 8.0, cred_cy), "0", 11.0, CtWeight::Regular, fg, panel_bg);
+    let ox = sp_x + 20.0;
+    cleartype_text.paint_left_center_w(ui, Pos2::new(ox, cred_cy), "69", 11.0, CtWeight::Regular, Color32::from_rgb(0x78, 0x78, 0x80), panel_bg);
+    ui.painter().line_segment([Pos2::new(ox - 1.0, cred_cy), Pos2::new(ox + 13.0, cred_cy)], Stroke::new(1.0, Color32::from_rgb(0x78, 0x78, 0x80)));
+    ui.painter().image(editor_icons.help_tip.id(), Rect::from_min_size(Pos2::new(ox + 18.0, (cred_cy - 5.0).round()), Vec2::splat(10.0)), uv, muted_fg);
+
+    let cr_txt = "Credits left 500 >";
+    let cr_w = cleartype_text.measure_width(ui, cr_txt, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+    cleartype_text.paint_left_center_w(ui, Pos2::new((right_x - cr_w).round(), cred_cy), cr_txt, 11.0, CtWeight::Regular, muted_fg, panel_bg);
+    *y += 26.0;
+
+    // --- 5. `Apply` button ---
+    let btn_w = 76.0;
+    let btn_r = Rect::from_min_size(Pos2::new((right_x - btn_w).round(), y.round()), Vec2::new(btn_w, 26.0));
+    let can_apply = enabled && tgt_idx.is_some();
+    let bbg = if can_apply { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x2C, 0x2C, 0x32) };
+    ui.painter().rect_filled(btn_r, CornerRadius::same(4), bbg);
+    cleartype_text.paint_center_w(
+        ui,
+        btn_r.center(),
+        "Apply",
+        11.0,
+        CtWeight::Medium,
+        if can_apply { Color32::from_rgb(0x10, 0x10, 0x12) } else { Color32::from_rgb(0x64, 0x64, 0x6C) },
+        bbg,
+    );
+    *y += 40.0;
+}
+
+fn paint_lang_scroll_popup(
+    ui: &mut egui::Ui,
+    id: &str,
+    anchor: Rect,
+    open_id: egui::Id,
+    start_idx: usize,
+    selected: Option<usize>,
+    text_primary: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> Option<usize> {
+    let mut picked = None;
+    let screen = ui.ctx().content_rect();
+    let pw = anchor.width().max(200.0);
+    let ph = 316.0;
+    let py = if anchor.max.y + 4.0 + ph <= screen.max.y - 8.0 {
+        anchor.max.y + 4.0
+    } else {
+        (anchor.min.y - 4.0 - ph).max(screen.min.y + 8.0)
+    };
+    let popup_rect = Rect::from_min_size(Pos2::new(anchor.min.x, py), Vec2::new(pw, ph));
+    let bg = Color32::from_rgb(0x28, 0x28, 0x2B);
+
+    if ui.input(|i| i.key_pressed(egui::Key::Escape))
+        || ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p)))
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+        return None;
+    }
+
+    egui::Area::new(egui::Id::NULL.with(id))
+        .order(egui::Order::Debug)
+        .fixed_pos(popup_rect.min)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(popup_rect.size(), Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+            ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)), eframe::egui::StrokeKind::Inside);
+
+            let inner = rect.shrink2(Vec2::new(4.0, 6.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                egui::ScrollArea::vertical().max_height(inner.height()).show(ui, |ui| {
+                    for (idx, &lang) in VIDEO_TRANSLATOR_LANGUAGES.iter().enumerate().skip(start_idx) {
+                        let (ir, iresp) = ui.allocate_exact_size(Vec2::new(inner.width() - 8.0, 30.0), Sense::click());
+                        let ibg = if iresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            let hbg = Color32::from_rgb(0x38, 0x38, 0x3E);
+                            ui.painter().rect_filled(ir, CornerRadius::same(4), hbg);
+                            hbg
+                        } else {
+                            bg
+                        };
+                        if selected == Some(idx) {
+                            let cx = ir.min.x + 12.0;
+                            let cy = ir.center().y;
+                            let cyan = rgb(EditorPalette::BRAND_CYAN);
+                            ui.painter().line_segment([Pos2::new(cx - 3.2, cy + 0.2), Pos2::new(cx - 0.8, cy + 2.6)], Stroke::new(1.6, cyan));
+                            ui.painter().line_segment([Pos2::new(cx - 0.8, cy + 2.6), Pos2::new(cx + 3.6, cy - 2.2)], Stroke::new(1.6, cyan));
+                        }
+                        cleartype_text.paint_left_center_w(ui, Pos2::new(ir.min.x + 28.0, ir.center().y.round()), lang, 11.5, CtWeight::Regular, text_primary, ibg);
+                        if iresp.clicked() {
+                            picked = Some(idx);
+                            ui.ctx().data_mut(|d| d.insert_temp(open_id, false));
+                        }
+                    }
+                });
+            });
+        });
+    picked
 }
 
 /// Renders CapCut 9.9 `Audio > Voice changer` (`Apply to all`, search box, category pills + filter,
