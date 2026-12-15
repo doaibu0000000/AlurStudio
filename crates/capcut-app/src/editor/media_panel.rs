@@ -2058,6 +2058,8 @@ pub(super) fn show_media_panel(
         show_text_left_tree(ui, tree_rect, state, ui_state, cleartype_text, panel_bg);
     } else if state.active_media_tab == MediaMainTab::Captions {
         super::captions_panel_ui::render_captions_left_tree(ui, tree_rect, cleartype_text);
+    } else if state.active_media_tab == MediaMainTab::Adjustment {
+        super::adjustment_panel_ui::render_adjustment_left_tree(ui, tree_rect, cleartype_text);
     } else {
         let mut tree_row_count: usize = 0;
         for g in MediaTreeGroup::ALL {
@@ -5517,6 +5519,16 @@ pub(super) fn show_media_panel(
             cleartype_text,
             panel_bg,
             uv,
+            now,
+        );
+    } else if state.active_media_tab == MediaMainTab::Adjustment {
+        super::adjustment_panel_ui::render_adjustment_panel_content(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            cleartype_text,
+            panel_bg,
             now,
         );
     } else if state.active_media_tab == MediaMainTab::Text {
