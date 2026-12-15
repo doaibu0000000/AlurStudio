@@ -252,6 +252,15 @@ impl ExportVideoFormat {
     pub const fn extension(self) -> &'static str {
         self.label()
     }
+
+    /// Explicit FFmpeg container muxer matching CapCut Desktop 10.0 (`mov` QuickTime vs `mp4` ISO BMFF).
+    #[must_use]
+    pub const fn ffmpeg_muxer(self) -> &'static str {
+        match self {
+            Self::Mov => "mov",
+            Self::Mp4 => "mp4",
+        }
+    }
 }
 
 /// Frame rates matching CapCut 10.0 exact 7-item list (`24fps`..`60fps`).
@@ -573,11 +582,27 @@ impl ExportSettings {
     }
 
     #[must_use]
-    pub fn any_output_enabled(&self) -> bool {
-        self.video_enabled || self.audio_enabled || self.gif_enabled || self.captions_enabled
+    pub fn enabled_output_count(&self) -> usize {
+        usize::from(self.video_enabled)
+            + usize::from(self.audio_enabled)
+            + usize::from(self.gif_enabled)
+            + usize::from(self.captions_enabled)
     }
 
-    /// Primary output extension used in the `Export to` path preview.
+    #[must_use]
+    pub fn any_output_enabled(&self) -> bool {
+        self.enabled_output_count() > 0
+    }
+
+    /// Matches CapCut 10.0 `ExportFileSelectorPanel.qml:15` (`exportWithDir`):
+    /// when multiple outputs are enabled (e.g. Video + Audio/GIF/Captions), CapCut exports into
+    /// a `<export_dir>/<title>` folder and omits the `.mp4`/`.mov` suffix in `Export to`.
+    #[must_use]
+    pub fn export_with_dir(&self) -> bool {
+        self.enabled_output_count() > 1
+    }
+
+    /// Primary output extension used in the `Export to` path preview when a single output is active.
     #[must_use]
     pub const fn primary_extension(&self) -> &'static str {
         if self.video_enabled {
@@ -589,14 +614,19 @@ impl ExportSettings {
         } else if self.captions_enabled {
             self.caption_format.extension()
         } else {
-            self.format.extension()
+            self.codec.effective_format(self.format).extension()
         }
     }
 
-    /// Full target file path `<dir>/<title>.<ext>`.
+    /// Full target path (`<dir>/<title>.<ext>` for single output, or `<dir>/<title>` folder when
+    /// multiple outputs are checked — exact `ExportFileSelectorPanel.qml:15`).
     #[must_use]
     pub fn primary_output_path(&self) -> PathBuf {
-        resolve_output_file_path(&self.export_dir, &self.title, self.primary_extension())
+        if self.export_with_dir() {
+            PathBuf::from(&self.export_dir).join(clean_export_title_on_blur(&self.title))
+        } else {
+            resolve_output_file_path(&self.export_dir, &self.title, self.primary_extension())
+        }
     }
 
     /// Forward-slash display path matching CapCut Desktop Windows `ExportFileSelectorPanel.qml:15`
@@ -663,6 +693,7 @@ pub struct ExportDialogState {
     pub cover_texture: Option<egui::TextureHandle>,
     pub finish_share: ExportFinishShareState,
     resolution_user_modified: bool,
+    title_user_modified: bool,
     last_export_duration_secs: f64,
     cover_rx: Option<mpsc::Receiver<egui::ColorImage>>,
     folder_rx: Option<mpsc::Receiver<String>>,
@@ -685,6 +716,7 @@ impl Default for ExportDialogState {
             cover_texture: None,
             finish_share: ExportFinishShareState::default(),
             resolution_user_modified: false,
+            title_user_modified: false,
             last_export_duration_secs: 0.0,
             cover_rx: None,
             folder_rx: None,
@@ -717,12 +749,9 @@ impl ExportDialogState {
         } else {
             sanitized_name
         };
-        let dedup_title =
-            deduplicate_export_title(&dir, &base_title, self.settings.primary_extension());
-
         self.project_title = base_title;
+        self.title_user_modified = false;
         self.settings.timeline_name = "Timeline 01".to_owned();
-        self.settings.title = dedup_title;
         self.settings.export_dir = dir;
         // CapCut 10.0 `ExportVideoOptionsPanelModel` (`VECreator.dll`):
         // - `calcDefaultResolution` (`0x1846f4290`): saved `Resolution` (initial default `1080P` at `0x1885858f4`).
@@ -736,6 +765,11 @@ impl ExportDialogState {
         self.settings.color_space = normalize_color_space_label(&state.details.color_space);
         self.settings.canvas_aspect_ratio = aspect;
         apply_resolution_codec_guard(&mut self.settings);
+        self.settings.title = deduplicate_export_title_for_settings(
+            &self.settings.export_dir,
+            &self.project_title,
+            &self.settings,
+        );
         self.stage = ExportUiStage::Home;
         self.open_combo = None;
         self.cover_selector.close();
@@ -747,6 +781,19 @@ impl ExportDialogState {
         self.cover_texture = None;
         self.cover_rx = None;
         self.open = true;
+    }
+
+    /// Refreshes automatic filename deduplication (`1215` -> `1215(1)`) against the active output
+    /// format (`.mov` / `.mp4` / folder) whenever the user has not manually renamed `Name`.
+    pub fn refresh_auto_title_dedup(&mut self) {
+        if self.title_user_modified || self.project_title.trim().is_empty() {
+            return;
+        }
+        self.settings.title = deduplicate_export_title_for_settings(
+            &self.settings.export_dir,
+            &self.project_title,
+            &self.settings,
+        );
     }
 
     /// Hides the Export modal (`Back to home` on `ExportCompileBottom.qml`) while keeping any
@@ -812,10 +859,10 @@ impl ExportDialogState {
                     } else {
                         self.settings.title.clone()
                     };
-                    self.settings.title = deduplicate_export_title(
+                    self.settings.title = deduplicate_export_title_for_settings(
                         &self.settings.export_dir,
                         &base,
-                        self.settings.primary_extension(),
+                        &self.settings,
                     );
                 }
                 self.folder_rx = None;
@@ -951,20 +998,49 @@ pub fn resolve_output_file_path(export_dir: &str, title: &str, ext: &str) -> Pat
     PathBuf::from(export_dir).join(file_name)
 }
 
-/// Auto-deduplicates export filename matching CapCut 10.0 (`1215` -> `1215(1)` -> `1215(2)` when
-/// `<export_dir>/<base>.<ext>` already exists on disk).
+/// Auto-deduplicates export filename matching CapCut 10.0 `ExportFileSelectorPanelModel`
+/// (`VECreator.dll` `0x184742044..0x1847421d9`: loops `1..=3000` (`0xbb8`) appending `(N)`).
 #[must_use]
 pub fn deduplicate_export_title(export_dir: &str, base_title: &str, ext: &str) -> String {
     let base = clean_export_title_on_blur(base_title);
     if !resolve_output_file_path(export_dir, &base, ext).exists() {
         return base;
     }
-    for n in 1..=999_u32 {
+    for n in 1..=3000_u32 {
         let suffix = format!("({n})");
         let max_prefix = 50_usize.saturating_sub(suffix.len());
         let prefix: String = base.chars().take(max_prefix).collect();
         let candidate = format!("{prefix}{suffix}");
         if !resolve_output_file_path(export_dir, &candidate, ext).exists() {
+            return candidate;
+        }
+    }
+    base
+}
+
+/// Auto-deduplicates export name against either the active single-file path (`<dir>/<name>.<ext>`)
+/// or the multi-output subfolder (`<dir>/<name>` when `settings.export_with_dir()` is true),
+/// matching CapCut 10.0 `ExportFileSelectorPanelModel` (`VECreator.dll` `0x184742a50..0x184742c99`).
+#[must_use]
+pub fn deduplicate_export_title_for_settings(
+    export_dir: &str,
+    base_title: &str,
+    settings: &ExportSettings,
+) -> String {
+    if !settings.export_with_dir() {
+        return deduplicate_export_title(export_dir, base_title, settings.primary_extension());
+    }
+    let base = clean_export_title_on_blur(base_title);
+    let dir_root = Path::new(export_dir);
+    if !dir_root.join(&base).exists() {
+        return base;
+    }
+    for n in 1..=3000_u32 {
+        let suffix = format!("({n})");
+        let max_prefix = 50_usize.saturating_sub(suffix.len());
+        let prefix: String = base.chars().take(max_prefix).collect();
+        let candidate = format!("{prefix}{suffix}");
+        if !dir_root.join(&candidate).exists() {
             return candidate;
         }
     }
@@ -1704,7 +1780,16 @@ pub fn build_ffmpeg_video_args(
     } else {
         "yuv420p"
     };
-    filter_parts.push(format!("{v_chain}fps={fps_expr},format={pix_fmt}[vout]"));
+    if settings.codec == ExportVideoCodec::Rle {
+        filter_parts.push(format!("{v_chain}fps={fps_expr},format={pix_fmt}[vout]"));
+    } else {
+        // Normalize JPEG `yuvj420p` (`pc` range) into CapCut 10.0's exact Rec.709 `tv` (`yuv420p`)
+        // BEFORE `fps={fps_expr}` so static-photo slideshows stay 1fps fast while emitting exact
+        // `pix_fmt=yuv420p | color_range=tv | bt709` across both `.mp4` and `.mov` containers.
+        filter_parts.push(format!(
+            "{v_chain}scale=out_color_matrix=bt709:out_range=tv,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,fps={fps_expr},format={pix_fmt}[vout]"
+        ));
+    }
 
     let a_inputs = a_labels.concat();
     let a_count = a_labels.len();
@@ -1822,15 +1907,27 @@ pub fn build_ffmpeg_video_args(
         }
     }
 
+    let effective_fmt = settings.codec.effective_format(settings.format);
+    args.extend(["-pix_fmt".to_owned(), pix_fmt.to_owned()]);
+    if settings.codec != ExportVideoCodec::Rle {
+        args.extend([
+            "-color_range".to_owned(),
+            "tv".to_owned(),
+            "-colorspace".to_owned(),
+            "bt709".to_owned(),
+            "-color_primaries".to_owned(),
+            "bt709".to_owned(),
+            "-color_trc".to_owned(),
+            "bt709".to_owned(),
+        ]);
+    }
+    let movflags = if effective_fmt == ExportVideoFormat::Mov && settings.codec != ExportVideoCodec::Rle
+    {
+        "+faststart+write_colr"
+    } else {
+        "+faststart"
+    };
     args.extend([
-        "-pix_fmt".to_owned(),
-        pix_fmt.to_owned(),
-        "-colorspace".to_owned(),
-        "bt709".to_owned(),
-        "-color_primaries".to_owned(),
-        "bt709".to_owned(),
-        "-color_trc".to_owned(),
-        "bt709".to_owned(),
         "-c:a".to_owned(),
         "aac".to_owned(),
         "-b:a".to_owned(),
@@ -1839,8 +1936,10 @@ pub fn build_ffmpeg_video_args(
         "48000".to_owned(),
         "-ac".to_owned(),
         "2".to_owned(),
+        "-f".to_owned(),
+        effective_fmt.ffmpeg_muxer().to_owned(),
         "-movflags".to_owned(),
-        "+faststart".to_owned(),
+        movflags.to_owned(),
         output_path.to_string_lossy().into_owned(),
     ]);
     args
@@ -2192,7 +2291,11 @@ fn start_export_job(
     };
 
     std::thread::spawn(move || {
-        let out_dir = PathBuf::from(&settings.export_dir);
+        let out_dir = if settings.export_with_dir() {
+            PathBuf::from(&settings.export_dir).join(clean_export_title_on_blur(&settings.title))
+        } else {
+            PathBuf::from(&settings.export_dir)
+        };
         if let Err(e) = std::fs::create_dir_all(&out_dir) {
             let _ = tx.send(ExportWorkerEvent::Finished {
                 exported_paths: Vec::new(),
@@ -2203,6 +2306,7 @@ fn start_export_job(
             ctx.request_repaint();
             return;
         }
+        let target_dir_str = out_dir.to_string_lossy().into_owned();
 
         let audio_flags: Vec<bool> = snapshot
             .clips
@@ -2213,13 +2317,13 @@ fn start_export_job(
         let mut tasks: Vec<(&'static str, PathBuf, Vec<String>)> = Vec::new();
         if settings.video_enabled {
             let ext = settings.codec.effective_format(settings.format).extension();
-            let path = resolve_output_file_path(&settings.export_dir, &settings.title, ext);
+            let path = resolve_output_file_path(&target_dir_str, &settings.title, ext);
             let args = build_ffmpeg_video_args(&snapshot, &settings, &audio_flags, &path);
             tasks.push(("Exporting", path, args));
         }
         if settings.audio_enabled {
             let path = resolve_output_file_path(
-                &settings.export_dir,
+                &target_dir_str,
                 &settings.title,
                 settings.audio_format.extension(),
             );
@@ -2228,7 +2332,7 @@ fn start_export_job(
             tasks.push(("Exporting audio", path, args));
         }
         if settings.gif_enabled {
-            let path = resolve_output_file_path(&settings.export_dir, &settings.title, "gif");
+            let path = resolve_output_file_path(&target_dir_str, &settings.title, "gif");
             let args = build_ffmpeg_gif_args(&snapshot, settings.gif_resolution, &path);
             tasks.push(("Exporting GIF", path, args));
         }
@@ -2274,7 +2378,7 @@ fn start_export_job(
 
         if settings.captions_enabled {
             let cap_path = resolve_output_file_path(
-                &settings.export_dir,
+                &target_dir_str,
                 &settings.title,
                 settings.caption_format.extension(),
             );
@@ -2371,14 +2475,16 @@ pub fn open_export_folder(exported_paths: &[PathBuf], fallback_dir: &str) -> boo
     {
         if let Some(first) = exported_paths.first() {
             if first.exists() {
-                let arg = format!("/select,{}", first.to_string_lossy());
+                let win_path = first.to_string_lossy().replace('/', "\\");
+                let arg = format!("/select,{win_path}");
                 return std::process::Command::new("explorer.exe")
                     .arg(arg)
                     .spawn()
                     .is_ok();
             }
         }
-        let dir = Path::new(fallback_dir);
+        let dir_win = fallback_dir.replace('/', "\\");
+        let dir = Path::new(&dir_win);
         if dir.exists() {
             return std::process::Command::new("explorer.exe")
                 .arg(dir)
@@ -3042,6 +3148,7 @@ pub fn show_export_dialog(
                         .inner;
                     if te_resp.changed() {
                         dialog.settings.title = sanitize_export_title(&dialog.settings.title);
+                        dialog.title_user_modified = true;
                     }
                     if te_resp.lost_focus() {
                         dialog.settings.title = clean_export_title_on_blur(&dialog.settings.title);
@@ -3174,6 +3281,7 @@ pub fn show_export_dialog(
                                 );
                                 if v_toggled {
                                     dialog.settings.video_enabled = !dialog.settings.video_enabled;
+                                    dialog.refresh_auto_title_dedup();
                                 }
                                 if v_exp {
                                     dialog.settings.video_expanded = !dialog.settings.video_expanded;
@@ -3640,6 +3748,7 @@ pub fn show_export_dialog(
                                 );
                                 if a_toggled {
                                     dialog.settings.audio_enabled = !dialog.settings.audio_enabled;
+                                    dialog.refresh_auto_title_dedup();
                                 }
                                 if a_exp {
                                     dialog.settings.audio_expanded = !dialog.settings.audio_expanded;
@@ -3692,6 +3801,7 @@ pub fn show_export_dialog(
                                 );
                                 if g_toggled {
                                     dialog.settings.gif_enabled = !dialog.settings.gif_enabled;
+                                    dialog.refresh_auto_title_dedup();
                                 }
                                 if g_exp {
                                     dialog.settings.gif_expanded = !dialog.settings.gif_expanded;
@@ -3745,6 +3855,7 @@ pub fn show_export_dialog(
                                 if c_toggled {
                                     dialog.settings.captions_enabled =
                                         !dialog.settings.captions_enabled;
+                                    dialog.refresh_auto_title_dedup();
                                 }
                                 if c_exp {
                                     dialog.settings.captions_expanded =
@@ -4599,23 +4710,27 @@ fn show_export_combo_popup(
                 if let Some(&picked_codec) = codecs.get(idx) {
                     dialog.settings.codec = picked_codec;
                     apply_on_codec_selected(&mut dialog.settings);
+                    dialog.refresh_auto_title_dedup();
                 }
             }
             ExportOpenCombo::Format => {
                 let picked_fmt = ExportVideoFormat::ALL[idx];
                 if dialog.settings.codec.is_format_enabled(picked_fmt) {
                     dialog.settings.format = picked_fmt;
+                    dialog.refresh_auto_title_dedup();
                 }
             }
             ExportOpenCombo::FrameRate => dialog.settings.frame_rate = ExportFrameRate::ALL[idx],
             ExportOpenCombo::AudioFormat => {
-                dialog.settings.audio_format = ExportAudioFormat::ALL[idx]
+                dialog.settings.audio_format = ExportAudioFormat::ALL[idx];
+                dialog.refresh_auto_title_dedup();
             }
             ExportOpenCombo::GifResolution => {
                 dialog.settings.gif_resolution = ExportGifResolution::ALL[idx]
             }
             ExportOpenCombo::CaptionFormat => {
-                dialog.settings.caption_format = ExportCaptionFormat::ALL[idx]
+                dialog.settings.caption_format = ExportCaptionFormat::ALL[idx];
+                dialog.refresh_auto_title_dedup();
             }
             ExportOpenCombo::TikTokVisibility => {
                 dialog.finish_share.tiktok_visibility = TikTokVisibility::ALL[idx]
@@ -6233,6 +6348,190 @@ mod tests {
         let av1_vbr = run_mode(ExportVideoCodec::Av1, ExportBitrateMode::Custom, true, "av1_vbr");
         let av1_cbr = run_mode(ExportVideoCodec::Av1, ExportBitrateMode::Custom, false, "av1_cbr");
         assert!(av1_vbr > 1_000 && av1_cbr > 1_000);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_format_mov_and_mp4_dedup_multi_output_dir_color_and_real_ffmpeg_e2e_match_rea() {
+        // 1. Exact `Format` catalog order (`["mov", "mp4"]`), default (`mp4`), and muxer names.
+        assert_eq!(ExportVideoFormat::ALL, [ExportVideoFormat::Mov, ExportVideoFormat::Mp4]);
+        assert_eq!(ExportVideoFormat::Mov.ffmpeg_muxer(), "mov");
+        assert_eq!(ExportVideoFormat::Mp4.ffmpeg_muxer(), "mp4");
+        assert_eq!(ExportSettings::default().format, ExportVideoFormat::Mp4);
+
+        // 2. Live deduplication on `Format` (`mp4` <-> `mov`) switch, `Codec` switch (`RLE -> mov`),
+        //    multi-output folder (`exportWithDir`), and user-edited `Name` preservation.
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_format_mov_mp4_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp format dir");
+        let dir_str = tmp_dir.to_string_lossy().replace('\\', "/");
+
+        std::fs::write(tmp_dir.join("1215.mp4"), b"existing mp4").expect("seed 1215.mp4");
+        let ws = EditorWorkspaceState::new_project("1215", "C:/Projects");
+        let mut dlg = ExportDialogState::default();
+        dlg.settings.export_dir = dir_str.clone();
+        dlg.open_for_project(&ws);
+        assert_eq!(dlg.settings.title, "1215(1)");
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/1215(1).mp4"));
+
+        // Switching `Format` -> `mov` where `1215.mov` does not exist yet cleanly uses `1215.mov`.
+        dlg.settings.format = ExportVideoFormat::Mov;
+        dlg.refresh_auto_title_dedup();
+        assert_eq!(dlg.settings.title, "1215");
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/1215.mov"));
+
+        // If `1215.mov` DOES exist on disk, switching `mp4 -> mov` auto-dedups to `1215(1).mov`.
+        std::fs::write(tmp_dir.join("1215.mov"), b"existing mov").expect("seed 1215.mov");
+        dlg.refresh_auto_title_dedup();
+        assert_eq!(dlg.settings.title, "1215(1)");
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/1215(1).mov"));
+
+        // Multi-output (`Video + Audio`) sets `export_with_dir() == true` (`ExportFileSelectorPanel.qml:15`):
+        // `Export to` omits `.mov`/`.mp4` and deduplicates against folder `<dir>/<title>`.
+        dlg.settings.audio_enabled = true;
+        assert!(dlg.settings.export_with_dir());
+        dlg.refresh_auto_title_dedup();
+        assert_eq!(dlg.settings.title, "1215");
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/1215"));
+        std::fs::create_dir_all(tmp_dir.join("1215")).expect("seed folder 1215");
+        dlg.refresh_auto_title_dedup();
+        assert_eq!(dlg.settings.title, "1215(1)");
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/1215(1)"));
+
+        // User manually editing `Name` preserves custom title across `mov` <-> `mp4` switches.
+        dlg.settings.audio_enabled = false;
+        dlg.settings.title = "CustomClip".to_owned();
+        dlg.title_user_modified = true;
+        dlg.settings.format = ExportVideoFormat::Mp4;
+        dlg.refresh_auto_title_dedup();
+        assert_eq!(dlg.settings.title, "CustomClip");
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/CustomClip.mp4"));
+        dlg.settings.format = ExportVideoFormat::Mov;
+        dlg.refresh_auto_title_dedup();
+        assert_eq!(dlg.settings.display_export_path(), format!("{dir_str}/CustomClip.mov"));
+
+        // 3. Real FFmpeg + `ffprobe` E2E across ALL 6 valid CapCut 10.0 `(codec, format)` pairs
+        //    proving exact `major_brand` (`isom` vs `qt`), `codec_tag_string` (`avc1`/`hvc1`/`av01`/`rle `),
+        //    and Rec.709 limited-range `yuv420p` (`color_range=tv`, `bt709`) from a real JPEG source!
+        if hidden_command("ffmpeg").arg("-version").output().is_err()
+            || hidden_command("ffprobe").arg("-version").output().is_err()
+        {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+        let src_jpg = tmp_dir.join("photo.jpg");
+        let gen_img = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=480x480:d=1",
+                "-frames:v",
+                "1",
+            ])
+            .arg(&src_jpg)
+            .output()
+            .expect("generate jpg");
+        assert!(gen_img.status.success());
+
+        let snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: src_jpg,
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 0.5,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 480,
+                source_h: 480,
+            }],
+            total_duration_secs: 0.5,
+            canvas_aspect_ratio: 1.0,
+        };
+
+        let pairs: &[(ExportVideoCodec, ExportVideoFormat, &str, &str, &str)] = &[
+            (ExportVideoCodec::H264, ExportVideoFormat::Mp4, "isom", "avc1", "yuv420p"),
+            (ExportVideoCodec::H264, ExportVideoFormat::Mov, "qt", "avc1", "yuv420p"),
+            (ExportVideoCodec::Hevc, ExportVideoFormat::Mp4, "isom", "hvc1", "yuv420p"),
+            (ExportVideoCodec::Hevc, ExportVideoFormat::Mov, "qt", "hvc1", "yuv420p"),
+            (ExportVideoCodec::Av1, ExportVideoFormat::Mp4, "isom", "av01", "yuv420p"),
+            (ExportVideoCodec::Rle, ExportVideoFormat::Mov, "qt", "rle", "argb"),
+        ];
+        for &(codec, fmt, expect_brand, expect_tag, expect_pix) in pairs {
+            let mut cs = ExportSettings::default();
+            cs.resolution = ExportResolution::P480;
+            cs.frame_rate = ExportFrameRate::Fps24;
+            cs.codec = codec;
+            cs.format = fmt;
+            apply_on_codec_selected(&mut cs);
+            let out = tmp_dir.join(format!("e2e_{codec:?}_{fmt:?}.{}", fmt.extension()));
+            let args = build_ffmpeg_video_args(&snap, &cs, &[false], &out);
+            let joined = args.join(" ");
+            assert!(joined.contains(&format!("-f {}", fmt.ffmpeg_muxer())));
+            if fmt == ExportVideoFormat::Mov && codec != ExportVideoCodec::Rle {
+                assert!(joined.contains("-movflags +faststart+write_colr"));
+            } else {
+                assert!(joined.contains("-movflags +faststart"));
+            }
+
+            let enc = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("run mov/mp4 encode");
+            assert!(
+                enc.status.success(),
+                "{codec:?} {fmt:?} failed: {}",
+                String::from_utf8_lossy(&enc.stderr)
+            );
+
+            let probe = hidden_command("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format_tags=major_brand:stream=codec_type,codec_tag_string,pix_fmt,color_range,color_space,color_primaries,color_transfer",
+                    "-of",
+                    "compact=p=0",
+                ])
+                .arg(&out)
+                .output()
+                .expect("ffprobe exported file");
+            assert!(probe.status.success());
+            let pout = String::from_utf8_lossy(&probe.stdout);
+            assert!(
+                pout.contains(&format!("tag:major_brand={expect_brand}")),
+                "{codec:?} {fmt:?} expected brand `{expect_brand}`, got: {pout}"
+            );
+            assert!(
+                pout.contains(&format!("codec_tag_string={expect_tag}")),
+                "{codec:?} {fmt:?} expected tag `{expect_tag}`, got: {pout}"
+            );
+            assert!(
+                pout.contains(&format!("pix_fmt={expect_pix}")),
+                "{codec:?} {fmt:?} expected pix_fmt `{expect_pix}`, got: {pout}"
+            );
+            if codec != ExportVideoCodec::Rle {
+                assert!(
+                    pout.contains("color_range=tv")
+                        && pout.contains("color_space=bt709")
+                        && pout.contains("color_primaries=bt709")
+                        && pout.contains("color_transfer=bt709"),
+                    "{codec:?} {fmt:?} missing Rec.709 tv color metadata: {pout}"
+                );
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
