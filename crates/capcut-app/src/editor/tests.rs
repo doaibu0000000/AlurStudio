@@ -8921,3 +8921,40 @@ fn capcut_10_export_compiling_back_to_home_and_finish_smart_crop_share_ui_e2e_ma
     assert!(!ui_st.export_dialog.open);
     assert!(!ui_st.export_dialog.is_compiling_in_background());
 }
+
+#[test]
+fn player_caption_balanced_two_line_wrap_matches_capcut_10_indonesian_recording() {
+    // 1. Exact phrase from user's CapCut 10.0 portrait 9:16 screenshot (`media_1797350655522_177ef3a1.jpg`):
+    //    splits evenly into 2 centered lines (`"gini deh sekarang lu bisa"` / `"bikin animasi kayak gini"`).
+    let lines1 = split_caption_balanced_lines(
+        "gini deh sekarang lu bisa bikin animasi kayak gini",
+        260.0,
+        |s| (s.chars().count() as f32) * 10.0,
+    );
+    assert_eq!(
+        lines1,
+        vec![
+            "gini deh sekarang lu bisa".to_owned(),
+            "bikin animasi kayak gini".to_owned(),
+        ]
+    );
+
+    // 2. Exact phrase from second screenshot (`media_1797350672476_c4d71370.jpg`):
+    //    splits evenly into `"dan follow gua buat"` / `"ngerjain tentang AI"`.
+    let lines2 = split_caption_balanced_lines(
+        "dan follow gua buat ngerjain tentang AI",
+        220.0,
+        |s| (s.chars().count() as f32) * 10.0,
+    );
+    assert_eq!(
+        lines2,
+        vec![
+            "dan follow gua buat".to_owned(),
+            "ngerjain tentang AI".to_owned(),
+        ]
+    );
+
+    // 3. Short single-line caption stays on 1 centered line without unnecessary breaking.
+    let short = split_caption_balanced_lines("spinner atau logo", 240.0, |s| (s.chars().count() as f32) * 10.0);
+    assert_eq!(short, vec!["spinner atau logo".to_owned()]);
+}

@@ -1389,10 +1389,164 @@ pub(super) fn player_bar_tooltip_anchor(btn_rect: Rect, window_rect: Rect) -> Po
 /// - `operator_safe`: 5% action-safe & 10% title-safe `0.5px` white inset rectangles (`L43-62`).
 /// - `social_tex`: exact CapCut 10.0 `144×256` vector-rasterized `mask_tiktok.svg` /
 ///   `mask_youtube.svg` / `mask_instagram.svg` texture with `#60000000` `DropShadow` (`L21-104`).
+/// Splits caption text into balanced horizontal lines that fit within `max_wrap_w`, matching
+/// CapCut 10.0 Auto Captions' centered 2-line wrap (`base-techniques.md:226-227` & recording).
+pub(super) fn split_caption_balanced_lines<F>(
+    text: &str,
+    max_wrap_w: f32,
+    mut measure_width: F,
+) -> Vec<String>
+where
+    F: FnMut(&str) -> f32,
+{
+    let mut lines = Vec::new();
+    for raw_para in text.lines() {
+        let para = raw_para.trim();
+        if para.is_empty() {
+            continue;
+        }
+        if measure_width(para) <= max_wrap_w {
+            lines.push(para.to_owned());
+            continue;
+        }
+        let words: Vec<&str> = para.split_whitespace().collect();
+        if words.len() <= 1 {
+            lines.push(para.to_owned());
+            continue;
+        }
+
+        // First try an aesthetically balanced 2-line split (like CapCut's
+        // "gini deh sekarang lu bisa" / "bikin animasi kayak gini").
+        let mut best_two: Option<(f32, f32, String, String)> = None;
+        for split in 1..words.len() {
+            let left = words[..split].join(" ");
+            let right = words[split..].join(" ");
+            let lw = measure_width(&left);
+            let rw = measure_width(&right);
+            if lw <= max_wrap_w && rw <= max_wrap_w {
+                let max_w = lw.max(rw);
+                // Mild preference for top line slightly wider than bottom line.
+                let imbalance = (lw - rw).abs() + if lw < rw { 6.0 } else { 0.0 };
+                let replace = match &best_two {
+                    None => true,
+                    Some((bm, bi, _, _)) => (imbalance + max_w * 0.25) < (*bi + *bm * 0.25),
+                };
+                if replace {
+                    best_two = Some((max_w, imbalance, left, right));
+                }
+            }
+        }
+        if let Some((_, _, l1, l2)) = best_two {
+            lines.push(l1);
+            lines.push(l2);
+            continue;
+        }
+
+        // Fallback greedy word wrap when font size forces 3+ lines.
+        let mut cur = String::new();
+        for w in words {
+            let candidate = if cur.is_empty() {
+                w.to_owned()
+            } else {
+                format!("{cur} {w}")
+            };
+            if !cur.is_empty() && measure_width(&candidate) > max_wrap_w {
+                lines.push(std::mem::take(&mut cur));
+                cur.push_str(w);
+            } else {
+                cur = candidate;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    if lines.is_empty() && !text.trim().is_empty() {
+        lines.push(text.trim().to_owned());
+    }
+    lines
+}
+
+/// Paints a single horizontally centered caption line with CapCut 10.0's smooth feathered radial
+/// dark drop-shadow (legible over bright white shirts and dark footage alike) + crisp white fill.
+#[allow(clippy::too_many_arguments)]
+fn paint_centered_caption_line(
+    painter: &egui::Painter,
+    line: &str,
+    font_id: &egui::FontId,
+    center_x: f32,
+    y: f32,
+    fill: Color32,
+    bold: bool,
+    underline: bool,
+) -> Vec2 {
+    let fg_galley = painter.layout_no_wrap(line.to_owned(), font_id.clone(), fill);
+    let sz = fg_galley.size();
+    let pos = Pos2::new((center_x - sz.x * 0.5).round(), y.round());
+
+    // 1. Wide soft outer halo (`r ≈ 2.2px`, alpha 38) for smooth feathered contrast on white shirts.
+    let outer_shadow = painter.layout_no_wrap(
+        line.to_owned(),
+        font_id.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+    );
+    for (dx, dy) in [
+        (-2.2, 0.0),
+        (2.2, 0.0),
+        (0.0, -2.0),
+        (0.0, 2.4),
+        (-1.6, -1.5),
+        (1.6, -1.5),
+        (-1.6, 1.8),
+        (1.6, 1.8),
+    ] {
+        painter.galley(pos + Vec2::new(dx, dy), outer_shadow.clone(), Color32::TRANSPARENT);
+    }
+
+    // 2. Inner soft shadow ring (`r ≈ 1.1px`, alpha 78) + downward drop shadow (`+1.6px`, alpha 110).
+    let inner_shadow = painter.layout_no_wrap(
+        line.to_owned(),
+        font_id.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 78),
+    );
+    for (dx, dy) in [
+        (-1.1, 0.0),
+        (1.1, 0.0),
+        (0.0, -1.0),
+        (0.0, 1.3),
+        (-0.85, 0.9),
+        (0.85, 0.9),
+    ] {
+        painter.galley(pos + Vec2::new(dx, dy), inner_shadow.clone(), Color32::TRANSPARENT);
+    }
+    let drop_shadow = painter.layout_no_wrap(
+        line.to_owned(),
+        font_id.clone(),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+    );
+    painter.galley(pos + Vec2::new(0.0, 1.6), drop_shadow, Color32::TRANSPARENT);
+
+    // 3. Crisp white foreground text with CapCut medium stroke weight (+ extra weight when Bold).
+    painter.galley(pos, fg_galley.clone(), Color32::TRANSPARENT);
+    painter.galley(pos + Vec2::new(0.35, 0.0), fg_galley.clone(), Color32::TRANSPARENT);
+    if bold {
+        painter.galley(pos + Vec2::new(0.75, 0.0), fg_galley, Color32::TRANSPARENT);
+    }
+    if underline {
+        let uy = (pos.y + sz.y - 1.0).round();
+        painter.line_segment(
+            [Pos2::new(pos.x, uy), Pos2::new(pos.x + sz.x, uy)],
+            Stroke::new(1.3, fill),
+        );
+    }
+    sz
+}
+
 /// Renders active Timeline caption clips directly over the Video Player frame matching CapCut 10.0:
-/// - Unselected playback (`frame_058.png`, `frame_074.png`): pure white wrapped text with soft dark
-///   drop-shadow (no opaque black box behind text), honoring `CaptionStyle` (`font_size`, `bold`,
-///   `underline`, `case_mode`, `pos_offset_norm`).
+/// - Unselected playback (`frame_005.png`, `frame_031.png`): centered balanced 1–2 line white text
+///   with feathered radial dark drop-shadow (no opaque black box behind text), honoring
+///   `CaptionStyle` (`font_size`, `bold`, `underline`, `case_mode`, `pos_offset_norm`) and
+///   aspect-aware vertical positioning (`base-techniques.md`: 9:16 short-form vs 16:9 lower third).
 /// - Selected caption (`frame_038.png`, `frame_046.png`): `1px` white bounding box with top-left
 ///   `×` delete button (`player_edit_close`), 3 white corner dots, bottom-center rotate handle
 ///   (`player_edit_rotate`), and live drag-to-reposition.
@@ -1414,16 +1568,22 @@ fn paint_player_caption_overlay(
         return;
     }
     let style = state.caption_style.clone();
-    let base_px = (frame_rect.height() * 0.0038 * style.font_size.clamp(4.0, 36.0)).clamp(11.0, 34.0);
-    let bi_px = (base_px * 0.84).clamp(9.5, 28.0);
-    let max_wrap_w = (frame_rect.width() * 0.84).max(80.0);
+    let is_portrait = frame_rect.width() < frame_rect.height();
+    let base_px = if is_portrait {
+        (frame_rect.height() * 0.00345 * style.font_size.clamp(4.0, 36.0)).clamp(11.0, 42.0)
+    } else {
+        (frame_rect.height() * 0.0046 * style.font_size.clamp(4.0, 36.0)).clamp(12.0, 46.0)
+    };
+    let bi_px = (base_px * 0.84).clamp(9.5, 34.0);
+    let max_wrap_w = (frame_rect.width() * if is_portrait { 0.86 } else { 0.84 }).max(80.0);
     let font_id = egui::FontId::proportional(base_px);
     let bi_font_id = egui::FontId::proportional(bi_px);
 
     let offset_x = style.pos_offset_norm[0] * frame_rect.width();
     let offset_y = style.pos_offset_norm[1] * frame_rect.height();
-    let mut center_y =
-        (frame_rect.min.y + frame_rect.height() * 0.74 + offset_y).clamp(frame_rect.min.y + 24.0, frame_rect.max.y - 24.0);
+    let default_y_frac = if is_portrait { 0.745 } else { 0.84 };
+    let mut center_y = (frame_rect.min.y + frame_rect.height() * default_y_frac + offset_y)
+        .clamp(frame_rect.min.y + 24.0, frame_rect.max.y - 24.0);
     let center_x = (frame_rect.center().x + offset_x)
         .clamp(frame_rect.min.x + 24.0, frame_rect.max.x - 24.0);
 
@@ -1433,56 +1593,96 @@ fn paint_player_caption_overlay(
 
     for clip in active.into_iter().rev() {
         let display_primary = style.transform_text(&clip.text);
-        let primary_galley = painter.layout(display_primary.clone(), font_id.clone(), Color32::WHITE, max_wrap_w);
-        let primary_shadow = painter.layout(display_primary, font_id.clone(), Color32::from_rgba_unmultiplied(0, 0, 0, 200), max_wrap_w);
+        let primary_lines = split_caption_balanced_lines(&display_primary, max_wrap_w, |s| {
+            painter
+                .layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        let primary_metrics: Vec<Vec2> = primary_lines
+            .iter()
+            .map(|l| {
+                painter
+                    .layout_no_wrap(l.clone(), font_id.clone(), Color32::WHITE)
+                    .size()
+            })
+            .collect();
 
-        let bi_opt = clip
+        let bi_lines: Vec<String> = clip
             .bilingual_text
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|s| style.transform_text(s));
-        let bi_galleys = bi_opt.map(|txt| {
-            let fg = painter.layout(txt.clone(), bi_font_id.clone(), Color32::from_rgb(0xEC, 0xF0, 0xF5), max_wrap_w);
-            let sh = painter.layout(txt, bi_font_id.clone(), Color32::from_rgba_unmultiplied(0, 0, 0, 200), max_wrap_w);
-            (fg, sh)
-        });
+            .map(|s| {
+                let txt = style.transform_text(s);
+                split_caption_balanced_lines(&txt, max_wrap_w, |seg| {
+                    painter
+                        .layout_no_wrap(seg.to_owned(), bi_font_id.clone(), Color32::WHITE)
+                        .size()
+                        .x
+                })
+            })
+            .unwrap_or_default();
+        let bi_metrics: Vec<Vec2> = bi_lines
+            .iter()
+            .map(|l| {
+                painter
+                    .layout_no_wrap(l.clone(), bi_font_id.clone(), Color32::WHITE)
+                    .size()
+            })
+            .collect();
 
-        let p_sz = primary_galley.size();
-        let b_sz = bi_galleys.as_ref().map_or(Vec2::ZERO, |(g, _)| g.size());
-        let line_gap = if bi_galleys.is_some() { 4.0 } else { 0.0 };
-        let content_w = p_sz.x.max(b_sz.x).max(24.0);
-        let content_h = p_sz.y + line_gap + b_sz.y;
+        let line_spacing = (base_px * 0.14).round().max(1.0);
+        let p_w = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
+        let p_h: f32 = primary_metrics.iter().map(|s| s.y).sum::<f32>()
+            + line_spacing * primary_metrics.len().saturating_sub(1) as f32;
+        let b_w = bi_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
+        let b_h: f32 = bi_metrics.iter().map(|s| s.y).sum::<f32>()
+            + line_spacing * bi_metrics.len().saturating_sub(1) as f32;
+        let bi_gap = if bi_lines.is_empty() { 0.0 } else { 4.0 };
+        let content_w = p_w.max(b_w).max(24.0);
+        let content_h = p_h + bi_gap + b_h;
         let box_rect = Rect::from_center_size(
             Pos2::new(center_x.round(), center_y.round()),
             Vec2::new(content_w + 16.0, content_h + 10.0),
         );
 
         let is_selected = state.is_caption_clip_selected(clip.id);
-        let p_pos = Pos2::new((center_x - p_sz.x * 0.5).round(), (box_rect.min.y + 5.0).round());
-
-        // Crisp 4-way soft dark outline shadow + pure white caption text (no opaque box behind text!).
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.2), (1.0, 1.2)] {
-            painter.galley(p_pos + Vec2::new(dx, dy), primary_shadow.clone(), Color32::TRANSPARENT);
-        }
-        painter.galley(p_pos, primary_galley.clone(), Color32::TRANSPARENT);
-        if style.bold {
-            painter.galley(p_pos + Vec2::new(0.6, 0.0), primary_galley.clone(), Color32::TRANSPARENT);
-        }
-        if style.underline {
-            let uy = (p_pos.y + p_sz.y).round();
-            painter.line_segment(
-                [Pos2::new(p_pos.x, uy), Pos2::new(p_pos.x + p_sz.x, uy)],
-                Stroke::new(1.3, Color32::WHITE),
+        let mut cursor_y = (box_rect.min.y + 5.0).round();
+        for (idx, line) in primary_lines.iter().enumerate() {
+            let sz = paint_centered_caption_line(
+                painter,
+                line,
+                &font_id,
+                center_x,
+                cursor_y,
+                Color32::WHITE,
+                style.bold,
+                style.underline,
             );
-        }
-
-        if let Some((bg_fg, bg_sh)) = bi_galleys {
-            let b_pos = Pos2::new((center_x - b_sz.x * 0.5).round(), (p_pos.y + p_sz.y + line_gap).round());
-            for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.1)] {
-                painter.galley(b_pos + Vec2::new(dx, dy), bg_sh.clone(), Color32::TRANSPARENT);
+            cursor_y += sz.y;
+            if idx + 1 < primary_lines.len() {
+                cursor_y += line_spacing;
             }
-            painter.galley(b_pos, bg_fg, Color32::TRANSPARENT);
+        }
+        if !bi_lines.is_empty() {
+            cursor_y += bi_gap;
+            for (idx, line) in bi_lines.iter().enumerate() {
+                let sz = paint_centered_caption_line(
+                    painter,
+                    line,
+                    &bi_font_id,
+                    center_x,
+                    cursor_y,
+                    Color32::from_rgb(0xEC, 0xF0, 0xF5),
+                    style.bold,
+                    false,
+                );
+                cursor_y += sz.y;
+                if idx + 1 < bi_lines.len() {
+                    cursor_y += line_spacing;
+                }
+            }
         }
 
         // Hit-test caption text box for click-to-select & drag-to-reposition.
