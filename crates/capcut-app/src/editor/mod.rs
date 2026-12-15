@@ -37,6 +37,7 @@ use crate::video_inspector;
 
 
 mod media_context_menu;
+mod media_generate_ui;
 mod media_panel;
 mod playback;
 mod player;
