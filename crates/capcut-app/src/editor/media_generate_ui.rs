@@ -1853,6 +1853,9 @@ pub(super) fn render_ai_dialogue_scene_panel(
     let dialogue_id = egui::Id::NULL.with("ed_gen_dlg_text");
     let scene_open_id = egui::Id::NULL.with("ed_gen_dlg_scene_open");
     let scene_text_id = egui::Id::NULL.with("ed_gen_dlg_scene_text");
+    let react_idx_id = egui::Id::NULL.with("ed_gen_dlg_react_idx");
+    let react_dur_id = egui::Id::NULL.with("ed_gen_dlg_react_dur");
+    let react_custom_id = egui::Id::NULL.with("ed_gen_dlg_react_custom");
     let scroll_id = egui::Id::NULL.with("ed_gen_dlg_scroll");
     let photo_tex_id = egui::Id::NULL.with("ed_gen_dlg_photo_tex");
     let photo_slot_id = egui::Id::NULL.with("ed_gen_dlg_photo_slot");
@@ -1881,6 +1884,9 @@ pub(super) fn render_ai_dialogue_scene_panel(
     let mut dialogue = ui.ctx().data(|d| d.get_temp::<String>(dialogue_id)).unwrap_or_default();
     let mut scene_open = ui.ctx().data(|d| d.get_temp::<bool>(scene_open_id)).unwrap_or(false);
     let mut scene_text = ui.ctx().data(|d| d.get_temp::<String>(scene_text_id)).unwrap_or_default();
+    let mut react_idx = ui.ctx().data(|d| d.get_temp::<usize>(react_idx_id)).unwrap_or(1).min(3);
+    let mut react_dur = ui.ctx().data(|d| d.get_temp::<usize>(react_dur_id)).unwrap_or(0).min(2);
+    let mut react_custom = ui.ctx().data(|d| d.get_temp::<String>(react_custom_id)).unwrap_or_default();
     let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
 
     let footer_h = 44.0;
@@ -1893,8 +1899,13 @@ pub(super) fn render_ai_dialogue_scene_panel(
     let left_x = (body_rect.min.x + 14.0).round();
     let right_x = (body_rect.max.x - 14.0).round();
     let inner_w = (right_x - left_x).max(160.0);
-    let scene_box_h = if scene_open { 68.0 } else { 0.0 };
-    let total_h = 12.0 + 38.0 + 88.0 + 22.0 + 168.0 + 14.0 + 28.0 + scene_box_h + 12.0;
+    let total_h = if mode == 1 {
+        let custom_h = if react_idx == 0 { 70.0 } else { 0.0 };
+        12.0 + 40.0 + 88.0 + 22.0 + 34.0 + custom_h + 16.0 + 22.0 + 34.0 + 14.0
+    } else {
+        let scene_box_h = if scene_open { 68.0 } else { 0.0 };
+        12.0 + 40.0 + 88.0 + 22.0 + 168.0 + 14.0 + 28.0 + scene_box_h + 12.0
+    };
     let max_scroll = (total_h - body_rect.height()).max(0.0);
 
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| body_rect.contains(p))) {
@@ -2031,135 +2042,246 @@ pub(super) fn render_ai_dialogue_scene_panel(
         }
         y += 88.0;
 
-        // 3. `Enter dialogue *` label + card.
-        let hdr_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
-        let dl_cy = (y + 9.0).round();
-        let dl_w = cleartype_text.measure_width(ui, "Enter dialogue", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
-        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, dl_cy), "Enter dialogue", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new((left_x + dl_w + 4.0).round(), dl_cy),
-            "*",
-            12.0,
-            CtWeight::SemiBold,
-            Color32::from_rgb(0xF0, 0x4D, 0x4F),
-            panel_bg,
-        );
-        y += 22.0;
+        if mode == 1 {
+            // --- `AI dialogue scene > React`: `Choose reaction` (`Customize | Happy | Sad | Angry`) + `Duration` (`4s | 8s | 12s`) ---
+            let hdr_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (y + 9.0).round()), "Choose reaction", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            y += 22.0;
 
-        let card_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 168.0));
-        let card_bg = Color32::from_rgb(0x23, 0x23, 0x26);
-        ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
-
-        let edit_r = Rect::from_min_max(
-            Pos2::new(card_r.min.x + 12.0, card_r.min.y + 12.0),
-            Pos2::new(card_r.max.x - 12.0, card_r.max.y - 84.0),
-        );
-        if edit_r.intersect(body_rect).is_positive() {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
-                ui.visuals_mut().extreme_bg_color = card_bg;
-                ui.visuals_mut().widgets.inactive.bg_fill = card_bg;
-                ui.visuals_mut().widgets.hovered.bg_fill = card_bg;
-                ui.visuals_mut().widgets.active.bg_fill = card_bg;
-                ui.visuals_mut().override_text_color = Some(Color32::from_rgb(0xE2, 0xE2, 0xE8));
-                let resp = ui.add_sized(
-                    edit_r.size(),
-                    egui::TextEdit::multiline(&mut dialogue)
-                        .frame(egui::Frame::NONE)
-                        .hint_text(
-                            egui::RichText::new("Enter what you want your character to say")
-                                .size(11.5)
-                                .color(Color32::from_rgb(0x6E, 0x6E, 0x74)),
-                        ),
-                );
-                if resp.changed() {
-                    ui.ctx().data_mut(|d| d.insert_temp(dialogue_id, dialogue.clone()));
+            let reactions = ["Customize", "Happy", "Sad", "Angry"];
+            let r_gap = 8.0;
+            let weights = [0.28_f32, 0.25, 0.23, 0.24];
+            let avail_w = (inner_w - r_gap * 3.0).max(100.0);
+            let mut rx = left_x;
+            for (ri, &rlbl) in reactions.iter().enumerate() {
+                let cw = if ri == 3 { (right_x - rx).max(32.0) } else { (avail_w * weights[ri]).round() };
+                let cr = Rect::from_min_size(Pos2::new(rx, y), Vec2::new(cw, 32.0));
+                let hit = cr.intersect(body_rect);
+                let hov = if hit.is_positive() {
+                    let resp = ui.interact(hit, egui::Id::NULL.with(("ed_gen_dlg_react", ri)), Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        react_idx = ri;
+                        ui.ctx().data_mut(|d| d.insert_temp(react_idx_id, react_idx));
+                    }
+                    resp.hovered()
+                } else {
+                    false
+                };
+                let cbg = if hov { Color32::from_rgb(0x36, 0x36, 0x3B) } else { Color32::from_rgb(0x2E, 0x2E, 0x32) };
+                ui.painter().rect_filled(cr, CornerRadius::same(6), cbg);
+                if react_idx == ri {
+                    ui.painter().rect_stroke(cr, CornerRadius::same(6), Stroke::new(1.3, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
                 }
-            });
-        }
-
-        // `[O Loading...]` pill button inside dialogue card.
-        let load_r = Rect::from_min_size(Pos2::new(card_r.min.x + 12.0, card_r.max.y - 78.0), Vec2::new(98.0, 30.0));
-        let load_bg = Color32::from_rgb(0x31, 0x31, 0x36);
-        ui.painter().rect_filled(load_r, CornerRadius::same(6), load_bg);
-        let sc = Pos2::new(load_r.min.x + 18.0, load_r.center().y);
-        let sr = 5.5_f32;
-        let mut arc_pts = Vec::with_capacity(14);
-        for i in 0..=12 {
-            let a = -0.35 + (i as f32 / 12.0) * 4.7;
-            arc_pts.push(Pos2::new(sc.x + a.cos() * sr, sc.y + a.sin() * sr));
-        }
-        ui.painter().add(Shape::line(arc_pts, Stroke::new(1.4, Color32::from_rgb(0xDC, 0xDC, 0xE2))));
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new(load_r.min.x + 30.0, load_r.center().y.round()),
-            "Loading...",
-            11.0,
-            CtWeight::Regular,
-            Color32::from_rgb(0x88, 0x88, 0x90),
-            load_bg,
-        );
-
-        // Full-width `Or add audio` button at bottom of dialogue card.
-        let aud_r = Rect::from_min_size(Pos2::new(card_r.min.x + 12.0, card_r.max.y - 42.0), Vec2::new((card_r.width() - 24.0).max(60.0), 30.0));
-        let aud_hit = aud_r.intersect(body_rect);
-        let aud_hov = if aud_hit.is_positive() {
-            let ar = ui.interact(aud_hit, egui::Id::NULL.with("ed_gen_dlg_or_audio"), Sense::click());
-            if ar.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                cleartype_text.paint_center_w(
+                    ui,
+                    cr.center().round(),
+                    rlbl,
+                    11.5,
+                    CtWeight::Regular,
+                    if react_idx == ri || hov { Color32::from_rgb(0xEC, 0xEC, 0xF0) } else { Color32::from_rgb(0xCE, 0xCE, 0xD6) },
+                    cbg,
+                );
+                rx += cw + r_gap;
             }
-            if ar.clicked() {
-                ui_state.show_toast("Select an audio track or file for character dialogue", now);
+            y += 34.0;
+
+            if react_idx == 0 {
+                y += 8.0;
+                let cust_bg = Color32::from_rgb(0x23, 0x23, 0x26);
+                let cust_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 56.0));
+                ui.painter().rect_filled(cust_r, CornerRadius::same(6), cust_bg);
+                let c_edit = cust_r.shrink(8.0);
+                if c_edit.intersect(body_rect).is_positive() {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(c_edit), |ui| {
+                        ui.visuals_mut().extreme_bg_color = cust_bg;
+                        ui.visuals_mut().override_text_color = Some(Color32::from_rgb(0xE2, 0xE2, 0xE8));
+                        let resp = ui.add_sized(
+                            c_edit.size(),
+                            egui::TextEdit::multiline(&mut react_custom)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(egui::RichText::new("Describe custom facial expression or reaction").size(11.0).color(Color32::from_rgb(0x6E, 0x6E, 0x74))),
+                        );
+                        if resp.changed() {
+                            ui.ctx().data_mut(|d| d.insert_temp(react_custom_id, react_custom.clone()));
+                        }
+                    });
+                }
+                y += 62.0;
             }
-            ar.hovered()
+            y += 16.0;
+
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (y + 9.0).round()), "Duration", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            y += 22.0;
+
+            let d_gap = 8.0;
+            let d_w = ((inner_w - d_gap * 2.0) / 3.0).round();
+            for (di, &dlbl) in ["4s", "8s", "12s"].iter().enumerate() {
+                let dx = left_x + di as f32 * (d_w + d_gap);
+                let cw = if di == 2 { (right_x - dx).max(32.0) } else { d_w };
+                let dr = Rect::from_min_size(Pos2::new(dx, y), Vec2::new(cw, 32.0));
+                let hit = dr.intersect(body_rect);
+                let hov = if hit.is_positive() {
+                    let resp = ui.interact(hit, egui::Id::NULL.with(("ed_gen_dlg_rdur", di)), Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        react_dur = di;
+                        ui.ctx().data_mut(|d| d.insert_temp(react_dur_id, react_dur));
+                    }
+                    resp.hovered()
+                } else {
+                    false
+                };
+                let cbg = if hov { Color32::from_rgb(0x36, 0x36, 0x3B) } else { Color32::from_rgb(0x2E, 0x2E, 0x32) };
+                ui.painter().rect_filled(dr, CornerRadius::same(6), cbg);
+                if react_dur == di {
+                    ui.painter().rect_stroke(dr, CornerRadius::same(6), Stroke::new(1.3, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
+                }
+                cleartype_text.paint_center_w(
+                    ui,
+                    dr.center().round(),
+                    dlbl,
+                    11.5,
+                    CtWeight::Regular,
+                    if react_dur == di || hov { Color32::from_rgb(0xEC, 0xEC, 0xF0) } else { Color32::from_rgb(0xCE, 0xCE, 0xD6) },
+                    cbg,
+                );
+            }
         } else {
-            false
-        };
-        let aud_bg = if aud_hov { Color32::from_rgb(0x42, 0x42, 0x47) } else { Color32::from_rgb(0x36, 0x36, 0x3A) };
-        ui.painter().rect_filled(aud_r, CornerRadius::same(6), aud_bg);
-        cleartype_text.paint_center_w(ui, aud_r.center().round(), "Or add audio", 11.5, CtWeight::Medium, Color32::from_rgb(0xEC, 0xEC, 0xF0), aud_bg);
-        y += 182.0;
+            // 3. `Talk or sing`: `Enter dialogue *` label + card + `Describe scene`.
+            let hdr_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
+            let dl_cy = (y + 9.0).round();
+            let dl_w = cleartype_text.measure_width(ui, "Enter dialogue", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, dl_cy), "Enter dialogue", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((left_x + dl_w + 4.0).round(), dl_cy),
+                "*",
+                12.0,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xF0, 0x4D, 0x4F),
+                panel_bg,
+            );
+            y += 22.0;
 
-        // 4. `Describe scene` + right pencil edit icon.
-        let ds_cy = (y + 12.0).round();
-        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, ds_cy), "Describe scene", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
-        let pen_r = Rect::from_center_size(Pos2::new((right_x - 10.0).round(), ds_cy), Vec2::splat(20.0));
-        if pen_r.intersect(body_rect).is_positive() {
-            let pr = ui.interact(pen_r.intersect(body_rect), egui::Id::NULL.with("ed_gen_dlg_scene_pen"), Sense::click());
-            if pr.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if pr.clicked() {
-                scene_open = !scene_open;
-                ui.ctx().data_mut(|d| d.insert_temp(scene_open_id, scene_open));
-            }
-        }
-        let pc = pen_r.center();
-        let pst = Stroke::new(1.2, Color32::from_rgb(0xC8, 0xC8, 0xD0));
-        ui.painter().line_segment([Pos2::new(pc.x - 4.5, pc.y + 4.5), Pos2::new(pc.x + 3.0, pc.y - 3.0)], pst);
-        ui.painter().line_segment([Pos2::new(pc.x - 2.0, pc.y + 4.5), Pos2::new(pc.x + 5.0, pc.y - 2.5)], pst);
-        ui.painter().line_segment([Pos2::new(pc.x + 3.0, pc.y - 3.0), Pos2::new(pc.x + 5.0, pc.y - 1.0)], pst);
-        ui.painter().line_segment([Pos2::new(pc.x - 5.0, pc.y + 5.0), Pos2::new(pc.x - 2.0, pc.y + 4.5)], pst);
-        y += 28.0;
+            let card_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 168.0));
+            let card_bg = Color32::from_rgb(0x23, 0x23, 0x26);
+            ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
 
-        if scene_open {
-            let sc_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 60.0));
-            ui.painter().rect_filled(sc_r, CornerRadius::same(6), card_bg);
-            let s_edit = sc_r.shrink(8.0);
-            if s_edit.intersect(body_rect).is_positive() {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(s_edit), |ui| {
+            let edit_r = Rect::from_min_max(
+                Pos2::new(card_r.min.x + 12.0, card_r.min.y + 12.0),
+                Pos2::new(card_r.max.x - 12.0, card_r.max.y - 84.0),
+            );
+            if edit_r.intersect(body_rect).is_positive() {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
                     ui.visuals_mut().extreme_bg_color = card_bg;
+                    ui.visuals_mut().widgets.inactive.bg_fill = card_bg;
+                    ui.visuals_mut().widgets.hovered.bg_fill = card_bg;
+                    ui.visuals_mut().widgets.active.bg_fill = card_bg;
                     ui.visuals_mut().override_text_color = Some(Color32::from_rgb(0xE2, 0xE2, 0xE8));
                     let resp = ui.add_sized(
-                        s_edit.size(),
-                        egui::TextEdit::multiline(&mut scene_text)
+                        edit_r.size(),
+                        egui::TextEdit::multiline(&mut dialogue)
                             .frame(egui::Frame::NONE)
-                            .hint_text(egui::RichText::new("Describe camera movement and setting").size(11.0).color(Color32::from_rgb(0x6E, 0x6E, 0x74))),
+                            .hint_text(
+                                egui::RichText::new("Enter what you want your character to say")
+                                    .size(11.5)
+                                    .color(Color32::from_rgb(0x6E, 0x6E, 0x74)),
+                            ),
                     );
                     if resp.changed() {
-                        ui.ctx().data_mut(|d| d.insert_temp(scene_text_id, scene_text.clone()));
+                        ui.ctx().data_mut(|d| d.insert_temp(dialogue_id, dialogue.clone()));
                     }
                 });
+            }
+
+            // `[O Loading...]` pill button inside dialogue card.
+            let load_r = Rect::from_min_size(Pos2::new(card_r.min.x + 12.0, card_r.max.y - 78.0), Vec2::new(98.0, 30.0));
+            let load_bg = Color32::from_rgb(0x31, 0x31, 0x36);
+            ui.painter().rect_filled(load_r, CornerRadius::same(6), load_bg);
+            let sc = Pos2::new(load_r.min.x + 18.0, load_r.center().y);
+            let sr = 5.5_f32;
+            let mut arc_pts = Vec::with_capacity(14);
+            for i in 0..=12 {
+                let a = -0.35 + (i as f32 / 12.0) * 4.7;
+                arc_pts.push(Pos2::new(sc.x + a.cos() * sr, sc.y + a.sin() * sr));
+            }
+            ui.painter().add(Shape::line(arc_pts, Stroke::new(1.4, Color32::from_rgb(0xDC, 0xDC, 0xE2))));
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(load_r.min.x + 30.0, load_r.center().y.round()),
+                "Loading...",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x88, 0x88, 0x90),
+                load_bg,
+            );
+
+            // Full-width `Or add audio` button at bottom of dialogue card.
+            let aud_r = Rect::from_min_size(Pos2::new(card_r.min.x + 12.0, card_r.max.y - 42.0), Vec2::new((card_r.width() - 24.0).max(60.0), 30.0));
+            let aud_hit = aud_r.intersect(body_rect);
+            let aud_hov = if aud_hit.is_positive() {
+                let ar = ui.interact(aud_hit, egui::Id::NULL.with("ed_gen_dlg_or_audio"), Sense::click());
+                if ar.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if ar.clicked() {
+                    ui_state.show_toast("Select an audio track or file for character dialogue", now);
+                }
+                ar.hovered()
+            } else {
+                false
+            };
+            let aud_bg = if aud_hov { Color32::from_rgb(0x42, 0x42, 0x47) } else { Color32::from_rgb(0x36, 0x36, 0x3A) };
+            ui.painter().rect_filled(aud_r, CornerRadius::same(6), aud_bg);
+            cleartype_text.paint_center_w(ui, aud_r.center().round(), "Or add audio", 11.5, CtWeight::Medium, Color32::from_rgb(0xEC, 0xEC, 0xF0), aud_bg);
+            y += 182.0;
+
+            // 4. `Describe scene` + right pencil edit icon.
+            let ds_cy = (y + 12.0).round();
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, ds_cy), "Describe scene", 11.5, CtWeight::Medium, hdr_fg, panel_bg);
+            let pen_r = Rect::from_center_size(Pos2::new((right_x - 10.0).round(), ds_cy), Vec2::splat(20.0));
+            if pen_r.intersect(body_rect).is_positive() {
+                let pr = ui.interact(pen_r.intersect(body_rect), egui::Id::NULL.with("ed_gen_dlg_scene_pen"), Sense::click());
+                if pr.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if pr.clicked() {
+                    scene_open = !scene_open;
+                    ui.ctx().data_mut(|d| d.insert_temp(scene_open_id, scene_open));
+                }
+            }
+            let pc = pen_r.center();
+            let pst = Stroke::new(1.2, Color32::from_rgb(0xC8, 0xC8, 0xD0));
+            ui.painter().line_segment([Pos2::new(pc.x - 4.5, pc.y + 4.5), Pos2::new(pc.x + 3.0, pc.y - 3.0)], pst);
+            ui.painter().line_segment([Pos2::new(pc.x - 2.0, pc.y + 4.5), Pos2::new(pc.x + 5.0, pc.y - 2.5)], pst);
+            ui.painter().line_segment([Pos2::new(pc.x + 3.0, pc.y - 3.0), Pos2::new(pc.x + 5.0, pc.y - 1.0)], pst);
+            ui.painter().line_segment([Pos2::new(pc.x - 5.0, pc.y + 5.0), Pos2::new(pc.x - 2.0, pc.y + 4.5)], pst);
+            y += 28.0;
+
+            if scene_open {
+                let sc_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 60.0));
+                ui.painter().rect_filled(sc_r, CornerRadius::same(6), card_bg);
+                let s_edit = sc_r.shrink(8.0);
+                if s_edit.intersect(body_rect).is_positive() {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(s_edit), |ui| {
+                        ui.visuals_mut().extreme_bg_color = card_bg;
+                        ui.visuals_mut().override_text_color = Some(Color32::from_rgb(0xE2, 0xE2, 0xE8));
+                        let resp = ui.add_sized(
+                            s_edit.size(),
+                            egui::TextEdit::multiline(&mut scene_text)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(egui::RichText::new("Describe camera movement and setting").size(11.0).color(Color32::from_rgb(0x6E, 0x6E, 0x74))),
+                        );
+                        if resp.changed() {
+                            ui.ctx().data_mut(|d| d.insert_temp(scene_text_id, scene_text.clone()));
+                        }
+                    });
+                }
             }
         }
 
@@ -2186,7 +2308,12 @@ pub(super) fn render_ai_dialogue_scene_panel(
         Pos2::new((footer_rect.max.x - 14.0 - gen_w).round(), (fy - gen_h * 0.5).round()),
         Vec2::new(gen_w, gen_h),
     );
-    let can_gen = !dialogue.trim().is_empty() && ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(photo_tex_id)).is_some();
+    let has_photo = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(photo_tex_id)).is_some();
+    let can_gen = if mode == 1 {
+        has_photo && (react_idx != 0 || !react_custom.trim().is_empty())
+    } else {
+        has_photo && !dialogue.trim().is_empty()
+    };
     let gen_resp = ui.interact(gen_r, egui::Id::NULL.with("ed_gen_dlg_cta"), Sense::click());
     if can_gen && gen_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2240,7 +2367,7 @@ pub(super) fn render_ai_dialogue_scene_panel(
     cx += 12.0;
     cleartype_text.paint_left_center_w(ui, Pos2::new(cx, fy), "0", 11.0, CtWeight::Medium, Color32::from_rgb(0xEC, 0xEC, 0xF2), panel_bg);
     cx += 11.0;
-    let s_txt = "11";
+    let s_txt = if mode == 1 { "44" } else { "11" };
     let s_fg = Color32::from_rgb(0x78, 0x78, 0x80);
     let sw = cleartype_text.measure_width(ui, s_txt, 10.5, CtWeight::Regular, s_fg, panel_bg);
     cleartype_text.paint_left_center_w(ui, Pos2::new(cx, fy), s_txt, 10.5, CtWeight::Regular, s_fg, panel_bg);
