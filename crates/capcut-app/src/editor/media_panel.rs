@@ -2056,6 +2056,8 @@ pub(super) fn show_media_panel(
     let panel_bg = rgb(EditorPalette::PANEL_BG);
     if state.active_media_tab == MediaMainTab::Text {
         show_text_left_tree(ui, tree_rect, state, ui_state, cleartype_text, panel_bg);
+    } else if state.active_media_tab == MediaMainTab::Captions {
+        super::captions_panel_ui::render_captions_left_tree(ui, tree_rect, cleartype_text);
     } else {
         let mut tree_row_count: usize = 0;
         for g in MediaTreeGroup::ALL {
@@ -5500,6 +5502,18 @@ pub(super) fn show_media_panel(
             content_rect,
             state,
             ui_state,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+        );
+    } else if state.active_media_tab == MediaMainTab::Captions {
+        super::captions_panel_ui::render_captions_panel_content(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            editor_icons,
             cleartype_text,
             panel_bg,
             uv,
