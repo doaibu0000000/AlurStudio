@@ -8873,6 +8873,32 @@ fn capcut_10_export_compiling_back_to_home_and_finish_smart_crop_share_ui_e2e_ma
     ui_st.export_dialog.finish_share.platform = crate::export_dialog::ExportSharePlatform::YouTube;
     ui_st.export_dialog.open_combo = Some(crate::export_dialog::ExportOpenCombo::YouTubeVisibility);
     raw.time = Some(2.5);
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        let _ = crate::export_dialog::show_export_dialog(
+            ui,
+            win,
+            &st,
+            &mut ui_st.export_dialog,
+            &ui_st.media_textures,
+            ui_st.player_live_texture.as_ref(),
+            &icons,
+            &mut ct,
+        );
+    });
+    out.textures_delta.clear();
+
+    // Frame C: Pressing `Space` on Export Finish (with no combo open) toggles active player playback!
+    ui_st.export_dialog.open_combo = None;
+    ui_st.export_dialog.finish_share.select_original = true;
+    ui_st.export_dialog.finish_share.original_playing = true;
+    raw.events = vec![egui::Event::Key {
+        key: egui::Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }];
+    raw.time = Some(2.6);
     let mut out = ctx.run_ui(raw, |ui| {
         let _ = crate::export_dialog::show_export_dialog(
             ui,
@@ -8886,6 +8912,10 @@ fn capcut_10_export_compiling_back_to_home_and_finish_smart_crop_share_ui_e2e_ma
         );
     });
     out.textures_delta.clear();
+    assert!(
+        !ui_st.export_dialog.finish_share.original_playing,
+        "Space shortcut on Export Finish must pause active Original player"
+    );
 
     ui_st.export_dialog.cancel_and_close();
     assert!(!ui_st.export_dialog.open);

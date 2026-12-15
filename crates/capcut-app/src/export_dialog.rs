@@ -698,8 +698,9 @@ impl ExportDialogState {
     }
 
     /// Hides the Export modal (`Back to home` on `ExportCompileBottom.qml`) while keeping any
-    /// active FFmpeg worker running in the background.
+    /// active FFmpeg worker running in the background (and pausing any finish preview audio).
     pub fn hide_to_background(&mut self) {
+        self.finish_share.stop_all_playback();
         self.open = false;
         self.open_combo = None;
         self.cover_selector.close();
@@ -735,6 +736,7 @@ impl ExportDialogState {
         if let Some(flag) = self.cancel_flag.take() {
             flag.store(true, Ordering::SeqCst);
         }
+        self.finish_share.stop_all_playback();
         self.finish_share.cancel_smart_crop();
         self.worker_rx = None;
         self.started_at = None;
@@ -746,6 +748,7 @@ impl ExportDialogState {
 
     fn poll_async(&mut self, ctx: &egui::Context) {
         self.finish_share.poll_smart_crop(ctx);
+        self.finish_share.poll_playback(ctx);
         if let Some(ref rx) = self.folder_rx {
             if let Ok(picked) = rx.try_recv() {
                 if !picked.trim().is_empty() {
@@ -800,10 +803,17 @@ impl ExportDialogState {
                     } => {
                         if error.is_none() && self.settings.video_enabled {
                             if let Some(first_video) = exported_paths.first() {
-                                self.finish_share.ensure_smart_crop_started(
+                                let dims = resolve_output_dimensions(
+                                    self.settings.resolution.short_edge(),
+                                    self.settings.canvas_aspect_ratio,
+                                );
+                                self.finish_share.ensure_finish_media_initialized(
                                     first_video,
+                                    dims,
+                                    self.settings.frame_rate.nominal_fps() as f32,
                                     self.settings.canvas_aspect_ratio,
                                     self.last_export_duration_secs,
+                                    self.open,
                                     ctx.clone(),
                                 );
                             }
@@ -2294,17 +2304,26 @@ pub fn show_export_dialog(
             let show_finish_ai_crop = matches!(dialog.stage, ExportUiStage::Finished { error: None, .. })
                 && dialog.settings.video_enabled;
             if show_finish_ai_crop {
-                if !dialog.finish_share.smart_crop_started {
+                if !dialog.finish_share.original_playback_started
+                    || !dialog.finish_share.smart_crop_started
+                {
                     if let ExportUiStage::Finished {
                         ref exported_paths, ..
                     } = dialog.stage
                     {
                         if let Some(first_path) = exported_paths.first().cloned() {
                             let dur = state.timeline_duration_secs();
-                            dialog.finish_share.ensure_smart_crop_started(
+                            let dims = resolve_output_dimensions(
+                                dialog.settings.resolution.short_edge(),
+                                dialog.settings.canvas_aspect_ratio,
+                            );
+                            dialog.finish_share.ensure_finish_media_initialized(
                                 &first_path,
+                                dims,
+                                dialog.settings.frame_rate.nominal_fps() as f32,
                                 dialog.settings.canvas_aspect_ratio,
                                 dur,
+                                true,
                                 ui.ctx().clone(),
                             );
                         }
@@ -5015,5 +5034,125 @@ mod tests {
         assert!(joined.contains("[0:v]format=yuv420p[vbase]"));
         assert!(joined.contains("format=yuva420p"));
         assert!(joined.contains(":format=auto"));
+    }
+
+    #[test]
+    fn capcut_10_export_finish_audio_routing_and_real_mp4_autoplay_lifecycle_match_rea() {
+        // 1. Exclusive audio gain routing across Original vs 9:16 Smart-Crop players (`ExportAICropPlayer.qml`).
+        let mut fs = ExportFinishShareState::default();
+        assert_eq!(fs.resolve_audio_gains(), (1.0, 0.0));
+
+        // When 9:16 finishes while Original is actively playing, Original keeps audio until 9:16 takes focus.
+        fs.smart_crop_finished = true;
+        fs.smart_crop_playing = true;
+        assert_eq!(fs.resolve_audio_gains(), (1.0, 0.0));
+
+        // Switching audio focus to 9:16 (clicking Play/Seek/Radio on 9:16) routes audio exclusively to 9:16.
+        fs.prefer_9_16_audio = true;
+        assert_eq!(fs.resolve_audio_gains(), (0.0, 1.0));
+
+        // Pausing 9:16 restores audio to Original if Original is still playing; pausing both silences both.
+        fs.smart_crop_playing = false;
+        assert_eq!(fs.resolve_audio_gains(), (1.0, 0.0));
+        fs.original_playing = false;
+        assert_eq!(fs.resolve_audio_gains(), (0.0, 0.0));
+
+        // Scrubbing temporarily mutes audio until pointer release (`PlayerToolbarItem.qml`).
+        fs.original_playing = true;
+        fs.original_scrubbing = true;
+        assert_eq!(fs.resolve_audio_gains(), (0.0, 0.0));
+        fs.original_scrubbing = false;
+        assert_eq!(fs.resolve_audio_gains(), (1.0, 0.0));
+
+        // Collapsing Original silences Original and lets 9:16 own audio when playing.
+        fs.original_collapsed = true;
+        fs.smart_crop_playing = true;
+        assert_eq!(fs.resolve_audio_gains(), (0.0, 1.0));
+
+        // 2. Real exported MP4 auto-play lifecycle (skip audio when hidden via `Back to home`,
+        // start live video + `waveOut` audio engine immediately when Finish modal is open, and
+        // tear down cleanly on `stop_all_playback()` / `cancel_and_close()`).
+        if hidden_command("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_finish_audio_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let sample_mp4 = tmp_dir.join("finish_sample.mp4");
+        let sample_gen = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=160x160:d=1.0:r=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1.0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&sample_mp4)
+            .output()
+            .expect("generate finish sample mp4");
+        assert!(sample_gen.status.success());
+
+        let ctx = egui::Context::default();
+        // Hidden modal (`Back to home` / `inHomePageWindow()`): must NOT start playback audio!
+        let mut hidden_fs = ExportFinishShareState::default();
+        hidden_fs.ensure_finish_media_initialized(
+            &sample_mp4,
+            (160, 160),
+            24.0,
+            9.0 / 16.0,
+            1.0,
+            false,
+            ctx.clone(),
+        );
+        assert!(!hidden_fs.is_original_audio_engine_running());
+        assert!(!hidden_fs.original_playback_started);
+
+        // Visible Finish modal: immediately spawns real `VideoPlaybackEngine` (video + audio)!
+        let mut dlg = ExportDialogState::default();
+        dlg.open = true;
+        dlg.settings.canvas_aspect_ratio = 9.0 / 16.0;
+        dlg.finish_share.ensure_finish_media_initialized(
+            &sample_mp4,
+            (160, 160),
+            24.0,
+            9.0 / 16.0,
+            1.0,
+            true,
+            ctx.clone(),
+        );
+        assert!(dlg.finish_share.original_playback_started);
+        assert!(dlg.finish_share.original_playing);
+        assert!(dlg.finish_share.is_original_audio_engine_running());
+        assert!(!dlg.finish_share.is_smart_crop_audio_engine_running());
+
+        // Pausing stops the engine immediately; closing modal also guarantees zero lingering engines.
+        dlg.finish_share.stop_original_playback();
+        assert!(!dlg.finish_share.original_playing);
+        assert!(!dlg.finish_share.is_original_audio_engine_running());
+
+        dlg.finish_share.start_original_playback(0.0, ctx);
+        assert!(dlg.finish_share.is_original_audio_engine_running());
+        dlg.cancel_and_close();
+        assert!(!dlg.open);
+        assert!(!dlg.finish_share.is_original_audio_engine_running());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
