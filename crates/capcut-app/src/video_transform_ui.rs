@@ -77,13 +77,13 @@ struct ActiveDialDrag {
     unwrapped_deg: f32,
 }
 
-fn begin_drag_undo_snapshot(ui: &egui::Ui, state: &EditorWorkspaceState) {
+pub(crate) fn begin_drag_undo_snapshot(ui: &egui::Ui, state: &EditorWorkspaceState) {
     let key = egui::Id::NULL.with("ed_tf_drag_undo_snap");
     ui.ctx()
         .data_mut(|d| d.insert_temp(key, Some(state.timeline_clips.clone())));
 }
 
-fn commit_drag_undo_snapshot(ui: &egui::Ui, state: &mut EditorWorkspaceState) {
+pub(crate) fn commit_drag_undo_snapshot(ui: &egui::Ui, state: &mut EditorWorkspaceState) {
     let key = egui::Id::NULL.with("ed_tf_drag_undo_snap");
     let snap: Option<Vec<TimelineClip>> = ui
         .ctx()
@@ -340,26 +340,14 @@ pub fn render_transform_section(
         feedback,
     );
 
-    let boxes_left = (left_x + 92.0)
-        .min(kf_pos.min.x - 134.0)
+    let boxes_left = (left_x + 86.0)
+        .min(kf_pos.min.x - 150.0)
         .max(left_x + 56.0);
-    let avail_boxes = (kf_pos.min.x - 6.0 - boxes_left).max(96.0);
-    let half_w = ((avail_boxes - 10.0) * 0.5).floor().max(44.0);
+    let avail_boxes = (kf_pos.min.x - 6.0 - boxes_left).max(110.0);
+    let pos_box_w = ((avail_boxes - 6.0) * 0.5).floor().max(52.0);
 
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(boxes_left.round(), pos_cy),
-        "X",
-        10.5,
-        CtWeight::Regular,
-        Color32::from_rgb(0x98, 0x98, 0xA0),
-        panel_bg,
-    );
-    let x_box = Rect::from_min_size(
-        Pos2::new((boxes_left + 12.0).round(), *y),
-        Vec2::new((half_w - 12.0).max(34.0), 22.0),
-    );
-    let x_res = paint_numeric_spinbox(
+    let x_box = Rect::from_min_size(Pos2::new(boxes_left.round(), *y), Vec2::new(pos_box_w, 22.0));
+    let x_res = paint_numeric_spinbox_split_prefix(
         ui,
         "ed_tf_pos_x",
         x_box,
@@ -369,6 +357,7 @@ pub fn render_transform_section(
         1.0,
         0,
         "",
+        "X",
         cleartype_text,
         state,
     );
@@ -380,21 +369,12 @@ pub fn render_transform_section(
         commit_drag_undo_snapshot(ui, state);
     }
 
-    let y_lbl_x = (x_box.max.x + 8.0).round();
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(y_lbl_x, pos_cy),
-        "Y",
-        10.5,
-        CtWeight::Regular,
-        Color32::from_rgb(0x98, 0x98, 0xA0),
-        panel_bg,
-    );
+    let y_box_x = (x_box.max.x + 6.0).round();
     let y_box = Rect::from_min_size(
-        Pos2::new((y_lbl_x + 12.0).round(), *y),
-        Vec2::new((kf_pos.min.x - 6.0 - (y_lbl_x + 12.0)).max(34.0), 22.0),
+        Pos2::new(y_box_x, *y),
+        Vec2::new((kf_pos.min.x - 6.0 - y_box_x).max(52.0), 22.0),
     );
-    let y_res = paint_numeric_spinbox(
+    let y_res = paint_numeric_spinbox_split_prefix(
         ui,
         "ed_tf_pos_y",
         y_box,
@@ -404,6 +384,7 @@ pub fn render_transform_section(
         1.0,
         0,
         "",
+        "Y",
         cleartype_text,
         state,
     );
@@ -453,10 +434,10 @@ pub fn render_transform_section(
         feedback,
     );
 
-    let rot_box_x = (boxes_left + 12.0).round();
-    let max_rot_w = (kf_rot.min.x - 36.0 - rot_box_x).clamp(62.0, 86.0);
+    let rot_box_x = boxes_left.round();
+    let max_rot_w = (kf_rot.min.x - 36.0 - rot_box_x).clamp(68.0, 92.0);
     let rot_box = Rect::from_min_size(Pos2::new(rot_box_x, *y), Vec2::new(max_rot_w, 22.0));
-    let rot_res = paint_numeric_spinbox(
+    let rot_res = paint_numeric_spinbox_split(
         ui,
         "ed_tf_rot",
         rot_box,
@@ -626,12 +607,12 @@ fn paint_scale_slider_row(
         feedback,
     );
 
-    let box_w = 66.0;
+    let box_w = 70.0;
     let box_rect = Rect::from_min_size(
         Pos2::new((kf_rect.min.x - 6.0 - box_w).round(), row_y),
         Vec2::new(box_w, 22.0),
     );
-    let spin_res = paint_numeric_spinbox(
+    let spin_res = paint_numeric_spinbox_split(
         ui,
         id,
         box_rect,
@@ -700,16 +681,17 @@ fn paint_scale_slider_row(
         CornerRadius::same(1),
         Color32::from_rgb(0xD8, 0xD8, 0xDE),
     );
+    let knob_rect = Rect::from_center_size(Pos2::new(knob_x, cy), Vec2::new(7.0, 13.0));
     ui.painter()
-        .circle_filled(Pos2::new(knob_x, cy), 5.0, Color32::WHITE);
+        .rect_filled(knob_rect, CornerRadius::same(3), Color32::WHITE);
 }
 
 #[derive(Default)]
-struct SpinBoxOutcome {
-    new_value: Option<f32>,
-    record_undo: bool,
-    commit_drag_undo: bool,
-    overflowed_max: bool,
+pub(crate) struct SpinBoxOutcome {
+    pub(crate) new_value: Option<f32>,
+    pub(crate) record_undo: bool,
+    pub(crate) commit_drag_undo: bool,
+    pub(crate) overflowed_max: bool,
 }
 
 /// CapCut 10.0 `VESpinBox` (`VECreator.dll_spinBox_9319aef.qml`):
@@ -718,7 +700,7 @@ struct SpinBoxOutcome {
 /// - Right `14px` up/down stepper column -> click steps by `step` (`10×` with `Shift`).
 /// - Displays `"-"` (`multiple_values`) when `is_mix == true`.
 #[allow(clippy::too_many_arguments)]
-fn paint_numeric_spinbox(
+pub(crate) fn paint_numeric_spinbox_split(
     ui: &mut egui::Ui,
     id: &str,
     rect: Rect,
@@ -728,6 +710,71 @@ fn paint_numeric_spinbox(
     step: f32,
     decimals: usize,
     unit: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    state: &EditorWorkspaceState,
+) -> SpinBoxOutcome {
+    paint_numeric_spinbox_inner(
+        ui,
+        id,
+        rect,
+        value,
+        is_mix,
+        range,
+        step,
+        decimals,
+        unit,
+        "",
+        true,
+        cleartype_text,
+        state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn paint_numeric_spinbox_split_prefix(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: Rect,
+    value: f32,
+    is_mix: bool,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    decimals: usize,
+    unit: &str,
+    prefix: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    state: &EditorWorkspaceState,
+) -> SpinBoxOutcome {
+    paint_numeric_spinbox_inner(
+        ui,
+        id,
+        rect,
+        value,
+        is_mix,
+        range,
+        step,
+        decimals,
+        unit,
+        prefix,
+        true,
+        cleartype_text,
+        state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_numeric_spinbox_inner(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: Rect,
+    value: f32,
+    is_mix: bool,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    decimals: usize,
+    unit: &str,
+    prefix: &str,
+    split_stepper: bool,
     cleartype_text: &mut ClearTypeTextCache,
     state: &EditorWorkspaceState,
 ) -> SpinBoxOutcome {
@@ -838,7 +885,8 @@ fn paint_numeric_spinbox(
     }
 
     let resp = ui.interact(rect, field_id, Sense::click_and_drag());
-    let stepper_x = rect.max.x - 14.0;
+    let stepper_w = if split_stepper { 18.0 } else { 14.0 };
+    let stepper_x = rect.max.x - stepper_w;
     let pointer_on_stepper = resp
         .hover_pos()
         .is_some_and(|p| p.x >= stepper_x);
@@ -854,13 +902,6 @@ fn paint_numeric_spinbox(
     } else {
         Color32::from_rgb(0x2C, 0x2C, 0x30)
     };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(4),
-        bg,
-        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3F)),
-        StrokeKind::Inside,
-    );
 
     let display = if is_mix {
         "-".to_owned()
@@ -869,42 +910,120 @@ fn paint_numeric_spinbox(
     } else {
         format!("{}{}", format_plain_number(value, decimals), unit)
     };
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((rect.min.x + 6.0).round(), rect.center().y.round()),
-        &display,
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        bg,
-    );
 
-    // Right-side up/down stepper carets (`VESpinBox.qml:683-847`).
-    let cx = (rect.max.x - 7.0).round();
-    let cy = rect.center().y.round();
-    let caret_fg = if pointer_on_stepper {
-        Color32::from_rgb(0xD4, 0xD4, 0xDC)
+    if split_stepper {
+        let gap = 3.0;
+        let val_rect = Rect::from_min_max(rect.min, Pos2::new(stepper_x - gap, rect.max.y));
+        let step_rect = Rect::from_min_max(Pos2::new(stepper_x, rect.min.y), rect.max);
+        let val_bg = if (resp.hovered() && !pointer_on_stepper) || resp.dragged() {
+            Color32::from_rgb(0x20, 0x20, 0x23)
+        } else {
+            Color32::from_rgb(0x18, 0x18, 0x1A)
+        };
+        let step_bg = if pointer_on_stepper {
+            Color32::from_rgb(0x48, 0x48, 0x4E)
+        } else {
+            Color32::from_rgb(0x3C, 0x3C, 0x40)
+        };
+        ui.painter().rect_filled(val_rect, CornerRadius::same(4), val_bg);
+        ui.painter().rect_filled(step_rect, CornerRadius::same(4), step_bg);
+
+        let fg = rgb(EditorPalette::TEXT_PRIMARY);
+        let tw = cleartype_text.measure_width(ui, &display, 11.0, CtWeight::Regular, fg, val_bg);
+        let val_center_x = if prefix.is_empty() {
+            val_rect.center().x
+        } else {
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((val_rect.min.x + 8.0).round(), val_rect.center().y.round()),
+                prefix,
+                10.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x8E, 0x8E, 0x96),
+                val_bg,
+            );
+            (val_rect.min.x + 18.0 + val_rect.max.x) * 0.5
+        };
+        let tx = (val_center_x - tw * 0.5).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tx, val_rect.center().y.round()),
+            &display,
+            11.0,
+            CtWeight::Regular,
+            fg,
+            val_bg,
+        );
+
+        let cx = step_rect.center().x;
+        let cy = step_rect.center().y;
+        let chev_fg = if pointer_on_stepper {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xEA, 0xEA, 0xEE)
+        };
+        let st = Stroke::new(1.5, chev_fg);
+        ui.painter().line_segment(
+            [Pos2::new(cx - 2.8, cy - 2.3), Pos2::new(cx, cy - 5.0)],
+            st,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cx, cy - 5.0), Pos2::new(cx + 2.8, cy - 2.3)],
+            st,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cx - 2.8, cy + 2.3), Pos2::new(cx, cy + 5.0)],
+            st,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cx, cy + 5.0), Pos2::new(cx + 2.8, cy + 2.3)],
+            st,
+        );
     } else {
-        Color32::from_rgb(0x88, 0x88, 0x90)
-    };
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(cx, cy - 4.5),
-            Pos2::new(cx - 2.5, cy - 1.5),
-            Pos2::new(cx + 2.5, cy - 1.5),
-        ],
-        caret_fg,
-        Stroke::NONE,
-    ));
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(cx, cy + 4.5),
-            Pos2::new(cx - 2.5, cy + 1.5),
-            Pos2::new(cx + 2.5, cy + 1.5),
-        ],
-        caret_fg,
-        Stroke::NONE,
-    ));
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(4),
+            bg,
+            Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3F)),
+            StrokeKind::Inside,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((rect.min.x + 6.0).round(), rect.center().y.round()),
+            &display,
+            10.5,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            bg,
+        );
+
+        // Right-side up/down stepper carets (`VESpinBox.qml:683-847`).
+        let cx = (rect.max.x - 7.0).round();
+        let cy = rect.center().y.round();
+        let caret_fg = if pointer_on_stepper {
+            Color32::from_rgb(0xD4, 0xD4, 0xDC)
+        } else {
+            Color32::from_rgb(0x88, 0x88, 0x90)
+        };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(cx, cy - 4.5),
+                Pos2::new(cx - 2.5, cy - 1.5),
+                Pos2::new(cx + 2.5, cy - 1.5),
+            ],
+            caret_fg,
+            Stroke::NONE,
+        ));
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(cx, cy + 4.5),
+                Pos2::new(cx - 2.5, cy + 1.5),
+                Pos2::new(cx + 2.5, cy + 1.5),
+            ],
+            caret_fg,
+            Stroke::NONE,
+        ));
+    }
 
     if resp.drag_started() {
         begin_drag_undo_snapshot(ui, state);
@@ -1103,7 +1222,7 @@ fn paint_rotating_dial(
 /// - Center `◇`: adds/deletes keyframe at playhead (`"Add keyframe"` / `"Delete keyframe"`),
 ///   filled `#00C1CD` cyan when on a keyframe.
 /// - Right `>`: jumps playhead to next keyframe (`"Next keyframe"`).
-fn paint_interactive_keyframe_cluster(
+pub(crate) fn paint_interactive_keyframe_cluster(
     ui: &mut egui::Ui,
     id: &str,
     rect: Rect,
@@ -1154,34 +1273,34 @@ fn paint_interactive_keyframe_cluster(
 
     // Left `<`
     let prev_col = if !nav.has_prev {
-        Color32::from_rgb(0x4E, 0x4E, 0x55)
+        Color32::from_rgb(0x60, 0x60, 0x66)
     } else if prev_resp.hovered() {
         Color32::WHITE
     } else {
         Color32::from_rgb(0xC8, 0xC8, 0xD0)
     };
-    let prev_stroke = Stroke::new(1.15, prev_col);
+    let prev_stroke = Stroke::new(1.25, prev_col);
     ui.painter()
-        .line_segment([Pos2::new(cx - 10.0, cy - 3.0), Pos2::new(cx - 13.0, cy)], prev_stroke);
+        .line_segment([Pos2::new(cx - 9.2, cy - 3.6), Pos2::new(cx - 12.6, cy)], prev_stroke);
     ui.painter()
-        .line_segment([Pos2::new(cx - 13.0, cy), Pos2::new(cx - 10.0, cy + 3.0)], prev_stroke);
+        .line_segment([Pos2::new(cx - 12.6, cy), Pos2::new(cx - 9.2, cy + 3.6)], prev_stroke);
 
     // Right `>`
     let next_col = if !nav.has_next {
-        Color32::from_rgb(0x4E, 0x4E, 0x55)
+        Color32::from_rgb(0x60, 0x60, 0x66)
     } else if next_resp.hovered() {
         Color32::WHITE
     } else {
         Color32::from_rgb(0xC8, 0xC8, 0xD0)
     };
-    let next_stroke = Stroke::new(1.15, next_col);
+    let next_stroke = Stroke::new(1.25, next_col);
     ui.painter()
-        .line_segment([Pos2::new(cx + 10.0, cy - 3.0), Pos2::new(cx + 13.0, cy)], next_stroke);
+        .line_segment([Pos2::new(cx + 9.2, cy - 3.6), Pos2::new(cx + 12.6, cy)], next_stroke);
     ui.painter()
-        .line_segment([Pos2::new(cx + 13.0, cy), Pos2::new(cx + 10.0, cy + 3.0)], next_stroke);
+        .line_segment([Pos2::new(cx + 12.6, cy), Pos2::new(cx + 9.2, cy + 3.6)], next_stroke);
 
     // Center diamond `◇` / `◆`
-    let d = 3.8;
+    let d = 4.7;
     let pts = vec![
         Pos2::new(cx, cy - d),
         Pos2::new(cx + d, cy),
@@ -1191,20 +1310,17 @@ fn paint_interactive_keyframe_cluster(
     if nav.at_keyframe {
         let cyan = rgb(EditorPalette::BRAND_CYAN);
         ui.painter()
-            .add(egui::Shape::convex_polygon(pts, cyan, Stroke::new(1.0, cyan)));
+            .add(egui::Shape::convex_polygon(pts, cyan, Stroke::new(1.2, cyan)));
     } else {
         let d_col = if !nav.enabled {
-            Color32::from_rgb(0x5A, 0x5A, 0x62)
+            Color32::from_rgb(0x60, 0x60, 0x66)
         } else if mid_resp.hovered() {
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xB4, 0xB4, 0xBE)
+            Color32::from_rgb(0xA4, 0xA4, 0xAC)
         };
-        let d_stroke = Stroke::new(1.2, d_col);
-        for i in 0..4 {
-            ui.painter()
-                .line_segment([pts[i], pts[(i + 1) % 4]], d_stroke);
-        }
+        ui.painter()
+            .add(egui::Shape::closed_line(pts, Stroke::new(1.55, d_col)));
     }
 
     if nav.has_prev && prev_resp.clicked() {
