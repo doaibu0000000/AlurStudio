@@ -1,9 +1,9 @@
-//! CapCut 10.0 `Captions` tab left tree & `Auto captions` workspace panel (`captions_panel_ui.rs`).
+//! CapCut 10.0 `Captions` tab left tree & workspace panels (`captions_panel_ui.rs`).
 //!
 //! Renders the 4-item left navigation tree (`Auto captions`, `Templates v`, `Auto lyrics`,
-//! `Add captions`), `Spoken language` (`Auto detect`) & `Bilingual captions ◆` (`None`)
-//! dropdowns, `Identify filler words ◆` toggle switch, and fixed bottom footer
-//! (`[ ] Delete current captions` + cyan `Generate` CTA with floating `◆ Pro` pill badge).
+//! `Add captions`), `Auto captions` (`Spoken language`, `Bilingual captions ◆`,
+//! `Identify filler words ◆`, `[ ] Delete current captions` + `Generate ◆ Pro`), and
+//! `Auto lyrics` (`Lyrics language` = `English`, `[ ] Delete current lyrics` + `Generate lyrics ◆ Pro`).
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
@@ -27,6 +27,28 @@ const CAPTION_TEMPLATE_CATEGORIES: [&str; 4] = ["Trending", "Basic", "Cute", "Vl
 
 const SPOKEN_LANGUAGES: [&str; 20] = [
     "Auto detect",
+    "English",
+    "Indonesian",
+    "Japanese",
+    "Korean",
+    "Chinese",
+    "Spanish",
+    "French",
+    "German",
+    "Arabic",
+    "Hindi",
+    "Malay",
+    "Portuguese",
+    "Russian",
+    "Thai",
+    "Vietnamese",
+    "Italian",
+    "Turkish",
+    "Dutch",
+    "Polish",
+];
+
+const LYRICS_LANGUAGES: [&str; 19] = [
     "English",
     "Indonesian",
     "Japanese",
@@ -282,16 +304,58 @@ pub(super) fn render_captions_panel_content(
 
     let is_lyrics = active_nav == 2;
     let spoken_id = egui::Id::NULL.with("ed_cap_spoken_idx");
+    let lyrics_id = egui::Id::NULL.with("ed_cap_lyrics_idx");
     let bilingual_id = egui::Id::NULL.with("ed_cap_bilingual_idx");
     let filler_id = egui::Id::NULL.with("ed_cap_filler");
-    let delete_id = egui::Id::NULL.with("ed_cap_delete_cur");
+    let delete_id = egui::Id::NULL.with(if is_lyrics { "ed_cap_del_lyrics" } else { "ed_cap_delete_cur" });
     let open_pop_id = egui::Id::NULL.with("ed_cap_open_pop");
+    let last_nav_id = egui::Id::NULL.with("ed_cap_last_nav");
 
     let spoken_idx = ui.ctx().data(|d| d.get_temp::<usize>(spoken_id)).unwrap_or(0).min(SPOKEN_LANGUAGES.len() - 1);
+    let lyrics_idx = ui.ctx().data(|d| d.get_temp::<usize>(lyrics_id)).unwrap_or(0).min(LYRICS_LANGUAGES.len() - 1);
     let bilingual_idx = ui.ctx().data(|d| d.get_temp::<usize>(bilingual_id)).unwrap_or(0).min(BILINGUAL_LANGUAGES.len() - 1);
     let mut filler_on = ui.ctx().data(|d| d.get_temp::<bool>(filler_id)).unwrap_or(false);
     let mut delete_cur = ui.ctx().data(|d| d.get_temp::<bool>(delete_id)).unwrap_or(false);
-    let mut open_pop = ui.ctx().data(|d| d.get_temp::<usize>(open_pop_id)).unwrap_or(0);
+    let last_nav = ui.ctx().data(|d| d.get_temp::<usize>(last_nav_id)).unwrap_or(active_nav);
+    let mut open_pop = if last_nav != active_nav {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(last_nav_id, active_nav);
+            d.insert_temp(open_pop_id, 0usize);
+        });
+        0
+    } else {
+        ui.ctx().data(|d| d.get_temp::<usize>(open_pop_id)).unwrap_or(0)
+    };
+
+    let (lang_label, lang_opts, lang_idx, lang_state_id, chk_lbl, gen_lbl, gen_w): (
+        &str,
+        &[&str],
+        usize,
+        egui::Id,
+        &str,
+        &str,
+        f32,
+    ) = if is_lyrics {
+        (
+            "Lyrics language",
+            &LYRICS_LANGUAGES,
+            lyrics_idx,
+            lyrics_id,
+            "Delete current lyrics",
+            "Generate lyrics",
+            114.0,
+        )
+    } else {
+        (
+            "Spoken language",
+            &SPOKEN_LANGUAGES,
+            spoken_idx,
+            spoken_id,
+            "Delete current captions",
+            "Generate",
+            88.0,
+        )
+    };
 
     let footer_h = 48.0;
     let body_rect = Rect::from_min_max(
@@ -308,11 +372,11 @@ pub(super) fn render_captions_panel_content(
         let mut y = (body_rect.min.y + 14.0).round();
         let lbl_fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
 
-        // 1. `Spoken language` + full-width combo (`Auto detect v`).
+        // 1. `Spoken language` / `Lyrics language` + full-width combo (`Auto detect` / `English`).
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(left_x, (y + 9.0).round()),
-            "Spoken language",
+            lang_label,
             12.0,
             CtWeight::Medium,
             lbl_fg,
@@ -321,7 +385,7 @@ pub(super) fn render_captions_panel_content(
         y += 24.0;
         let sp_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 28.0));
         spoken_rect = sp_r;
-        let sp_resp = ui.interact(sp_r, egui::Id::NULL.with("ed_cap_sp_combo"), Sense::click());
+        let sp_resp = ui.interact(sp_r, egui::Id::NULL.with(("ed_cap_sp_combo", is_lyrics)), Sense::click());
         if sp_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -338,7 +402,7 @@ pub(super) fn render_captions_panel_content(
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(sp_r.min.x + 12.0, sp_r.center().y.round()),
-            SPOKEN_LANGUAGES[spoken_idx],
+            lang_opts[lang_idx],
             11.5,
             CtWeight::Regular,
             Color32::from_rgb(0xE0, 0xE0, 0xE6),
@@ -445,7 +509,7 @@ pub(super) fn render_captions_panel_content(
         }
     });
 
-    // 4. Fixed bottom footer: `1px` top hairline + `[ ] Delete current captions` + `Generate` CTA (`◆ Pro`).
+    // 4. Fixed bottom footer: `1px` top hairline + `[ ] Delete current captions/lyrics` + CTA (`◆ Pro`).
     ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
     ui.painter().rect_filled(
         Rect::from_min_size(footer_rect.min, Vec2::new(footer_rect.width(), 1.0)),
@@ -455,10 +519,9 @@ pub(super) fn render_captions_panel_content(
     let fy = (footer_rect.center().y + 1.0).round();
 
     let chk_r = Rect::from_min_size(Pos2::new(left_x, (fy - 6.0).round()), Vec2::splat(12.0));
-    let chk_lbl = "Delete current captions";
     let chk_w = cleartype_text.measure_width(ui, chk_lbl, 11.5, CtWeight::Regular, Color32::from_rgb(0xD4, 0xD4, 0xDC), panel_bg);
     let chk_hit = Rect::from_min_size(Pos2::new(left_x, (fy - 10.0).round()), Vec2::new(20.0 + chk_w, 20.0));
-    let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with("ed_cap_del_chk"), Sense::click());
+    let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with(("ed_cap_del_chk", is_lyrics)), Sense::click());
     if chk_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -484,13 +547,12 @@ pub(super) fn render_captions_panel_content(
         panel_bg,
     );
 
-    let gen_w = 88.0;
     let gen_h = 28.0;
     let gen_r = Rect::from_min_size(
         Pos2::new((right_x - gen_w).round(), (fy - gen_h * 0.5 + 1.0).round()),
         Vec2::new(gen_w, gen_h),
     );
-    let gen_resp = ui.interact(gen_r, egui::Id::NULL.with("ed_cap_generate"), Sense::click());
+    let gen_resp = ui.interact(gen_r, egui::Id::NULL.with(("ed_cap_generate", is_lyrics)), Sense::click());
     let gen_bg = if gen_resp.is_pointer_button_down_on() {
         Color32::from_rgb(0x00, 0x8C, 0x96)
     } else if gen_resp.hovered() {
@@ -503,7 +565,7 @@ pub(super) fn render_captions_panel_content(
     cleartype_text.paint_center_w(
         ui,
         gen_r.center().round(),
-        "Generate",
+        gen_lbl,
         12.0,
         CtWeight::SemiBold,
         Color32::WHITE,
@@ -511,7 +573,7 @@ pub(super) fn render_captions_panel_content(
     );
     if gen_resp.clicked() {
         let kind = if is_lyrics { "Auto lyrics" } else { "Auto captions" };
-        ui_state.show_toast(format!("Generating {kind} ({})...", SPOKEN_LANGUAGES[spoken_idx]), now);
+        ui_state.show_toast(format!("Generating {kind} ({})...", lang_opts[lang_idx]), now);
     }
 
     // Floating dark `◆ Pro` pill overlapping top-right corner of Generate button.
@@ -534,9 +596,9 @@ pub(super) fn render_captions_panel_content(
         pro_bg,
     );
 
-    // 5. Language selector dropdown popup (`open_pop == 1` Spoken, `open_pop == 2` Bilingual).
+    // 5. Language selector dropdown popup (`open_pop == 1` Spoken/Lyrics, `open_pop == 2` Bilingual).
     let (anchor_rect, opts, selected_ref, target_id): (Rect, &[&str], usize, egui::Id) = match open_pop {
-        1 => (spoken_rect, &SPOKEN_LANGUAGES, spoken_idx, spoken_id),
+        1 => (spoken_rect, lang_opts, lang_idx, lang_state_id),
         2 => (bilingual_rect, &BILINGUAL_LANGUAGES, bilingual_idx, bilingual_id),
         _ => return,
     };
@@ -648,5 +710,18 @@ fn paint_chevron(painter: &egui::Painter, center: Pos2, up: bool, color: Color32
     } else {
         painter.line_segment([Pos2::new(center.x - 3.2, center.y - 1.6), Pos2::new(center.x, center.y + 1.6)], st);
         painter.line_segment([Pos2::new(center.x, center.y + 1.6), Pos2::new(center.x + 3.2, center.y - 1.6)], st);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captions_tab_nav_and_lyrics_defaults_match_capcut_10() {
+        assert_eq!(CAPTION_NAV_ITEMS, ["Auto captions", "Templates", "Auto lyrics", "Add captions"]);
+        assert_eq!(SPOKEN_LANGUAGES[0], "Auto detect");
+        assert_eq!(LYRICS_LANGUAGES[0], "English");
+        assert_eq!(BILINGUAL_LANGUAGES[0], "None");
     }
 }
