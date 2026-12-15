@@ -83,15 +83,17 @@ impl ExportResolution {
         }
     }
 
+    /// Exact CapCut 10.0 `ExportUtils::maxBitrate` (`VECreator.dll` `0x1846342f0..0x1846343b9`):
+    /// `480P=18_000`, `720P=30_000`, `1080P=50_000`, `2K=100_000`, `4K=160_000`, `8K=480_000`.
     #[must_use]
     pub const fn max_bitrate_kbps(self) -> u32 {
         match self {
-            Self::P480 => 20_000,
-            Self::P720 => 40_000,
-            Self::P1080 => 60_000,
-            Self::K2 => 80_000,
-            Self::K4 => 100_000,
-            Self::K8 => 160_000,
+            Self::P480 => 18_000,
+            Self::P720 => 30_000,
+            Self::P1080 => 50_000,
+            Self::K2 => 100_000,
+            Self::K4 => 160_000,
+            Self::K8 => 480_000,
         }
     }
 
@@ -153,6 +155,17 @@ pub enum ExportVideoCodec {
 
 impl ExportVideoCodec {
     pub const ALL: [Self; 4] = [Self::H264, Self::Hevc, Self::Av1, Self::Rle];
+    pub const ULTRA_HD_8K: [Self; 3] = [Self::Hevc, Self::Av1, Self::Rle];
+
+    /// Supported codecs for `resolution` matching CapCut 10.0 `ExportVideoOptionsPanelModel`
+    /// (`VECreator.dll` `0x1846f6963`: `cmpl $0x1000, 0x234(%rsi)` excludes `H.264` above 4096px).
+    #[must_use]
+    pub const fn available_for_resolution(resolution: ExportResolution) -> &'static [Self] {
+        match resolution {
+            ExportResolution::K8 => &Self::ULTRA_HD_8K,
+            _ => &Self::ALL,
+        }
+    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -684,6 +697,7 @@ impl ExportDialogState {
         self.settings.project_fps = proj_fps;
         self.settings.color_space = normalize_color_space_label(&state.details.color_space);
         self.settings.canvas_aspect_ratio = aspect;
+        apply_resolution_codec_guard(&mut self.settings);
         self.stage = ExportUiStage::Home;
         self.open_combo = None;
         self.cover_selector.close();
@@ -964,25 +978,123 @@ pub fn resolve_project_aspect_ratio(state: &EditorWorkspaceState) -> f32 {
     16.0 / 9.0
 }
 
-/// Computes even-aligned `(width, height)` for a target `short_edge` and `aspect_ratio`.
+/// Computes even-aligned `(width, height)` for a target `short_edge` and `aspect_ratio`,
+/// matching CapCut 10.0 `ExportUtils::calcExportResolution` (`VECreator.dll` `0x18463416a`:
+/// caps longest edge at `7680`px / 8K UHD while preserving aspect ratio).
 #[must_use]
 pub fn resolve_output_dimensions(short_edge: u32, aspect_ratio: f32) -> (u32, u32) {
+    const MAX_EXPORT_EDGE: f32 = 7680.0;
     let ar = if aspect_ratio.is_finite() && aspect_ratio > 0.05 && aspect_ratio < 20.0 {
         aspect_ratio
     } else {
         16.0 / 9.0
     };
-    let (raw_w, raw_h) = if ar >= 1.0 {
-        (((short_edge as f32) * ar).round() as u32, short_edge)
+    let (mut w_f, mut h_f) = if ar >= 1.0 {
+        ((short_edge as f32) * ar, short_edge as f32)
     } else {
-        (short_edge, ((short_edge as f32) / ar).round() as u32)
+        (short_edge as f32, (short_edge as f32) / ar)
     };
+    let max_edge = w_f.max(h_f);
+    if max_edge > MAX_EXPORT_EDGE {
+        let scale = MAX_EXPORT_EDGE / max_edge;
+        w_f *= scale;
+        h_f *= scale;
+    }
     let even = |v: u32| (v.max(2) + 1) & !1;
-    (even(raw_w), even(raw_h))
+    (even(w_f.round() as u32), even(h_f.round() as u32))
 }
 
-/// Computes effective video target bitrate in kbps matching CapCut Desktop 10.0 presets
-/// (`1080P Recommended 30fps` ≈ 8 Mbps -> ~20 MB for a 21s clip, matching CapCut's estimator).
+/// Enforces CapCut 10.0 resolution/codec/container compatibility rules
+/// (`VECreator.dll` `0x1846f6963`: 8K excludes `H.264` -> `HEVC`; `RLE` requires `.mov`).
+pub fn apply_resolution_codec_guard(settings: &mut ExportSettings) {
+    if settings.resolution == ExportResolution::K8 && settings.codec == ExportVideoCodec::H264 {
+        settings.codec = ExportVideoCodec::Hevc;
+    }
+    if settings.codec == ExportVideoCodec::Rle {
+        settings.format = ExportVideoFormat::Mov;
+    }
+}
+
+/// Exact CapCut 10.0 `OnlineBitRateManager` local `[Lower, Recommended, Higher]` table in Mbps
+/// (`VECreator.dll` `0x1806c24cd..0x1806c371f`).
+#[must_use]
+fn capcut_online_bitrate_mbps_triple(
+    resolution: ExportResolution,
+    frame_rate: ExportFrameRate,
+) -> [f64; 3] {
+    let fps = frame_rate.nominal_fps();
+    match resolution {
+        ExportResolution::P480 => {
+            if fps <= 25.5 {
+                [1.5, 2.0, 4.0]
+            } else if fps <= 31.0 {
+                [2.0, 4.0, 6.0]
+            } else if fps <= 51.0 {
+                [3.5, 6.0, 8.0]
+            } else {
+                [4.0, 7.0, 9.0]
+            }
+        }
+        ExportResolution::P720 => {
+            if fps <= 25.5 {
+                [5.0, 9.0, 12.0]
+            } else if fps <= 31.0 {
+                [6.0, 10.0, 12.0]
+            } else if fps <= 51.0 {
+                [8.0, 12.0, 15.0]
+            } else {
+                [10.0, 14.0, 16.0]
+            }
+        }
+        ExportResolution::P1080 => {
+            if fps <= 25.5 {
+                [8.0, 10.0, 12.0]
+            } else if fps <= 31.0 {
+                [10.0, 12.0, 15.0]
+            } else if fps <= 51.0 {
+                [12.0, 16.0, 20.0]
+            } else {
+                [14.0, 18.0, 22.0]
+            }
+        }
+        ExportResolution::K2 => {
+            if fps <= 25.5 {
+                [13.0, 18.0, 23.0]
+            } else if fps <= 31.0 {
+                [15.0, 20.0, 25.0]
+            } else if fps <= 51.0 {
+                [18.0, 25.0, 32.0]
+            } else {
+                [21.0, 28.0, 35.0]
+            }
+        }
+        ExportResolution::K4 => {
+            if fps <= 25.5 {
+                [18.0, 22.0, 28.0]
+            } else if fps <= 31.0 {
+                [25.0, 30.0, 35.0]
+            } else if fps <= 51.0 {
+                [45.0, 48.0, 55.0]
+            } else {
+                [50.0, 55.0, 60.0]
+            }
+        }
+        ExportResolution::K8 => {
+            if fps <= 25.5 {
+                [60.0, 72.0, 84.0]
+            } else if fps <= 31.0 {
+                [70.0, 82.0, 94.0]
+            } else if fps <= 51.0 {
+                [86.0, 100.0, 114.0]
+            } else {
+                [102.0, 120.0, 138.0]
+            }
+        }
+    }
+}
+
+/// Computes effective video target bitrate in kbps matching CapCut Desktop 10.0
+/// `ExportUtils::calcBitRate` + `OnlineBitRateManager` (`VECreator.dll` `0x1806c24cd..0x1806c371f`).
 #[must_use]
 pub fn effective_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
     if settings.bitrate_mode == ExportBitrateMode::Custom {
@@ -990,51 +1102,55 @@ pub fn effective_video_bitrate_kbps(settings: &ExportSettings) -> u32 {
             .custom_bitrate_kbps
             .clamp(1_000, settings.resolution.max_bitrate_kbps());
     }
-    let base: f64 = match (settings.resolution, settings.bitrate_mode) {
-        (ExportResolution::P480, ExportBitrateMode::Lower) => 1_500.0,
-        (ExportResolution::P480, ExportBitrateMode::Recommended) => 3_000.0,
-        (ExportResolution::P480, ExportBitrateMode::Higher) => 5_000.0,
-        (ExportResolution::P720, ExportBitrateMode::Lower) => 3_000.0,
-        (ExportResolution::P720, ExportBitrateMode::Recommended) => 5_500.0,
-        (ExportResolution::P720, ExportBitrateMode::Higher) => 9_000.0,
-        (ExportResolution::P1080, ExportBitrateMode::Lower) => 5_000.0,
-        (ExportResolution::P1080, ExportBitrateMode::Recommended) => 8_000.0,
-        (ExportResolution::P1080, ExportBitrateMode::Higher) => 15_000.0,
-        (ExportResolution::K2, ExportBitrateMode::Lower) => 10_000.0,
-        (ExportResolution::K2, ExportBitrateMode::Recommended) => 18_000.0,
-        (ExportResolution::K2, ExportBitrateMode::Higher) => 30_000.0,
-        (ExportResolution::K4, ExportBitrateMode::Lower) => 20_000.0,
-        (ExportResolution::K4, ExportBitrateMode::Recommended) => 35_000.0,
-        (ExportResolution::K4, ExportBitrateMode::Higher) => 60_000.0,
-        (ExportResolution::K8, ExportBitrateMode::Lower) => 45_000.0,
-        (ExportResolution::K8, ExportBitrateMode::Recommended) => 80_000.0,
-        (ExportResolution::K8, ExportBitrateMode::Higher) => 130_000.0,
-        (_, ExportBitrateMode::Custom) => 8_000.0,
+    let [low, rec, high] =
+        capcut_online_bitrate_mbps_triple(settings.resolution, settings.frame_rate);
+    let base_mbps = match settings.bitrate_mode {
+        ExportBitrateMode::Lower => low,
+        ExportBitrateMode::Recommended => rec,
+        ExportBitrateMode::Higher => high,
+        ExportBitrateMode::Custom => rec,
     };
-    let fps_mul = if settings.frame_rate.nominal_fps() >= 49.0 {
-        1.35
+    // CapCut `OnlineBitRateManager::getBitRate` (`0x1847acbb8` `"%1 %2 %3fps"`):
+    // <= 4K scales HEVC (~0.85×) / AV1 (~0.80×) relative to H.264, whereas 8K excludes H.264
+    // so its `[70, 82, 94]` table is natively calibrated for HEVC (`82 Mbps` -> `308 MB` at 53.6s).
+    let codec_mul = if settings.resolution == ExportResolution::K8 {
+        match settings.codec {
+            ExportVideoCodec::H264 | ExportVideoCodec::Hevc => 1.0,
+            ExportVideoCodec::Av1 => 0.90,
+            ExportVideoCodec::Rle => 3.5,
+        }
     } else {
-        1.0
+        match settings.codec {
+            ExportVideoCodec::H264 => 1.0,
+            ExportVideoCodec::Hevc => 0.85,
+            ExportVideoCodec::Av1 => 0.80,
+            ExportVideoCodec::Rle => 3.5,
+        }
     };
-    let codec_mul = match settings.codec {
-        ExportVideoCodec::H264 => 1.0,
-        ExportVideoCodec::Hevc => 0.78,
-        ExportVideoCodec::Av1 => 0.70,
-        ExportVideoCodec::Rle => 3.5,
-    };
-    ((base * fps_mul * codec_mul).round() as u32)
+    ((base_mbps * codec_mul * 1000.0).round() as u32)
         .clamp(1_000, settings.resolution.max_bitrate_kbps())
 }
 
-/// Estimates combined output byte size dynamically from active checkboxes, duration, and encoding settings.
+/// Estimates combined output byte size dynamically matching CapCut Desktop 10.0
+/// `ExportUtils::calculatedExportClipsFileSize` (`VECreator.dll` `0x184634620..0x18463480a`):
+/// `size_mb = (video_mbps + 0.25) * duration_secs * 0.125 * codec_size_factor`
+/// with exact binary codec factors (`H.264 = 0.65`, `HEVC = 0.559` (`0x3f0f1aa0`), `AV1 = 0.4875`).
 #[must_use]
 pub fn estimate_export_size_bytes(settings: &ExportSettings, duration_secs: f64) -> u64 {
     let dur = duration_secs.max(0.1);
     let mut bytes = 0.0_f64;
     if settings.video_enabled {
-        let v_kbps = f64::from(effective_video_bitrate_kbps(settings));
-        let a_kbps = 192.0;
-        bytes += (v_kbps + a_kbps) * 1000.0 / 8.0 * dur;
+        let v_mbps = f64::from(effective_video_bitrate_kbps(settings)) / 1000.0;
+        let codec_size_factor = match settings.codec {
+            ExportVideoCodec::H264 => 0.65,
+            ExportVideoCodec::Hevc => 0.559,
+            ExportVideoCodec::Av1 => 0.4875,
+            ExportVideoCodec::Rle => 1.0,
+        };
+        let size_mb = (v_mbps + 0.25) * dur * 0.125 * codec_size_factor;
+        // Scale by `1024 * 1024` so `format_file_size()` renders CapCut's exact decimal MB integer
+        // (`53 MB` @ 53.6s 1080P H.264, `39 MB` @ 53.6s 1080P HEVC, `308 MB` @ 53.6s 8K HEVC).
+        bytes += size_mb * (1024.0 * 1024.0);
     }
     if settings.audio_enabled {
         bytes += settings.audio_format.approx_kbps() * 1000.0 / 8.0 * dur;
@@ -1181,7 +1297,7 @@ pub fn build_ffmpeg_video_args(
 ) -> Vec<String> {
     let (out_w, out_h) = resolve_output_dimensions(
         settings.resolution.short_edge(),
-        settings.canvas_aspect_ratio,
+        snapshot.canvas_aspect_ratio,
     );
     let fps_expr = settings.frame_rate.ffmpeg_rate_expr();
     let total_dur = snapshot.total_duration_secs.max(0.1);
@@ -1194,6 +1310,26 @@ pub fn build_ffmpeg_video_args(
         "-nostats".to_owned(),
     ];
 
+    let visual_clips: Vec<&ExportClipItem> =
+        snapshot.clips.iter().filter(|c| c.include_video).collect();
+    let all_visual_photos =
+        !visual_clips.is_empty() && visual_clips.iter().all(|c| c.kind == MediaAssetKind::Photo);
+    let has_fractional_photo_cut = all_visual_photos
+        && visual_clips.iter().any(|c| {
+            let start_cut =
+                c.start_secs > 0.05 && (c.start_secs - c.start_secs.round()).abs() > 0.05;
+            let end = c.start_secs + c.duration_secs;
+            let end_cut = (end + 0.05) < total_dur && (end - end.round()).abs() > 0.05;
+            start_cut || end_cut
+        });
+    // When every visual clip is a static photo with no mid-timeline fractional cuts, generate the
+    // base canvas at 1fps so `overlay` composites 30× fewer 4K/8K frames before `fps={fps_expr}`.
+    let base_rate = if all_visual_photos && !has_fractional_photo_cut {
+        "1"
+    } else {
+        fps_expr
+    };
+
     let base_color = if settings.codec == ExportVideoCodec::Rle {
         "black@0.0"
     } else {
@@ -1205,7 +1341,7 @@ pub fn build_ffmpeg_video_args(
         "-t".to_owned(),
         format!("{total_dur:.4}"),
         "-i".to_owned(),
-        format!("color=c={base_color}:s={out_w}x{out_h}:r={fps_expr}"),
+        format!("color=c={base_color}:s={out_w}x{out_h}:r={base_rate}"),
     ]);
     args.extend([
         "-f".to_owned(),
@@ -1218,7 +1354,6 @@ pub fn build_ffmpeg_video_args(
 
     let use_rle_rgba = settings.codec == ExportVideoCodec::Rle;
     let base_fmt = if use_rle_rgba { "rgba" } else { "yuv420p" };
-    let clip_fmt = if use_rle_rgba { "rgba" } else { "yuva420p" };
     let mut filter_parts: Vec<String> = vec![format!("[0:v]format={base_fmt}[vbase]")];
     let mut v_chain = "[vbase]".to_owned();
     let mut a_labels: Vec<String> = vec!["[1:a]".to_owned()];
@@ -1277,6 +1412,25 @@ pub fn build_ffmpeg_video_args(
             let ox = (clip.transform.pos_x * unit).round() as i32;
             let oy = (-clip.transform.pos_y * unit).round() as i32;
 
+            let clip_has_alpha_ext = clip
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "png" | "webp" | "gif" | "tga" | "tif" | "tiff"
+                    )
+                });
+            let clip_needs_alpha =
+                use_rle_rgba || clip.transform.rotate_deg.abs() > 0.05 || clip_has_alpha_ext;
+            let clip_fmt = if use_rle_rgba {
+                "rgba"
+            } else if clip_needs_alpha {
+                "yuva420p"
+            } else {
+                "yuv420p"
+            };
             let mut vf =
                 format!("[{in_idx}:v]scale={scaled_w}:{scaled_h}:flags=lanczos,format={clip_fmt}");
             if clip.mirror_h {
@@ -1351,17 +1505,38 @@ pub fn build_ffmpeg_video_args(
         settings.codec.ffmpeg_encoder().to_owned(),
     ]);
 
+    let is_uhd_4k_or_8k = out_w.max(out_h) >= 2160;
     match settings.codec {
         ExportVideoCodec::H264 => {
-            args.extend(["-preset".to_owned(), "veryfast".to_owned()]);
+            let preset = if is_uhd_4k_or_8k {
+                "superfast"
+            } else {
+                "veryfast"
+            };
+            args.extend(["-preset".to_owned(), preset.to_owned()]);
         }
         ExportVideoCodec::Hevc => {
-            args.extend([
-                "-preset".to_owned(),
-                "veryfast".to_owned(),
-                "-tag:v".to_owned(),
-                "hvc1".to_owned(),
-            ]);
+            // CapCut 10.0 8K HEVC output metadata (`maxGop=150`, `hasBFrames=false`):
+            // `ultrafast` + `bframes=0:keyint=150` boosts 4K/8K CPU HEVC speed ~2.5× (~30fps).
+            if is_uhd_4k_or_8k {
+                args.extend([
+                    "-preset".to_owned(),
+                    "ultrafast".to_owned(),
+                    "-x265-params".to_owned(),
+                    "log-level=error:bframes=0:keyint=150".to_owned(),
+                    "-tag:v".to_owned(),
+                    "hvc1".to_owned(),
+                ]);
+            } else {
+                args.extend([
+                    "-preset".to_owned(),
+                    "veryfast".to_owned(),
+                    "-x265-params".to_owned(),
+                    "log-level=error".to_owned(),
+                    "-tag:v".to_owned(),
+                    "hvc1".to_owned(),
+                ]);
+            }
         }
         ExportVideoCodec::Av1 => {
             args.extend(["-cpu-used".to_owned(), "6".to_owned()]);
@@ -1676,6 +1851,7 @@ fn run_single_ffmpeg_task(
         };
         let reader = BufReader::new(out);
         let dur_us = (total_dur_secs.max(0.1) * 1_000_000.0).max(1.0);
+        let mut max_overall: f32 = 0.0;
         for line in reader.lines().map_while(Result::ok) {
             if progress_cancel.load(Ordering::Relaxed) {
                 break;
@@ -1683,10 +1859,13 @@ fn run_single_ffmpeg_task(
             if let Some(val) = line.strip_prefix("out_time_us=") {
                 if let Ok(us) = val.trim().parse::<f64>() {
                     let task_frac = (us / dur_us).clamp(0.0, 0.99);
-                    let overall =
-                        ((task_idx as f32) + task_frac as f32) / (task_count.max(1) as f32);
+                    let overall = (((task_idx as f32) + task_frac as f32)
+                        / (task_count.max(1) as f32))
+                        .clamp(0.0, 0.995)
+                        .max(max_overall);
+                    max_overall = overall;
                     let _ = progress_tx.send(ExportWorkerEvent::Progress {
-                        progress: overall.clamp(0.0, 0.995),
+                        progress: overall,
                         elapsed_secs: started_at.elapsed().as_secs_f64(),
                         stage_label: progress_label.clone(),
                     });
@@ -1736,6 +1915,7 @@ fn start_export_job(
 ) {
     dialog.settings.title = clean_export_title_on_blur(&dialog.settings.title);
     let snapshot = build_timeline_export_snapshot(state);
+    dialog.settings.canvas_aspect_ratio = snapshot.canvas_aspect_ratio;
     let settings = dialog.settings.clone();
     let (tx, rx) = mpsc::channel();
     let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -3902,7 +4082,7 @@ fn show_export_combo_popup(
                 is_pro: false,
             })
             .collect(),
-        ExportOpenCombo::Codec => ExportVideoCodec::ALL
+        ExportOpenCombo::Codec => ExportVideoCodec::available_for_resolution(dialog.settings.resolution)
             .iter()
             .map(|&c| ComboRow {
                 title: c.label(),
@@ -4105,19 +4285,14 @@ fn show_export_combo_popup(
                 let picked_res = ExportResolution::ALL[idx];
                 dialog.settings.resolution = picked_res;
                 dialog.resolution_user_modified = true;
-                // CapCut 10.0 `ExportVideoOptionsPanelModel` (`0x1846f6963`: `cmp [rsi+0x234], 0x1000`):
-                // resolutions exceeding 4096px width (8K) switch H.264 to HEVC automatically.
-                if picked_res == ExportResolution::K8
-                    && dialog.settings.codec == ExportVideoCodec::H264
-                {
-                    dialog.settings.codec = ExportVideoCodec::Hevc;
-                }
+                apply_resolution_codec_guard(&mut dialog.settings);
             }
             ExportOpenCombo::Bitrate => dialog.settings.bitrate_mode = ExportBitrateMode::ALL[idx],
             ExportOpenCombo::Codec => {
-                dialog.settings.codec = ExportVideoCodec::ALL[idx];
-                if dialog.settings.codec == ExportVideoCodec::Rle {
-                    dialog.settings.format = ExportVideoFormat::Mov;
+                let codecs = ExportVideoCodec::available_for_resolution(dialog.settings.resolution);
+                if let Some(&picked_codec) = codecs.get(idx) {
+                    dialog.settings.codec = picked_codec;
+                    apply_resolution_codec_guard(&mut dialog.settings);
                 }
             }
             ExportOpenCombo::Format => dialog.settings.format = ExportVideoFormat::ALL[idx],
@@ -5007,7 +5182,7 @@ mod tests {
         assert!(needs_smart_crop_9_16(16.0 / 9.0));
         assert!(!needs_smart_crop_9_16(9.0 / 16.0));
 
-        // 4. Optimized photo FFmpeg args (`-framerate 1 -loop 1`, `yuva420p`, `veryfast`).
+        // 4. Optimized photo FFmpeg args (`-framerate 1 -loop 1`, `r=1` base canvas, `yuv420p` for opaque JPG, `veryfast` at 1080P).
         let photo_snap = ExportTimelineSnapshot {
             clips: vec![ExportClipItem {
                 path: PathBuf::from("C:/tmp/cover.jpg"),
@@ -5030,10 +5205,123 @@ mod tests {
         let v_args = build_ffmpeg_video_args(&photo_snap, &settings, &[false], Path::new("C:/tmp/out.mp4"));
         let joined = v_args.join(" ");
         assert!(joined.contains("-framerate 1 -loop 1"));
+        assert!(joined.contains("color=c=black:s=1080x1080:r=1"));
         assert!(joined.contains("-preset veryfast"));
         assert!(joined.contains("[0:v]format=yuv420p[vbase]"));
-        assert!(joined.contains("format=yuva420p"));
+        assert!(joined.contains("flags=lanczos,format=yuv420p"));
         assert!(joined.contains(":format=auto"));
+    }
+
+    #[test]
+    fn capcut_10_8k_hevc_rea_bitrate_size_guard_and_fast_pipeline_match_recordings() {
+        // 1. Exact `VECreator.dll` `ExportUtils::maxBitrate` (`0x1846342f0..0x1846343b9`).
+        assert_eq!(ExportResolution::P480.max_bitrate_kbps(), 18_000);
+        assert_eq!(ExportResolution::P720.max_bitrate_kbps(), 30_000);
+        assert_eq!(ExportResolution::P1080.max_bitrate_kbps(), 50_000);
+        assert_eq!(ExportResolution::K2.max_bitrate_kbps(), 100_000);
+        assert_eq!(ExportResolution::K4.max_bitrate_kbps(), 160_000);
+        assert_eq!(ExportResolution::K8.max_bitrate_kbps(), 480_000);
+
+        // 2. Exact CapCut 10.0 `calculatedExportClipsFileSize` MB outputs matching screen recordings:
+        //    - 53.6s 1080P Recommended 30fps H.264 -> `53 MB` (`f_018.png`)
+        //    - 53.6s 1080P Recommended 30fps HEVC  -> `39 MB` (`f_004.png`)
+        //    - 53.6s 8K    Recommended 30fps HEVC  -> `308 MB` (`f_010.png` & `Exporting` card)
+        let mut s = ExportSettings::default();
+        s.resolution = ExportResolution::P1080;
+        s.bitrate_mode = ExportBitrateMode::Recommended;
+        s.frame_rate = ExportFrameRate::Fps30;
+        s.codec = ExportVideoCodec::H264;
+        assert_eq!(
+            format_file_size(estimate_export_size_bytes(&s, 53.6)),
+            "53 MB"
+        );
+
+        s.codec = ExportVideoCodec::Hevc;
+        assert_eq!(
+            format_capcut_export_footer_info(53.6, estimate_export_size_bytes(&s, 53.6)),
+            "Duration: 54s | Size: about 39 MB"
+        );
+
+        s.resolution = ExportResolution::K8;
+        assert_eq!(
+            format_capcut_export_footer_info(53.6, estimate_export_size_bytes(&s, 53.6)),
+            "Duration: 54s | Size: about 308 MB"
+        );
+        let rows = build_compiling_summary_rows(&s, 53.6);
+        assert_eq!(rows[2], ("Size:".to_owned(), "308 MB(Estimated)".to_owned()));
+        assert_eq!(rows[3], ("Resolution:".to_owned(), "8K".to_owned()));
+        assert_eq!(rows[5], ("Codec:".to_owned(), "HEVC".to_owned()));
+
+        // 3. Exact 8K max-edge clamping (`7680`px) & bidirectional 8K <-> H.264 codec guard.
+        assert_eq!(resolve_output_dimensions(4320, 1.0), (4320, 4320));
+        assert_eq!(resolve_output_dimensions(4320, 16.0 / 9.0), (7680, 4320));
+        let (uw, uh) = resolve_output_dimensions(4320, 21.0 / 9.0);
+        assert_eq!(uw, 7680);
+        assert!(uh <= 3300 && uh % 2 == 0);
+        assert_eq!(
+            ExportVideoCodec::available_for_resolution(ExportResolution::K8),
+            &[ExportVideoCodec::Hevc, ExportVideoCodec::Av1, ExportVideoCodec::Rle]
+        );
+        s.codec = ExportVideoCodec::H264;
+        apply_resolution_codec_guard(&mut s);
+        assert_eq!(s.codec, ExportVideoCodec::Hevc);
+
+        // 4. 8K HEVC static-photo fast pipeline (`r=1`, `yuv420p`, `ultrafast`, `bframes=0:keyint=150`).
+        let photo_8k = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: PathBuf::from("C:/tmp/photo.jpg"),
+                kind: MediaAssetKind::Photo,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 53.6,
+                volume_linear: 1.0,
+                include_video: true,
+                include_audio: false,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 1080,
+                source_h: 1080,
+            }],
+            total_duration_secs: 53.6,
+            canvas_aspect_ratio: 1.0,
+        };
+        let args_8k = build_ffmpeg_video_args(&photo_8k, &s, &[false], Path::new("C:/tmp/8k.mp4"));
+        let joined_8k = args_8k.join(" ");
+        assert!(joined_8k.contains("color=c=black:s=4320x4320:r=1"));
+        assert!(joined_8k.contains("flags=lanczos,format=yuv420p"));
+        assert!(joined_8k.contains("-preset ultrafast"));
+        assert!(joined_8k.contains("-x265-params log-level=error:bframes=0:keyint=150"));
+        assert!(joined_8k.contains("-tag:v hvc1"));
+        assert!(joined_8k.contains("fps=30,format=yuv420p[vout]"));
+
+        // 5. Transparent PNG / rotated clips preserve `yuva420p`, and fractional photo cuts keep full base FPS.
+        let mut png_rot = photo_8k.clone();
+        png_rot.clips[0].path = PathBuf::from("C:/tmp/sticker.png");
+        png_rot.clips[0].duration_secs = 2.5;
+        png_rot.clips.push(ExportClipItem {
+            path: PathBuf::from("C:/tmp/photo2.jpg"),
+            kind: MediaAssetKind::Photo,
+            track_index: 0,
+            start_secs: 2.5,
+            trim_in_secs: 0.0,
+            duration_secs: 2.5,
+            volume_linear: 1.0,
+            include_video: true,
+            include_audio: false,
+            transform: VideoTransform {
+                rotate_deg: 12.0,
+                ..VideoTransform::default()
+            },
+            mirror_h: false,
+            source_w: 1080,
+            source_h: 1080,
+        });
+        png_rot.total_duration_secs = 5.0;
+        let args_rot = build_ffmpeg_video_args(&png_rot, &s, &[false, false], Path::new("C:/tmp/rot.mp4"));
+        let joined_rot = args_rot.join(" ");
+        assert!(joined_rot.contains("color=c=black:s=4320x4320:r=30"));
+        assert!(joined_rot.contains("format=yuva420p"));
     }
 
     #[test]
