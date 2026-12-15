@@ -4,6 +4,8 @@
 //! `ExportFinishBottom.qml`) plus real background 9:16 Smart-Crop preview generation.
 
 use super::*;
+use capcut_core::editor::ImportedMediaAsset;
+use crate::media_playback::{SeekFrameWorker, SeekMode, VideoPlaybackEngine};
 
 /// Share platform tab inside CapCut 10.0 Export Finish right panel (`VideoSharePrepareView.qml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,7 +69,8 @@ pub(super) enum SmartCropEvent {
 }
 
 /// Persistent interactive state for CapCut 10.0 Export Finish page (left live preview + 9:16
-/// Smart-Crop player and right TikTok / YouTube Share panel).
+/// Smart-Crop player with real FFmpeg video + Win32 `waveOut` audio playback, and right TikTok /
+/// YouTube Share panel).
 pub struct ExportFinishShareState {
     pub platform: ExportSharePlatform,
     pub select_original: bool,
@@ -75,14 +78,28 @@ pub struct ExportFinishShareState {
     pub ratio_9_16_collapsed: bool,
     pub original_playing: bool,
     pub original_time_secs: f64,
+    pub original_scrubbing: bool,
+    pub original_playback_started: bool,
+    pub original_video_path: Option<PathBuf>,
+    pub original_video_dims: (u32, u32),
+    pub video_duration_secs: f64,
+    pub video_fps: f32,
     pub smart_crop_playing: bool,
     pub smart_crop_time_secs: f64,
+    pub smart_crop_scrubbing: bool,
+    pub smart_crop_playback_started: bool,
+    pub prefer_9_16_audio: bool,
     pub last_tick_time: Option<f64>,
     pub smart_crop_started: bool,
     pub smart_crop_progress_pct: u8,
     pub smart_crop_finished: bool,
     pub smart_crop_path: Option<PathBuf>,
     pub smart_crop_texture: Option<egui::TextureHandle>,
+    original_live_texture: Option<egui::TextureHandle>,
+    smart_crop_live_texture: Option<egui::TextureHandle>,
+    original_player: Option<VideoPlaybackEngine>,
+    smart_crop_player: Option<VideoPlaybackEngine>,
+    seek_worker: SeekFrameWorker,
     smart_crop_rx: Option<mpsc::Receiver<SmartCropEvent>>,
     smart_crop_cancel: Option<Arc<AtomicBool>>,
     pub tiktok_caption: String,
@@ -105,14 +122,28 @@ impl Default for ExportFinishShareState {
             ratio_9_16_collapsed: false,
             original_playing: true,
             original_time_secs: 0.0,
+            original_scrubbing: false,
+            original_playback_started: false,
+            original_video_path: None,
+            original_video_dims: (1080, 1080),
+            video_duration_secs: 0.0,
+            video_fps: 30.0,
             smart_crop_playing: true,
             smart_crop_time_secs: 0.0,
+            smart_crop_scrubbing: false,
+            smart_crop_playback_started: false,
+            prefer_9_16_audio: false,
             last_tick_time: None,
             smart_crop_started: false,
             smart_crop_progress_pct: 0,
             smart_crop_finished: false,
             smart_crop_path: None,
             smart_crop_texture: None,
+            original_live_texture: None,
+            smart_crop_live_texture: None,
+            original_player: None,
+            smart_crop_player: None,
+            seek_worker: SeekFrameWorker::default(),
             smart_crop_rx: None,
             smart_crop_cancel: None,
             tiktok_caption: String::new(),
@@ -130,6 +161,7 @@ impl Default for ExportFinishShareState {
 
 impl ExportFinishShareState {
     pub fn reset_for_new_export(&mut self, default_title: &str) {
+        self.stop_all_playback();
         self.cancel_smart_crop();
         self.platform = ExportSharePlatform::TikTok;
         self.select_original = true;
@@ -137,14 +169,23 @@ impl ExportFinishShareState {
         self.ratio_9_16_collapsed = false;
         self.original_playing = true;
         self.original_time_secs = 0.0;
+        self.original_scrubbing = false;
+        self.original_playback_started = false;
+        self.original_video_path = None;
+        self.video_duration_secs = 0.0;
         self.smart_crop_playing = true;
         self.smart_crop_time_secs = 0.0;
+        self.smart_crop_scrubbing = false;
+        self.smart_crop_playback_started = false;
+        self.prefer_9_16_audio = false;
         self.last_tick_time = None;
         self.smart_crop_started = false;
         self.smart_crop_progress_pct = 0;
         self.smart_crop_finished = false;
         self.smart_crop_path = None;
         self.smart_crop_texture = None;
+        self.original_live_texture = None;
+        self.smart_crop_live_texture = None;
         self.tiktok_caption.clear();
         self.tiktok_visibility = TikTokVisibility::Private;
         self.tiktok_allow_comment = false;
@@ -154,6 +195,281 @@ impl ExportFinishShareState {
         self.youtube_title = default_title.chars().take(100).collect();
         self.youtube_description.clear();
         self.youtube_visibility = YouTubeVisibility::Private;
+    }
+
+    /// Resolves `(original_gain, smart_crop_9_16_gain)` so only one Export Finish player emits
+    /// live audio at a time while both can render smooth video frames (`ExportAICropPlayer.qml`).
+    #[must_use]
+    pub fn resolve_audio_gains(&self) -> (f32, f32) {
+        let orig_audible =
+            self.original_playing && !self.original_collapsed && !self.original_scrubbing;
+        let sc_audible = self.smart_crop_finished
+            && self.smart_crop_playing
+            && !self.ratio_9_16_collapsed
+            && !self.smart_crop_scrubbing;
+        match (orig_audible, sc_audible) {
+            (true, true) => {
+                if self.prefer_9_16_audio {
+                    (0.0, 1.0)
+                } else {
+                    (1.0, 0.0)
+                }
+            }
+            (true, false) => (1.0, 0.0),
+            (false, true) => (0.0, 1.0),
+            (false, false) => (0.0, 0.0),
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn is_original_audio_engine_running(&self) -> bool {
+        self.original_player.is_some()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn is_smart_crop_audio_engine_running(&self) -> bool {
+        self.smart_crop_player.is_some()
+    }
+
+    fn sync_audio_gains(&self) {
+        let (orig_g, sc_g) = self.resolve_audio_gains();
+        if let Some(ref p) = self.original_player {
+            p.set_audio_gain(orig_g);
+        }
+        if let Some(ref p) = self.smart_crop_player {
+            p.set_audio_gain(sc_g);
+        }
+    }
+
+    /// Stops the `Original` player engine (video + audio) immediately.
+    pub fn stop_original_playback(&mut self) {
+        if let Some(mut eng) = self.original_player.take() {
+            eng.stop_nonblocking();
+        }
+        self.original_playing = false;
+        self.original_scrubbing = false;
+        self.sync_audio_gains();
+    }
+
+    /// Stops the `9:16` Smart-Crop player engine (video + audio) immediately.
+    pub fn stop_smart_crop_playback(&mut self) {
+        if let Some(mut eng) = self.smart_crop_player.take() {
+            eng.stop_nonblocking();
+        }
+        self.smart_crop_playing = false;
+        self.smart_crop_scrubbing = false;
+        self.sync_audio_gains();
+    }
+
+    /// Stops all Export Finish video + audio playback engines immediately (modal close / `Escape` /
+    /// `Back to home` / new export).
+    pub fn stop_all_playback(&mut self) {
+        if let Some(mut eng) = self.original_player.take() {
+            eng.stop_nonblocking();
+        }
+        if let Some(mut eng) = self.smart_crop_player.take() {
+            eng.stop_nonblocking();
+        }
+        self.seek_worker.flush_and_cancel();
+        self.original_scrubbing = false;
+        self.smart_crop_scrubbing = false;
+    }
+
+    /// Starts real FFmpeg video + Win32 `waveOut` audio playback on the `Original` exported file
+    /// (`ExportAICropPlayer.qml:121-122` `originalPlayer.uri = finalExportVideoPath; play()`).
+    pub fn start_original_playback(&mut self, start_secs: f64, ctx: egui::Context) {
+        if let Some(mut old) = self.original_player.take() {
+            old.stop_nonblocking();
+        }
+        let dur = self.video_duration_secs.max(0.5);
+        let pos = if start_secs >= dur - 0.08 {
+            0.0
+        } else {
+            start_secs.clamp(0.0, dur)
+        };
+        self.original_time_secs = pos;
+        self.original_playing = true;
+        self.original_scrubbing = false;
+        self.original_playback_started = true;
+        self.prefer_9_16_audio = false;
+
+        if let Some(ref path) = self.original_video_path {
+            if path.is_file() {
+                let (w, h) = self.original_video_dims;
+                let asset = make_export_preview_asset(1, path, dur, w, h, self.video_fps);
+                let eng = VideoPlaybackEngine::start(&asset, pos, (640, 640), ctx);
+                self.original_player = Some(eng);
+            }
+        }
+        self.sync_audio_gains();
+    }
+
+    /// Starts real FFmpeg video + Win32 `waveOut` audio playback on the generated `9:16` file
+    /// (`ExportAICropPlayer.qml:573-577` `player_9_16.uri = smartCropVideoPath; play()`).
+    pub fn start_smart_crop_playback(
+        &mut self,
+        start_secs: f64,
+        ctx: egui::Context,
+        take_audio_focus: bool,
+    ) {
+        if let Some(mut old) = self.smart_crop_player.take() {
+            old.stop_nonblocking();
+        }
+        let dur = self.video_duration_secs.max(0.5);
+        let pos = if start_secs >= dur - 0.08 {
+            0.0
+        } else {
+            start_secs.clamp(0.0, dur)
+        };
+        self.smart_crop_time_secs = pos;
+        self.smart_crop_playing = true;
+        self.smart_crop_scrubbing = false;
+        self.smart_crop_playback_started = true;
+        if take_audio_focus {
+            self.prefer_9_16_audio = true;
+        }
+
+        if let Some(ref path) = self.smart_crop_path {
+            if path.is_file() {
+                let asset = make_export_preview_asset(2, path, dur, 360, 640, self.video_fps);
+                let eng = VideoPlaybackEngine::start(&asset, pos, (360, 640), ctx);
+                self.smart_crop_player = Some(eng);
+            }
+        }
+        self.sync_audio_gains();
+    }
+
+    /// Initializes the Export Finish players upon export completion:
+    /// - Starts background `9:16` Smart-Crop generation if canvas ratio ≠ `9:16`.
+    /// - Immediately auto-plays `Original` WITH real audio (`waveOut`) when the modal is open
+    ///   (`ExportAICropPlayer.qml:121-138`; skipped when `inHomePageWindow()` / hidden).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_finish_media_initialized(
+        &mut self,
+        exported_video_path: &Path,
+        dims: (u32, u32),
+        fps: f32,
+        canvas_aspect_ratio: f32,
+        duration_secs: f64,
+        modal_open: bool,
+        ctx: egui::Context,
+    ) {
+        self.original_video_path = Some(exported_video_path.to_path_buf());
+        self.original_video_dims = (dims.0.max(2), dims.1.max(2));
+        self.video_fps = fps.clamp(15.0, 60.0);
+        self.video_duration_secs = duration_secs.max(0.5);
+
+        self.ensure_smart_crop_started(
+            exported_video_path,
+            canvas_aspect_ratio,
+            duration_secs,
+            ctx.clone(),
+        );
+
+        if modal_open && !self.original_playback_started && !self.original_collapsed {
+            self.start_original_playback(0.0, ctx);
+        }
+    }
+
+    /// Polls active Finish-page `VideoPlaybackEngine`s and paused-seek frames, updating live
+    /// textures, synchronized timestamps, and `repeat: false` EOF handling.
+    pub fn poll_playback(&mut self, ctx: &egui::Context) {
+        for res in self.seek_worker.poll_results() {
+            if res.slot_key == 1 {
+                self.original_live_texture = Some(ctx.load_texture(
+                    "ed_exp_orig_live",
+                    res.image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            } else if res.slot_key == 2 {
+                self.smart_crop_live_texture = Some(ctx.load_texture(
+                    "ed_exp_916_live",
+                    res.image,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+        }
+
+        let dur = self.video_duration_secs.max(0.5);
+
+        let mut orig_eof = false;
+        if let Some(ref eng) = self.original_player {
+            let upd = eng.poll();
+            if let Some(img) = upd.frame {
+                self.original_live_texture = Some(ctx.load_texture(
+                    "ed_exp_orig_live",
+                    img,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            if !self.original_scrubbing {
+                self.original_time_secs = upd.current_time_secs.clamp(0.0, dur);
+            }
+            if upd.finished {
+                orig_eof = true;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+        if orig_eof {
+            if let Some(mut eng) = self.original_player.take() {
+                eng.stop_nonblocking();
+            }
+            self.original_playing = false;
+            self.original_time_secs = dur;
+            self.sync_audio_gains();
+        }
+
+        let mut sc_eof = false;
+        if let Some(ref eng) = self.smart_crop_player {
+            let upd = eng.poll();
+            if let Some(img) = upd.frame {
+                self.smart_crop_live_texture = Some(ctx.load_texture(
+                    "ed_exp_916_live",
+                    img,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            if !self.smart_crop_scrubbing {
+                self.smart_crop_time_secs = upd.current_time_secs.clamp(0.0, dur);
+            }
+            if upd.finished {
+                sc_eof = true;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+        if sc_eof {
+            if let Some(mut eng) = self.smart_crop_player.take() {
+                eng.stop_nonblocking();
+            }
+            self.smart_crop_playing = false;
+            self.smart_crop_time_secs = dur;
+            self.sync_audio_gains();
+        }
+    }
+
+    fn request_paused_seek(&mut self, slot_key: u64, time_secs: f64, mode: SeekMode, ctx: egui::Context) {
+        let (path_opt, dims) = if slot_key == 1 {
+            (&self.original_video_path, (480, 480))
+        } else {
+            (&self.smart_crop_path, (360, 640))
+        };
+        if let Some(path) = path_opt {
+            if path.is_file() {
+                self.seek_worker.request_for_slot(
+                    slot_key,
+                    slot_key,
+                    path.to_string_lossy().into_owned(),
+                    time_secs,
+                    dims,
+                    mode,
+                    ctx,
+                );
+            }
+        }
     }
 
     pub fn cancel_smart_crop(&mut self) {
@@ -330,6 +646,31 @@ impl ExportFinishShareState {
             self.smart_crop_rx = None;
             self.smart_crop_cancel = None;
         }
+    }
+}
+
+fn make_export_preview_asset(
+    id: u64,
+    path: &Path,
+    duration_secs: f64,
+    width: u32,
+    height: u32,
+    fps: f32,
+) -> ImportedMediaAsset {
+    ImportedMediaAsset {
+        id,
+        path: path.to_string_lossy().into_owned(),
+        file_name: path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("export.mp4")
+            .to_owned(),
+        kind: MediaAssetKind::Video,
+        duration_secs: duration_secs.max(0.5),
+        width: width.max(2),
+        height: height.max(2),
+        fps: fps.clamp(15.0, 60.0),
+        created_at_unix_ms: 0,
     }
 }
 
@@ -817,7 +1158,8 @@ pub(super) fn paint_export_compiling_footer(
 }
 
 /// Renders CapCut 10.0 `ExportAICropPlayer.qml` (`res_a05b520.qml`, `f_019..f_044`):
-/// - `(•) Original ▲` + live auto-playing Original preview (`Edit cover` + `[||]` + cyan scrubber)
+/// - `(•) Original ▲` + live auto-playing Original preview WITH real video & audio playback
+///   (`Edit cover` + click-to-pause + `[||]` + cyan scrubber + floating time tooltip)
 /// - `1px` divider + `( ) 9:16 (TikTok video size) [Pro] ▲` + `"Generating... XX %"` -> live `9:16` player!
 /// Returns `true` if the user clicked `Edit cover` on the Original player.
 #[allow(clippy::too_many_arguments)]
@@ -833,21 +1175,81 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
     let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let dur = duration_secs.max(0.5);
+    dialog.finish_share.video_duration_secs = dur;
+
+    // Fallback software clock when no real file-backed `VideoPlaybackEngine` is attached (e.g.
+    // headless tests with synthetic paths). When a real engine runs, `poll_playback()` drives
+    // `original_time_secs` / `smart_crop_time_secs` in exact sync with audio + video frames!
     let now = ui.input(|i| i.time);
     let dt = dialog
         .finish_share
         .last_tick_time
         .map_or(0.0, |prev| (now - prev).clamp(0.0, 0.25));
     dialog.finish_share.last_tick_time = Some(now);
-    if dialog.finish_share.original_playing {
-        dialog.finish_share.original_time_secs =
-            (dialog.finish_share.original_time_secs + dt) % dur;
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    if dialog.finish_share.original_playing
+        && !dialog.finish_share.original_scrubbing
+        && dialog.finish_share.original_player.is_none()
+    {
+        dialog.finish_share.original_time_secs += dt;
+        if dialog.finish_share.original_time_secs >= dur {
+            dialog.finish_share.original_time_secs = dur;
+            dialog.finish_share.original_playing = false;
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
     }
-    if dialog.finish_share.smart_crop_finished && dialog.finish_share.smart_crop_playing {
-        dialog.finish_share.smart_crop_time_secs =
-            (dialog.finish_share.smart_crop_time_secs + dt) % dur;
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    if dialog.finish_share.smart_crop_finished
+        && dialog.finish_share.smart_crop_playing
+        && !dialog.finish_share.smart_crop_scrubbing
+        && dialog.finish_share.smart_crop_player.is_none()
+    {
+        dialog.finish_share.smart_crop_time_secs += dt;
+        if dialog.finish_share.smart_crop_time_secs >= dur {
+            dialog.finish_share.smart_crop_time_secs = dur;
+            dialog.finish_share.smart_crop_playing = false;
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+    }
+
+    // CapCut `ExportAICropPlayer.qml:573-577`: once 9:16 Smart-Crop finishes and is expanded,
+    // automatically start playing `smartCropVideoPath` (`smartCropFinishButNotPlay = false`).
+    if dialog.finish_share.smart_crop_finished
+        && !dialog.finish_share.smart_crop_playback_started
+        && !dialog.finish_share.ratio_9_16_collapsed
+    {
+        let take_focus = !dialog.finish_share.original_playing
+            || dialog.finish_share.original_collapsed
+            || !dialog.finish_share.select_original;
+        dialog
+            .finish_share
+            .start_smart_crop_playback(0.0, ui.ctx().clone(), take_focus);
+    }
+
+    // CapCut `PlayerToolbarItem.qml:118-130`: `Space` toggles play/pause on the active player
+    // when no text field or popup is focused.
+    if !dialog.cover_selector.open
+        && dialog.open_combo.is_none()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input(|i| i.key_pressed(egui::Key::Space))
+    {
+        if dialog.finish_share.select_original || !dialog.finish_share.smart_crop_finished {
+            if dialog.finish_share.original_playing {
+                dialog.finish_share.stop_original_playback();
+            } else {
+                let t = dialog.finish_share.original_time_secs;
+                dialog
+                    .finish_share
+                    .start_original_playback(t, ui.ctx().clone());
+            }
+        } else if dialog.finish_share.smart_crop_playing {
+            dialog.finish_share.stop_smart_crop_playback();
+        } else {
+            let t = dialog.finish_share.smart_crop_time_secs;
+            dialog
+                .finish_share
+                .start_smart_crop_playback(t, ui.ctx().clone(), true);
+        }
     }
 
     let ar = dialog.settings.canvas_aspect_ratio.clamp(0.25, 4.0);
@@ -856,15 +1258,31 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
     let mut edit_cover_clicked = false;
     let mut y = left_rect.min.y;
 
-    // 1. `(•) Original ▲` radio header (`ExportAICropPlayer.qml:259-271`).
+    // 1. `(•) Original ▲` radio header (`ExportAICropPlayer.qml:141-149, 259-271`).
     if need_9_16 {
-        let radio_rect = Rect::from_min_size(Pos2::new(left_rect.min.x, y), Vec2::new(110.0, 18.0));
+        let lbl = "Original";
+        let lbl_col = Color32::from_rgb(0xE8, 0xE8, 0xEC);
+        let tw = cleartype_text.measure_width(ui, lbl, 11.5, CtWeight::SemiBold, lbl_col, modal_bg);
+        let caret_cx = left_rect.min.x + 20.0 + tw + 9.0;
+        let radio_rect = Rect::from_min_size(
+            Pos2::new(left_rect.min.x, y),
+            Vec2::new(20.0 + tw + 2.0, 18.0),
+        );
+        let caret_rect = Rect::from_center_size(
+            Pos2::new(caret_cx, y + 9.0),
+            Vec2::new(16.0, 18.0),
+        );
         let r_resp = ui.interact(
             radio_rect,
             egui::Id::NULL.with("ed_exp_finish_orig_radio"),
             Sense::click(),
         );
-        if r_resp.hovered() {
+        let c_resp = ui.interact(
+            caret_rect,
+            egui::Id::NULL.with("ed_exp_finish_orig_caret"),
+            Sense::click(),
+        );
+        if r_resp.hovered() || c_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         paint_capcut_radio(
@@ -873,8 +1291,6 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
             dialog.finish_share.select_original,
             true,
         );
-        let lbl = "Original";
-        let lbl_col = Color32::from_rgb(0xE8, 0xE8, 0xEC);
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(radio_rect.min.x + 20.0, radio_rect.center().y),
@@ -884,19 +1300,33 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
             lbl_col,
             modal_bg,
         );
-        let tw = cleartype_text.measure_width(ui, lbl, 11.5, CtWeight::SemiBold, lbl_col, modal_bg);
         paint_solid_triangle_caret(
             ui.painter(),
-            Pos2::new(radio_rect.min.x + 20.0 + tw + 9.0, radio_rect.center().y),
+            Pos2::new(caret_cx, radio_rect.center().y),
             !dialog.finish_share.original_collapsed,
             Color32::from_rgb(0xB4, 0xB4, 0xBA),
         );
-        if r_resp.clicked() {
-            if dialog.finish_share.select_original {
-                dialog.finish_share.original_collapsed = !dialog.finish_share.original_collapsed;
+        if c_resp.clicked() {
+            dialog.finish_share.original_collapsed = !dialog.finish_share.original_collapsed;
+            if dialog.finish_share.original_collapsed {
+                dialog.finish_share.stop_original_playback();
             } else {
-                dialog.finish_share.select_original = true;
-                dialog.finish_share.original_collapsed = false;
+                dialog.finish_share.sync_audio_gains();
+            }
+        } else if r_resp.clicked() {
+            // Exact `ExportAICropPlayer.qml:141-149` `showOriginalPlayer()`:
+            dialog.finish_share.select_original = true;
+            dialog.finish_share.original_collapsed = false;
+            dialog.finish_share.ratio_9_16_collapsed = true;
+            dialog.finish_share.prefer_9_16_audio = false;
+            dialog.finish_share.stop_smart_crop_playback();
+            if !dialog.finish_share.original_playing {
+                let t = dialog.finish_share.original_time_secs;
+                dialog
+                    .finish_share
+                    .start_original_playback(t, ui.ctx().clone());
+            } else {
+                dialog.finish_share.sync_audio_gains();
             }
         }
         y += 22.0;
@@ -935,7 +1365,12 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
             Pos2::new((left_rect.center().x - orig_w * 0.5).round(), y.round()),
             Vec2::new(orig_w, orig_h),
         );
-        if let Some(tex) = cover_tex {
+        let orig_tex = dialog
+            .finish_share
+            .original_live_texture
+            .as_ref()
+            .or(cover_tex);
+        if let Some(tex) = orig_tex {
             ui.painter().add(egui::Shape::Rect(
                 egui::epaint::RectShape::filled(orig_rect, CornerRadius::same(4), Color32::WHITE)
                     .with_texture(tex.id(), uv),
@@ -992,24 +1427,57 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
             Color32::from_rgb(0x28, 0x28, 0x2C),
         );
         if ec_resp.clicked() {
-            dialog.finish_share.original_playing = false;
+            // `ExportAICropPlayer.qml:520`: `originalPlayer.pause()` before opening cover editor.
+            dialog.finish_share.stop_original_playback();
             edit_cover_clicked = true;
         }
 
-        // Bottom `PlayerToolbarItem` dark bar (`[||]` + cyan progress scrubber, `f_019..f_044`).
+        // Bottom `PlayerToolbarItem` dark bar (`[||]` + cyan progress scrubber + float time box)
+        // plus click-on-video-canvas toggle (`enableClickBlankSpaceToPause: true`).
         let orig_prog = (dialog.finish_share.original_time_secs / dur) as f32;
-        let (toggle_play, seek_frac) = paint_finish_player_toolbar(
+        let tb_ev = paint_finish_player_toolbar(
             ui,
             orig_rect,
+            Some(pill_rect),
             "ed_exp_orig_tb",
             dialog.finish_share.original_playing,
             orig_prog,
+            dur,
+            cleartype_text,
         );
-        if toggle_play {
-            dialog.finish_share.original_playing = !dialog.finish_share.original_playing;
+        if tb_ev.toggle_play {
+            if dialog.finish_share.original_playing {
+                dialog.finish_share.stop_original_playback();
+            } else {
+                let t = dialog.finish_share.original_time_secs;
+                dialog
+                    .finish_share
+                    .start_original_playback(t, ui.ctx().clone());
+            }
         }
-        if let Some(f) = seek_frac {
-            dialog.finish_share.original_time_secs = f64::from(f) * dur;
+        if let Some(f) = tb_ev.drag_frac {
+            let target = f64::from(f) * dur;
+            dialog.finish_share.original_scrubbing = true;
+            dialog.finish_share.original_time_secs = target;
+            dialog.finish_share.sync_audio_gains();
+            dialog
+                .finish_share
+                .request_paused_seek(1, target, SeekMode::FastScrub, ui.ctx().clone());
+        } else if let Some(f) = tb_ev.commit_frac {
+            let target = f64::from(f) * dur;
+            let was_playing = dialog.finish_share.original_playing;
+            dialog.finish_share.original_scrubbing = false;
+            dialog.finish_share.original_time_secs = target;
+            if was_playing {
+                dialog
+                    .finish_share
+                    .start_original_playback(target, ui.ctx().clone());
+            } else {
+                dialog
+                    .finish_share
+                    .request_paused_seek(1, target, SeekMode::Exact, ui.ctx().clone());
+                dialog.finish_share.sync_audio_gains();
+            }
         }
         y = orig_rect.max.y + 14.0;
     }
@@ -1024,14 +1492,35 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
         y += 14.0;
 
         let enabled_9_16 = dialog.finish_share.smart_crop_finished;
-        let radio2_rect =
-            Rect::from_min_size(Pos2::new(left_rect.min.x, y), Vec2::new(228.0, 18.0));
+        let lbl2 = "9:16 (TikTok video size)";
+        let lbl2_col = if enabled_9_16 {
+            Color32::from_rgb(0xE8, 0xE8, 0xEC)
+        } else {
+            Color32::from_rgb(0x70, 0x70, 0x76)
+        };
+        let tw2 =
+            cleartype_text.measure_width(ui, lbl2, 11.5, CtWeight::SemiBold, lbl2_col, modal_bg);
+        let badge_x = left_rect.min.x + 20.0 + tw2 + 10.0;
+        let caret2_cx = badge_x + 14.0;
+        let radio2_rect = Rect::from_min_size(
+            Pos2::new(left_rect.min.x, y),
+            Vec2::new((badge_x + 7.0 - left_rect.min.x).max(120.0), 18.0),
+        );
+        let caret2_rect = Rect::from_center_size(
+            Pos2::new(caret2_cx, y + 9.0),
+            Vec2::new(16.0, 18.0),
+        );
         let r2_resp = ui.interact(
             radio2_rect,
             egui::Id::NULL.with("ed_exp_finish_916_radio"),
             if enabled_9_16 { Sense::click() } else { Sense::hover() },
         );
-        if enabled_9_16 && r2_resp.hovered() {
+        let c2_resp = ui.interact(
+            caret2_rect,
+            egui::Id::NULL.with("ed_exp_finish_916_caret"),
+            if enabled_9_16 { Sense::click() } else { Sense::hover() },
+        );
+        if enabled_9_16 && (r2_resp.hovered() || c2_resp.hovered()) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         paint_capcut_radio(
@@ -1040,12 +1529,6 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
             !dialog.finish_share.select_original,
             enabled_9_16,
         );
-        let lbl2 = "9:16 (TikTok video size)";
-        let lbl2_col = if enabled_9_16 {
-            Color32::from_rgb(0xE8, 0xE8, 0xEC)
-        } else {
-            Color32::from_rgb(0x70, 0x70, 0x76)
-        };
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new(radio2_rect.min.x + 20.0, radio2_rect.center().y),
@@ -1055,9 +1538,6 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
             lbl2_col,
             modal_bg,
         );
-        let tw2 =
-            cleartype_text.measure_width(ui, lbl2, 11.5, CtWeight::SemiBold, lbl2_col, modal_bg);
-        let badge_x = radio2_rect.min.x + 20.0 + tw2 + 10.0;
         ui.painter().image(
             editor_icons.proj_vip_diamond.id(),
             Rect::from_center_size(Pos2::new(badge_x, radio2_rect.center().y), Vec2::splat(13.0)),
@@ -1070,7 +1550,7 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
         );
         paint_solid_triangle_caret(
             ui.painter(),
-            Pos2::new(badge_x + 14.0, radio2_rect.center().y),
+            Pos2::new(caret2_cx, radio2_rect.center().y),
             !dialog.finish_share.ratio_9_16_collapsed,
             if enabled_9_16 {
                 Color32::from_rgb(0xB4, 0xB4, 0xBA)
@@ -1078,13 +1558,30 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
                 Color32::from_rgb(0x62, 0x62, 0x68)
             },
         );
-        if enabled_9_16 && r2_resp.clicked() {
-            if !dialog.finish_share.select_original {
+        if enabled_9_16 {
+            if c2_resp.clicked() {
                 dialog.finish_share.ratio_9_16_collapsed =
                     !dialog.finish_share.ratio_9_16_collapsed;
-            } else {
+                if dialog.finish_share.ratio_9_16_collapsed {
+                    dialog.finish_share.stop_smart_crop_playback();
+                } else {
+                    dialog.finish_share.sync_audio_gains();
+                }
+            } else if r2_resp.clicked() {
+                // Exact `ExportAICropPlayer.qml:151-162` `show_9_16Player()`:
                 dialog.finish_share.select_original = false;
+                dialog.finish_share.original_collapsed = true;
                 dialog.finish_share.ratio_9_16_collapsed = false;
+                dialog.finish_share.prefer_9_16_audio = true;
+                dialog.finish_share.stop_original_playback();
+                if !dialog.finish_share.smart_crop_playing {
+                    let t = dialog.finish_share.smart_crop_time_secs;
+                    dialog
+                        .finish_share
+                        .start_smart_crop_playback(t, ui.ctx().clone(), true);
+                } else {
+                    dialog.finish_share.sync_audio_gains();
+                }
             }
         }
         y += 22.0;
@@ -1127,14 +1624,19 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
                 );
             } else {
                 // Finished 9:16 Smart-Crop preview player (`f_036..f_044`).
-                if let Some(ref sc_tex) = dialog.finish_share.smart_crop_texture {
+                let sc_tex = dialog
+                    .finish_share
+                    .smart_crop_live_texture
+                    .as_ref()
+                    .or(dialog.finish_share.smart_crop_texture.as_ref());
+                if let Some(tex) = sc_tex {
                     ui.painter().add(egui::Shape::Rect(
                         egui::epaint::RectShape::filled(
                             p916_rect,
                             CornerRadius::same(4),
                             Color32::WHITE,
                         )
-                        .with_texture(sc_tex.id(), uv),
+                        .with_texture(tex.id(), uv),
                     ));
                 } else if let Some(tex) = cover_tex {
                     // Center-crop UV slice of `cover_tex` to exact 9:16 aspect ratio.
@@ -1165,19 +1667,57 @@ pub(super) fn paint_export_finish_left_ai_crop_panel(
                 }
 
                 let sc_prog = (dialog.finish_share.smart_crop_time_secs / dur) as f32;
-                let (toggle_sc, seek_sc) = paint_finish_player_toolbar(
+                let tb_sc = paint_finish_player_toolbar(
                     ui,
                     p916_rect,
+                    None,
                     "ed_exp_916_tb",
                     dialog.finish_share.smart_crop_playing,
                     sc_prog,
+                    dur,
+                    cleartype_text,
                 );
-                if toggle_sc {
-                    dialog.finish_share.smart_crop_playing =
-                        !dialog.finish_share.smart_crop_playing;
+                if tb_sc.toggle_play {
+                    if dialog.finish_share.smart_crop_playing {
+                        dialog.finish_share.stop_smart_crop_playback();
+                    } else {
+                        let t = dialog.finish_share.smart_crop_time_secs;
+                        dialog
+                            .finish_share
+                            .start_smart_crop_playback(t, ui.ctx().clone(), true);
+                    }
                 }
-                if let Some(f) = seek_sc {
-                    dialog.finish_share.smart_crop_time_secs = f64::from(f) * dur;
+                if let Some(f) = tb_sc.drag_frac {
+                    let target = f64::from(f) * dur;
+                    dialog.finish_share.smart_crop_scrubbing = true;
+                    dialog.finish_share.smart_crop_time_secs = target;
+                    dialog.finish_share.sync_audio_gains();
+                    dialog.finish_share.request_paused_seek(
+                        2,
+                        target,
+                        SeekMode::FastScrub,
+                        ui.ctx().clone(),
+                    );
+                } else if let Some(f) = tb_sc.commit_frac {
+                    let target = f64::from(f) * dur;
+                    let was_playing = dialog.finish_share.smart_crop_playing;
+                    dialog.finish_share.smart_crop_scrubbing = false;
+                    dialog.finish_share.smart_crop_time_secs = target;
+                    if was_playing {
+                        dialog.finish_share.start_smart_crop_playback(
+                            target,
+                            ui.ctx().clone(),
+                            true,
+                        );
+                    } else {
+                        dialog.finish_share.request_paused_seek(
+                            2,
+                            target,
+                            SeekMode::Exact,
+                            ui.ctx().clone(),
+                        );
+                        dialog.finish_share.sync_audio_gains();
+                    }
                 }
             }
         }
@@ -1200,20 +1740,49 @@ fn paint_capcut_radio(painter: &egui::Painter, center: Pos2, checked: bool, enab
     }
 }
 
+struct FinishToolbarEvent {
+    toggle_play: bool,
+    drag_frac: Option<f32>,
+    commit_frac: Option<f32>,
+}
+
 /// Renders CapCut 10.0 `PlayerToolbarItem.qml` (`comp_9358a0d.qml`, `f_019..f_044`):
-/// dark bottom overlay pill with `[||]`/`[▶]` play/pause button + cyan scrubber bar & dot.
+/// click-on-video-canvas play/pause, dark bottom overlay pill with `[||]`/`[▶]` play/pause button,
+/// cyan scrubber bar & dot, and floating time box (`00:00:12 / 00:00:54`) on scrubber hover/drag.
+#[allow(clippy::too_many_arguments)]
 fn paint_finish_player_toolbar(
     ui: &mut egui::Ui,
     player_rect: Rect,
+    exclude_top_rect: Option<Rect>,
     id_seed: &str,
     playing: bool,
     progress: f32,
-) -> (bool, Option<f32>) {
+    duration_secs: f64,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> FinishToolbarEvent {
     let tb_h = 34.0_f32.min(player_rect.height() * 0.28).max(24.0);
     let tb_rect = Rect::from_min_max(
         Pos2::new(player_rect.min.x, player_rect.max.y - tb_h),
         player_rect.max,
     );
+
+    // Clickable blank video area above the toolbar (`PlayerToolbarItem.qml:133` `bgMouseArea`).
+    let canvas_rect = Rect::from_min_max(
+        player_rect.min,
+        Pos2::new(player_rect.max.x, tb_rect.min.y),
+    );
+    let canvas_resp = ui.interact(
+        canvas_rect,
+        egui::Id::NULL.with((id_seed, "canvas_toggle")),
+        Sense::click(),
+    );
+    let canvas_clicked = canvas_resp.clicked()
+        && exclude_top_rect.is_none_or(|ex| {
+            canvas_resp
+                .interact_pointer_pos()
+                .is_none_or(|p| !ex.contains(p))
+        });
+
     ui.painter().rect_filled(
         tb_rect,
         CornerRadius {
@@ -1292,15 +1861,49 @@ fn paint_finish_player_toolbar(
         rgb(EditorPalette::BRAND_CYAN),
     );
 
-    let seek_out = if seek_resp.clicked() || seek_resp.dragged() {
-        seek_resp
-            .interact_pointer_pos()
-            .map(|p| ((p.x - bar_l) / (bar_r - bar_l).max(1.0)).clamp(0.0, 1.0))
+    // CapCut `PlayerToolbarItem.qml:355-391` `floatProgressBox` (`00:00:12 / 00:00:54`) on hover/drag.
+    if seek_resp.hovered() || seek_resp.dragged() {
+        let cur_s = f64::from(frac) * duration_secs.max(0.0);
+        let tip_txt = format!("{} / {}", format_duration_short(cur_s), format_duration_short(duration_secs));
+        let tip_bg = Color32::from_rgb(0x14, 0x14, 0x16);
+        let tip_fg = Color32::from_rgb(0xD8, 0xD8, 0xDE);
+        let tw = cleartype_text.measure_width(ui, &tip_txt, 10.0, CtWeight::Regular, tip_fg, tip_bg);
+        let box_w = (tw + 10.0).ceil();
+        let box_h = 18.0;
+        let bx = (fill_x - box_w * 0.5)
+            .clamp(player_rect.min.x + 2.0, (player_rect.max.x - box_w - 2.0).max(player_rect.min.x + 2.0))
+            .round();
+        let by = (bar_cy - 10.0 - box_h).round();
+        let tip_rect = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(box_w, box_h));
+        ui.painter()
+            .rect_filled(tip_rect, CornerRadius::same(4), tip_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            tip_rect.center(),
+            &tip_txt,
+            10.0,
+            CtWeight::Regular,
+            tip_fg,
+            tip_bg,
+        );
+    }
+
+    let pointer_frac = seek_resp
+        .interact_pointer_pos()
+        .map(|p| ((p.x - bar_l) / (bar_r - bar_l).max(1.0)).clamp(0.0, 1.0));
+    let (drag_frac, commit_frac) = if seek_resp.drag_stopped() || seek_resp.clicked() {
+        (None, pointer_frac)
+    } else if seek_resp.dragged() {
+        (pointer_frac, None)
     } else {
-        None
+        (None, None)
     };
 
-    (btn_resp.clicked(), seek_out)
+    FinishToolbarEvent {
+        toggle_play: btn_resp.clicked() || canvas_clicked,
+        drag_frac,
+        commit_frac,
+    }
 }
 
 /// Outcomes returned from `paint_export_finish_right_share_panel`.
