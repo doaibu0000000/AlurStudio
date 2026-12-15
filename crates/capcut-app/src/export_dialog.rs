@@ -27,9 +27,23 @@ use crate::cover_selector::{
 use crate::editor::{paint_instant_lv_tooltip, paint_lv_menu_surface};
 use crate::editor_icons::EditorIconTextures;
 
+#[path = "export_copyright.rs"]
+mod copyright_ui;
 #[path = "export_finish_ui.rs"]
 mod finish_ui;
 
+pub use copyright_ui::{
+    CopyrightCheckState, CopyrightSectionAction, CopyrightStopConfirmTarget,
+};
+#[cfg(test)]
+pub use copyright_ui::{
+    collect_audible_candidate_paths, inspect_audio_clips_for_copyright, CopyrightCheckStatus,
+    CAPCUT_COPYRIGHT_CARD_BG, CAPCUT_COPYRIGHT_CARD_MIN_HEIGHT, CAPCUT_COPYRIGHT_CARD_RADIUS,
+    CAPCUT_COPYRIGHT_CARD_TOP_MARGIN, CAPCUT_COPYRIGHT_FAILED_TEXT, CAPCUT_COPYRIGHT_LABEL,
+    CAPCUT_COPYRIGHT_PASSED_TEXT, CAPCUT_COPYRIGHT_PASS_CYAN, CAPCUT_COPYRIGHT_RECHECK_LABEL,
+    CAPCUT_COPYRIGHT_SPINNER_PERIOD_SECS, CAPCUT_COPYRIGHT_STOPPED_TEXT, CAPCUT_COPYRIGHT_TOOLTIP,
+    CAPCUT_COPYRIGHT_WARN_TEXT,
+};
 pub use finish_ui::{
     ExportFinishShareState, ExportSharePlatform, TikTokVisibility, YouTubeVisibility,
 };
@@ -880,6 +894,9 @@ pub struct ExportDialogState {
     pub custom_cover_path: Option<String>,
     pub cover_texture: Option<egui::TextureHandle>,
     pub finish_share: ExportFinishShareState,
+    /// Persistent CapCut 10.0 `TTMusicDetectViewModel` (`Check copyright?`) runtime state shared
+    /// across Export Home and Export Finish TikTok Share (`ExportPageTTMusicDetectEntry.qml`).
+    pub copyright_check: CopyrightCheckState,
     /// Matches CapCut 10.0 `ExportAudioOptionsPanelModel::enableAudioExport`
     /// (`VECreator.dll` `0x18463d860`): `true` only when the timeline contains at least one
     /// unmuted, non-zero-volume audio clip or video clip with an audio stream.
@@ -910,6 +927,7 @@ impl Default for ExportDialogState {
             custom_cover_path: None,
             cover_texture: None,
             finish_share: ExportFinishShareState::default(),
+            copyright_check: CopyrightCheckState::default(),
             audio_export_available: true,
             gif_export_available: true,
             resolution_user_modified: false,
@@ -984,6 +1002,8 @@ impl ExportDialogState {
         self.open_combo = None;
         self.cover_selector.close();
         self.finish_share.reset_for_new_export(&self.settings.title);
+        self.copyright_check.reset();
+        self.settings.copyright_check = false;
         self.cover_time_secs = state
             .timeline_playhead_secs
             .clamp(0.0, state.timeline_duration_secs());
@@ -1047,6 +1067,9 @@ impl ExportDialogState {
         }
         self.finish_share.stop_all_playback();
         self.finish_share.cancel_smart_crop();
+        self.copyright_check.reset();
+        self.settings.copyright_check = false;
+        self.finish_share.tiktok_copyright_check = false;
         self.worker_rx = None;
         self.started_at = None;
         self.open_combo = None;
@@ -1058,6 +1081,10 @@ impl ExportDialogState {
     fn poll_async(&mut self, ctx: &egui::Context) {
         self.finish_share.poll_smart_crop(ctx);
         self.finish_share.poll_playback(ctx);
+        self.copyright_check.poll(ctx);
+        let cp_checked = self.copyright_check.status.is_switch_checked();
+        self.settings.copyright_check = cp_checked;
+        self.finish_share.tiktok_copyright_check = cp_checked;
         if let Some(ref rx) = self.folder_rx {
             if let Ok(picked) = rx.try_recv() {
                 if !picked.trim().is_empty() {
@@ -3066,7 +3093,10 @@ pub fn show_export_dialog(
     let mut toast: Option<String> = None;
 
     let is_compiling = matches!(dialog.stage, ExportUiStage::Compiling { .. });
-    if !dialog.cover_selector.open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if !dialog.cover_selector.open
+        && dialog.copyright_check.stop_confirm_target.is_none()
+        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+    {
         if dialog.open_combo.is_some() {
             dialog.open_combo = None;
         } else if !is_compiling {
@@ -4318,87 +4348,36 @@ pub fn show_export_dialog(
                                 ui.painter().rect_filled(d5, CornerRadius::ZERO, divider_c);
                                 ui.add_space(14.0);
 
-                                // === Section 6: Check copyright? (?)   [toggle switch] ===
-                                let (cp_row, _) = ui.allocate_exact_size(
-                                    Vec2::new(avail_w, 24.0),
-                                    Sense::hover(),
-                                );
-                                let cp_lbl = "Check copyright?";
-                                cleartype_text.paint_left_center_w(
+                                // === Section 6: Check copyright? (?) [toggle switch] + status card ===
+                                // Exact CapCut 10.0 `ExportPageTTMusicDetectEntry.qml`:
+                                // toggle ON -> `#373737` card (`32px`, `r=4`, `8px` gap) showing rotating white
+                                // spinner + `Processing XX%` -> cyan check circle + `Sound copyright check passed`.
+                                match copyright_ui::paint_copyright_check_section(
                                     ui,
-                                    Pos2::new(cp_row.min.x, cp_row.center().y),
-                                    cp_lbl,
-                                    11.5,
-                                    CtWeight::Regular,
+                                    avail_w,
+                                    "ed_exp_copy",
+                                    &mut dialog.copyright_check,
                                     Color32::from_rgb(0xE0, 0xE0, 0xE6),
                                     modal_bg,
-                                );
-                                let cp_tw = cleartype_text.measure_width(
-                                    ui,
-                                    cp_lbl,
-                                    11.5,
-                                    CtWeight::Regular,
-                                    Color32::from_rgb(0xE0, 0xE0, 0xE6),
-                                    modal_bg,
-                                );
-                                let cp_q_c =
-                                    Pos2::new(cp_row.min.x + cp_tw + 12.0, cp_row.center().y);
-                                if paint_question_info_icon(
-                                    ui,
-                                    cp_q_c,
-                                    "ed_exp_copy_q",
-                                    modal_bg,
+                                    false,
                                     cleartype_text,
+                                    &mut pending_tooltip,
                                 ) {
-                                    pending_tooltip = Some((
-                                        Pos2::new(cp_q_c.x, cp_q_c.y + 8.0),
-                                        "Before sharing a video to TikTok, check whether the sounds in it have copyright issues to prevent it from being muted.",
-                                    ));
-                                }
-                                let cp_sw_rect = Rect::from_min_size(
-                                    Pos2::new(cp_row.max.x - 36.0, (cp_row.center().y - 9.0).round()),
-                                    Vec2::new(36.0, 18.0),
-                                );
-                                if paint_capcut_switch(
-                                    ui,
-                                    cp_sw_rect,
-                                    "ed_exp_copyright",
-                                    dialog.settings.copyright_check,
-                                    true,
-                                ) {
-                                    dialog.settings.copyright_check =
-                                        !dialog.settings.copyright_check;
-                                }
-                                if dialog.settings.copyright_check {
-                                    let audio_clips = state
-                                        .timeline_clips
-                                        .iter()
-                                        .filter(|c| {
-                                            !c.disabled
-                                                && state.media_by_id(c.media_id).is_some_and(|m| {
-                                                    matches!(
-                                                        m.kind,
-                                                        MediaAssetKind::Audio
-                                                            | MediaAssetKind::Video
-                                                    )
-                                                })
-                                        })
-                                        .count();
-                                    let (st_row, _) = ui.allocate_exact_size(
-                                        Vec2::new(avail_w, 18.0),
-                                        Sense::hover(),
-                                    );
-                                    cleartype_text.paint_left_center_w(
-                                        ui,
-                                        Pos2::new(st_row.min.x, st_row.center().y),
-                                        &format!(
-                                            "Checked {audio_clips} clip(s) — no copyright issues detected"
-                                        ),
-                                        10.5,
-                                        CtWeight::Regular,
-                                        Color32::from_rgb(0x49, 0xD1, 0x8B),
-                                        modal_bg,
-                                    );
+                                    CopyrightSectionAction::None => {}
+                                    CopyrightSectionAction::StartOrRecheck => {
+                                        dialog.copyright_check.start_check(
+                                            state,
+                                            None,
+                                            ui.ctx().clone(),
+                                        );
+                                        dialog.settings.copyright_check = true;
+                                        dialog.finish_share.tiktok_copyright_check = true;
+                                    }
+                                    CopyrightSectionAction::TurnOff => {
+                                        dialog.copyright_check.turn_off();
+                                        dialog.settings.copyright_check = false;
+                                        dialog.finish_share.tiktok_copyright_check = false;
+                                    }
                                 }
                                 ui.add_space(12.0);
                             });
@@ -4433,6 +4412,24 @@ pub fn show_export_dialog(
                     }
                     if let Some(msg) = out.toast {
                         toast = Some(msg);
+                    }
+                    match out.copyright_action {
+                        CopyrightSectionAction::None => {}
+                        CopyrightSectionAction::StartOrRecheck => {
+                            let exported_path = dialog.finish_share.original_video_path.clone();
+                            dialog.copyright_check.start_check(
+                                state,
+                                exported_path.as_deref(),
+                                ui.ctx().clone(),
+                            );
+                            dialog.settings.copyright_check = true;
+                            dialog.finish_share.tiktok_copyright_check = true;
+                        }
+                        CopyrightSectionAction::TurnOff => {
+                            dialog.copyright_check.turn_off();
+                            dialog.settings.copyright_check = false;
+                            dialog.finish_share.tiktok_copyright_check = false;
+                        }
                     }
                 }
                 ExportUiStage::Finished {
@@ -4629,6 +4626,7 @@ pub fn show_export_dialog(
                     if can_export
                         && (ok_resp.clicked()
                             || (!dialog.cover_selector.open
+                                && dialog.copyright_check.stop_confirm_target.is_none()
                                 && dialog.open_combo.is_none()
                                 && !ui.ctx().egui_wants_keyboard_input()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter))))
@@ -4794,15 +4792,59 @@ pub fn show_export_dialog(
         }
     }
     if share_clicked {
-        let (url, platform_name) = match dialog.finish_share.platform {
-            ExportSharePlatform::TikTok => ("https://www.tiktok.com/tiktokstudio/upload", "TikTok"),
-            ExportSharePlatform::YouTube => ("https://studio.youtube.com/", "YouTube"),
-        };
-        let _ = finish_ui::open_external_url(url);
-        toast = Some(format!("Opening {platform_name} upload page..."));
+        if dialog.finish_share.platform == ExportSharePlatform::TikTok
+            && dialog.copyright_check.status.is_loading()
+        {
+            dialog.copyright_check.stop_confirm_target =
+                Some(CopyrightStopConfirmTarget::PublishPage);
+        } else {
+            let (url, platform_name) = match dialog.finish_share.platform {
+                ExportSharePlatform::TikTok => {
+                    ("https://www.tiktok.com/tiktokstudio/upload", "TikTok")
+                }
+                ExportSharePlatform::YouTube => ("https://studio.youtube.com/", "YouTube"),
+            };
+            let _ = finish_ui::open_external_url(url);
+            toast = Some(format!("Opening {platform_name} upload page..."));
+        }
     }
     if trigger_export {
-        start_export_job(dialog, state, ui.ctx().clone());
+        if matches!(dialog.stage, ExportUiStage::Home)
+            && dialog.copyright_check.status.is_loading()
+        {
+            dialog.copyright_check.stop_confirm_target =
+                Some(CopyrightStopConfirmTarget::ExportPage);
+        } else {
+            start_export_job(dialog, state, ui.ctx().clone());
+        }
+    }
+
+    // CapCut 10.0 `ExportPageTTMusicDetectEntry.qml:58-128` (`questionDialogStopDetect` modal):
+    // interrupts Export / TikTok Share when a copyright check is still `Processing XX%`.
+    if let Some(target) = dialog.copyright_check.stop_confirm_target {
+        if let Some(confirmed) = copyright_ui::show_copyright_stop_confirm_dialog(
+            ui,
+            parent_rect,
+            target,
+            cleartype_text,
+        ) {
+            if confirmed {
+                dialog.copyright_check.cancel_to_stopped();
+                match target {
+                    CopyrightStopConfirmTarget::ExportPage => {
+                        start_export_job(dialog, state, ui.ctx().clone());
+                    }
+                    CopyrightStopConfirmTarget::PublishPage => {
+                        let _ = finish_ui::open_external_url(
+                            "https://www.tiktok.com/tiktokstudio/upload",
+                        );
+                        toast = Some("Opening TikTok upload page...".to_owned());
+                    }
+                }
+            } else {
+                dialog.copyright_check.stop_confirm_target = None;
+            }
+        }
     }
     if hide_to_bg {
         dialog.hide_to_background();
@@ -7917,6 +7959,198 @@ mod tests {
                 "{res:?} expected ~10 frames for 1s @ 10fps, got {frames}: {info}"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_export_copyright_check_state_machine_ui_specs_and_real_worker_e2e_match_rea() {
+        // 1. Exact CapCut 10.0 `ExportPageTTMusicDetectEntry.qml` metrics, colors & strings.
+        assert_eq!(CAPCUT_COPYRIGHT_LABEL, "Check copyright?");
+        assert_eq!(
+            CAPCUT_COPYRIGHT_TOOLTIP,
+            "Before sharing a video to TikTok, check whether the sounds in it have copyright issues to prevent it from being muted."
+        );
+        assert_eq!(CAPCUT_COPYRIGHT_PASSED_TEXT, "Sound copyright check passed");
+        assert_eq!(
+            CAPCUT_COPYRIGHT_FAILED_TEXT,
+            "Something went wrong. Try again later."
+        );
+        assert_eq!(CAPCUT_COPYRIGHT_STOPPED_TEXT, "Copyright check stopped");
+        assert_eq!(
+            CAPCUT_COPYRIGHT_WARN_TEXT,
+            "Your video will be muted on TikTok"
+        );
+        assert_eq!(CAPCUT_COPYRIGHT_RECHECK_LABEL, "Recheck");
+        assert!((CAPCUT_COPYRIGHT_CARD_MIN_HEIGHT - 32.0).abs() < f32::EPSILON);
+        assert!((CAPCUT_COPYRIGHT_CARD_TOP_MARGIN - 8.0).abs() < f32::EPSILON);
+        assert_eq!(CAPCUT_COPYRIGHT_CARD_RADIUS, 4);
+        assert!((CAPCUT_COPYRIGHT_SPINNER_PERIOD_SECS - 1.0).abs() < f64::EPSILON);
+        assert_eq!(CAPCUT_COPYRIGHT_CARD_BG, Color32::from_rgb(0x37, 0x37, 0x37));
+        assert_eq!(CAPCUT_COPYRIGHT_PASS_CYAN, Color32::from_rgb(0x00, 0xC1, 0xCD));
+
+        // 2. Exact 6-state `CopyRightDetectProperty` state machine.
+        assert!(!CopyrightCheckStatus::WaitDetect.is_switch_checked());
+        assert!(!CopyrightCheckStatus::WaitDetect.is_expanded());
+        assert!(!CopyrightCheckStatus::WaitDetect.is_loading());
+        assert_eq!(CopyrightCheckStatus::WaitDetect.status_text(), "");
+
+        let loading_30 = CopyrightCheckStatus::Loading { progress: 30 };
+        assert!(loading_30.is_switch_checked());
+        assert!(loading_30.is_expanded());
+        assert!(loading_30.is_loading());
+        assert!(!loading_30.shows_recheck());
+        assert_eq!(loading_30.status_text(), "Processing 30%");
+        assert_eq!(
+            CopyrightCheckStatus::Loading { progress: 120 }.status_text(),
+            "Processing 100%"
+        );
+
+        assert!(CopyrightCheckStatus::Success.is_switch_checked());
+        assert!(!CopyrightCheckStatus::Success.is_loading());
+        assert!(!CopyrightCheckStatus::Success.shows_recheck());
+        assert_eq!(
+            CopyrightCheckStatus::Success.status_text(),
+            "Sound copyright check passed"
+        );
+
+        assert!(CopyrightCheckStatus::Failed.shows_recheck());
+        assert_eq!(
+            CopyrightCheckStatus::Failed.status_text(),
+            "Something went wrong. Try again later."
+        );
+        assert!(CopyrightCheckStatus::Canceled.shows_recheck());
+        assert_eq!(
+            CopyrightCheckStatus::Canceled.status_text(),
+            "Copyright check stopped"
+        );
+        assert!(!CopyrightCheckStatus::Warn.shows_recheck());
+        assert_eq!(
+            CopyrightCheckStatus::Warn.status_text(),
+            "Your video will be muted on TikTok"
+        );
+
+        // 3. Exact stop-confirm modal copy for Export Home & Export Finish (`ExportPageTTMusicDetectEntry.qml:68-76`).
+        assert_eq!(
+            CopyrightStopConfirmTarget::ExportPage.dialog_copy(),
+            (
+                "Export video?",
+                "Sound copyright check will be stopped if you export video now.",
+                "Export",
+            )
+        );
+        assert_eq!(
+            CopyrightStopConfirmTarget::PublishPage.dialog_copy(),
+            (
+                "Post video?",
+                "Sound copyright check will be stopped if you post video now.",
+                "Post",
+            )
+        );
+
+        // 4. Candidate clip collection filters out photos, muted tracks, disabled clips & extracted audio.
+        let mut ws = EditorWorkspaceState::new_project("CopyrightTest", "C:/tmp");
+        let photo_id = ws.add_imported_media(
+            "C:/tmp/bg.png".to_owned(),
+            "bg.png".to_owned(),
+            MediaAssetKind::Photo,
+            5.0,
+            1920,
+            1080,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        ws.add_media_to_timeline(photo_id, 0.0, 1.0, "12:00:00".to_owned());
+        assert!(collect_audible_candidate_paths(&ws, None).is_empty());
+
+        // Empty/photo-only timeline passes per CapCut `VECreator.dll` `0x181d43a5b`.
+        assert_eq!(
+            inspect_audio_clips_for_copyright(&[]),
+            CopyrightCheckStatus::Success
+        );
+
+        // 5. Real FFmpeg + `ffprobe` audio inspection & async worker E2E (`0%` -> `30%` -> `Passed`).
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_copyright_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create copyright tmp dir");
+        let src_wav = tmp_dir.join("clip_audio.wav");
+        if hidden_command("ffmpeg").arg("-version").output().is_ok() {
+            let wav_gen = hidden_command("ffmpeg")
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=44100:duration=1.0",
+                    "-ac",
+                    "2",
+                    "-c:a",
+                    "pcm_s16le",
+                ])
+                .arg(&src_wav)
+                .output()
+                .expect("generate synthetic wav");
+            assert!(wav_gen.status.success());
+
+            let aud_id = ws.add_imported_media(
+                src_wav.to_string_lossy().into_owned(),
+                "clip_audio.wav".to_owned(),
+                MediaAssetKind::Audio,
+                1.0,
+                0,
+                0,
+                0.0,
+                "12:00:01".to_owned(),
+            );
+            ws.add_media_to_timeline(aud_id, 0.0, 1.0, "12:00:01".to_owned());
+            let candidates = collect_audible_candidate_paths(&ws, None);
+            assert_eq!(candidates, vec![src_wav.clone()]);
+            assert_eq!(
+                inspect_audio_clips_for_copyright(&candidates),
+                CopyrightCheckStatus::Success
+            );
+        }
+
+        // Verify real background thread lifecycle: start_check -> Loading -> progress milestones -> Success,
+        // plus cancel_to_stopped -> Canceled and turn_off -> WaitDetect.
+        let ctx = egui::Context::default();
+        let mut cp = CopyrightCheckState::default();
+        assert_eq!(cp.status, CopyrightCheckStatus::WaitDetect);
+        cp.start_check(&ws, None, ctx.clone());
+        assert!(cp.status.is_loading());
+        let mut saw_progress = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && cp.status.is_loading() {
+            cp.poll(&ctx);
+            if let CopyrightCheckStatus::Loading { progress } = cp.status {
+                if progress >= 15 {
+                    saw_progress = true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(saw_progress, "expected intermediate Processing XX% progress updates");
+        assert_eq!(cp.status, CopyrightCheckStatus::Success);
+        assert_eq!(cp.status.status_text(), "Sound copyright check passed");
+
+        // Starting again and canceling mid-flight yields `Copyright check stopped` (`KDetectCanceled`).
+        cp.start_check(&ws, None, ctx.clone());
+        assert!(cp.status.is_loading());
+        cp.cancel_to_stopped();
+        assert_eq!(cp.status, CopyrightCheckStatus::Canceled);
+        assert_eq!(cp.status.status_text(), "Copyright check stopped");
+        assert!(cp.status.shows_recheck());
+
+        // Turning off switch returns to `WaitDetect` (hidden status card).
+        cp.turn_off();
+        assert_eq!(cp.status, CopyrightCheckStatus::WaitDetect);
+        assert!(!cp.status.is_switch_checked());
+        assert!(!cp.status.is_expanded());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
