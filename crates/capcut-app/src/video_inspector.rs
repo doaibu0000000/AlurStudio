@@ -16,7 +16,25 @@ use eframe::egui::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
+use crate::video_blend_ui::{
+    estimate_ai_expand_section_height, estimate_ai_remix_section_height,
+    estimate_ai_remove_section_height, estimate_blend_section_height,
+    estimate_pro_combo_section_height, render_ai_expand_section, render_ai_remix_section,
+    render_ai_remove_section, render_blend_section, render_enhance_quality_section,
+    render_optical_flow_section, render_reduce_image_noise_section, render_stabilize_section,
+};
 pub use crate::video_transform_ui::VideoInspectorFeedback;
+use crate::video_lip_sync_ui::{estimate_lip_sync_section_height, render_lip_sync_section};
+use crate::video_relight_ui::{
+    estimate_ai_movement_section_height, estimate_auto_reframe_section_height,
+    estimate_camera_tracking_section_height, estimate_canvas_section_height,
+    estimate_motion_blur_section_height, estimate_relight_section_height,
+    estimate_remove_flickers_section_height, render_ai_movement_section,
+    render_auto_reframe_section, render_camera_tracking_section, render_canvas_section,
+    render_chroma_key_section, render_custom_removal_section, render_mask_settings_and_track,
+    render_motion_blur_section, render_relight_section, render_remove_bg_stroke_section,
+    render_remove_flickers_section,
+};
 use crate::video_transform_ui::{
     estimate_transform_section_height, paint_small_caret, render_transform_section,
 };
@@ -356,12 +374,12 @@ pub fn show_video_inspector_panel(
         let content_w = (right_x - left_x).max(120.0);
         ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
             ui.set_clip_rect(scroll_rect);
-            let mut y = (scroll_rect.min.y + 4.0).round();
+            let mut y = (scroll_rect.min.y + 8.0).round();
             render_inspector_section_rows(
                 ui,
-                "ed_vremovebg",
-                &VIDEO_REMOVE_BG_SECTIONS,
-                false,
+                "ed_vremovebg_auto",
+                &VIDEO_REMOVE_BG_SECTIONS[0..1],
+                true,
                 scroll_rect,
                 left_x,
                 right_x,
@@ -372,6 +390,54 @@ pub fn show_video_inspector_panel(
                 cleartype_text,
                 uv,
             );
+            y -= 4.0;
+            render_remove_bg_stroke_section(
+                ui,
+                state,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+            render_custom_removal_section(
+                ui,
+                state,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+            render_chroma_key_section(
+                ui,
+                state,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x37, 0x37, 0x37),
+            );
         });
         return feedback;
     }
@@ -381,12 +447,14 @@ pub fn show_video_inspector_panel(
     {
         render_mask_sub_tab(
             ui,
+            state,
             scroll_rect,
             scroll_y,
             panel_bg,
             editor_icons,
             cleartype_text,
             uv,
+            &mut feedback,
         );
         return feedback;
     }
@@ -430,10 +498,71 @@ pub fn show_video_inspector_panel(
         return feedback;
     };
 
-    // Estimate scrollable content height for `Transform` + all 17 collapsible `Video > Basic` rows.
+    // Estimate scrollable content height for `Transform` + `Blend` + `Stabilize` + `Enhance quality` + remaining 14 `Video > Basic` rows.
     let tf_h = estimate_transform_section_height(state.transform_expanded, summary.uniform_state);
+    let blend_summary = state.blend_inspector_summary();
+    let blend_h = if blend_summary.is_some() {
+        estimate_blend_section_height(state.blend_expanded)
+    } else {
+        0.0
+    };
+    let stab_summary = state.stabilize_inspector_summary();
+    let stab_h = if stab_summary.is_some() {
+        estimate_pro_combo_section_height(state.stabilize_expanded)
+    } else {
+        0.0
+    };
+    let enhq_summary = state.enhance_quality_inspector_summary();
+    let enhq_h = if enhq_summary.is_some() {
+        estimate_pro_combo_section_height(state.enhance_quality_expanded)
+    } else {
+        0.0
+    };
+    let rnoise_summary = state.reduce_image_noise_inspector_summary();
+    let rnoise_h = if rnoise_summary.is_some() {
+        estimate_pro_combo_section_height(state.reduce_image_noise_expanded)
+    } else {
+        0.0
+    };
+    let optflow_summary = state.optical_flow_inspector_summary();
+    let optflow_h = if optflow_summary.is_some() {
+        estimate_pro_combo_section_height(state.optical_flow_expanded)
+    } else {
+        0.0
+    };
+    let airem_h = estimate_ai_remove_section_height(state.ai_remove_expanded);
+    let aiexp_h = estimate_ai_expand_section_height(state.ai_expand_expanded);
+    let airemix_h = estimate_ai_remix_section_height(state.ai_remix_expanded);
     const BASIC_ROW_H: f32 = 44.0;
-    let total_h = 14.0 + tf_h + (VIDEO_BASIC_SECTIONS.len() as f32) * BASIC_ROW_H + 12.0;
+    let eye_contact_h = BASIC_ROW_H;
+    let lipsync_h = estimate_lip_sync_section_height(state.lip_sync_expanded, state.lip_sync_tab);
+    let relight_h = estimate_relight_section_height(state.relight_expanded, state.relight_tab);
+    let autoref_h = estimate_auto_reframe_section_height(state.auto_reframe_expanded);
+    let remflk_h = estimate_remove_flickers_section_height(state.remove_flickers_expanded);
+    let aimov_h = estimate_ai_movement_section_height(state.ai_movement_expanded);
+    let camtrk_h = estimate_camera_tracking_section_height(state.camera_tracking_expanded);
+    let motblur_h = estimate_motion_blur_section_height(state.motion_blur_expanded);
+    let canvas_h = estimate_canvas_section_height(state.canvas_expanded);
+    let total_h = 14.0
+        + tf_h
+        + blend_h
+        + stab_h
+        + enhq_h
+        + rnoise_h
+        + optflow_h
+        + airem_h
+        + aiexp_h
+        + airemix_h
+        + eye_contact_h
+        + lipsync_h
+        + relight_h
+        + autoref_h
+        + remflk_h
+        + aimov_h
+        + camtrk_h
+        + motblur_h
+        + canvas_h
+        + 12.0;
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -467,11 +596,160 @@ pub fn show_video_inspector_panel(
             &mut feedback,
         );
 
-        // --- All 17 collapsible `Video > Basic` sections below `Transform` (`VideoBasicSettingSubView.qml`) ---
+        // --- `Video > Basic > Blend` (`VideoBlendGroupView.qml`) ---
+        if let Some(bsum) = blend_summary {
+            render_blend_section(
+                ui,
+                state,
+                bsum,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+        }
+
+        // --- `Video > Basic > Stabilize` ---
+        if let Some(ssum) = stab_summary {
+            render_stabilize_section(
+                ui,
+                state,
+                ssum,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+        }
+
+        // --- `Video > Basic > Enhance quality` ---
+        if let Some((eq_enabled, eq_level, eq_mix)) = enhq_summary {
+            render_enhance_quality_section(
+                ui,
+                state,
+                eq_enabled,
+                eq_level,
+                eq_mix,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+        }
+
+        // --- `Video > Basic > Reduce image noise` ---
+        if let Some((rn_enabled, rn_level, rn_mix)) = rnoise_summary {
+            render_reduce_image_noise_section(
+                ui,
+                state,
+                rn_enabled,
+                rn_level,
+                rn_mix,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+        }
+
+        // --- `Video > Basic > Optical flow` ---
+        if let Some((of_enabled, of_fps, of_mix)) = optflow_summary {
+            render_optical_flow_section(
+                ui,
+                state,
+                of_enabled,
+                of_fps,
+                of_mix,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                &mut feedback,
+            );
+        }
+
+        // --- `Video > Basic > AI remove` ---
+        render_ai_remove_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > AI expand` ---
+        render_ai_expand_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > AI remix` ---
+        render_ai_remix_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Eye contact` (single row) ---
         render_inspector_section_rows(
             ui,
-            "ed_vbasic",
-            &VIDEO_BASIC_SECTIONS,
+            "ed_vbasic_eye",
+            &VIDEO_BASIC_SECTIONS[8..9],
             true,
             scroll_rect,
             left_x,
@@ -482,6 +760,132 @@ pub fn show_video_inspector_panel(
             editor_icons,
             cleartype_text,
             uv,
+        );
+
+        // --- `Video > Basic > Lip sync` ---
+        render_lip_sync_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Relight` ---
+        render_relight_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Auto reframe` ---
+        render_auto_reframe_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Remove flickers` ---
+        render_remove_flickers_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > AI movement` ---
+        render_ai_movement_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Camera tracking` ---
+        render_camera_tracking_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Motion blur` ---
+        render_motion_blur_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            editor_icons,
+            cleartype_text,
+            uv,
+            &mut feedback,
+        );
+
+        // --- `Video > Basic > Canvas` ---
+        render_canvas_section(
+            ui,
+            state,
+            scroll_rect,
+            left_x,
+            right_x,
+            content_w,
+            &mut y,
+            panel_bg,
+            cleartype_text,
+            &mut feedback,
         );
 
         // Floating right-edge overlay scrollbar when content overflows.
@@ -766,14 +1170,18 @@ const VIDEO_MASK_PRESETS: [(&str, bool); 9] = [
 #[allow(clippy::too_many_arguments)]
 fn render_mask_sub_tab(
     ui: &mut egui::Ui,
+    state: &mut EditorWorkspaceState,
     scroll_rect: Rect,
     scroll_y: &mut f32,
     panel_bg: Color32,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     uv: Rect,
+    feedback: &mut VideoInspectorFeedback,
 ) {
     let left_x = (scroll_rect.min.x + 12.0).round();
+    let right_x = (scroll_rect.max.x - 12.0).round();
+    let content_w = (right_x - left_x).max(120.0);
     let tile_sz = 52.0_f32;
     let col_gap = 12.0_f32;
     let row_gap = 28.0_f32;
@@ -787,8 +1195,9 @@ fn render_mask_sub_tab(
     let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(true);
     let mut selected = ui.ctx().data(|d| d.get_temp::<Option<usize>>(sel_id)).flatten();
 
+    let extra_h = if selected.is_some() { 380.0 } else { 0.0 };
     let total_h = if expanded {
-        12.0 + 24.0 + 14.0 + 24.0 + 18.0 + (rows as f32) * (tile_sz + row_gap) + 8.0
+        12.0 + 24.0 + 14.0 + 24.0 + 18.0 + (rows as f32) * (tile_sz + row_gap) + extra_h + 12.0
     } else {
         48.0
     };
@@ -873,11 +1282,21 @@ fn render_mask_sub_tab(
             return;
         }
 
-        // 2. `+ Add mask` rounded pill button.
-        let btn_lbl = "Add mask";
+        // 2. `Mask1 <Shape>` + `+` pill OR `+ Add mask` rounded pill button.
+        let btn_lbl_buf: String;
+        let btn_lbl: &str = if let Some(si) = selected {
+            btn_lbl_buf = format!("Mask1 {}", VIDEO_MASK_PRESETS[si].0);
+            &btn_lbl_buf
+        } else {
+            "Add mask"
+        };
         let btn_fill = Color32::from_rgb(0x38, 0x38, 0x3B);
         let btn_tw = cleartype_text.measure_width(ui, btn_lbl, 11.0, CtWeight::Medium, Color32::from_rgb(0xE8, 0xE8, 0xEC), btn_fill);
-        let btn_w = (12.0 + 12.0 + 6.0 + btn_tw + 14.0).round();
+        let btn_w = if selected.is_some() {
+            (14.0 + btn_tw + 14.0).round()
+        } else {
+            (12.0 + 12.0 + 6.0 + btn_tw + 14.0).round()
+        };
         let btn_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(btn_w, 24.0));
         let btn_hit = btn_rect.intersect(scroll_rect);
         let btn_bg = if btn_hit.is_positive() {
@@ -892,19 +1311,28 @@ fn render_mask_sub_tab(
             btn_fill
         };
         ui.painter().rect_filled(btn_rect, CornerRadius::same(12), btn_bg);
-        let pc = Pos2::new((btn_rect.min.x + 15.0).round(), btn_rect.center().y.round());
-        let p_stroke = Stroke::new(1.5, Color32::from_rgb(0xE8, 0xE8, 0xEC));
-        ui.painter().line_segment([Pos2::new(pc.x - 4.0, pc.y), Pos2::new(pc.x + 4.0, pc.y)], p_stroke);
-        ui.painter().line_segment([Pos2::new(pc.x, pc.y - 4.0), Pos2::new(pc.x, pc.y + 4.0)], p_stroke);
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new((btn_rect.min.x + 27.0).round(), btn_rect.center().y.round()),
-            btn_lbl,
-            11.0,
-            CtWeight::Medium,
-            Color32::from_rgb(0xE8, 0xE8, 0xEC),
-            btn_bg,
-        );
+        if selected.is_some() {
+            cleartype_text.paint_center_w(ui, btn_rect.center(), btn_lbl, 11.0, CtWeight::Medium, Color32::from_rgb(0xE8, 0xE8, 0xEC), btn_bg);
+            let plus_c = Pos2::new(btn_rect.max.x + 18.0, btn_rect.center().y);
+            ui.painter().circle_filled(plus_c, 10.0, Color32::from_rgb(0x36, 0x36, 0x3B));
+            let ps = Stroke::new(1.4, Color32::from_rgb(0xDC, 0xDC, 0xE2));
+            ui.painter().line_segment([Pos2::new(plus_c.x - 4.0, plus_c.y), Pos2::new(plus_c.x + 4.0, plus_c.y)], ps);
+            ui.painter().line_segment([Pos2::new(plus_c.x, plus_c.y - 4.0), Pos2::new(plus_c.x, plus_c.y + 4.0)], ps);
+        } else {
+            let pc = Pos2::new((btn_rect.min.x + 15.0).round(), btn_rect.center().y.round());
+            let p_stroke = Stroke::new(1.5, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+            ui.painter().line_segment([Pos2::new(pc.x - 4.0, pc.y), Pos2::new(pc.x + 4.0, pc.y)], p_stroke);
+            ui.painter().line_segment([Pos2::new(pc.x, pc.y - 4.0), Pos2::new(pc.x, pc.y + 4.0)], p_stroke);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new((btn_rect.min.x + 27.0).round(), btn_rect.center().y.round()),
+                btn_lbl,
+                11.0,
+                CtWeight::Medium,
+                Color32::from_rgb(0xE8, 0xE8, 0xEC),
+                btn_bg,
+            );
+        }
         y += 40.0;
 
         // 3. 4-column grid of 9 mask presets (`Split`, `Filmstrip`, `Circle`, `Rectangle`, `Stars`, `Heart`, `Text`, `Brush`, `Pen`).
@@ -983,6 +1411,24 @@ fn render_mask_sub_tab(
                 CtWeight::Regular,
                 lbl_c,
                 panel_bg,
+            );
+        }
+        if selected.is_some() {
+            y += (rows as f32) * (tile_sz + row_gap) + 8.0;
+            render_mask_settings_and_track(
+                ui,
+                state,
+                scroll_rect,
+                left_x,
+                right_x,
+                content_w,
+                &mut y,
+                panel_bg,
+                editor_icons,
+                cleartype_text,
+                uv,
+                enabled,
+                feedback,
             );
         }
     });
