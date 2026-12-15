@@ -5492,6 +5492,19 @@ pub(super) fn show_media_panel(
             uv,
             now,
         );
+    } else if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::AiDialogueScene
+    {
+        super::media_generate_ui::render_ai_dialogue_scene_panel(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+        );
     } else if state.active_media_tab == MediaMainTab::Text {
         show_text_panel_content(
             ui,
