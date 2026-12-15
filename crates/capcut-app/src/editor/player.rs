@@ -2655,12 +2655,14 @@ fn paint_timeline_composited_layers(
 
         let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
         let eff_tf = clip.effective_transform_at(display_sample_secs);
+        let eff_blend = clip.effective_blend_at(display_sample_secs);
+        let layer_tint = Color32::from_white_alpha((eff_blend.effective_opacity() * 255.0).round() as u8);
         let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
         if let Some(tex) = preview_tex {
             if visible_canvas_clip.is_positive() {
                 let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
                 if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
-                    clip_painter.image(tex.id(), draw_rect, uv, Color32::WHITE);
+                    clip_painter.image(tex.id(), draw_rect, uv, layer_tint);
                 } else {
                     paint_rotated_image_mirrored(
                         &clip_painter,
@@ -2669,7 +2671,7 @@ fn paint_timeline_composited_layers(
                         draw_rect.size(),
                         eff_tf.rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
-                        Color32::WHITE,
+                        layer_tint,
                     );
                 }
             }
