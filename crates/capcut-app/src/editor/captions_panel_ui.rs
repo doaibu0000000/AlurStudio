@@ -172,6 +172,19 @@ fn compute_combo_popup_height(item_count: usize) -> f32 {
         + (visible.saturating_sub(1) as f32) * COMBO_POPUP_ITEM_SPACING
 }
 
+/// Returns the visible `(canonical_index, label)` rows for the `Bilingual captions` dropdown,
+/// matching CapCut 10.0 `updateBilingualLanguageListWhenLanguageIndexChanged`: omits the selected
+/// `Spoken language` (when not `"Auto detect"`) while keeping `"None"` at index 0.
+#[must_use]
+fn filtered_bilingual_options(spoken_lang: &str) -> Vec<(usize, &'static str)> {
+    BILINGUAL_LANGUAGES
+        .iter()
+        .enumerate()
+        .filter(|&(idx, &lang)| idx == 0 || spoken_lang == "Auto detect" || lang != spoken_lang)
+        .map(|(idx, &lang)| (idx, lang))
+        .collect()
+}
+
 /// CapCut 10.0 `CaptionRecognitionPanelView.qml:678-685`:
 /// `if (["Auto", "en-US", "zh-CN"].includes(viewModel.languageSelectedServerParam))`
 #[must_use]
@@ -638,6 +651,28 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     let mut spoken_rect = Rect::NOTHING;
     let mut bilingual_rect = Rect::NOTHING;
 
+    // Pre-compute the active dropdown popup rect so overlapping controls underneath (`Generate`,
+    // `Delete current captions`, `Identify filler words`, Timeline toolbar/ruler/clips) never
+    // receive leaked clicks when the Bilingual or Spoken popup floats above them (`media_1797378990868_63f8378b.png`).
+    let prev_pop_rect_id = egui::Id::NULL.with("ed_cap_open_pop_rect");
+    let prev_pop_rect = if open_pop != 0 {
+        ui.ctx()
+            .data(|d| d.get_temp::<Rect>(prev_pop_rect_id))
+            .unwrap_or(Rect::NOTHING)
+    } else {
+        Rect::NOTHING
+    };
+    let pointer_over_open_popup = prev_pop_rect.is_positive()
+        && ui.input(|i| {
+            i.pointer
+                .interact_pos()
+                .or_else(|| i.pointer.hover_pos())
+                .is_some_and(|p| prev_pop_rect.contains(p))
+        });
+    if pointer_over_open_popup {
+        ui_state.media_click_over_popup = true;
+    }
+
     // Exact `FusionUI.dll` & `VEComboBox.qml` tokens: `LVColor.Black5` (`#343337`) combo fill
     // (`hoverColor: defaultColor`), `LVColor.Black4` (`#29292D`) 1px border.
     let combo_idle_bg = Color32::from_rgb(0x34, 0x33, 0x37);
@@ -720,10 +755,11 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                 uv,
                 Color32::WHITE,
             );
-            y += 28.0;
+            y += 30.0;
             let bi_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, COMBO_HEIGHT));
             bilingual_rect = bi_r;
-            let bi_resp = ui.interact(bi_r, egui::Id::NULL.with("ed_cap_bi_combo"), Sense::click());
+            let bi_sense = if pointer_over_open_popup { Sense::hover() } else { Sense::click() };
+            let bi_resp = ui.interact(bi_r, egui::Id::NULL.with("ed_cap_bi_combo"), bi_sense);
             if bi_resp.hovered() {
                 ui.ctx().set_cursor_icon(if bilingual_disabled {
                     CursorIcon::NotAllowed
@@ -804,7 +840,11 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                     Color32::WHITE,
                 );
                 let sw_r = Rect::from_min_size(Pos2::new((right_x - 32.0).round(), (fl_cy - 8.0).round()), Vec2::new(32.0, 16.0));
-                let sw_resp = ui.interact(sw_r, egui::Id::NULL.with("ed_cap_filler_sw"), Sense::click());
+                let sw_resp = ui.interact(
+                    sw_r,
+                    egui::Id::NULL.with("ed_cap_filler_sw"),
+                    if pointer_over_open_popup { Sense::hover() } else { Sense::click() },
+                );
                 if sw_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -848,7 +888,11 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     let chk_r = Rect::from_min_size(Pos2::new(left_x, (fy - 6.0).round()), Vec2::splat(12.0));
     let chk_w = cleartype_text.measure_width(ui, chk_lbl, 11.5, CtWeight::Regular, Color32::from_rgb(0xD8, 0xD8, 0xE0), footer_bg);
     let chk_hit = Rect::from_min_size(Pos2::new(left_x, (fy - 10.0).round()), Vec2::new(20.0 + chk_w, 20.0));
-    let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with(("ed_cap_del_chk", is_lyrics)), Sense::click());
+    let chk_resp = ui.interact(
+        chk_hit,
+        egui::Id::NULL.with(("ed_cap_del_chk", is_lyrics)),
+        if pointer_over_open_popup { Sense::hover() } else { Sense::click() },
+    );
     if chk_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -880,7 +924,11 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         Vec2::new(gen_w, gen_h),
     );
     let busy = ui_state.auto_caption_job.is_some();
-    let gen_resp = ui.interact(gen_r, egui::Id::NULL.with(("ed_cap_generate", is_lyrics)), Sense::click());
+    let gen_resp = ui.interact(
+        gen_r,
+        egui::Id::NULL.with(("ed_cap_generate", is_lyrics)),
+        if pointer_over_open_popup { Sense::hover() } else { Sense::click() },
+    );
     let gen_bg = if busy {
         Color32::from_rgb(0x14, 0x7A, 0x80)
     } else if gen_resp.is_pointer_button_down_on() {
@@ -948,24 +996,41 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     //    `popupWidth: combo.width`, `popupWindowYOffset: 4`, `maxVisibleItem: 6`, `itemHeight: 28`,
     //    `spacing: 4` -> `200px` tall (`6 + 6 + 6*28 + 5*4`), `#303030` (`Fill_Background_Level4`),
     //    `1px #272729` border, `radius: 6`, cyan hook at `x + 22`, text at `x + 36`, `AsNeeded` scrollbar.
-    let (anchor_rect, opts, selected_ref, target_id, skip_lang): (Rect, &[&str], usize, egui::Id, Option<&str>) = match open_pop {
-        1 => (spoken_rect, lang_opts, lang_idx, lang_state_id, None),
+    let (anchor_rect, opts, selected_canonical, target_id): (Rect, Vec<(usize, &'static str)>, usize, egui::Id) = match open_pop {
+        1 => (
+            spoken_rect,
+            lang_opts.iter().enumerate().map(|(i, &s)| (i, s)).collect(),
+            lang_idx,
+            lang_state_id,
+        ),
         2 if !bilingual_disabled => (
             bilingual_rect,
-            &BILINGUAL_LANGUAGES,
+            filtered_bilingual_options(spoken_lang),
             bilingual_idx,
             bilingual_id,
-            if spoken_idx > 0 { Some(spoken_lang) } else { None },
         ),
-        _ => return,
+        _ => {
+            ui.ctx().data_mut(|d| d.insert_temp(prev_pop_rect_id, Rect::NOTHING));
+            return;
+        }
     };
     if !anchor_rect.is_positive() {
+        ui.ctx().data_mut(|d| d.insert_temp(prev_pop_rect_id, Rect::NOTHING));
         return;
     }
     let pop_pos = Pos2::new(anchor_rect.min.x, (anchor_rect.max.y + COMBO_POPUP_Y_OFFSET).round());
     let pop_w = anchor_rect.width().max(180.0);
     let pop_h = compute_combo_popup_height(opts.len());
     let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+    ui.ctx().data_mut(|d| d.insert_temp(prev_pop_rect_id, pop_rect));
+    if ui.input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.hover_pos())
+            .is_some_and(|p| pop_rect.contains(p))
+    }) {
+        ui_state.media_click_over_popup = true;
+    }
     let pop_bg = Color32::from_rgb(0x30, 0x30, 0x30);
     let pop_border = Color32::from_rgb(0x27, 0x27, 0x29);
     let item_hover_bg = Color32::from_rgb(0x3F, 0x3F, 0x3F);
@@ -979,6 +1044,11 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             }
         }
     }
+
+    let selected_row_pos = opts
+        .iter()
+        .position(|&(canon_idx, _)| canon_idx == selected_canonical)
+        .unwrap_or(0);
 
     egui::Area::new(egui::Id::NULL.with("ed_cap_lang_popup"))
         .order(egui::Order::Foreground)
@@ -1018,7 +1088,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
 
             // `onBeforeShowPopup: updatePopoupContentIndex()` — keep selected language visible when opening.
             if opened_now {
-                let sel_top = (selected_ref as f32) * COMBO_POPUP_ITEM_PITCH;
+                let sel_top = (selected_row_pos as f32) * COMBO_POPUP_ITEM_PITCH;
                 let sel_bot = sel_top + COMBO_POPUP_ITEM_HEIGHT;
                 if sel_top < l_scroll {
                     l_scroll = sel_top;
@@ -1046,8 +1116,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             ui.scope_builder(egui::UiBuilder::new().max_rect(list_clip), |ui| {
                 ui.set_clip_rect(list_clip);
                 let mut ly = (list_clip.min.y - l_scroll).round();
-                for (oi, &opt) in opts.iter().enumerate() {
-                    let item_disabled = skip_lang.is_some_and(|s| s == opt);
+                for (row_idx, &(canon_idx, opt)) in opts.iter().enumerate() {
                     let row_r = Rect::from_min_size(
                         Pos2::new(rect.min.x, ly),
                         Vec2::new(rect.width(), COMBO_POPUP_ITEM_HEIGHT),
@@ -1057,13 +1126,13 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                         Pos2::new(row_r.max.x - 6.0, row_r.max.y - 1.0),
                     );
                     let rhit = row_r.intersect(list_clip);
-                    let (hov, pressed) = if rhit.is_positive() && !item_disabled {
-                        let r = ui.interact(rhit, egui::Id::NULL.with(("ed_cap_opt", open_pop, oi)), Sense::click());
+                    let (hov, pressed) = if rhit.is_positive() {
+                        let r = ui.interact(rhit, egui::Id::NULL.with(("ed_cap_opt", open_pop, row_idx)), Sense::click());
                         if r.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if r.clicked() {
-                            ui.ctx().data_mut(|d| d.insert_temp(target_id, oi));
+                            ui.ctx().data_mut(|d| d.insert_temp(target_id, canon_idx));
                             close = true;
                         }
                         (r.hovered(), r.is_pointer_button_down_on())
@@ -1079,17 +1148,13 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                     } else {
                         pop_bg
                     };
-                    if oi == selected_ref {
+                    if canon_idx == selected_canonical {
                         let c = Pos2::new((rect.min.x + COMBO_POPUP_CHECK_CENTER_X).round(), row_r.center().y.round());
                         let cst = Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN));
                         ui.painter().line_segment([Pos2::new(c.x - 3.6, c.y + 0.1), Pos2::new(c.x - 1.0, c.y + 2.8)], cst);
                         ui.painter().line_segment([Pos2::new(c.x - 1.0, c.y + 2.8), Pos2::new(c.x + 4.0, c.y - 2.6)], cst);
                     }
-                    let fg = if item_disabled {
-                        Color32::from_rgb(0x62, 0x62, 0x68)
-                    } else {
-                        Color32::from_rgb(0xEB, 0xEB, 0xF0)
-                    };
+                    let fg = Color32::from_rgb(0xEB, 0xEB, 0xF0);
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new((rect.min.x + COMBO_POPUP_TEXT_LEFT_X).round(), row_r.center().y.round()),
@@ -1157,7 +1222,10 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         });
 
     if close {
-        ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(open_pop_id, 0usize);
+            d.insert_temp(prev_pop_rect_id, Rect::NOTHING);
+        });
     }
 }
 
@@ -1492,5 +1560,18 @@ mod tests {
             &SPOKEN_LANGUAGES[..6],
             ["Auto detect", "Arabic", "Bengali", "Burmese", "Chinese", "Dutch"]
         );
+        // Bilingual popup matches `media_1797378990868_63f8378b.png`: 6 visible items (`200px`),
+        // dynamic omission of the selected Spoken language while keeping `"None"` at index 0.
+        assert_eq!(compute_combo_popup_height(BILINGUAL_LANGUAGES.len()), 200.0);
+        let bi_auto = filtered_bilingual_options("Auto detect");
+        assert_eq!(bi_auto.len(), 24);
+        assert_eq!(
+            bi_auto[..6].iter().map(|&(_, s)| s).collect::<Vec<_>>(),
+            vec!["None", "Arabic", "Bengali", "Burmese", "Chinese", "Dutch"]
+        );
+        let bi_id = filtered_bilingual_options("Indonesian");
+        assert_eq!(bi_id.len(), 23);
+        assert_eq!(bi_id[0], (0, "None"));
+        assert!(bi_id.iter().all(|&(_, s)| s != "Indonesian"));
     }
 }
