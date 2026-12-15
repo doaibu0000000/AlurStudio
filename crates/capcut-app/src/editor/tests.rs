@@ -8188,3 +8188,183 @@ fn ctrl_a_select_all_timeline_clips_and_guards_e2e_rea() {
     );
     assert_eq!(st.timeline_clips.len(), 3);
 }
+
+#[test]
+fn media_delete_shortcut_d_del_batch_and_confirm_e2e_rea() {
+    // Full headless E2E reproducing CapCut 10.0 `NewMediaInspector.qml:1018-1034`
+    // (`ExclusiveEditorShortcut` `VEShortcut.del` -> `ShortcutDeleteManager::execute()` `0x181903010`)
+    // and user screenshot (`"5 items selected"` in Media bin -> press `D` -> all 5 deleted!):
+    // 1. Selecting 5 unused Media items and pressing `D` deletes ALL 5 immediately without modal.
+    // 2. Selecting 2 Media items where 1 is placed on the Timeline and pressing `D` opens CapCut's
+    //    `"Delete selected material?"` modal; pressing `Enter` deletes both Media items + clip.
+    // 3. Exclusive priority: when both Media cards and a Timeline clip are selected on `Import -> Media`,
+    //    `D` deletes ONLY the Media items first (leaving Timeline clip intact); a second `D` deletes
+    //    the Timeline clip; OS key auto-repeat (`repeat: true`) never cascades into Timeline clips.
+    // 4. Tab scoping: when switched to `Audio` tab (`active_media_tab != Media`) or `Timeline`
+    //    sub-item, `D` ignores hidden Media selection and deletes selected Timeline clips.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    let add_item = |st: &mut EditorWorkspaceState, name: &str, kind: MediaAssetKind, dur: f64| -> u64 {
+        let (w, h) = match kind {
+            MediaAssetKind::Audio => (0, 0),
+            _ => (1080, 1080),
+        };
+        st.upsert_imported_media(
+            format!("C:/Media/{name}"),
+            name.to_owned(),
+            kind,
+            dur,
+            w,
+            h,
+            30.0,
+            "08:30:20".into(),
+        )
+        .0
+    };
+
+    let m1 = add_item(&mut st, "1214.MP3", MediaAssetKind::Audio, 53.6);
+    let m2 = add_item(&mut st, "photo_a.jpg", MediaAssetKind::Photo, 5.0);
+    let m3 = add_item(&mut st, "video_b.mp4", MediaAssetKind::Video, 53.5);
+    let m4 = add_item(&mut st, "avatar_c.png", MediaAssetKind::Photo, 5.0);
+    let m5 = add_item(&mut st, "photo_d.jpg", MediaAssetKind::Photo, 5.0);
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1262.0, 650.0));
+    let rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(0.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            win.max,
+        ),
+        &st,
+    );
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>| {
+        frame_t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            poll_media_imports_and_playback(ui, st, ui_st);
+            show_media_panel(ui, rects.media, st, ui_st, &icons, &mut ct);
+            show_timeline_panel(ui, rects.timeline, st, ui_st, &icons, &mut ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, &mut ct);
+            show_media_delete_confirm_dialog(ui, win, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+    let tap_key = |key: egui::Key| {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    // 1. `"5 items selected"` (none on Timeline) -> press `D` -> all 5 deleted immediately!
+    st.set_media_box_selection(vec![m1, m2, m3, m4, m5]);
+    assert_eq!(st.selected_media_count(), 5);
+    step(&mut st, &mut ui_st, tap_key(egui::Key::D));
+    assert!(st.imported_media.is_empty(), "Pressing D must delete all 5 selected unused Media items");
+    assert!(st.selected_media_ids_effective().is_empty());
+    assert!(!ui_st.media_delete_confirm.open, "Unused media must delete without confirmation modal");
+
+    // 2. Re-import 3 items; place `n1` on Timeline; select `[n1, n2]` and press `D` -> confirmation modal!
+    let n1 = add_item(&mut st, "used.mp4", MediaAssetKind::Video, 10.0);
+    let n2 = add_item(&mut st, "unused.jpg", MediaAssetKind::Photo, 5.0);
+    let n3 = add_item(&mut st, "keep.jpg", MediaAssetKind::Photo, 5.0);
+    let _c1 = st.add_media_to_timeline(n1, 0.0, 1.0, "08:30:21".into()).unwrap();
+    st.set_media_box_selection(vec![n1, n2]);
+    step(&mut st, &mut ui_st, tap_key(egui::Key::D));
+    assert!(
+        ui_st.media_delete_confirm.open,
+        "Deleting selected Media items containing an in-use Timeline asset must open confirmation modal"
+    );
+    assert_eq!(ui_st.media_delete_confirm.media_ids, vec![n1, n2]);
+    assert_eq!(st.imported_media.len(), 3, "Items must remain until user confirms");
+    // Press `Enter` to confirm modal -> deletes both Media items AND Timeline clip, keeping `n3`!
+    step(&mut st, &mut ui_st, tap_key(egui::Key::Enter));
+    assert!(!ui_st.media_delete_confirm.open);
+    assert_eq!(st.imported_media.len(), 1);
+    assert_eq!(st.imported_media[0].id, n3);
+    assert!(st.timeline_clips.is_empty());
+
+    // 3. Exclusive priority (`ExclusiveEditorShortcut`) + `autoRepeat: false` + `Delete` fallback:
+    let n4 = add_item(&mut st, "extra_a.jpg", MediaAssetKind::Photo, 5.0);
+    let n5 = add_item(&mut st, "extra_b.jpg", MediaAssetKind::Photo, 5.0);
+    let c_keep = st.add_media_to_timeline(n3, 0.0, 1.0, "08:30:22".into()).unwrap();
+    st.select_single_timeline_clip(c_keep);
+    st.set_media_box_selection(vec![n4, n5]);
+    // Hold `D` down (Frame A initial press -> deletes ONLY `[n4, n5]`; Frame B OS key repeat
+    // while `D` stays held -> MUST NOT cascade into deleting `c_keep` on Timeline!).
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::D,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(st.imported_media.len(), 1);
+    assert_eq!(st.timeline_clips.len(), 1, "Media ExclusiveEditorShortcut must not delete Timeline clip");
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::D,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(st.timeline_clips.len(), 1, "Auto-repeat D while held must not cascade to Timeline");
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::D,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    // `Delete` fallback also deletes selected unused Media items cleanly.
+    let n6 = add_item(&mut st, "extra_c.jpg", MediaAssetKind::Photo, 5.0);
+    st.select_single_media(n6);
+    step(&mut st, &mut ui_st, tap_key(egui::Key::Delete));
+    assert_eq!(st.imported_media.len(), 1);
+    assert_eq!(st.imported_media[0].id, n3);
+
+    // 4. Tab scoping: switch to `Audio` tab while Media card `n3` is selected + `c_keep` is selected ->
+    //    pressing `D` ignores hidden Media selection and deletes `c_keep` on Timeline!
+    st.select_single_media(n3);
+    st.select_single_timeline_clip(c_keep);
+    st.active_media_tab = MediaMainTab::Audio;
+    step(&mut st, &mut ui_st, tap_key(egui::Key::D));
+    assert_eq!(st.imported_media.len(), 1, "Hidden Media tab must not delete Media card");
+    assert!(st.timeline_clips.is_empty(), "D on non-Media tab deletes selected Timeline clip");
+}

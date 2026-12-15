@@ -464,6 +464,35 @@ pub(super) fn poll_media_context_async(
     ui.ctx().request_repaint();
 }
 
+/// CapCut 10.0 `ShortcutDeleteManager::execute()` (`VECreator.dll` `0x181903010..0x181903282`)
+/// & `MediaInfoView.qml` context menu `"Delete"`:
+/// - When **none** of `targets` are placed on the Timeline, deletes all of them immediately
+///   without confirmation (matching pressing `D` with `"5 items selected"` in the Media bin).
+/// - When **any** of `targets` are currently placed on the Timeline, opens CapCut 10.0's
+///   `"Delete selected material?"` modal (`pc_delete_the_selected_material`) so confirming deletes
+///   both the Media bin items and their Timeline clips.
+pub(super) fn request_delete_media_items(
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    targets: Vec<u64>,
+) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let any_in_timeline = targets
+        .iter()
+        .any(|&id| state.is_media_added_to_timeline(id));
+    if any_in_timeline {
+        ui_state.media_delete_confirm = MediaDeleteConfirmState {
+            open: true,
+            media_ids: targets,
+        };
+        true
+    } else {
+        execute_delete_media_now(state, ui_state, &targets, false) > 0
+    }
+}
+
 /// Immediately deletes `media_ids` from the Media bin (and optionally any Timeline clips using them),
 /// purging UI caches, playback, and folder references cleanly (`frame_020..022.png`).
 pub(super) fn execute_delete_media_now(
@@ -911,17 +940,7 @@ pub(super) fn show_media_context_menu(
                 }
             }
             MediaContextMenuItem::Delete => {
-                let any_in_timeline = targets
-                    .iter()
-                    .any(|&id| state.is_media_added_to_timeline(id));
-                if any_in_timeline {
-                    ui_state.media_delete_confirm = MediaDeleteConfirmState {
-                        open: true,
-                        media_ids: targets,
-                    };
-                } else {
-                    execute_delete_media_now(state, ui_state, &targets, false);
-                }
+                let _ = request_delete_media_items(state, ui_state, targets);
             }
             MediaContextMenuItem::CreateMultiCameraClip => {
                 let placed = state.create_multicam_on_timeline(
