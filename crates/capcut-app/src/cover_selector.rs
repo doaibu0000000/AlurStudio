@@ -1104,7 +1104,7 @@ fn resolve_visual_clip_at(
     None
 }
 
-fn decode_single_frame_png(
+pub(crate) fn decode_single_frame_png(
     path: &Path,
     src_t: f64,
     kind: MediaAssetKind,
@@ -1383,7 +1383,7 @@ fn elide_right_simple(
 }
 
 #[cfg(target_os = "windows")]
-fn current_active_hwnd_win32() -> isize {
+pub(crate) fn current_active_hwnd_win32() -> isize {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetActiveWindow() -> isize;
@@ -1394,7 +1394,7 @@ fn current_active_hwnd_win32() -> isize {
 
 /// Modern Windows Vista+ COM `IFileOpenDialog` for CapCut's `"Select a cover image"` picker.
 #[cfg(target_os = "windows")]
-fn pick_cover_image_vista_win32(owner_hwnd: isize, initial_dir: &str) -> Option<String> {
+pub(crate) fn pick_cover_image_vista_win32(owner_hwnd: isize, initial_dir: &str) -> Option<String> {
     use core::ffi::c_void;
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;

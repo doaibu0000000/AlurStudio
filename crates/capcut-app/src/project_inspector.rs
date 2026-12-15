@@ -552,10 +552,43 @@ pub fn show_select_source_frame_dialog(
     let t_id = egui::Id::NULL.with("ed_proj_src_frame_t");
     let tex_id = egui::Id::NULL.with("ed_proj_src_frame_tex");
     let tex_key_id = egui::Id::NULL.with("ed_proj_src_frame_tex_key");
+    let local_path_id = egui::Id::NULL.with("ed_proj_src_frame_local_path");
+    let local_tex_id = egui::Id::NULL.with("ed_proj_src_frame_local_tex");
+    let local_res_id = egui::Id::NULL.with("ed_proj_src_frame_local_res");
 
     let mut active_tab = ui.ctx().data(|d| d.get_temp::<usize>(tab_id)).unwrap_or(0);
     let mut t = ui.ctx().data(|d| d.get_temp::<f32>(t_id)).unwrap_or(0.25).clamp(0.0, 1.0);
+    let mut local_path = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(local_path_id))
+        .unwrap_or_default();
     let mut toast_out: Option<String> = None;
+
+    type PendingLocalSlot =
+        std::sync::Arc<std::sync::Mutex<Option<(String, Option<egui::ColorImage>)>>>;
+    let pending_slot: PendingLocalSlot = ui
+        .ctx()
+        .data(|d| d.get_temp::<PendingLocalSlot>(local_res_id))
+        .unwrap_or_else(|| {
+            let arc = std::sync::Arc::new(std::sync::Mutex::new(None));
+            ui.ctx().data_mut(|d| d.insert_temp(local_res_id, arc.clone()));
+            arc
+        });
+    if let Ok(mut guard) = pending_slot.try_lock() {
+        if let Some((picked_path, maybe_img)) = guard.take() {
+            local_path = picked_path.clone();
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(local_path_id, picked_path));
+            if let Some(img) = maybe_img {
+                let handle = ui.ctx().load_texture(
+                    "ed_proj_src_frame_local_preview",
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                ui.ctx().data_mut(|d| d.insert_temp(local_tex_id, handle));
+            }
+        }
+    }
 
     let playhead = state.timeline_playhead_secs;
     let target_clip = state
@@ -969,51 +1002,250 @@ pub fn show_select_source_frame_dialog(
                     modal_bg,
                 );
             } else {
-                // `Local` image reference tab.
+                // `Local` image reference tab (`media_1797338714135_397b92c2.png`):
+                // centered dashed dropzone + cyan `+` circle + bottom `Location` path input + folder button.
+                let drop_w = (inner_w * 0.48).clamp(250.0, 310.0).round();
+                let drop_h = (preview_box.height() * 0.72).clamp(170.0, 224.0).round();
                 let drop_r = Rect::from_center_size(
                     preview_box.center().round(),
-                    Vec2::new(180.0, 120.0),
+                    Vec2::new(drop_w, drop_h),
                 );
                 let drop_resp = ui.interact(drop_r, egui::Id::NULL.with("ed_src_frame_local"), Sense::click());
                 let drop_bg = if drop_resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    Color32::from_rgb(0x36, 0x36, 0x3B)
+                    Color32::from_rgb(0x33, 0x33, 0x38)
                 } else {
-                    Color32::from_rgb(0x2F, 0x2F, 0x34)
+                    Color32::from_rgb(0x2D, 0x2D, 0x31)
                 };
-                ui.painter().rect(
+                ui.painter().rect_filled(drop_r, CornerRadius::same(10), drop_bg);
+                paint_dashed_rounded_rect(
+                    ui.painter(),
                     drop_r,
-                    CornerRadius::same(8),
-                    drop_bg,
-                    Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4C)),
-                    StrokeKind::Inside,
+                    10.0,
+                    Color32::from_rgb(0x46, 0x46, 0x4D),
                 );
-                let pc = Pos2::new(drop_r.center().x, drop_r.center().y - 12.0);
-                let p_st = Stroke::new(2.0, Color32::from_rgb(0xB8, 0xB8, 0xC0));
-                ui.painter().line_segment([Pos2::new(pc.x - 9.0, pc.y), Pos2::new(pc.x + 9.0, pc.y)], p_st);
-                ui.painter().line_segment([Pos2::new(pc.x, pc.y - 9.0), Pos2::new(pc.x, pc.y + 9.0)], p_st);
-                cleartype_text.paint_center_w(
-                    ui,
-                    Pos2::new(drop_r.center().x, drop_r.center().y + 20.0),
-                    "Import local image",
-                    11.5,
-                    CtWeight::Regular,
-                    Color32::from_rgb(0xB8, 0xB8, 0xC0),
-                    drop_bg,
-                );
+
+                let local_tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(local_tex_id));
+                if let Some(ref tex) = local_tex {
+                    let [tw, th] = tex.resolution();
+                    let ar = (tw.max(1) as f32) / (th.max(1) as f32);
+                    let box_ar = drop_r.width() / drop_r.height().max(1.0);
+                    let fit = if ar < box_ar {
+                        Vec2::new(((drop_r.height() - 12.0) * ar).round(), drop_r.height() - 12.0)
+                    } else {
+                        Vec2::new(drop_r.width() - 12.0, ((drop_r.width() - 12.0) / ar).round())
+                    };
+                    let img_r = Rect::from_center_size(drop_r.center().round(), fit);
+                    ui.painter().image(tex.id(), img_r, uv, Color32::WHITE);
+                } else {
+                    let pc = Pos2::new(drop_r.center().x, (drop_r.center().y - 30.0).round());
+                    ui.painter().circle_filled(pc, 13.5, rgb(EditorPalette::BRAND_CYAN));
+                    let p_st = Stroke::new(2.0, Color32::WHITE);
+                    ui.painter().line_segment([Pos2::new(pc.x - 5.5, pc.y), Pos2::new(pc.x + 5.5, pc.y)], p_st);
+                    ui.painter().line_segment([Pos2::new(pc.x, pc.y - 5.5), Pos2::new(pc.x, pc.y + 5.5)], p_st);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        Pos2::new(drop_r.center().x, (drop_r.center().y + 12.0).round()),
+                        "Click or drag image to this area",
+                        13.0,
+                        CtWeight::Medium,
+                        Color32::from_rgb(0x9C, 0x9C, 0xA4),
+                        drop_bg,
+                    );
+                    cleartype_text.paint_center_w(
+                        ui,
+                        Pos2::new(drop_r.center().x, (drop_r.center().y + 34.0).round()),
+                        "Import an image as the color reference.",
+                        11.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x6E, 0x6E, 0x76),
+                        drop_bg,
+                    );
+                }
+
+                // Dropped file support onto the Local dropzone.
+                if let Some(dropped_path) = ui.input(|i| {
+                    i.raw
+                        .dropped_files
+                        .iter()
+                        .next()
+                        .map(|f| f.path().to_string_lossy().into_owned())
+                }) {
+                    let slot = pending_slot.clone();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let img = crate::cover_selector::decode_single_frame_png(
+                            std::path::Path::new(&dropped_path),
+                            0.0,
+                            MediaAssetKind::Photo,
+                            640,
+                        );
+                        if let Ok(mut g) = slot.lock() {
+                            *g = Some((dropped_path, img));
+                        }
+                        ctx.request_repaint();
+                    });
+                }
+
+                // Bottom `Location` row aligned across full inner width.
+                let loc_y = (pill_rect.max.y + 22.0).round();
+                let loc_h = 24.0;
+                let loc_cy = (loc_y + loc_h * 0.5).round();
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(inner_l, (pill_rect.max.y + 72.0).round()),
-                    "Select an image file as the color reference.",
-                    11.0,
+                    Pos2::new(inner_l, loc_cy),
+                    "Location",
+                    11.5,
                     CtWeight::Regular,
-                    Color32::from_rgb(0x78, 0x78, 0x80),
+                    Color32::from_rgb(0xA4, 0xA4, 0xAC),
                     modal_bg,
                 );
+                let btn_w = 28.0;
+                let folder_r = Rect::from_min_size(
+                    Pos2::new((inner_r - btn_w).round(), loc_y),
+                    Vec2::new(btn_w, loc_h),
+                );
+                let folder_resp = ui.interact(
+                    folder_r,
+                    egui::Id::NULL.with("ed_src_frame_folder"),
+                    Sense::click(),
+                );
+                let folder_bg = if folder_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    Color32::from_rgb(0x46, 0x46, 0x4C)
+                } else {
+                    Color32::from_rgb(0x38, 0x38, 0x3C)
+                };
+                ui.painter().rect_filled(folder_r, CornerRadius::same(4), folder_bg);
+                let fc = folder_r.center();
+                let fst = Stroke::new(1.2, Color32::from_rgb(0xDC, 0xDC, 0xE2));
+                ui.painter().add(egui::Shape::closed_line(
+                    vec![
+                        Pos2::new(fc.x - 6.0, fc.y - 4.0),
+                        Pos2::new(fc.x - 1.5, fc.y - 4.0),
+                        Pos2::new(fc.x, fc.y - 2.3),
+                        Pos2::new(fc.x + 6.0, fc.y - 2.3),
+                        Pos2::new(fc.x + 6.0, fc.y + 4.5),
+                        Pos2::new(fc.x - 6.0, fc.y + 4.5),
+                    ],
+                    fst,
+                ));
+
+                let field_x = (inner_l + 60.0).round();
+                let field_r = Rect::from_min_max(
+                    Pos2::new(field_x, loc_y),
+                    Pos2::new((folder_r.min.x - 8.0).max(field_x + 80.0), loc_y + loc_h),
+                );
+                let field_bg = Color32::from_rgb(0x33, 0x33, 0x37);
+                ui.painter().rect_filled(field_r, CornerRadius::same(4), field_bg);
+                let disp_loc = if local_path.is_empty() {
+                    "...".to_owned()
+                } else {
+                    local_path.clone()
+                };
+                let loc_fg = if local_path.is_empty() {
+                    Color32::from_rgb(0x98, 0x98, 0xA0)
+                } else {
+                    Color32::from_rgb(0xE0, 0xE0, 0xE6)
+                };
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((field_r.min.x + 10.0).round(), loc_cy),
+                    &disp_loc,
+                    11.0,
+                    CtWeight::Regular,
+                    loc_fg,
+                    field_bg,
+                );
+
+                if drop_resp.clicked() || folder_resp.clicked() {
+                    let slot = pending_slot.clone();
+                    let ctx = ui.ctx().clone();
+                    let init_dir = if !local_path.is_empty() {
+                        std::path::Path::new(&local_path)
+                            .parent()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    #[cfg(target_os = "windows")]
+                    let hwnd = crate::cover_selector::current_active_hwnd_win32();
+                    std::thread::spawn(move || {
+                        #[cfg(target_os = "windows")]
+                        let picked =
+                            crate::cover_selector::pick_cover_image_vista_win32(hwnd, &init_dir);
+                        #[cfg(not(target_os = "windows"))]
+                        let picked: Option<String> = {
+                            let _ = init_dir;
+                            None
+                        };
+                        if let Some(p) = picked {
+                            let img = crate::cover_selector::decode_single_frame_png(
+                                std::path::Path::new(&p),
+                                0.0,
+                                MediaAssetKind::Photo,
+                                640,
+                            );
+                            if let Ok(mut g) = slot.lock() {
+                                *g = Some((p, img));
+                            }
+                            ctx.request_repaint();
+                        }
+                    });
+                }
             }
         });
 
     toast_out
+}
+
+/// Draws a crisp `1px` dashed rounded rectangle border matching CapCut's `Local` dropzone.
+fn paint_dashed_rounded_rect(painter: &egui::Painter, rect: Rect, r: f32, color: Color32) {
+    let st = Stroke::new(1.0, color);
+    let dash = 4.0_f32;
+    let gap = 4.0_f32;
+    let draw_dashed = |p0: Pos2, p1: Pos2| {
+        let dx = p1.x - p0.x;
+        let dy = p1.y - p0.y;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1.0 {
+            return;
+        }
+        let ux = dx / len;
+        let uy = dy / len;
+        let mut s = 0.0_f32;
+        while s < len {
+            let e = (s + dash).min(len);
+            painter.line_segment(
+                [
+                    Pos2::new(p0.x + ux * s, p0.y + uy * s),
+                    Pos2::new(p0.x + ux * e, p0.y + uy * e),
+                ],
+                st,
+            );
+            s += dash + gap;
+        }
+    };
+    draw_dashed(Pos2::new(rect.min.x + r, rect.min.y), Pos2::new(rect.max.x - r, rect.min.y));
+    draw_dashed(Pos2::new(rect.min.x + r, rect.max.y), Pos2::new(rect.max.x - r, rect.max.y));
+    draw_dashed(Pos2::new(rect.min.x, rect.min.y + r), Pos2::new(rect.min.x, rect.max.y - r));
+    draw_dashed(Pos2::new(rect.max.x, rect.min.y + r), Pos2::new(rect.max.x, rect.max.y - r));
+    for (cx, cy, a0, a1) in [
+        (rect.min.x + r, rect.min.y + r, std::f32::consts::PI, std::f32::consts::PI * 1.5),
+        (rect.max.x - r, rect.min.y + r, std::f32::consts::PI * 1.5, std::f32::consts::TAU),
+        (rect.max.x - r, rect.max.y - r, 0.0, std::f32::consts::FRAC_PI_2),
+        (rect.min.x + r, rect.max.y - r, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+    ] {
+        let mid = (a0 + a1) * 0.5;
+        painter.line_segment(
+            [
+                Pos2::new(cx + r * a0.cos(), cy + r * a0.sin()),
+                Pos2::new(cx + r * mid.cos(), cy + r * mid.sin()),
+            ],
+            st,
+        );
+    }
 }
 
 /// Exact CapCut 9.9 `Global edits` row order and right-side affordance (`false` = checkbox, `true` = `>` chevron).
