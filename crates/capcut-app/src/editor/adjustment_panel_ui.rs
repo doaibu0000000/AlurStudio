@@ -9,9 +9,10 @@ use eframe::egui::{self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, S
 use timeline::EditorWorkspaceState;
 
 use super::EditorUiState;
-use super::captions_panel_ui::paint_chevron;
+use super::captions_panel_ui::{paint_chevron, render_import_dropzone};
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+use crate::editor_icons::EditorIconTextures;
 
 const ADJUST_NAV_ITEMS: [&str; 3] = ["Add adjustment", "Yours", "LUT"];
 const ADJUST_YOURS_SUBS: [&str; 2] = ["Saved presets", "Favourites"];
@@ -164,13 +165,16 @@ pub(super) fn render_adjustment_left_tree(
 }
 
 /// Renders the right-hand `Adjustment` panel content inside `content_rect`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_adjustment_panel_content(
     ui: &mut egui::Ui,
     content_rect: Rect,
     _state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
+    uv: Rect,
     now: f64,
 ) {
     let nav_id = egui::Id::NULL.with("ed_adj_nav_idx");
@@ -230,23 +234,20 @@ pub(super) fn render_adjustment_panel_content(
         return;
     }
 
-    // `LUT` section: centered import CTA for `.cube` / `.3dl` LUT files.
-    let btn_r = Rect::from_min_size(
-        Pos2::new((content_rect.min.x + 14.0).round(), (content_rect.min.y + 15.0).round()),
-        Vec2::splat(ADJUST_CARD_SIZE),
-    );
-    let resp = ui.interact(btn_r, egui::Id::NULL.with("ed_adj_import_lut"), Sense::click());
-    let bg = if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0x48, 0x48, 0x4C)
-    } else {
-        rgb(EditorPalette::IMPORT_BOX_BG)
-    };
-    ui.painter().rect_filled(btn_r, CornerRadius::same(8), bg);
-    let fg = Color32::from_rgb(0xDC, 0xDC, 0xE2);
-    cleartype_text.paint_center_w(ui, Pos2::new(btn_r.center().x.round(), btn_r.center().y.round() - 8.0), "Import", 12.0, CtWeight::Regular, fg, bg);
-    cleartype_text.paint_center_w(ui, Pos2::new(btn_r.center().x.round(), btn_r.center().y.round() + 8.0), "LUT", 12.0, CtWeight::Regular, fg, bg);
-    if resp.clicked() {
+    // `LUT` section: full-width dashed dropzone (`Import` / `CUBE and 3DL files`).
+    let left_x = (content_rect.min.x + 14.0).round();
+    let inner_w = (content_rect.width() - 28.0).max(160.0);
+    let drop_rect = Rect::from_min_size(Pos2::new(left_x, (content_rect.min.y + 15.0).round()), Vec2::new(inner_w, 138.0));
+    if render_import_dropzone(
+        ui,
+        drop_rect,
+        "ed_adj_import_lut",
+        "Import",
+        "CUBE and 3DL files",
+        editor_icons,
+        cleartype_text,
+        uv,
+    ) {
         if let Some(path) = super::media_context_menu::pick_single_file_win32(
             "Import LUT file",
             "LUT Files (*.cube;*.3dl)\0*.cube;*.3dl\0All Files (*.*)\0*.*\0\0",
