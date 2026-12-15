@@ -201,6 +201,74 @@ impl TimelineClip {
     }
 }
 
+/// CapCut 10.0 `Text > Basic > Case` transformation (`TT`, `tt`, `Tt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptionCaseMode {
+    #[default]
+    Original,
+    Upper,
+    Lower,
+    Title,
+}
+
+/// CapCut 10.0 `Captions > Text > Basic` styling state (`frame_032.png`, `frame_038.png`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionStyle {
+    pub apply_to_all: bool,
+    pub font_family: String,
+    pub font_size: f32,
+    pub bold: bool,
+    pub underline: bool,
+    pub italic: bool,
+    pub case_mode: CaptionCaseMode,
+    /// Normalized offset `(dx, dy)` relative to player frame size for interactive Player drag.
+    pub pos_offset_norm: [f32; 2],
+    pub rotation_deg: f32,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            apply_to_all: true,
+            font_family: "System".to_owned(),
+            font_size: 10.0,
+            bold: false,
+            underline: false,
+            italic: false,
+            case_mode: CaptionCaseMode::Original,
+            pos_offset_norm: [0.0, 0.0],
+            rotation_deg: 0.0,
+        }
+    }
+}
+
+impl CaptionStyle {
+    /// Applies the active `Case` (`TT` / `tt` / `Tt`) transformation to a caption string.
+    #[must_use]
+    pub fn transform_text(&self, raw: &str) -> String {
+        match self.case_mode {
+            CaptionCaseMode::Original => raw.to_owned(),
+            CaptionCaseMode::Upper => raw.to_uppercase(),
+            CaptionCaseMode::Lower => raw.to_lowercase(),
+            CaptionCaseMode::Title => raw
+                .split_whitespace()
+                .map(|w| {
+                    let mut chars = w.chars();
+                    match chars.next() {
+                        Some(first) => {
+                            let mut s = first.to_uppercase().to_string();
+                            s.push_str(&chars.as_str().to_lowercase());
+                            s
+                        }
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
 /// A timed caption/subtitle segment on the Timeline (`LVColor.Track_Brown` `#9C4937` bar,
 /// matching CapCut 10.0 `Auto captions` / `Auto lyrics` / `Local captions`).
 #[derive(Debug, Clone, PartialEq)]

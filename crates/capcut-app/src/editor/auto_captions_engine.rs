@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use capcut_core::editor::MediaAssetKind;
@@ -46,7 +46,6 @@ pub(super) struct AutoCaptionRequest {
 pub(super) enum AutoCaptionOutcome {
     Completed {
         clips: Vec<CaptionClip>,
-        used_stt: bool,
         filler_count: usize,
         delete_current: bool,
         is_lyrics: bool,
@@ -59,7 +58,6 @@ pub(super) enum AutoCaptionOutcome {
 /// `"Generating captions..."` progress dialog.
 pub(super) struct AutoCaptionJob {
     pub progress_permille: Arc<AtomicU32>,
-    pub stage: Arc<Mutex<String>>,
     pub cancel_flag: Arc<AtomicBool>,
     pub rx: mpsc::Receiver<AutoCaptionOutcome>,
     pub is_lyrics: bool,
@@ -68,13 +66,6 @@ pub(super) struct AutoCaptionJob {
 impl AutoCaptionJob {
     pub(super) fn progress_fraction(&self) -> f32 {
         (self.progress_permille.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0)
-    }
-
-    pub(super) fn stage_label(&self) -> String {
-        self.stage
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_else(|_| "Generating captions...".to_owned())
     }
 
     pub(super) fn cancel(&self) {
@@ -125,46 +116,29 @@ pub(super) fn spawn_auto_captions_job(
     ctx: egui::Context,
 ) -> AutoCaptionJob {
     let progress_permille = Arc::new(AtomicU32::new(20));
-    let initial_stage = if req.is_lyrics {
-        "Generating lyrics..."
-    } else {
-        "Generating captions..."
-    };
-    let stage = Arc::new(Mutex::new(initial_stage.to_owned()));
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
 
     let p_bg = Arc::clone(&progress_permille);
-    let s_bg = Arc::clone(&stage);
     let c_bg = Arc::clone(&cancel_flag);
     let is_lyrics = req.is_lyrics;
 
     thread::spawn(move || {
-        let outcome = run_auto_captions_pipeline(req, &p_bg, &s_bg, &c_bg, &ctx);
+        let outcome = run_auto_captions_pipeline(req, &p_bg, &c_bg, &ctx);
         let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 
     AutoCaptionJob {
         progress_permille,
-        stage,
         cancel_flag,
         rx,
         is_lyrics,
     }
 }
 
-fn set_progress(
-    progress: &AtomicU32,
-    stage: &Mutex<String>,
-    ctx: &egui::Context,
-    permille: u32,
-    label: &str,
-) {
+fn set_progress(progress: &AtomicU32, ctx: &egui::Context, permille: u32) {
     progress.store(permille.min(1000), Ordering::Relaxed);
-    if let Ok(mut guard) = stage.lock() {
-        *guard = label.to_owned();
-    }
     ctx.request_repaint();
 }
 
@@ -182,7 +156,6 @@ fn hidden_cmd(program: &str) -> Command {
 fn run_auto_captions_pipeline(
     req: AutoCaptionRequest,
     progress: &AtomicU32,
-    stage: &Mutex<String>,
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
 ) -> AutoCaptionOutcome {
@@ -195,7 +168,7 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Cancelled;
     }
 
-    set_progress(progress, stage, ctx, 120, "Extracting audio...");
+    set_progress(progress, ctx, 120);
 
     // Filter to clips whose files exist and actually have an audio stream.
     let valid_sources: Vec<CaptionAudioSource> = req
@@ -223,7 +196,7 @@ fn run_auto_captions_pipeline(
         );
     }
 
-    set_progress(progress, stage, ctx, 350, "Analyzing speech...");
+    set_progress(progress, ctx, 350);
     let samples = match read_wav_pcm16_mono(&wav_path) {
         Some(s) if !s.is_empty() => s,
         _ => {
@@ -242,21 +215,21 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
     }
 
-    let gen_stage = if req.is_lyrics {
-        "Generating lyrics..."
-    } else {
-        "Generating captions..."
-    };
-    set_progress(progress, stage, ctx, 560, gen_stage);
+    set_progress(progress, ctx, 450);
 
-    // Run real offline Windows Speech Recognition (`System.Speech`) when available.
-    let stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
+    // 1. Prefer local `whisper` CLI (supports all 50 languages including Indonesian) if installed on PATH,
+    //    otherwise run Windows built-in `System.Speech` offline Dictation STT.
+    let mut stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
+    if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+        set_progress(progress, ctx, 620);
+        stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
+    }
     let _ = std::fs::remove_file(&wav_path);
     if cancel_flag.load(Ordering::Relaxed) {
         return AutoCaptionOutcome::Cancelled;
     }
 
-    set_progress(progress, stage, ctx, 840, "Splitting captions...");
+    set_progress(progress, ctx, 840);
 
     let used_stt = !stt_phrases.is_empty();
     let mut clips: Vec<CaptionClip> = if used_stt {
@@ -292,7 +265,7 @@ fn run_auto_captions_pipeline(
 
     // Optional Bilingual captions (`pc_caption_menu_translate`).
     if let Some(target_lang) = req.bilingual_language.as_deref() {
-        set_progress(progress, stage, ctx, 900, "Generating bilingual subtitles...");
+        set_progress(progress, ctx, 900);
         for clip in &mut clips {
             clip.bilingual_text = Some(translate_caption_offline(&clip.text, target_lang));
         }
@@ -301,7 +274,7 @@ fn run_auto_captions_pipeline(
     // Optional CapCut 10.0 `Identify filler words` (`pc_caption_menu_invalid_mark`).
     let mut filler_count = 0usize;
     if req.identify_filler_words && !req.is_lyrics {
-        set_progress(progress, stage, ctx, 950, "Identifying filler words...");
+        set_progress(progress, ctx, 950);
         for clip in &mut clips {
             let found = detect_filler_words(&clip.text);
             filler_count += found.len();
@@ -309,10 +282,9 @@ fn run_auto_captions_pipeline(
         }
     }
 
-    set_progress(progress, stage, ctx, 1000, "Done");
+    set_progress(progress, ctx, 1000);
     AutoCaptionOutcome::Completed {
         clips,
-        used_stt,
         filler_count,
         delete_current: req.delete_current_captions,
         is_lyrics: req.is_lyrics,
@@ -369,7 +341,7 @@ fn extract_timeline_mix_wav(sources: &[CaptionAudioSource], out_wav: &Path) -> b
         let delay_ms = (src.timeline_start_secs.max(0.0) * 1000.0).round() as u64;
         let lbl = format!("a{idx}");
         filters.push(format!(
-            "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
+            "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,highpass=f=80,lowpass=f=7600,speechnorm=e=6.25:r=0.0001:l=1,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
             src.linear_gain.clamp(0.0, 10.0)
         ));
         mix_labels.push(format!("[{lbl}]"));
@@ -518,6 +490,81 @@ pub(super) fn detect_speech_segments_pcm16(samples: &[i16], sample_rate: u32) ->
         }
     }
     out
+}
+
+/// Optional local `whisper` CLI backend supporting all 50 CapCut languages (including Indonesian)
+/// when the user has OpenAI Whisper installed on `PATH`. Returns empty immediately if absent.
+fn run_local_whisper_cli(
+    wav_path: &Path,
+    spoken_language: &str,
+    cancel_flag: &AtomicBool,
+) -> Vec<(f64, f64, String)> {
+    let out_dir = std::env::temp_dir().join(format!("alurstudio_w_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&out_dir);
+    let mut cmd = hidden_cmd("whisper");
+    cmd.arg(wav_path)
+        .args(["--model", "base", "--output_format", "srt", "--output_dir"])
+        .arg(&out_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if spoken_language != "Auto detect" {
+        let lang_code = match spoken_language {
+            "Indonesian" => Some("id"),
+            "English" => Some("en"),
+            "Chinese" => Some("zh"),
+            "Japanese" => Some("ja"),
+            "Korean" => Some("ko"),
+            "Spanish (Latam)" => Some("es"),
+            "Portuguese (Brazil)" => Some("pt"),
+            "French" => Some("fr"),
+            "German" => Some("de"),
+            "Arabic" => Some("ar"),
+            "Malay" => Some("ms"),
+            "Filipino" => Some("tl"),
+            "Thai" => Some("th"),
+            "Vietnamese" => Some("vi"),
+            "Russian" => Some("ru"),
+            "Turkish" => Some("tr"),
+            "Italian" => Some("it"),
+            "Dutch" => Some("nl"),
+            "Polish" => Some("pl"),
+            _ => None,
+        };
+        if let Some(code) = lang_code {
+            cmd.args(["--language", code]);
+        }
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        let _ = std::fs::remove_dir_all(&out_dir);
+        return Vec::new();
+    };
+    let start_instant = std::time::Instant::now();
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) || start_instant.elapsed().as_secs() > 120 {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&out_dir);
+            return Vec::new();
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(80)),
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&out_dir);
+                return Vec::new();
+            }
+        }
+    }
+    let stem = wav_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let srt_path = out_dir.join(format!("{stem}.srt"));
+    let parsed = std::fs::read_to_string(&srt_path)
+        .map(|raw| timeline::parse_subtitle_file_content("srt", &raw))
+        .unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&out_dir);
+    parsed
+        .into_iter()
+        .map(|c| (c.start_secs, c.end_secs, c.text))
+        .collect()
 }
 
 /// Runs Windows built-in `System.Speech` offline Dictation recognition on a 16 kHz WAV file.

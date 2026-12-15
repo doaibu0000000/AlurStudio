@@ -5,7 +5,7 @@ use capcut_core::editor::{
     VideoInspectorTab,
 };
 
-use crate::clip::{CaptionClip, TimelineClip};
+use crate::clip::{CaptionClip, CaptionStyle, TimelineClip};
 use crate::track::{
     audio_track_index, is_overlay_track_index, AudioTrackHeaderState, MainTrackHeaderState,
     OverlayTrackHeaderState, TimelineToolState,
@@ -37,8 +37,14 @@ pub struct EditorWorkspaceState {
     pub caption_clips: Vec<CaptionClip>,
     pub next_caption_clip_id: u64,
     pub selected_caption_clip_id: Option<u64>,
+    pub selected_caption_clip_ids: Vec<u64>,
     pub caption_track_hidden: bool,
     pub caption_track_locked: bool,
+    pub caption_style: CaptionStyle,
+    /// Active top tab in CapCut 10.0 Caption/Text Inspector (`0=Captions`, `1=Text` [default], `2=Animation`, `3=Text to speech`, `4=AI`).
+    pub caption_inspector_tab: usize,
+    /// Active sub-tab in Caption/Text Inspector `Text` tab (`0=Basic`, `1=Templates`, `2=Bubble`, `3=Effects`).
+    pub caption_text_subtab: usize,
     pub timeline_playhead_secs: f64,
     pub main_track: MainTrackHeaderState,
     /// Header toggle states for overlay video tracks (`index 0` = `track_index 1`, stacked upward).
@@ -190,8 +196,12 @@ impl EditorWorkspaceState {
             caption_clips: Vec::new(),
             next_caption_clip_id: 1,
             selected_caption_clip_id: None,
+            selected_caption_clip_ids: Vec::new(),
             caption_track_hidden: false,
             caption_track_locked: false,
+            caption_style: CaptionStyle::default(),
+            caption_inspector_tab: 1,
+            caption_text_subtab: 0,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
             overlay_tracks: Vec::new(),
@@ -953,6 +963,7 @@ impl EditorWorkspaceState {
         if delete_current {
             self.caption_clips.clear();
             self.selected_caption_clip_id = None;
+            self.selected_caption_clip_ids.clear();
         }
         let target_lane = if delete_current || self.caption_clips.is_empty() {
             0
@@ -976,16 +987,14 @@ impl EditorWorkspaceState {
             }
         };
         let mut added = 0usize;
-        let mut first_id = None;
+        let mut created_ids = Vec::with_capacity(incoming.len());
         for mut clip in incoming {
             clip.id = self.next_caption_clip_id;
             self.next_caption_clip_id += 1;
             clip.lane_index = target_lane;
             clip.start_secs = clip.start_secs.max(0.0);
             clip.end_secs = clip.end_secs.max(clip.start_secs + 0.15);
-            if first_id.is_none() {
-                first_id = Some(clip.id);
-            }
+            created_ids.push(clip.id);
             self.caption_clips.push(clip);
             added += 1;
         }
@@ -995,10 +1004,48 @@ impl EditorWorkspaceState {
                 .then_with(|| a.start_secs.total_cmp(&b.start_secs))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        if first_id.is_some() {
-            self.selected_caption_clip_id = first_id;
+        if let Some(&first_id) = created_ids.first() {
+            // Match CapCut 10.0 (`frame_032.png`): select all newly generated caption clips and open
+            // the `Text > Basic` Caption Inspector immediately.
+            self.selected_timeline_clip_id = None;
+            self.selected_timeline_clip_ids.clear();
+            self.selected_caption_clip_id = Some(first_id);
+            self.selected_caption_clip_ids = created_ids;
+            self.caption_inspector_tab = 1;
+            self.caption_text_subtab = 0;
         }
         added
+    }
+
+    /// Returns whether the given caption clip ID is currently selected.
+    #[must_use]
+    pub fn is_caption_clip_selected(&self, clip_id: u64) -> bool {
+        self.selected_caption_clip_id == Some(clip_id)
+            || self.selected_caption_clip_ids.contains(&clip_id)
+    }
+
+    /// Selects a single caption clip exclusively (clearing video/audio selection).
+    pub fn select_single_caption_clip(&mut self, clip_id: u64) {
+        self.selected_timeline_clip_id = None;
+        self.selected_timeline_clip_ids.clear();
+        self.selected_caption_clip_id = Some(clip_id);
+        self.selected_caption_clip_ids.clear();
+        self.selected_caption_clip_ids.push(clip_id);
+    }
+
+    /// Toggles a caption clip in the active caption multi-selection (`Ctrl+Click`).
+    pub fn toggle_caption_clip_selected(&mut self, clip_id: u64) {
+        self.selected_timeline_clip_id = None;
+        self.selected_timeline_clip_ids.clear();
+        if let Some(pos) = self.selected_caption_clip_ids.iter().position(|&id| id == clip_id) {
+            self.selected_caption_clip_ids.remove(pos);
+            if self.selected_caption_clip_id == Some(clip_id) {
+                self.selected_caption_clip_id = self.selected_caption_clip_ids.last().copied();
+            }
+        } else {
+            self.selected_caption_clip_ids.push(clip_id);
+            self.selected_caption_clip_id = Some(clip_id);
+        }
     }
 
     /// Returns all visible caption clips active at `timeline_secs` ordered by lane index.
@@ -1013,18 +1060,25 @@ impl EditorWorkspaceState {
             .collect()
     }
 
-    /// Deletes the currently selected caption clip (unless caption track is locked).
+    /// Deletes all currently selected caption clips (unless caption track is locked).
     pub fn delete_selected_caption_clip(&mut self) -> bool {
         if self.caption_track_locked {
             return false;
         }
-        let Some(id) = self.selected_caption_clip_id else {
+        let mut targets = self.selected_caption_clip_ids.clone();
+        if let Some(id) = self.selected_caption_clip_id {
+            if !targets.contains(&id) {
+                targets.push(id);
+            }
+        }
+        if targets.is_empty() {
             return false;
-        };
+        }
         let before = self.caption_clips.len();
-        self.caption_clips.retain(|c| c.id != id);
+        self.caption_clips.retain(|c| !targets.contains(&c.id));
         if self.caption_clips.len() != before {
             self.selected_caption_clip_id = None;
+            self.selected_caption_clip_ids.clear();
             true
         } else {
             false

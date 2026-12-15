@@ -352,6 +352,8 @@ impl EditorWorkspaceState {
 
     /// Replaces the Timeline selection with a single clip.
     pub fn select_single_timeline_clip(&mut self, clip_id: u64) {
+        self.selected_caption_clip_id = None;
+        self.selected_caption_clip_ids.clear();
         self.selected_timeline_clip_id = Some(clip_id);
         self.selected_timeline_clip_ids.clear();
         self.selected_timeline_clip_ids.push(clip_id);
@@ -385,6 +387,8 @@ impl EditorWorkspaceState {
     pub fn clear_timeline_selection(&mut self) {
         self.selected_timeline_clip_id = None;
         self.selected_timeline_clip_ids.clear();
+        self.selected_caption_clip_id = None;
+        self.selected_caption_clip_ids.clear();
     }
 
     /// Returns the currently selected primary Timeline clip (if any).

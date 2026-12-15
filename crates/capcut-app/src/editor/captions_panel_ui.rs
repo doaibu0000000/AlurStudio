@@ -33,96 +33,116 @@ const CAPTION_NAV_ITEMS: [&str; 4] = [
 
 const CAPTION_TEMPLATE_CATEGORIES: [&str; 4] = ["Trending", "Basic", "Cute", "Vlog"];
 
-/// Exact CapCut 10.0 `Auto captions` spoken language list (`en.po`: `pc_caption_menu_auto_identify_language`,
-/// `cc_language_*`, `pc_caption_language_*`).
-const SPOKEN_LANGUAGES: [&str; 30] = [
+/// Exact CapCut 10.0 `Auto captions` spoken language list (50 languages matching live capture
+/// `frame_006`..`frame_013` & `en.po`: `Auto detect`, `Arabic`, `Bengali`, `Burmese`, ..., `Telugu`).
+const SPOKEN_LANGUAGES: [&str; 50] = [
     "Auto detect",
-    "English",
-    "Indonesian",
-    "Japanese",
-    "Korean",
+    "Arabic",
+    "Bengali",
+    "Burmese",
     "Chinese",
-    "Spanish",
+    "Dutch",
+    "English",
     "French",
     "German",
-    "Arabic",
-    "Filipino",
-    "Malay",
-    "Portuguese",
-    "Russian",
-    "Thai",
-    "Vietnamese",
+    "Indonesian",
     "Italian",
-    "Turkish",
-    "Dutch",
+    "Japanese",
+    "Kazakh",
+    "Korean",
+    "Malay",
+    "Filipino",
     "Polish",
-    "Swedish",
-    "Ukrainian",
-    "Hindi",
-    "Norwegian",
-    "Danish",
-    "Finnish",
-    "Greek",
+    "Portuguese (Brazil)",
+    "Romanian",
+    "Russian",
+    "Spanish (Latam)",
+    "Thai",
+    "Turkish",
+    "Vietnamese",
+    "Bulgarian",
     "Czech",
     "Hungarian",
+    "Khmer",
+    "Urdu",
+    "Danish",
+    "Finnish",
     "Hebrew",
+    "Nepali",
+    "Norwegian",
+    "Punjabi",
+    "Pashto",
+    "Swedish",
+    "Greek",
+    "Azerbaijani",
+    "Hausa",
+    "Kurdish",
+    "Swahili",
+    "Ukrainian",
+    "Sindhi",
+    "Zulu",
+    "Kannada",
+    "Malayalam",
+    "Marathi",
+    "Tamil",
+    "Telugu",
 ];
 
-const LYRICS_LANGUAGES: [&str; 29] = [
+const LYRICS_LANGUAGES: [&str; 24] = [
     "English",
-    "Indonesian",
-    "Japanese",
-    "Korean",
+    "Arabic",
+    "Bengali",
+    "Burmese",
     "Chinese",
-    "Spanish",
+    "Dutch",
     "French",
     "German",
-    "Arabic",
-    "Filipino",
-    "Malay",
-    "Portuguese",
-    "Russian",
-    "Thai",
-    "Vietnamese",
+    "Indonesian",
     "Italian",
-    "Turkish",
-    "Dutch",
+    "Japanese",
+    "Kazakh",
+    "Korean",
+    "Malay",
+    "Filipino",
     "Polish",
+    "Portuguese (Brazil)",
+    "Romanian",
+    "Russian",
+    "Spanish (Latam)",
+    "Thai",
+    "Turkish",
+    "Vietnamese",
     "Swedish",
-    "Ukrainian",
-    "Hindi",
-    "Norwegian",
-    "Danish",
-    "Finnish",
-    "Greek",
-    "Czech",
-    "Hungarian",
-    "Hebrew",
 ];
 
-const BILINGUAL_LANGUAGES: [&str; 22] = [
+/// Exact CapCut 10.0 `Bilingual captions` target language list (24 entries matching live capture
+/// `frame_017`..`frame_021`: `None`, `Arabic`, ..., `Portuguese (Brazil)`, `Romanian`, `Russian`,
+/// `Spanish (Latam)`, `Thai`, `Turkish`, `Vietnamese`).
+const BILINGUAL_LANGUAGES: [&str; 24] = [
     "None",
-    "English",
-    "Indonesian",
-    "Japanese",
-    "Korean",
+    "Arabic",
+    "Bengali",
+    "Burmese",
     "Chinese",
-    "Spanish",
+    "Dutch",
+    "English",
     "French",
     "German",
-    "Arabic",
-    "Filipino",
-    "Malay",
-    "Portuguese",
-    "Russian",
-    "Thai",
-    "Vietnamese",
+    "Indonesian",
     "Italian",
-    "Turkish",
-    "Dutch",
+    "Japanese",
+    "Kazakh",
+    "Korean",
+    "Malay",
+    "Filipino",
     "Polish",
-    "Swedish",
-    "Ukrainian",
+    "Portuguese (Brazil)",
+    "Romanian",
+    "Russian",
+    "Spanish (Latam)",
+    "Thai",
+    "Turkish",
+    "Vietnamese",
 ];
 
 /// CapCut 10.0 `CaptionRecognitionPanelView.qml:678-685`:
@@ -994,6 +1014,18 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                     ly += 28.0;
                 }
             });
+
+            // CapCut 10.0 visible rounded scrollbar thumb on right edge of language popup (`frame_006`..`frame_021`).
+            if l_max > 0.5 {
+                let track_h = (rect.height() - 12.0).max(16.0);
+                let thumb_h = ((pop_h / total_lh.max(1.0)) * track_h).clamp(24.0, track_h);
+                let thumb_y = rect.min.y + 6.0 + (l_scroll / l_max) * (track_h - thumb_h);
+                let thumb_r = Rect::from_min_size(
+                    Pos2::new(rect.max.x - 6.0, thumb_y.round()),
+                    Vec2::new(3.5, thumb_h.round()),
+                );
+                ui.painter().rect_filled(thumb_r, CornerRadius::same(2), Color32::from_rgb(0x74, 0x74, 0x7A));
+            }
         });
 
     if close {
@@ -1001,16 +1033,19 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     }
 }
 
-/// Polls active background auto-caption job completion and renders CapCut 10.0's
-/// `"Generating captions..."` progress dialog & inline caption clip edit dialog.
+/// Polls active background auto-caption job completion and renders CapCut 10.0's exact
+/// `"Generating captions... 45%"` centered brand-logo modal (`frame_029`/`frame_030`),
+/// `"Speech recognized"` timeline toast (`frame_032`), & inline caption clip edit dialog.
 pub(super) fn poll_and_show_auto_caption_overlays(
     ui: &mut egui::Ui,
     window_rect: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    brand_mark: Option<&egui::TextureHandle>,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let now = ui.input(|i| i.time);
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
     // 1. Poll background Auto Captions worker.
     let mut finished_outcome: Option<AutoCaptionOutcome> = None;
@@ -1024,45 +1059,42 @@ pub(super) fn poll_and_show_auto_caption_overlays(
         match outcome {
             AutoCaptionOutcome::Completed {
                 clips,
-                used_stt,
                 filler_count,
                 delete_current,
                 is_lyrics,
             } => {
-                let first_start = clips.first().map(|c| c.start_secs);
-                let count = state.apply_generated_captions(clips, delete_current);
-                if let Some(t) = first_start {
-                    state.timeline_playhead_secs = t;
-                }
-                let kind = if is_lyrics { "Auto lyrics" } else { "Auto captions" };
-                let msg = if filler_count > 0 {
-                    format!("{kind} created ({count} clips · {filler_count} filler words identified)")
-                } else if !used_stt {
-                    format!("{kind} created ({count} speech segments · double-click clip to edit)")
+                let _count = state.apply_generated_captions(clips, delete_current);
+                // Match CapCut 10.0 (`frame_032.png` / `en.po`: `pc_succeed_to_identify`):
+                // centered rounded pill toast `"Speech recognized"` over Timeline ruler.
+                let toast_msg = if is_lyrics {
+                    "Lyrics recognized".to_owned()
+                } else if filler_count > 0 {
+                    format!("Speech recognized · {filler_count} filler words identified")
                 } else {
-                    format!("{kind} created ({count} clips)")
+                    "Speech recognized".to_owned()
                 };
-                ui_state.show_toast(msg, now);
+                ui_state.show_timeline_toast(toast_msg, now);
             }
             AutoCaptionOutcome::Failed(err) => {
-                ui_state.show_toast(err, now);
+                ui_state.show_timeline_toast(err, now);
             }
             AutoCaptionOutcome::Cancelled => {
-                ui_state.show_toast("Stopped generating captions", now);
+                ui_state.show_timeline_toast("Stopped generating captions", now);
             }
         }
     }
 
-    // 2. Render CapCut 10.0 `"Generating captions..."` progress modal while running.
+    // 2. Render exact CapCut 10.0 `"Generating captions... 45%"` centered loading card (`frame_030.png`):
+    //    `320×184` `#2E2E30` card, large white AlurStudio brand logo at top, centered
+    //    `"Generating captions... {pct}%"` label, and centered `118×24` `#4A4A4E` `Cancel` pill button.
     if let Some(job) = &ui_state.auto_caption_job {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         let frac = job.progress_fraction();
         let pct = (frac * 100.0).round() as u32;
-        let stage_txt = job.stage_label();
-        let title_txt = if job.is_lyrics {
-            "Generating lyrics..."
+        let label_txt = if job.is_lyrics {
+            format!("Generating lyrics... {pct}%")
         } else {
-            "Generating captions..."
+            format!("Generating captions... {pct}%")
         };
         let mut cancel_clicked = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
@@ -1071,69 +1103,62 @@ pub(super) fn poll_and_show_auto_caption_overlays(
             .fixed_pos(window_rect.min)
             .show(ui.ctx(), |ui| {
                 let (bg_r, _) = ui.allocate_exact_size(window_rect.size(), Sense::click());
-                ui.painter().rect_filled(bg_r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 125));
+                ui.painter().rect_filled(bg_r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 128));
 
-                let card = Rect::from_center_size(window_rect.center().round(), Vec2::new(324.0, 128.0));
-                let card_bg = Color32::from_rgb(0x26, 0x26, 0x29);
+                let card = Rect::from_center_size(window_rect.center().round(), Vec2::new(320.0, 184.0));
+                let card_bg = Color32::from_rgb(0x2E, 0x2E, 0x30);
                 ui.painter().add(
                     egui::Shadow {
                         offset: [0, 10],
-                        blur: 28,
+                        blur: 30,
                         spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 165),
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 170),
                     }
                     .as_shape(card, CornerRadius::same(8)),
                 );
-                ui.painter().rect(card, CornerRadius::same(8), card_bg, Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)), StrokeKind::Inside);
-
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(card.min.x + 18.0, card.min.y + 24.0),
-                    title_txt,
-                    13.0,
-                    CtWeight::SemiBold,
-                    Color32::WHITE,
+                ui.painter().rect(
+                    card,
+                    CornerRadius::same(8),
                     card_bg,
+                    Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x46)),
+                    StrokeKind::Inside,
                 );
-                let pct_str = format!("{pct}%");
-                let pct_w = cleartype_text.measure_width(ui, &pct_str, 11.5, CtWeight::Medium, rgb(EditorPalette::BRAND_CYAN), card_bg);
-                cleartype_text.paint_left_center_w(
+
+                // Centered animated white AlurStudio brand mark (`56×52`).
+                let pulse = (0.78 + 0.22 * (now * 4.2).sin() as f32).clamp(0.7, 1.0);
+                let logo_tint = Color32::from_rgba_unmultiplied(255, 255, 255, (pulse * 255.0).round() as u8);
+                let logo_rect = Rect::from_center_size(
+                    Pos2::new(card.center().x.round(), (card.min.y + 56.0).round()),
+                    Vec2::new(56.0, 52.0),
+                );
+                if let Some(tex) = brand_mark {
+                    ui.painter().image(tex.id(), logo_rect, uv, logo_tint);
+                } else {
+                    crate::icons::draw_fallback_brand_mark(ui.painter(), logo_rect, logo_tint);
+                }
+
+                // Centered `"Generating captions... 45%"` (`13.5px` Medium `#D6D6DC`).
+                cleartype_text.paint_center_w(
                     ui,
-                    Pos2::new(card.max.x - 18.0 - pct_w, card.min.y + 24.0),
-                    &pct_str,
-                    11.5,
+                    Pos2::new(card.center().x.round(), (card.min.y + 112.0).round()),
+                    &label_txt,
+                    13.5,
                     CtWeight::Medium,
-                    rgb(EditorPalette::BRAND_CYAN),
+                    Color32::from_rgb(0xD6, 0xD6, 0xDC),
                     card_bg,
                 );
 
-                // Linear cyan progress bar.
-                let bar = Rect::from_min_size(Pos2::new(card.min.x + 18.0, card.min.y + 50.0), Vec2::new(card.width() - 36.0, 5.0));
-                ui.painter().rect_filled(bar, CornerRadius::same(3), Color32::from_rgb(0x3A, 0x3A, 0x40));
-                let fill_w = (bar.width() * frac).max(6.0).min(bar.width());
-                ui.painter().rect_filled(
-                    Rect::from_min_size(bar.min, Vec2::new(fill_w, bar.height())),
-                    CornerRadius::same(3),
-                    rgb(EditorPalette::BRAND_CYAN),
+                // Centered `"Cancel"` pill button (`118×24`, `radius: 4`, `#4A4A4E` idle / `#5C5C62` hover).
+                let c_btn = Rect::from_center_size(
+                    Pos2::new(card.center().x.round(), (card.min.y + 148.0).round()),
+                    Vec2::new(118.0, 24.0),
                 );
-
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(card.min.x + 18.0, card.min.y + 72.0),
-                    &stage_txt,
-                    11.0,
-                    CtWeight::Regular,
-                    Color32::from_rgb(0xA4, 0xA4, 0xAE),
-                    card_bg,
-                );
-
-                let c_btn = Rect::from_min_size(Pos2::new(card.max.x - 86.0, card.max.y - 38.0), Vec2::new(68.0, 24.0));
                 let cr = ui.interact(c_btn, egui::Id::NULL.with("ed_cap_prog_cancel"), Sense::click());
                 let cbg = if cr.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    Color32::from_rgb(0x46, 0x46, 0x4C)
+                    Color32::from_rgb(0x5C, 0x5C, 0x62)
                 } else {
-                    Color32::from_rgb(0x38, 0x38, 0x3D)
+                    Color32::from_rgb(0x4A, 0x4A, 0x4E)
                 };
                 ui.painter().rect_filled(c_btn, CornerRadius::same(4), cbg);
                 cleartype_text.paint_center_w(ui, c_btn.center().round(), "Cancel", 11.5, CtWeight::Medium, Color32::WHITE, cbg);
@@ -1310,9 +1335,18 @@ mod tests {
     #[test]
     fn captions_tab_nav_and_lyrics_defaults_match_capcut_10() {
         assert_eq!(CAPTION_NAV_ITEMS, ["Auto captions", "Templates", "Auto lyrics", "Add captions"]);
+        assert_eq!(SPOKEN_LANGUAGES.len(), 50);
         assert_eq!(SPOKEN_LANGUAGES[0], "Auto detect");
-        assert_eq!(LYRICS_LANGUAGES[0], "English");
+        assert_eq!(SPOKEN_LANGUAGES[1], "Arabic");
+        assert_eq!(*SPOKEN_LANGUAGES.last().unwrap(), "Telugu");
+        assert!(SPOKEN_LANGUAGES.contains(&"Portuguese (Brazil)"));
+        assert!(SPOKEN_LANGUAGES.contains(&"Spanish (Latam)"));
+        assert_eq!(BILINGUAL_LANGUAGES.len(), 24);
         assert_eq!(BILINGUAL_LANGUAGES[0], "None");
+        assert_eq!(*BILINGUAL_LANGUAGES.last().unwrap(), "Vietnamese");
+        assert!(BILINGUAL_LANGUAGES.contains(&"Portuguese (Brazil)"));
+        assert!(BILINGUAL_LANGUAGES.contains(&"Spanish (Latam)"));
+        assert_eq!(LYRICS_LANGUAGES[0], "English");
         // CapCut 10.0 `CaptionRecognitionPanelView.qml:678-685` filler-word language guard.
         assert!(spoken_language_supports_filler_words("Auto detect"));
         assert!(spoken_language_supports_filler_words("English"));

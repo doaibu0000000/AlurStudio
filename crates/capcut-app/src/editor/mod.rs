@@ -38,6 +38,7 @@ use crate::video_inspector;
 
 mod adjustment_panel_ui;
 mod auto_captions_engine;
+mod caption_inspector_ui;
 mod captions_panel_ui;
 mod media_context_menu;
 mod media_generate_ui;
@@ -1442,7 +1443,15 @@ pub fn show_editor_workspace(
     // 3. Render the 4 docked panels.
     show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
     let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
-    if state.selected_timeline_clip().is_some() && !marquee_dragging {
+    if state.selected_caption_clip_id.is_some() && !marquee_dragging {
+        caption_inspector_ui::show_caption_inspector_panel(
+            ui,
+            rects.details,
+            state,
+            ui_state,
+            cleartype_text,
+        );
+    } else if state.selected_timeline_clip().is_some() && !marquee_dragging {
         let is_selected_audio = state
             .selected_timeline_clip()
             .and_then(|c| state.effective_clip_kind(c))
@@ -1699,7 +1708,7 @@ pub fn show_editor_workspace(
     }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
-    captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, cleartype_text);
+    captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, brand_mark, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
     show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
