@@ -1,20 +1,28 @@
 //! Real offline Auto Captions & Auto Lyrics engine (`auto_captions_engine.rs`).
 //!
-//! Pipeline matching CapCut 10.0 `AutoCaptionViewModel::startRecognize` &
-//! `SubtitleRecognizeCommandHandler`:
+//! Pipeline matching CapCut 10.0 `AutoCaptionViewModel::startRecognize`,
+//! `SubtitleRecognizeCommandHandler`, and `speechsdk.dll` (`ev_35ac59fb...`):
 //! 1. Collects all active, unmuted timeline video/audio clips with real audio paths.
 //! 2. Mixes timeline audio into a temporary 16 kHz mono PCM16 WAV via `ffmpeg`.
-//! 3. Runs pure-Rust adaptive-floor Voice Activity Detection (VAD) on the PCM16 waveform.
-//! 4. Runs Windows built-in `System.Speech` offline Dictation STT (`SetInputToWaveFile`) to
-//!    transcribe real speech with timestamps (falling back to exact VAD-timed segments if the
-//!    selected language has no local SAPI recognizer installed).
-//! 5. Applies optional Bilingual captions line generation and CapCut 10.0 filler-word scanning.
+//! 3. Runs pure-Rust adaptive-floor Voice Activity Detection (VAD) to reject silent clips.
+//! 4. Runs native local `whisper.cpp` (`whisper-cli.exe` + multilingual `ggml-small-q5_1.bin`
+//!    cached in `%LOCALAPPDATA%\AlurStudio\asr\`) supporting all 50 CapCut languages including
+//!    Indonesian & `Auto detect`, streaming real-time progress into the modal.
+//! 5. Falls back to `whisper` on `PATH`, Windows `System.Speech`, or VAD-timed segments if offline
+//!    bootstrap is unavailable, then chunks into CapCut-paced cues (`base-techniques.md`).
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
+
+const WHISPER_CPP_ZIP_URL: &str =
+    "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
+const WHISPER_MODEL_FILE: &str = "ggml-small-q5_1.bin";
+const WHISPER_MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
 
 use capcut_core::editor::MediaAssetKind;
 use eframe::egui;
@@ -215,13 +223,26 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
     }
 
-    set_progress(progress, ctx, 450);
+    set_progress(progress, ctx, 240);
 
-    // 1. Prefer local `whisper` CLI (supports all 50 languages including Indonesian) if installed on PATH,
-    //    otherwise run Windows built-in `System.Speech` offline Dictation STT.
-    let mut stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
+    // 1. Primary native local `whisper.cpp` multilingual ASR (`whisper-cli.exe` + `ggml-small-q5_1.bin`),
+    //    supporting all 50 CapCut languages (including Indonesian & `Auto detect`) with live progress.
+    let mut stt_phrases = run_whisper_cpp_stt(
+        &wav_path,
+        &req.spoken_language,
+        req.is_lyrics,
+        progress,
+        cancel_flag,
+        ctx,
+    );
+    // 2. Secondary fallback: user-installed Python `whisper` CLI on PATH.
     if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        set_progress(progress, ctx, 620);
+        set_progress(progress, ctx, 580);
+        stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
+    }
+    // 3. Tertiary fallback: Windows built-in `System.Speech` offline Dictation STT.
+    if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+        set_progress(progress, ctx, 720);
         stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
     }
     let _ = std::fs::remove_file(&wav_path);
@@ -229,7 +250,7 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Cancelled;
     }
 
-    set_progress(progress, ctx, 840);
+    set_progress(progress, ctx, 900);
 
     let used_stt = !stt_phrases.is_empty();
     let mut clips: Vec<CaptionClip> = if used_stt {
@@ -341,7 +362,7 @@ fn extract_timeline_mix_wav(sources: &[CaptionAudioSource], out_wav: &Path) -> b
         let delay_ms = (src.timeline_start_secs.max(0.0) * 1000.0).round() as u64;
         let lbl = format!("a{idx}");
         filters.push(format!(
-            "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,highpass=f=80,lowpass=f=7600,speechnorm=e=6.25:r=0.0001:l=1,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
+            "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,highpass=f=60,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
             src.linear_gain.clamp(0.0, 10.0)
         ));
         mix_labels.push(format!("[{lbl}]"));
@@ -492,6 +513,298 @@ pub(super) fn detect_speech_segments_pcm16(samples: &[i16], sample_rate: u32) ->
     out
 }
 
+/// Maps all 50 CapCut 10.0 `Spoken language` entries to ISO-639-1 Whisper language codes.
+#[must_use]
+pub(super) fn spoken_language_to_whisper_code(spoken_language: &str) -> &'static str {
+    match spoken_language.trim() {
+        "Auto detect" | "" => "auto",
+        "Arabic" => "ar",
+        "Bengali" => "bn",
+        "Burmese" => "my",
+        "Cantonese" | "Chinese" => "zh",
+        "Catalan" => "ca",
+        "Croatian" => "hr",
+        "Czech" => "cs",
+        "Danish" => "da",
+        "Dutch" => "nl",
+        "English" => "en",
+        "Filipino" => "tl",
+        "Finnish" => "fi",
+        "French" => "fr",
+        "German" => "de",
+        "Greek" => "el",
+        "Gujarati" => "gu",
+        "Hebrew" => "he",
+        "Hindi" => "hi",
+        "Hungarian" => "hu",
+        "Indonesian" => "id",
+        "Italian" => "it",
+        "Japanese" => "ja",
+        "Javanese" => "jw",
+        "Kannada" => "kn",
+        "Kazakh" => "kk",
+        "Khmer" => "km",
+        "Korean" => "ko",
+        "Lao" => "lo",
+        "Malay" => "ms",
+        "Malayalam" => "ml",
+        "Marathi" => "mr",
+        "Mongolian" => "mn",
+        "Nepali" => "ne",
+        "Norwegian" => "no",
+        "Persian" => "fa",
+        "Polish" => "pl",
+        "Portuguese" | "Portuguese (Brazil)" => "pt",
+        "Punjabi" => "pa",
+        "Romanian" => "ro",
+        "Russian" => "ru",
+        "Serbian" => "sr",
+        "Slovak" => "sk",
+        "Spanish" | "Spanish (Latam)" => "es",
+        "Swahili" => "sw",
+        "Swedish" => "sv",
+        "Tamil" => "ta",
+        "Telugu" => "te",
+        "Thai" => "th",
+        "Turkish" => "tr",
+        "Ukrainian" => "uk",
+        "Urdu" => "ur",
+        "Uzbek" => "uz",
+        "Vietnamese" => "vi",
+        _ => "auto",
+    }
+}
+
+/// Returns `%LOCALAPPDATA%\AlurStudio\asr` (or temp fallback) where the local Whisper engine lives.
+fn asr_cache_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        if !local.trim().is_empty() {
+            return PathBuf::from(local).join("AlurStudio").join("asr");
+        }
+    }
+    std::env::temp_dir().join("AlurStudio").join("asr")
+}
+
+/// Runs a cancellable helper process (`curl.exe` / `powershell.exe`) with a bounded timeout.
+fn run_cancellable_command(mut cmd: Command, cancel_flag: &AtomicBool, timeout_secs: u64) -> bool {
+    let Ok(mut child) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let start = std::time::Instant::now();
+    loop {
+        if cancel_flag.load(Ordering::Relaxed) || start.elapsed().as_secs() > timeout_secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(60)),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Ensures local `whisper-cli.exe` and `ggml-small-q5_1.bin` exist in `%LOCALAPPDATA%\AlurStudio\asr\`.
+/// Instant zero-network return once cached; auto-bootstraps cleanly on first use if missing.
+fn ensure_whisper_cpp_runtime(
+    progress: &AtomicU32,
+    cancel_flag: &AtomicBool,
+    ctx: &egui::Context,
+) -> Option<(PathBuf, PathBuf)> {
+    let dir = asr_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let cli_name = if cfg!(target_os = "windows") {
+        "whisper-cli.exe"
+    } else {
+        "whisper-cli"
+    };
+    let cli_path = dir.join(cli_name);
+    let model_path = dir.join(WHISPER_MODEL_FILE);
+
+    if !cli_path.is_file() {
+        if !cfg!(target_os = "windows") || cancel_flag.load(Ordering::Relaxed) {
+            return None;
+        }
+        set_progress(progress, ctx, 250);
+        let zip_path = dir.join("whisper-bin-x64.zip");
+        let mut dl = hidden_cmd("curl.exe");
+        dl.args(["-fL", "--retry", "2", WHISPER_CPP_ZIP_URL, "-o"])
+            .arg(&zip_path);
+        if !run_cancellable_command(dl, cancel_flag, 120) {
+            let _ = std::fs::remove_file(&zip_path);
+            return None;
+        }
+        let mut ex = hidden_cmd("powershell.exe");
+        ex.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$z=$args[0]; $d=$args[1]; Expand-Archive -Force -Path $z -DestinationPath $d; $f=Get-ChildItem $d -Recurse -Filter 'whisper-cli.exe' | Select-Object -First 1; if ($f -and $f.DirectoryName -ne $d) { Copy-Item (Join-Path $f.DirectoryName '*') $d -Force }",
+        ])
+        .arg(&zip_path)
+        .arg(&dir);
+        let ok = run_cancellable_command(ex, cancel_flag, 60);
+        let _ = std::fs::remove_file(&zip_path);
+        if !ok || !cli_path.is_file() {
+            return None;
+        }
+    }
+
+    if !model_path.is_file() {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return None;
+        }
+        set_progress(progress, ctx, 280);
+        let tmp_model = dir.join(format!("{WHISPER_MODEL_FILE}.part"));
+        let mut dl = hidden_cmd(if cfg!(target_os = "windows") { "curl.exe" } else { "curl" });
+        dl.args(["-fL", "--retry", "2", WHISPER_MODEL_URL, "-o"])
+            .arg(&tmp_model);
+        if !run_cancellable_command(dl, cancel_flag, 300) {
+            let _ = std::fs::remove_file(&tmp_model);
+            return None;
+        }
+        if std::fs::rename(&tmp_model, &model_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_model);
+            return None;
+        }
+    }
+
+    Some((cli_path, model_path))
+}
+
+/// Parses `whisper-cli -pp` stderr progress lines (`progress =  83%`) into `0..=100`.
+pub(super) fn parse_whisper_progress_percent(line: &str) -> Option<u32> {
+    let idx = line.find("progress")?;
+    let after = &line[idx..];
+    let eq = after.find('=')?;
+    let digits = after[eq + 1..].trim().trim_end_matches('%').trim();
+    digits.parse::<u32>().ok().map(|p| p.min(100))
+}
+
+/// Filters non-speech Whisper bracket/music artifacts (e.g. `[Musik]`, `(Music)`, `[BLANK_AUDIO]`).
+fn is_whisper_nonspeech_artifact(text: &str, is_lyrics: bool) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if (t.starts_with('[') && t.ends_with(']')) || (t.starts_with('(') && t.ends_with(')')) {
+        return true;
+    }
+    if !is_lyrics && (t.starts_with('♪') || t.ends_with('♪') || t.chars().all(|c| !c.is_alphanumeric())) {
+        return true;
+    }
+    false
+}
+
+/// Runs native `whisper-cli.exe` (`ggml-small-q5_1.bin`) with real-time progress streaming
+/// supporting all 50 CapCut languages (including Indonesian & `Auto detect`).
+fn run_whisper_cpp_stt(
+    wav_path: &Path,
+    spoken_language: &str,
+    is_lyrics: bool,
+    progress: &AtomicU32,
+    cancel_flag: &AtomicBool,
+    ctx: &egui::Context,
+) -> Vec<(f64, f64, String)> {
+    let Some((cli_path, model_path)) = ensure_whisper_cpp_runtime(progress, cancel_flag, ctx) else {
+        return Vec::new();
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+
+    let out_prefix = std::env::temp_dir().join(format!(
+        "alurstudio_wcpp_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis())
+    ));
+    let lang_code = spoken_language_to_whisper_code(spoken_language);
+    let threads = thread::available_parallelism()
+        .map(|n| n.get().clamp(4, 8))
+        .unwrap_or(6);
+
+    let mut cmd = hidden_cmd(cli_path.to_string_lossy().as_ref());
+    if let Some(parent) = cli_path.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.args(["-m"])
+        .arg(&model_path)
+        .args(["-f"])
+        .arg(wav_path)
+        .args(["-l", lang_code, "-t", &threads.to_string(), "-pp", "-osrt", "-of"])
+        .arg(&out_prefix)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+
+    // Stream live `progress = XX%` from stderr without blocking cancellation polling.
+    let progress_arc = Arc::new(AtomicU32::new(0));
+    let p_reader = Arc::clone(&progress_arc);
+    let ctx_reader = ctx.clone();
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(pct) = parse_whisper_progress_percent(&line) {
+                    p_reader.store(pct, Ordering::Relaxed);
+                    ctx_reader.request_repaint();
+                }
+            }
+        })
+    });
+
+    let start_instant = std::time::Instant::now();
+    loop {
+        let pct = progress_arc.load(Ordering::Relaxed);
+        let mapped = 300 + (pct.min(100) * 580) / 100;
+        if mapped > progress.load(Ordering::Relaxed) {
+            progress.store(mapped, Ordering::Relaxed);
+            ctx.request_repaint();
+        }
+        if cancel_flag.load(Ordering::Relaxed) || start_instant.elapsed().as_secs() > 240 {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
+            let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
+            return Vec::new();
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => {
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
+                return Vec::new();
+            }
+        }
+    }
+    if let Some(h) = stderr_handle {
+        let _ = h.join();
+    }
+
+    let srt_path = out_prefix.with_extension("srt");
+    let parsed = std::fs::read_to_string(&srt_path)
+        .map(|raw| timeline::parse_subtitle_file_content("srt", &raw))
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&srt_path);
+
+    parsed
+        .into_iter()
+        .filter(|c| !is_whisper_nonspeech_artifact(&c.text, is_lyrics))
+        .map(|c| (c.start_secs, c.end_secs.max(c.start_secs + 0.35), c.text))
+        .collect()
+}
+
 /// Optional local `whisper` CLI backend supporting all 50 CapCut languages (including Indonesian)
 /// when the user has OpenAI Whisper installed on `PATH`. Returns empty immediately if absent.
 fn run_local_whisper_cli(
@@ -507,32 +820,9 @@ fn run_local_whisper_cli(
         .arg(&out_dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if spoken_language != "Auto detect" {
-        let lang_code = match spoken_language {
-            "Indonesian" => Some("id"),
-            "English" => Some("en"),
-            "Chinese" => Some("zh"),
-            "Japanese" => Some("ja"),
-            "Korean" => Some("ko"),
-            "Spanish (Latam)" => Some("es"),
-            "Portuguese (Brazil)" => Some("pt"),
-            "French" => Some("fr"),
-            "German" => Some("de"),
-            "Arabic" => Some("ar"),
-            "Malay" => Some("ms"),
-            "Filipino" => Some("tl"),
-            "Thai" => Some("th"),
-            "Vietnamese" => Some("vi"),
-            "Russian" => Some("ru"),
-            "Turkish" => Some("tr"),
-            "Italian" => Some("it"),
-            "Dutch" => Some("nl"),
-            "Polish" => Some("pl"),
-            _ => None,
-        };
-        if let Some(code) = lang_code {
-            cmd.args(["--language", code]);
-        }
+    let code = spoken_language_to_whisper_code(spoken_language);
+    if code != "auto" {
+        cmd.args(["--language", code]);
     }
     let Ok(mut child) = cmd.spawn() else {
         let _ = std::fs::remove_dir_all(&out_dir);
@@ -666,14 +956,31 @@ fn run_windows_sapi_stt(
     Vec::new()
 }
 
-/// Splits long recognized phrases into readable CapCut-paced caption clips (`<= 42` chars each).
+/// Normalizes a recognized subtitle chunk to CapCut 10.0 social-caption polish:
+/// collapses whitespace and trims trailing sentence periods/commas while keeping `?`/`!`.
+#[must_use]
+pub(super) fn clean_caption_cue_text(raw: &str) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .trim()
+        .trim_end_matches([',', '.', ';', '。', '，'])
+        .trim()
+        .to_owned()
+}
+
+/// Splits long recognized phrases into readable CapCut-paced caption clips (`<= 46` Latin chars
+/// or `<= 28` CJK chars each — displayed as 1–2 balanced centered lines on 9:16 and 16:9).
 #[must_use]
 pub(super) fn chunk_stt_phrases_to_captions(
     phrases: &[(f64, f64, String)],
     spoken_language: &str,
 ) -> Vec<CaptionClip> {
-    const MAX_CHARS: usize = 42;
-    let mut out = Vec::new();
+    let max_chars = if matches!(spoken_language, "Chinese" | "Cantonese" | "Japanese" | "Korean") {
+        28usize
+    } else {
+        46usize
+    };
+    let mut out: Vec<CaptionClip> = Vec::new();
     for (start, end, text) in phrases {
         let words: Vec<&str> = text.split_whitespace().collect();
         if words.is_empty() {
@@ -682,24 +989,43 @@ pub(super) fn chunk_stt_phrases_to_captions(
         let mut chunks: Vec<String> = Vec::new();
         let mut cur = String::new();
         for w in words {
-            if !cur.is_empty() && cur.len() + 1 + w.len() > MAX_CHARS {
-                chunks.push(std::mem::take(&mut cur));
+            let cur_len = cur.chars().count();
+            let w_len = w.chars().count();
+            let ends_clause = cur.ends_with(['.', '?', '!', '。', '？', '！'])
+                || (cur_len >= (max_chars * 2) / 3 && cur.ends_with([',', ';', '，']));
+            if !cur.is_empty() && (cur_len + 1 + w_len > max_chars || ends_clause) {
+                let cleaned = clean_caption_cue_text(&std::mem::take(&mut cur));
+                if !cleaned.is_empty() {
+                    chunks.push(cleaned);
+                }
             }
             if !cur.is_empty() {
                 cur.push(' ');
             }
             cur.push_str(w);
         }
-        if !cur.is_empty() {
-            chunks.push(cur);
+        let tail = clean_caption_cue_text(&cur);
+        if !tail.is_empty() {
+            chunks.push(tail);
         }
+        if chunks.is_empty() {
+            continue;
+        }
+
         let total_chars: usize = chunks.iter().map(|c| c.chars().count().max(1)).sum();
-        let dur = (end - start).max(0.35);
-        let mut t = *start;
-        for chunk in chunks {
-            let weight = chunk.chars().count().max(1) as f64 / total_chars.max(1) as f64;
-            let seg_dur = (dur * weight).max(0.25);
-            let seg_end = (t + seg_dur).min((*end).max(t + 0.25));
+        let seg_start = (*start).max(out.last().map_or(0.0, |prev| prev.end_secs));
+        let seg_end_bound = (*end).max(seg_start + 0.35);
+        let dur = (seg_end_bound - seg_start).max(0.35);
+        let mut t = seg_start;
+        let last_idx = chunks.len() - 1;
+        for (ci, chunk) in chunks.into_iter().enumerate() {
+            let seg_end = if ci == last_idx {
+                seg_end_bound.max(t + 0.25)
+            } else {
+                let weight = chunk.chars().count().max(1) as f64 / total_chars.max(1) as f64;
+                let seg_dur = (dur * weight).max(0.28);
+                (t + seg_dur).min((seg_end_bound - 0.20).max(t + 0.25))
+            };
             out.push(CaptionClip {
                 id: 0,
                 lane_index: 0,
@@ -852,10 +1178,52 @@ mod tests {
         )];
         let chunks = chunk_stt_phrases_to_captions(&phrases, "English");
         assert!(chunks.len() >= 2);
-        assert!(chunks.iter().all(|c| c.text.len() <= 42));
+        assert!(chunks.iter().all(|c| c.text.chars().count() <= 46));
         assert!((chunks.first().unwrap().start_secs - 1.0).abs() < 1e-6);
         assert!((chunks.last().unwrap().end_secs - 5.0).abs() < 1e-6);
+        for pair in chunks.windows(2) {
+            assert!(pair[0].end_secs <= pair[1].start_secs + 1e-6);
+            assert!(pair[0].end_secs - pair[0].start_secs >= 0.24);
+        }
 
         assert_eq!(translate_caption_offline("Hello world", "Indonesian"), "Halo dunia");
+    }
+
+    #[test]
+    fn whisper_cpp_language_codes_progress_parser_and_indonesian_chunker_work() {
+        assert_eq!(spoken_language_to_whisper_code("Auto detect"), "auto");
+        assert_eq!(spoken_language_to_whisper_code("Indonesian"), "id");
+        assert_eq!(spoken_language_to_whisper_code("English"), "en");
+        assert_eq!(spoken_language_to_whisper_code("Portuguese (Brazil)"), "pt");
+        assert_eq!(spoken_language_to_whisper_code("Spanish (Latam)"), "es");
+        assert_eq!(spoken_language_to_whisper_code("Japanese"), "ja");
+        assert_eq!(spoken_language_to_whisper_code("Chinese"), "zh");
+
+        assert_eq!(
+            parse_whisper_progress_percent("whisper_print_progress_callback: progress =  83%"),
+            Some(83)
+        );
+        assert_eq!(
+            parse_whisper_progress_percent("whisper_print_progress_callback: progress = 100%"),
+            Some(100)
+        );
+        assert_eq!(parse_whisper_progress_percent("auto-detected language: id"), None);
+
+        assert_eq!(clean_caption_cue_text("  Sekarang lu bisa bikin animasi. "), "Sekarang lu bisa bikin animasi");
+        assert_eq!(clean_caption_cue_text("Apa kabar?"), "Apa kabar?");
+        assert!(is_whisper_nonspeech_artifact("[Musik]", false));
+        assert!(is_whisper_nonspeech_artifact("(Music)", false));
+        assert!(!is_whisper_nonspeech_artifact("dan follow gua buat ngerjain tentang AI", false));
+
+        // Indonesian multi-clause phrase chunks cleanly with zero 0ms clips & stripped trailing periods.
+        let id_phrases = vec![(
+            0.0,
+            5.0,
+            "Sekarang lu bisa bikin animasi kayak gini langsung di cloud code tanpa after effects atau bayar motion designer.".to_owned(),
+        )];
+        let id_chunks = chunk_stt_phrases_to_captions(&id_phrases, "Indonesian");
+        assert!(id_chunks.len() >= 3);
+        assert!(id_chunks.iter().all(|c| !c.text.ends_with('.')));
+        assert!(id_chunks.iter().all(|c| c.end_secs - c.start_secs >= 0.25));
     }
 }
