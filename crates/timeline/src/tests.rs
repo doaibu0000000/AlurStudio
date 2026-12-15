@@ -2200,3 +2200,80 @@ fn active_visible_video_clips_at_orders_bottom_to_top_and_handles_hide_disable_e
         .unwrap();
     assert_eq!(ids_at(&end_st, 5.0), vec![e0, e1]);
 }
+
+#[test]
+fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_recording() {
+    let mut st = EditorWorkspaceState::new_project("CapRec10", "C:/Drafts");
+    assert!(st.caption_style.apply_to_all);
+    assert_eq!(st.caption_style.font_family, "System");
+    assert!((st.caption_style.font_size - 10.0).abs() < 1e-6);
+    assert_eq!(st.caption_inspector_tab, 1); // `Text`
+    assert_eq!(st.caption_text_subtab, 0); // `Basic`
+
+    // `CaptionStyle::transform_text` respects `Original`, `Upper`, `Lower`, `Title`.
+    st.caption_style.case_mode = CaptionCaseMode::Original;
+    assert_eq!(st.caption_style.transform_text("halo Dunia 123"), "halo Dunia 123");
+    st.caption_style.case_mode = CaptionCaseMode::Upper;
+    assert_eq!(st.caption_style.transform_text("halo Dunia"), "HALO DUNIA");
+    st.caption_style.case_mode = CaptionCaseMode::Lower;
+    assert_eq!(st.caption_style.transform_text("HALO Dunia"), "halo dunia");
+    st.caption_style.case_mode = CaptionCaseMode::Title;
+    assert_eq!(st.caption_style.transform_text("halo dunia satu"), "Halo Dunia Satu");
+
+    // Generating captions selects ALL new clips & focuses Panel 2 on `Text > Basic`.
+    st.caption_inspector_tab = 0;
+    let added = st.apply_generated_captions(
+        vec![
+            CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: 0.2,
+                end_secs: 1.8,
+                text: "kalimat pertama".to_owned(),
+                bilingual_text: None,
+                filler_words: Vec::new(),
+                spoken_language: "Indonesian".to_owned(),
+                hidden: false,
+            },
+            CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: 2.0,
+                end_secs: 3.6,
+                text: "kalimat kedua".to_owned(),
+                bilingual_text: None,
+                filler_words: Vec::new(),
+                spoken_language: "Indonesian".to_owned(),
+                hidden: false,
+            },
+        ],
+        false,
+    );
+    assert_eq!(added, 2);
+    assert_eq!(st.selected_caption_clip_ids.len(), 2);
+    let id1 = st.caption_clips[0].id;
+    let id2 = st.caption_clips[1].id;
+    assert!(st.is_caption_clip_selected(id1));
+    assert!(st.is_caption_clip_selected(id2));
+    assert_eq!(st.caption_inspector_tab, 1);
+    assert_eq!(st.caption_text_subtab, 0);
+
+    // Single selection narrows to one clip; Ctrl+Click toggle adds/removes cleanly.
+    st.select_single_caption_clip(id1);
+    assert!(st.is_caption_clip_selected(id1));
+    assert!(!st.is_caption_clip_selected(id2));
+    st.toggle_caption_clip_selected(id2);
+    assert!(st.is_caption_clip_selected(id1));
+    assert!(st.is_caption_clip_selected(id2));
+
+    // Clicking empty timeline canvas (`clear_timeline_selection`) clears caption selection too.
+    st.clear_timeline_selection();
+    assert!(st.selected_caption_clip_id.is_none());
+    assert!(st.selected_caption_clip_ids.is_empty());
+
+    // Selecting both and deleting removes both clips at once.
+    st.select_single_caption_clip(id1);
+    st.toggle_caption_clip_selected(id2);
+    assert!(st.delete_selected_caption_clip());
+    assert!(st.caption_clips.is_empty());
+}
