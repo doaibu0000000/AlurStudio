@@ -129,8 +129,7 @@ pub fn show_project_inspector_panel(
         (GLOBAL_EDIT_ROWS[5].0, &editor_icons.proj_retouch, GLOBAL_EDIT_ROWS[5].1),
     ];
 
-    let make_colors_better_on = state.global_edits[0];
-    let extra_h = if make_colors_better_on { 38.0 } else { 0.0 };
+    let extra_h = [0usize, 3].into_iter().filter(|&i| state.global_edits[i]).count() as f32 * 38.0;
     let total_h = 34.0 + 24.0 + 34.0 + 58.0 + 20.0 + 26.0 + (items.len() as f32) * 44.0 + extra_h + 12.0;
     let max_scroll = (total_h - body_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| body_rect.contains(p))) {
@@ -263,7 +262,7 @@ pub fn show_project_inspector_panel(
         // 6. Global edits cards (`FixedFunctionAssistantItem.qml`: `height: 40`, `radius: 8`, `spacing: 4`,
         //    translucent `rgba(255,255,255,11)` fill + crisp `1px` `rgba(255,255,255,21)` border).
         for (idx, &(label, icon_tex, has_chevron)) in items.iter().enumerate() {
-            let expanded = idx == 0 && state.global_edits[0];
+            let expanded = matches!(idx, 0 | 3) && state.global_edits[idx];
             let card_h = if expanded { 78.0 } else { 40.0 };
             let card_rect = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, card_h));
             let header_rect_row = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(content_w, 40.0));
@@ -411,118 +410,20 @@ pub fn show_project_inspector_panel(
             }
 
             if expanded {
-                ui.painter().rect_filled(
-                    Rect::from_min_size(
-                        Pos2::new((card_rect.min.x + 12.0).round(), (y + 40.0).round()),
-                        Vec2::new((card_rect.width() - 24.0).max(20.0), 1.0),
-                    ),
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 18),
-                );
-
-                let val_id = egui::Id::NULL.with("ed_proj_ge_colors_val");
-                let mut val = ui.ctx().data(|d| d.get_temp::<f32>(val_id)).unwrap_or(52.0);
-                let sy = (y + 59.0).round();
-                let box_w = 56.0;
-                let box_rect = Rect::from_min_size(
-                    Pos2::new((card_rect.max.x - 12.0 - box_w).round(), (sy - 10.0).round()),
-                    Vec2::new(box_w, 20.0),
-                );
-                let track_min = (card_rect.min.x + 14.0).round();
-                let track_max = (box_rect.min.x - 12.0).max(track_min + 30.0);
-
-                let sl_hit = Rect::from_min_max(
-                    Pos2::new(track_min - 4.0, sy - 9.0),
-                    Pos2::new(track_max + 4.0, sy + 9.0),
-                )
-                .intersect(body_rect);
-                if sl_hit.is_positive() {
-                    let s_resp = ui.interact(sl_hit, egui::Id::NULL.with("ed_proj_ge_colors_sl"), Sense::click_and_drag());
-                    if s_resp.hovered() || s_resp.dragged() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if let Some(p) = s_resp.interact_pointer_pos().filter(|_| s_resp.clicked() || s_resp.dragged()) {
-                        let t = ((p.x - track_min) / (track_max - track_min)).clamp(0.0, 1.0);
-                        val = (t * 100.0).round();
-                        ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
-                    }
-                }
-
-                let t = (val / 100.0).clamp(0.0, 1.0);
-                let kx = track_min + t * (track_max - track_min);
-                ui.painter().hline(
-                    track_min..=track_max,
-                    sy,
-                    Stroke::new(2.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 56)),
-                );
-                ui.painter().line_segment(
-                    [Pos2::new(track_min, sy - 3.0), Pos2::new(track_min, sy + 3.0)],
-                    Stroke::new(1.5, Color32::from_rgb(0xE6, 0xE6, 0xE8)),
-                );
-                if kx > track_min + 0.5 {
-                    ui.painter().hline(
-                        track_min..=kx,
-                        sy,
-                        Stroke::new(2.2, Color32::from_rgb(0xE6, 0xE6, 0xE8)),
-                    );
-                }
-                ui.painter().rect_filled(
-                    Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(7.0, 13.0)),
-                    CornerRadius::same(3),
-                    Color32::from_rgb(0xF0, 0xF0, 0xF4),
-                );
-
-                // Split spinbox: `#18181A` value box + `3px` gap + `#3C3C40` `[↕]` arrow box.
-                let btn_w = 14.0;
-                let gap = 3.0;
-                let val_r = Rect::from_min_max(
-                    box_rect.min,
-                    Pos2::new((box_rect.max.x - btn_w - gap).round(), box_rect.max.y),
-                );
-                let btn_r = Rect::from_min_max(
-                    Pos2::new((box_rect.max.x - btn_w).round(), box_rect.min.y),
-                    box_rect.max,
-                );
-                let val_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
-                let btn_bg = Color32::from_rgb(0x3C, 0x3C, 0x40);
-                ui.painter().rect_filled(val_r, CornerRadius::same(4), val_bg);
-                ui.painter().rect_filled(btn_r, CornerRadius::same(4), btn_bg);
-                let btn_hit = btn_r.intersect(body_rect);
-                if btn_hit.is_positive() {
-                    let b_resp = ui.interact(btn_hit, egui::Id::NULL.with("ed_proj_ge_colors_spin"), Sense::click_and_drag());
-                    if b_resp.hovered() || b_resp.dragged() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if b_resp.clicked() {
-                        let cy = btn_r.center().y;
-                        let py = b_resp.interact_pointer_pos().map_or(cy, |p| p.y);
-                        val = (val + if py < cy { 1.0 } else { -1.0 }).clamp(0.0, 100.0);
-                        ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
-                    } else if b_resp.dragged() {
-                        let dy = b_resp.drag_delta().y;
-                        if dy.abs() > 0.5 {
-                            val = (val - dy * 0.5).round().clamp(0.0, 100.0);
-                            ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
-                        }
-                    }
-                }
-                let txt = format!("{val:.0}");
-                cleartype_text.paint_center_w(
+                let (key_prefix, default_val, tick_count) = if idx == 3 {
+                    ("ed_proj_ge_voice", 75.0_f32, 5usize)
+                } else {
+                    ("ed_proj_ge_colors", 52.0_f32, 1usize)
+                };
+                paint_global_edit_expanded_slider(
                     ui,
-                    val_r.center().round(),
-                    &txt,
-                    10.5,
-                    CtWeight::Regular,
-                    Color32::from_rgb(0xE0, 0xE0, 0xE6),
-                    val_bg,
+                    card_rect,
+                    body_rect,
+                    key_prefix,
+                    default_val,
+                    tick_count,
+                    cleartype_text,
                 );
-                let ax = btn_r.center().x;
-                let ay = btn_r.center().y;
-                let st = Stroke::new(1.35, Color32::from_rgb(0xE8, 0xE8, 0xEC));
-                ui.painter().line_segment([Pos2::new(ax - 2.3, ay - 2.2), Pos2::new(ax, ay - 4.4)], st);
-                ui.painter().line_segment([Pos2::new(ax, ay - 4.4), Pos2::new(ax + 2.3, ay - 2.2)], st);
-                ui.painter().line_segment([Pos2::new(ax - 2.3, ay + 2.2), Pos2::new(ax, ay + 4.4)], st);
-                ui.painter().line_segment([Pos2::new(ax, ay + 4.4), Pos2::new(ax + 2.3, ay + 2.2)], st);
             }
 
             y += card_h + 4.0;
@@ -530,6 +431,150 @@ pub fn show_project_inspector_panel(
     });
 
     None
+}
+
+/// Paints the expanded divider + `0..=100` intensity slider + split spinbox inside a checked Global edits card.
+#[allow(clippy::too_many_arguments)]
+fn paint_global_edit_expanded_slider(
+    ui: &mut egui::Ui,
+    card_rect: Rect,
+    body_rect: Rect,
+    key_prefix: &str,
+    default_val: f32,
+    tick_count: usize,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let y = card_rect.min.y;
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            Pos2::new((card_rect.min.x + 12.0).round(), (y + 40.0).round()),
+            Vec2::new((card_rect.width() - 24.0).max(20.0), 1.0),
+        ),
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 18),
+    );
+
+    let val_id = egui::Id::NULL.with((key_prefix, "val"));
+    let mut val = ui.ctx().data(|d| d.get_temp::<f32>(val_id)).unwrap_or(default_val);
+    let sy = (y + 59.0).round();
+    let box_w = 56.0;
+    let box_rect = Rect::from_min_size(
+        Pos2::new((card_rect.max.x - 12.0 - box_w).round(), (sy - 10.0).round()),
+        Vec2::new(box_w, 20.0),
+    );
+    let track_min = (card_rect.min.x + 14.0).round();
+    let track_max = (box_rect.min.x - 12.0).max(track_min + 30.0);
+
+    let sl_hit = Rect::from_min_max(
+        Pos2::new(track_min - 4.0, sy - 9.0),
+        Pos2::new(track_max + 4.0, sy + 9.0),
+    )
+    .intersect(body_rect);
+    if sl_hit.is_positive() {
+        let s_resp = ui.interact(sl_hit, egui::Id::NULL.with((key_prefix, "sl")), Sense::click_and_drag());
+        if s_resp.hovered() || s_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if let Some(p) = s_resp
+            .interact_pointer_pos()
+            .filter(|_| s_resp.clicked() || s_resp.dragged())
+        {
+            let t = ((p.x - track_min) / (track_max - track_min)).clamp(0.0, 1.0);
+            val = (t * 100.0).round();
+            ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
+        }
+    }
+
+    let t = (val / 100.0).clamp(0.0, 1.0);
+    let kx = track_min + t * (track_max - track_min);
+    ui.painter().hline(
+        track_min..=track_max,
+        sy,
+        Stroke::new(2.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 56)),
+    );
+    if tick_count > 1 {
+        for ti in 0..tick_count {
+            let frac = ti as f32 / (tick_count - 1) as f32;
+            let tx = (track_min + frac * (track_max - track_min)).round();
+            let tc = if frac <= t + 0.005 {
+                Color32::from_rgb(0xE6, 0xE6, 0xE8)
+            } else {
+                Color32::from_rgb(0xD0, 0xD0, 0xD6)
+            };
+            ui.painter().line_segment(
+                [Pos2::new(tx, sy - 3.2), Pos2::new(tx, sy + 3.2)],
+                Stroke::new(1.4, tc),
+            );
+        }
+    } else {
+        ui.painter().line_segment(
+            [Pos2::new(track_min, sy - 3.0), Pos2::new(track_min, sy + 3.0)],
+            Stroke::new(1.5, Color32::from_rgb(0xE6, 0xE6, 0xE8)),
+        );
+    }
+    if kx > track_min + 0.5 {
+        ui.painter().hline(
+            track_min..=kx,
+            sy,
+            Stroke::new(2.2, Color32::from_rgb(0xE6, 0xE6, 0xE8)),
+        );
+    }
+    ui.painter().rect_filled(
+        Rect::from_center_size(Pos2::new(kx, sy), Vec2::new(7.0, 13.0)),
+        CornerRadius::same(3),
+        Color32::from_rgb(0xF0, 0xF0, 0xF4),
+    );
+
+    let btn_w = 14.0;
+    let gap = 3.0;
+    let val_r = Rect::from_min_max(
+        box_rect.min,
+        Pos2::new((box_rect.max.x - btn_w - gap).round(), box_rect.max.y),
+    );
+    let btn_r = Rect::from_min_max(
+        Pos2::new((box_rect.max.x - btn_w).round(), box_rect.min.y),
+        box_rect.max,
+    );
+    let val_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
+    let btn_bg = Color32::from_rgb(0x3C, 0x3C, 0x40);
+    ui.painter().rect_filled(val_r, CornerRadius::same(4), val_bg);
+    ui.painter().rect_filled(btn_r, CornerRadius::same(4), btn_bg);
+    let btn_hit = btn_r.intersect(body_rect);
+    if btn_hit.is_positive() {
+        let b_resp = ui.interact(btn_hit, egui::Id::NULL.with((key_prefix, "spin")), Sense::click_and_drag());
+        if b_resp.hovered() || b_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if b_resp.clicked() {
+            let cy = btn_r.center().y;
+            let py = b_resp.interact_pointer_pos().map_or(cy, |p| p.y);
+            val = (val + if py < cy { 1.0 } else { -1.0 }).clamp(0.0, 100.0);
+            ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
+        } else if b_resp.dragged() {
+            let dy = b_resp.drag_delta().y;
+            if dy.abs() > 0.5 {
+                val = (val - dy * 0.5).round().clamp(0.0, 100.0);
+                ui.ctx().data_mut(|d| d.insert_temp(val_id, val));
+            }
+        }
+    }
+    let txt = format!("{val:.0}");
+    cleartype_text.paint_center_w(
+        ui,
+        val_r.center().round(),
+        &txt,
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0xE0, 0xE0, 0xE6),
+        val_bg,
+    );
+    let ax = btn_r.center().x;
+    let ay = btn_r.center().y;
+    let st = Stroke::new(1.35, Color32::from_rgb(0xE8, 0xE8, 0xEC));
+    ui.painter().line_segment([Pos2::new(ax - 2.3, ay - 2.2), Pos2::new(ax, ay - 4.4)], st);
+    ui.painter().line_segment([Pos2::new(ax, ay - 4.4), Pos2::new(ax + 2.3, ay - 2.2)], st);
+    ui.painter().line_segment([Pos2::new(ax - 2.3, ay + 2.2), Pos2::new(ax, ay + 4.4)], st);
+    ui.painter().line_segment([Pos2::new(ax, ay + 4.4), Pos2::new(ax + 2.3, ay + 2.2)], st);
 }
 
 /// Renders CapCut's `Select source frame` modal dialog triggered by
