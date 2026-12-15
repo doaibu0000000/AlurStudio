@@ -36,6 +36,7 @@ use crate::svg_icons::SidebarIconTextures;
 use crate::video_inspector;
 
 
+mod captions_panel_ui;
 mod media_context_menu;
 mod media_generate_ui;
 mod media_panel;
