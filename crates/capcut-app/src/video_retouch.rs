@@ -171,7 +171,31 @@ pub fn render_retouch_sub_tab(
         _ => 1600.0,
     };
     let max_scroll = (total_h - scroll_rect.height()).max(0.0);
-    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
+    let focus_auto_id = egui::Id::NULL.with("ed_vret_focus_auto");
+    let focus_auto = ui.ctx().data(|d| d.get_temp::<bool>(focus_auto_id)).unwrap_or(false);
+    if focus_auto {
+        let mut px = left_x;
+        let mut rows = 1usize;
+        for &lbl in &TOP_PILLS {
+            let tw = cleartype_text.measure_width(
+                ui,
+                lbl,
+                10.5,
+                CtWeight::Medium,
+                Color32::WHITE,
+                Color32::from_rgb(0x3A, 0x3A, 0x3E),
+            );
+            let pw = (tw + 20.0).round();
+            if px + pw > right_x + 1.0 && px > left_x {
+                px = left_x;
+                rows += 1;
+            }
+            px += pw + 6.0;
+        }
+        let pills_h = (rows as f32) * 22.0 + ((rows - 1) as f32) * 6.0 + 8.0;
+        *scroll_y = (pills_h + 8.0 + 38.0).clamp(0.0, max_scroll);
+        ui.ctx().data_mut(|d| d.insert_temp(focus_auto_id, false));
+    } else if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| scroll_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.1 {
             *scroll_y = (*scroll_y - dy).clamp(0.0, max_scroll);
@@ -488,7 +512,8 @@ fn paint_retouch_section_header(
     uv: Rect,
 ) -> bool {
     let chk_id = egui::Id::NULL.with((id_key, "chk"));
-    let mut checked = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(false);
+    let default_checked = id_key == "ed_vret_auto";
+    let mut checked = ui.ctx().data(|d| d.get_temp::<bool>(chk_id)).unwrap_or(default_checked);
     let cy = (y + 11.0).round();
     let chk = Rect::from_min_size(Pos2::new(left_x, (cy - 6.0).round()), Vec2::splat(12.0));
     if chk.expand(4.0).intersect(clip).is_positive() {
@@ -568,7 +593,15 @@ fn paint_portrait_grid(
             ui.painter().image(editor_icons.proj_vip_diamond.id(), Rect::from_min_size(Pos2::new(rect.min.x + 3.0, rect.min.y + 3.0), Vec2::splat(11.0)), uv, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 165));
         }
         if show_labels && !label.is_empty() {
-            cleartype_text.paint_center_w(ui, Pos2::new(rect.center().x.round(), (rect.max.y + 10.0).round()), label, 10.0, CtWeight::Regular, Color32::from_rgb(0x62, 0x62, 0x68), panel_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(rect.center().x.round(), (rect.max.y + 10.0).round()),
+                label,
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x9C, 0x9C, 0xA4),
+                panel_bg,
+            );
         }
     }
     let rows = items.len().div_ceil(cols);
