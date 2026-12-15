@@ -1689,6 +1689,7 @@ pub fn show_editor_workspace(
     }
     show_share_project_dialog(ui, full, state, ui_state, cleartype_text);
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
+    show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
     show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);

@@ -5381,7 +5381,8 @@ pub(super) fn show_media_panel(
         }
         ui.painter().image(editor_icons.brand_settings.id(), Rect::from_center_size(set_rect.center(), Vec2::splat(16.0)), uv, Color32::WHITE);
         if set_resp.clicked() {
-            ui_state.show_toast("Brand kit settings ready", now);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_brand_no_access_open"), true));
         }
 
         // Centered empty state: brand tag icon + 2-line message.

@@ -142,16 +142,75 @@ pub(super) fn show_empty_export_alert_dialog(
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
-    if !ui_state.empty_export_alert_open {
+    let mut open = ui_state.empty_export_alert_open;
+    show_warning_ok_alert_dialog(
+        ui,
+        parent_rect,
+        "ed_empty_export_alert",
+        &mut open,
+        280.0,
+        220.0,
+        &["Couldn't export. Timeline is", "empty."],
+        &[
+            "Couldn't export, as there are no clips on the",
+            "timeline. Add some clips and try again.",
+        ],
+        editor_icons,
+        cleartype_text,
+    );
+    ui_state.empty_export_alert_open = open;
+}
+
+/// CapCut 10.0 `Media > Brand assets` settings gear (`⚙`) `"No access"` popup dialog.
+pub(super) fn show_brand_no_access_alert_dialog(
+    ui: &mut egui::Ui,
+    parent_rect: Rect,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let open_id = egui::Id::NULL.with("ed_brand_no_access_open");
+    let mut open = ui.ctx().data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+    show_warning_ok_alert_dialog(
+        ui,
+        parent_rect,
+        "ed_brand_no_access",
+        &mut open,
+        280.0,
+        192.0,
+        &["No access"],
+        &["Manage brand assets in \"Brand kit\"."],
+        editor_icons,
+        cleartype_text,
+    );
+    ui.ctx().data_mut(|d| d.insert_temp(open_id, open));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_warning_ok_alert_dialog(
+    ui: &mut egui::Ui,
+    parent_rect: Rect,
+    id_prefix: &str,
+    open: &mut bool,
+    modal_w: f32,
+    modal_h: f32,
+    title_lines: &[&str],
+    subtitle_lines: &[&str],
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !*open {
         return;
     }
     if ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
-        ui_state.empty_export_alert_open = false;
+        *open = false;
         return;
     }
 
     // Dimmed modal backdrop (`Order::Middle`) blocking interaction with the workspace beneath.
-    egui::Area::new(egui::Id::NULL.with("ed_empty_export_alert_backdrop"))
+    egui::Area::new(egui::Id::NULL.with((id_prefix, "backdrop")))
         .order(egui::Order::Middle)
         .fixed_pos(parent_rect.min)
         .interactable(true)
@@ -164,11 +223,9 @@ pub(super) fn show_empty_export_alert_dialog(
             );
         });
 
-    const MODAL_W: f32 = 280.0;
-    const MODAL_H: f32 = 220.0;
     let modal_pos = Pos2::new(
-        (parent_rect.center().x - MODAL_W * 0.5).round(),
-        (parent_rect.center().y - MODAL_H * 0.5).round(),
+        (parent_rect.center().x - modal_w * 0.5).round(),
+        (parent_rect.center().y - modal_h * 0.5).round(),
     );
     let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
     let modal_border = Color32::from_rgb(0x35, 0x35, 0x35);
@@ -176,13 +233,13 @@ pub(super) fn show_empty_export_alert_dialog(
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut dismiss = false;
 
-    egui::Area::new(egui::Id::NULL.with("ed_empty_export_alert_dialog"))
+    egui::Area::new(egui::Id::NULL.with((id_prefix, "dialog")))
         .order(egui::Order::Foreground)
         .fixed_pos(modal_pos)
         .constrain(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(MODAL_W, MODAL_H), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(modal_w, modal_h), Sense::hover());
             let shadow = egui::Shadow {
                 offset: [0, 10],
                 blur: 28,
@@ -212,54 +269,39 @@ pub(super) fn show_empty_export_alert_dialog(
                 Color32::WHITE,
             );
 
-            // `titleText`: `LVFont.H5Headline16` (`White0`), 2 centered lines.
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(cx, (icon_rect.max.y + 24.0).round()),
-                "Couldn't export. Timeline is",
-                15.0,
-                CtWeight::SemiBold,
-                Color32::WHITE,
-                modal_bg,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(cx, (icon_rect.max.y + 43.0).round()),
-                "empty.",
-                15.0,
-                CtWeight::SemiBold,
-                Color32::WHITE,
-                modal_bg,
-            );
+            let mut text_y = (icon_rect.max.y + 20.0).round();
+            for (li, &line) in title_lines.iter().enumerate() {
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(cx, (text_y + li as f32 * 19.0).round()),
+                    line,
+                    15.0,
+                    CtWeight::SemiBold,
+                    Color32::WHITE,
+                    modal_bg,
+                );
+            }
+            text_y += (title_lines.len() as f32) * 19.0 + 4.0;
+            for (li, &line) in subtitle_lines.iter().enumerate() {
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(cx, (text_y + li as f32 * 14.0).round()),
+                    line,
+                    11.0,
+                    CtWeight::Regular,
+                    sub_color,
+                    modal_bg,
+                );
+            }
 
-            // `subTitleText`: `LVFont.SubtitleRegular12` (`Text_Tertiary`), 2 centered lines.
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(cx, (icon_rect.max.y + 66.0).round()),
-                "Couldn't export, as there are no clips on the",
-                11.0,
-                CtWeight::Regular,
-                sub_color,
-                modal_bg,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(cx, (icon_rect.max.y + 80.0).round()),
-                "timeline. Add some clips and try again.",
-                11.0,
-                CtWeight::Regular,
-                sub_color,
-                modal_bg,
-            );
-
-            // Full-width bottom primary `OK` button (`248×24`, `margins: 16`, `r=4`).
+            // Full-width bottom primary `OK` button (`margins: 16`, `r=4`).
             let btn_rect = Rect::from_min_size(
                 Pos2::new((rect.min.x + 16.0).round(), (rect.max.y - 16.0 - 24.0).round()),
-                Vec2::new(MODAL_W - 32.0, 24.0),
+                Vec2::new(modal_w - 32.0, 24.0),
             );
             let btn_resp = ui.interact(
                 btn_rect,
-                egui::Id::NULL.with("ed_empty_export_alert_ok"),
+                egui::Id::NULL.with((id_prefix, "ok")),
                 Sense::click(),
             );
             let btn_bg = if btn_resp.is_pointer_button_down_on() {
@@ -287,7 +329,7 @@ pub(super) fn show_empty_export_alert_dialog(
         });
 
     if dismiss {
-        ui_state.empty_export_alert_open = false;
+        *open = false;
     }
 }
 
