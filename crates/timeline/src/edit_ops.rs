@@ -1437,6 +1437,30 @@ impl EditorWorkspaceState {
         true
     }
 
+    /// `Select all (Ctrl+A)`: matches CapCut 10.0 `MainTimeLineCanvasModelImpl::selectAllSegments`
+    /// (`VECreator.dll` `0x18273ed20..0x18273f188` + `0x1827df6b0` `isTrackLocked()`):
+    /// selects every clip across all unlocked tracks (Main Track, Overlay Video tracks, and
+    /// dedicated Audio tracks — including hidden/muted tracks and deactivated clips), skips clips
+    /// on locked tracks, preserves `timeline_playhead_secs`, and clears any Media bin selection.
+    pub fn select_all_timeline_clips(&mut self) -> bool {
+        if self.timeline_clips.is_empty() {
+            return false;
+        }
+        let ids: Vec<u64> = self
+            .timeline_clips
+            .iter()
+            .filter(|c| !self.is_track_locked(c.track_index))
+            .map(|c| c.id)
+            .collect();
+        if ids.is_empty() {
+            self.clear_timeline_selection();
+            return false;
+        }
+        self.clear_media_selection();
+        self.set_timeline_clip_selection(ids);
+        true
+    }
+
     /// `Paste (Ctrl+V)`: pastes copied Timeline clip(s) at `timeline_playhead_secs` preserving
     /// relative timing, transforms, and volume in one undoable edit.
     pub fn paste_timeline_clips_at_playhead(&mut self, clips: &[TimelineClip]) -> Vec<u64> {

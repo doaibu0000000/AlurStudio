@@ -8034,3 +8034,157 @@ fn timeline_clip_trim_video_audio_clamp_photo_extend_and_live_player_preview_e2e
     assert!(st.undo_timeline(), "Extending photo records an undoable snapshot");
     assert!((st.timeline_duration_secs() - 5.0).abs() < 1e-3, "Undo restores original 5.0s photo duration");
 }
+
+#[test]
+fn ctrl_a_select_all_timeline_clips_and_guards_e2e_rea() {
+    // Full headless E2E reproducing CapCut 10.0 `Ctrl+A` (`VEKeymap` `0x181c3b974` ->
+    // `MainTimeLineCanvasModelImpl::selectAllSegments` `0x18273ed20`):
+    // selects Photo + Video on Main Track + Audio on dedicated Audio track simultaneously,
+    // skips locked tracks, preserves playhead & active select tool, yields to text editing,
+    // and pairs seamlessly with batch `Delete` + `Ctrl+Z` undo.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    let (p_mid, _) = st.upsert_imported_media(
+        "C:/Media/photo.jpg".into(),
+        "photo.jpg".into(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "08:00:00".into(),
+    );
+    let (v_mid, _) = st.upsert_imported_media(
+        "C:/Media/car.mp4".into(),
+        "ClipDown.App_car.mp4".into(),
+        MediaAssetKind::Video,
+        53.533,
+        1080,
+        1920,
+        30.0,
+        "08:00:01".into(),
+    );
+    let (a_mid, _) = st.upsert_imported_media(
+        "C:/Media/1214.MP3".into(),
+        "1214.MP3".into(),
+        MediaAssetKind::Audio,
+        53.600,
+        0,
+        0,
+        30.0,
+        "08:00:02".into(),
+    );
+    let c_photo = st.add_media_to_timeline(p_mid, 0.0, 1.0, "08:00:03".into()).unwrap();
+    st.timeline_playhead_secs = 5.0;
+    let c_video = st.add_media_to_timeline(v_mid, 0.0, 1.0, "08:00:04".into()).unwrap();
+    st.timeline_playhead_secs = 0.0;
+    let c_audio = st.add_media_to_timeline(a_mid, 0.0, 1.0, "08:00:05".into()).unwrap();
+    st.timeline_playhead_secs = 50.0;
+    st.timeline.select_tool = TimelineSelectTool::Split;
+    st.select_single_media(v_mid);
+    st.clear_timeline_selection();
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1262.0, 650.0));
+    let rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(0.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            win.max,
+        ),
+        &st,
+    );
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>| {
+        frame_t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            poll_media_imports_and_playback(ui, st, ui_st);
+            show_timeline_panel(ui, rects.timeline, st, ui_st, &icons, &mut ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+    let ctrl_mod = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..egui::Modifiers::NONE
+    };
+    let ctrl_a_ev = || {
+        vec![
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl_mod,
+            },
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: ctrl_mod,
+            },
+        ]
+    };
+
+    // 1. Pressing `Ctrl+A` selects Photo + Video + Audio across all unlocked tracks, clears Media
+    //    selection, preserves playhead at `50.0s`, and does NOT trigger `A` (`Select mode`).
+    step(&mut st, &mut ui_st, ctrl_a_ev());
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c_photo, c_video, c_audio]);
+    assert!(st.selected_media_id.is_none());
+    assert!((st.timeline_playhead_secs - 50.0).abs() < 1e-6);
+    assert_eq!(st.timeline.select_tool, TimelineSelectTool::Split);
+
+    // 2. Lock Audio track -> clear -> `Ctrl+A` selects only unlocked Main Track clips.
+    st.toggle_track_locked(audio_track_index(0));
+    st.clear_timeline_selection();
+    step(&mut st, &mut ui_st, ctrl_a_ev());
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c_photo, c_video]);
+    st.toggle_track_locked(audio_track_index(0));
+
+    // 3. While editing title (text input active), `Ctrl+A` does not hijack Timeline selection.
+    st.clear_timeline_selection();
+    ui_st.editing_title = true;
+    step(&mut st, &mut ui_st, ctrl_a_ev());
+    assert!(st.selected_timeline_clip_ids_effective().is_empty());
+    ui_st.editing_title = false;
+
+    // 4. `Ctrl+A` followed by `Delete` removes all 3 clips in one undoable edit, and `Ctrl+Z` restores all 3.
+    step(&mut st, &mut ui_st, ctrl_a_ev());
+    assert_eq!(st.selected_timeline_clip_ids_effective().len(), 3);
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(st.timeline_clips.is_empty());
+    step(
+        &mut st,
+        &mut ui_st,
+        vec![egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl_mod,
+        }],
+    );
+    assert_eq!(st.timeline_clips.len(), 3);
+}

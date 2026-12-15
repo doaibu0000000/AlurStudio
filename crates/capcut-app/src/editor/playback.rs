@@ -1006,7 +1006,43 @@ pub(super) fn dispatch_editor_shortcuts(
         ui_state.show_toast("Marker added at playhead", now);
     }
 
-    if pressed("tl_select_by_clip") {
+    let active_bindings = &sc.active_map().bindings;
+    let has_ctrl_a_binding = active_bindings
+        .iter()
+        .any(|(_, ks)| ks.len() == 2 && ks[0] == "Ctrl" && ks[1] == "A");
+    // CapCut 10.0 built-in `VEShortcut.selectAll` (`Ctrl+A`, `VEKeymap` `0x181c3b974`/`0x181c3fcfd`,
+    // `autoRepeat: false` -> `MainTimeLineCanvasModelImpl::selectAllSegments` `0x18273ed20`).
+    let ctrl_a_pressed = !has_ctrl_a_binding
+        && !ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active)
+        && ui_state.trimming_clip.is_none()
+        && ui.input(|i| {
+            i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if (modifiers.ctrl || modifiers.command) && !modifiers.alt && !modifiers.shift
+                )
+            })
+        });
+    if ctrl_a_pressed {
+        let was_media_selected = state.selected_media_id.is_some();
+        if state.select_all_timeline_clips() {
+            if was_media_selected {
+                ui_state.media_preview_axis_hover = None;
+                ui_state.media_preview_ended_by_hover = false;
+                if state.is_playing {
+                    state.is_playing = false;
+                    ui_state.stop_playback();
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+    } else if pressed("tl_select_by_clip") {
         state.select_clips_at_playhead();
     } else if pressed("tl_deselect") {
         state.clear_timeline_selection();
@@ -1090,7 +1126,6 @@ pub(super) fn dispatch_editor_shortcuts(
         }
     }
 
-    let active_bindings = &sc.active_map().bindings;
     let has_del_binding = active_bindings
         .iter()
         .any(|(_, ks)| ks.len() == 1 && ks[0] == "Del");
