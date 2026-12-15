@@ -736,15 +736,42 @@ pub fn format_capcut_compact_duration(duration_secs: f64) -> String {
     }
 }
 
-/// Builds the exact CapCut 10.0 `ExportCompileRightPanel.qml` metadata rows (`f_018.png`).
+/// Builds the exact CapCut 10.0 `ExportCompileRightPanel.qml` metadata rows
+/// (`VECreator.dll` `ExportCompileRightPanelModel` `0x1847de601..0x1847dfac1`):
+/// - Video mode (`video_enabled`): 9 rows (`Video Name`, `Duration`, `Size`, `Resolution`, `Bitrate`, `Codec`, `Format`, `Color space`, `Frame rate`).
+/// - Audio-only mode (`!video_enabled && audio_enabled && !gif_enabled && !captions_enabled`, `0x1847def91`):
+///   exact 4 rows (`Name`, `Duration`, `Size`, `Format` -> `MP3`/`WAV`/`AAC`/`FLAC`).
 #[must_use]
 pub fn build_compiling_summary_rows(
     settings: &ExportSettings,
     duration_secs: f64,
 ) -> Vec<(String, String)> {
     let est = estimate_export_size_bytes(settings, duration_secs);
+    let audio_only = !settings.video_enabled
+        && !settings.gif_enabled
+        && settings.audio_enabled
+        && !settings.captions_enabled;
+    if audio_only {
+        return vec![
+            ("Name:".to_owned(), settings.title.clone()),
+            (
+                "Duration:".to_owned(),
+                format_capcut_compact_duration(duration_secs),
+            ),
+            (
+                "Size:".to_owned(),
+                format!("{}(Estimated)", format_file_size(est)),
+            ),
+            ("Format:".to_owned(), settings.audio_format.label().to_owned()),
+        ];
+    }
+    let name_key = if settings.video_enabled {
+        "Video Name:"
+    } else {
+        "Name:"
+    };
     let mut rows = vec![
-        ("Video Name:".to_owned(), settings.title.clone()),
+        (name_key.to_owned(), settings.title.clone()),
         ("Duration:".to_owned(), format_capcut_compact_duration(duration_secs)),
         (
             "Size:".to_owned(),
