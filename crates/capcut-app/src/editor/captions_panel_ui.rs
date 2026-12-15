@@ -1,9 +1,10 @@
-//! CapCut 10.0 `Captions` tab left tree & workspace panels (`captions_panel_ui.rs`).
+//! `Captions` tab left tree & workspace panels (`captions_panel_ui.rs`).
 //!
 //! Renders the 4-item left navigation tree (`Auto captions`, `Templates v`, `Auto lyrics`,
 //! `Add captions`), `Auto captions` (`Spoken language`, `Bilingual captions ◆`,
-//! `Identify filler words ◆`, `[ ] Delete current captions` + `Generate ◆ Pro`), and
-//! `Auto lyrics` (`Lyrics language` = `English`, `[ ] Delete current lyrics` + `Generate lyrics ◆ Pro`).
+//! `Identify filler words ◆`, `[ ] Delete current captions` + `Generate ◆ Pro`),
+//! `Auto lyrics` (`Lyrics language` = `English`, `[ ] Delete current lyrics` + `Generate lyrics ◆ Pro`),
+//! and `Add captions` (`Import file` dropzone for SRT, LRC, and ASS files).
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
@@ -278,27 +279,15 @@ pub(super) fn render_captions_panel_content(
         return;
     }
     if active_nav == 3 {
-        let btn_r = Rect::from_center_size(content_rect.center().round(), Vec2::new(148.0, 32.0));
-        let r = ui.interact(btn_r, egui::Id::NULL.with("ed_cap_add_btn"), Sense::click());
-        let bg = if r.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            rgb(EditorPalette::BRAND_CYAN_HOVER)
-        } else {
-            rgb(EditorPalette::BRAND_CYAN)
-        };
-        ui.painter().rect_filled(btn_r, CornerRadius::same(6), bg);
-        cleartype_text.paint_center_w(
+        render_add_captions_import_dropzone(
             ui,
-            btn_r.center().round(),
-            "+ Add default caption",
-            11.5,
-            CtWeight::SemiBold,
-            Color32::WHITE,
-            bg,
+            Rect::from_min_size(Pos2::new(left_x, (content_rect.min.y + 15.0).round()), Vec2::new(inner_w, 138.0)),
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            uv,
+            now,
         );
-        if r.clicked() {
-            ui_state.show_toast("Added caption clip to timeline", now);
-        }
         return;
     }
 
@@ -710,6 +699,76 @@ fn paint_chevron(painter: &egui::Painter, center: Pos2, up: bool, color: Color32
     } else {
         painter.line_segment([Pos2::new(center.x - 3.2, center.y - 1.6), Pos2::new(center.x, center.y + 1.6)], st);
         painter.line_segment([Pos2::new(center.x, center.y + 1.6), Pos2::new(center.x + 3.2, center.y - 1.6)], st);
+    }
+}
+
+fn render_add_captions_import_dropzone(
+    ui: &mut egui::Ui,
+    drop_rect: Rect,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    now: f64,
+) {
+    let resp = ui.interact(drop_rect, egui::Id::NULL.with("ed_cap_import_dropzone"), Sense::click());
+    let bg = if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(0x4F, 0x4F, 0x4F)
+    } else {
+        rgb(EditorPalette::IMPORT_BOX_BG)
+    };
+    ui.painter().rect_filled(drop_rect, CornerRadius::same(8), bg);
+    super::paint_dashed_rounded_rect(
+        ui.painter(),
+        drop_rect.shrink(0.5),
+        7.5,
+        1.0,
+        Color32::from_rgb(0x46, 0x46, 0x49),
+        1.0,
+        2.0,
+    );
+
+    let title = "Import file";
+    let title_fg = Color32::from_rgb(0xE0, 0xE0, 0xE0);
+    let tw = cleartype_text.measure_width(ui, title, 14.0, CtWeight::SemiBold, title_fg, bg);
+    let row_w = 18.0 + 9.0 + tw;
+    let row_cy = (drop_rect.center().y - 12.0).round();
+    let circle_c = Pos2::new((drop_rect.center().x - row_w * 0.5 + 9.0).round(), row_cy);
+    ui.painter().circle_filled(circle_c, 9.0, rgb(EditorPalette::BRAND_CYAN));
+    ui.painter().image(
+        editor_icons.import_plus.id(),
+        Rect::from_center_size(circle_c, Vec2::splat(18.0)),
+        uv,
+        Color32::WHITE,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((circle_c.x + 18.0).round(), row_cy),
+        title,
+        14.0,
+        CtWeight::SemiBold,
+        title_fg,
+        bg,
+    );
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(drop_rect.center().x.round(), (row_cy + 24.0).round()),
+        "Supported file formats: SRT, LRC, and ASS",
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x94, 0x94, 0x94),
+        bg,
+    );
+
+    if resp.clicked() {
+        if let Some(path) = super::media_context_menu::pick_single_file_win32(
+            "Import caption file",
+            "Caption Files (*.srt;*.lrc;*.ass)\0*.srt;*.lrc;*.ass\0All Files (*.*)\0*.*\0\0",
+        ) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("captions");
+            ui_state.show_toast(format!("Imported caption file: {name}"), now);
+        }
     }
 }
 
