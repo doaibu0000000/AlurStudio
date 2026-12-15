@@ -284,11 +284,24 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
     }
 
-    // Optional Bilingual captions (`pc_caption_menu_translate`).
+    // Optional Bilingual captions (`pc_caption_menu_translate`): real translation for all 23
+    // CapCut bilingual target languages with clean offline fallback.
     if let Some(target_lang) = req.bilingual_language.as_deref() {
-        set_progress(progress, ctx, 900);
-        for clip in &mut clips {
-            clip.bilingual_text = Some(translate_caption_offline(&clip.text, target_lang));
+        set_progress(progress, ctx, 920);
+        let source_texts: Vec<String> = clips.iter().map(|c| c.text.clone()).collect();
+        let translated = translate_captions_batch(
+            &source_texts,
+            &req.spoken_language,
+            target_lang,
+            cancel_flag,
+        );
+        if cancel_flag.load(Ordering::Relaxed) {
+            return AutoCaptionOutcome::Cancelled;
+        }
+        for (clip, bi) in clips.iter_mut().zip(translated.into_iter()) {
+            if !bi.trim().is_empty() {
+                clip.bilingual_text = Some(bi);
+            }
         }
     }
 
@@ -1085,8 +1098,248 @@ pub(super) fn detect_filler_words(text: &str) -> Vec<String> {
     found
 }
 
-/// Lightweight offline bilingual line generator so `Bilingual captions` produces a dual-line
-/// subtitle track immediately without requiring external cloud credentials.
+/// Maps all 23 CapCut 10.0 `Bilingual captions` target languages to BCP-47 translation codes.
+#[must_use]
+pub(super) fn bilingual_language_to_translate_code(target_language: &str) -> &'static str {
+    match target_language.trim() {
+        "Arabic" => "ar",
+        "Bengali" => "bn",
+        "Burmese" => "my",
+        "Chinese" => "zh-CN",
+        "Dutch" => "nl",
+        "English" => "en",
+        "French" => "fr",
+        "German" => "de",
+        "Indonesian" => "id",
+        "Italian" => "it",
+        "Japanese" => "ja",
+        "Kazakh" => "kk",
+        "Korean" => "ko",
+        "Malay" => "ms",
+        "Filipino" => "tl",
+        "Polish" => "pl",
+        "Portuguese" | "Portuguese (Brazil)" => "pt",
+        "Romanian" => "ro",
+        "Russian" => "ru",
+        "Spanish" | "Spanish (Latam)" => "es",
+        "Thai" => "th",
+        "Turkish" => "tr",
+        "Vietnamese" => "vi",
+        _ => "en",
+    }
+}
+
+/// Parses translated text segments from the standard `translate_a/single` JSON response
+/// (`[[["translated","orig",...],...],...]`) without adding external JSON dependencies.
+#[must_use]
+pub(super) fn parse_google_translate_json(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    let read_json_string = |idx: &mut usize| -> Option<String> {
+        skip_ws(idx);
+        if *idx >= bytes.len() || bytes[*idx] != b'"' {
+            return None;
+        }
+        *idx += 1;
+        let mut out = String::new();
+        while *idx < bytes.len() {
+            let b = bytes[*idx];
+            *idx += 1;
+            if b == b'"' {
+                return Some(out);
+            }
+            if b == b'\\' && *idx < bytes.len() {
+                let esc = bytes[*idx];
+                *idx += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' if *idx + 4 <= bytes.len() => {
+                        if let Ok(hex) = std::str::from_utf8(&bytes[*idx..*idx + 4]) {
+                            if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                                if let Some(ch) = char::from_u32(cp) {
+                                    out.push(ch);
+                                }
+                            }
+                        }
+                        *idx += 4;
+                    }
+                    other => out.push(other as char),
+                }
+            } else {
+                let start = *idx - 1;
+                while *idx < bytes.len() && bytes[*idx] != b'"' && bytes[*idx] != b'\\' {
+                    *idx += 1;
+                }
+                if let Ok(chunk) = std::str::from_utf8(&bytes[start..*idx]) {
+                    out.push_str(chunk);
+                }
+            }
+        }
+        None
+    };
+
+    skip_ws(&mut i);
+    if i >= bytes.len() || bytes[i] != b'[' {
+        return None;
+    }
+    i += 1;
+    skip_ws(&mut i);
+    if i >= bytes.len() || bytes[i] != b'[' {
+        return None;
+    }
+    i += 1;
+
+    let mut combined = String::new();
+    loop {
+        skip_ws(&mut i);
+        if i >= bytes.len() || bytes[i] == b']' {
+            break;
+        }
+        if bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if bytes[i] != b'[' {
+            break;
+        }
+        i += 1;
+        if let Some(seg) = read_json_string(&mut i) {
+            combined.push_str(&seg);
+        }
+        // Skip remainder of inner `[...]` tuple cleanly (respecting strings & nested brackets).
+        let mut depth = 1usize;
+        let mut in_str = false;
+        while i < bytes.len() && depth > 0 {
+            let b = bytes[i];
+            i += 1;
+            if in_str {
+                if b == b'\\' && i < bytes.len() {
+                    i += 1;
+                } else if b == b'"' {
+                    in_str = false;
+                }
+            } else {
+                match b {
+                    b'"' => in_str = true,
+                    b'[' => depth += 1,
+                    b']' => depth -= 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let trimmed = combined.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Translates a batch of caption strings into `target_language` via `curl.exe` with cancellation
+/// support and automatic per-line fallback to `translate_caption_offline` when offline.
+fn translate_captions_batch(
+    texts: &[String],
+    source_language: &str,
+    target_language: &str,
+    cancel_flag: &AtomicBool,
+) -> Vec<String> {
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let sl = spoken_language_to_whisper_code(source_language);
+    let tl = bilingual_language_to_translate_code(target_language);
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+
+    let mut out = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(10) {
+        if cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        let joined = chunk.join("\n");
+        let query_arg = format!("q={joined}");
+        let sl_arg = format!("sl={sl}");
+        let tl_arg = format!("tl={tl}");
+        let translated_batch = hidden_cmd(curl_bin)
+            .args([
+                "-sS",
+                "--max-time",
+                "8",
+                "--get",
+                "https://translate.googleapis.com/translate_a/single",
+                "--data-urlencode",
+                "client=gtx",
+                "--data-urlencode",
+                &sl_arg,
+                "--data-urlencode",
+                &tl_arg,
+                "--data-urlencode",
+                "dt=t",
+                "--data-urlencode",
+                &query_arg,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| parse_google_translate_json(&String::from_utf8_lossy(&o.stdout)));
+
+        if let Some(batch_text) = translated_batch {
+            let lines: Vec<String> = batch_text
+                .lines()
+                .map(clean_caption_cue_text)
+                .filter(|l| !l.is_empty())
+                .collect();
+            if lines.len() == chunk.len() {
+                out.extend(lines);
+                continue;
+            }
+        }
+        // Per-line fallback if batch line count shifted or network is unavailable.
+        for item in chunk {
+            if cancel_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let single = hidden_cmd(curl_bin)
+                .args([
+                    "-sS",
+                    "--max-time",
+                    "5",
+                    "--get",
+                    "https://translate.googleapis.com/translate_a/single",
+                    "--data-urlencode",
+                    "client=gtx",
+                    "--data-urlencode",
+                    &sl_arg,
+                    "--data-urlencode",
+                    &tl_arg,
+                    "--data-urlencode",
+                    "dt=t",
+                    "--data-urlencode",
+                    &format!("q={item}"),
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| parse_google_translate_json(&String::from_utf8_lossy(&o.stdout)))
+                .map(|s| clean_caption_cue_text(&s))
+                .filter(|s| !s.is_empty());
+            out.push(single.unwrap_or_else(|| translate_caption_offline(item, target_language)));
+        }
+    }
+    out
+}
+
+/// Lightweight offline bilingual line generator fallback when no internet connection is available.
 #[must_use]
 pub(super) fn translate_caption_offline(text: &str, target_language: &str) -> String {
     let lower = text.trim().to_lowercase();
@@ -1225,5 +1478,19 @@ mod tests {
         assert!(id_chunks.len() >= 3);
         assert!(id_chunks.iter().all(|c| !c.text.ends_with('.')));
         assert!(id_chunks.iter().all(|c| c.end_secs - c.start_secs >= 0.25));
+
+        // Bilingual target language code mapping & JSON response parser (`media_1797378990868_63f8378b.png`).
+        assert_eq!(bilingual_language_to_translate_code("Arabic"), "ar");
+        assert_eq!(bilingual_language_to_translate_code("Chinese"), "zh-CN");
+        assert_eq!(bilingual_language_to_translate_code("English"), "en");
+        assert_eq!(bilingual_language_to_translate_code("Indonesian"), "id");
+        assert_eq!(bilingual_language_to_translate_code("Portuguese (Brazil)"), "pt");
+        assert_eq!(bilingual_language_to_translate_code("Spanish (Latam)"), "es");
+        assert_eq!(bilingual_language_to_translate_code("Vietnamese"), "vi");
+        let sample_json = r#"[[["Now you can make animations like this\n","sekarang lu bisa bikin animasi kayak gini\n",null,null,3],["Follow me to learn AI","follow gua buat belajar AI",null,null,3]],null,"id"]"#;
+        assert_eq!(
+            parse_google_translate_json(sample_json),
+            Some("Now you can make animations like this\nFollow me to learn AI".to_owned())
+        );
     }
 }
