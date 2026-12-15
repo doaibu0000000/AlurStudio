@@ -515,7 +515,8 @@ impl ExportFinishShareState {
             ctx.request_repaint();
 
             // Center-crop to exact 9:16 portrait preview (`360×640`) with fast x264 encode.
-            let crop_vf = "crop='min(iw,trunc(ih*9/16/2)*2)':'min(ih,trunc(iw*16/9/2)*2)':(iw-ow)/2:(ih-oh)/2,scale=360:640:flags=lanczos";
+            // `fast_bilinear` keeps 8K -> 360×640 smart-crop preview generation responsive on CPU.
+            let crop_vf = "crop='min(iw,trunc(ih*9/16/2)*2)':'min(ih,trunc(iw*16/9/2)*2)':(iw-ow)/2:(ih-oh)/2,scale=360:640:flags=fast_bilinear";
             let mut child = match hidden_command("ffmpeg")
                 .args([
                     "-y",
@@ -566,13 +567,16 @@ impl ExportFinishShareState {
             let reader_handle = std::thread::spawn(move || {
                 let Some(out) = stdout else { return };
                 let r = BufReader::new(out);
+                let mut max_pct: u8 = 5;
                 for line in r.lines().map_while(Result::ok) {
                     if cancel_p.load(Ordering::Relaxed) {
                         break;
                     }
                     if let Some(val) = line.strip_prefix("out_time_us=") {
                         if let Ok(us) = val.trim().parse::<f64>() {
-                            let pct = ((us / dur_us) * 95.0).clamp(5.0, 95.0).round() as u8;
+                            let pct = (((us / dur_us) * 95.0).clamp(5.0, 95.0).round() as u8)
+                                .max(max_pct);
+                            max_pct = pct;
                             let _ = tx_p.send(SmartCropEvent::Progress(pct));
                             ctx_p.request_repaint();
                         }
