@@ -5464,6 +5464,20 @@ pub(super) fn show_media_panel(
         if resp.clicked() {
             ui_state.show_toast("Syncing assets from Dreamina...", now);
         }
+    } else if state.active_media_tab == MediaMainTab::Media
+        && state.selected_tree_child == MediaTreeChild::AiImage
+    {
+        super::media_generate_ui::render_ai_image_generate_panel(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+        );
     } else if state.active_media_tab == MediaMainTab::Text {
         show_text_panel_content(
             ui,
