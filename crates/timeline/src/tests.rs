@@ -1922,3 +1922,84 @@ fn trim_clip_bounds_video_audio_clamped_photo_extends_to_3h_rea() {
     assert!((ov_v.trim_in_secs - 1.0).abs() < 1e-4);
     assert!((ov_v.end_secs() - 7.0).abs() < 1e-4);
 }
+
+#[test]
+fn select_all_timeline_clips_matches_capcut_10_rea() {
+    // CapCut 10.0 `MainTimeLineCanvasModelImpl::selectAllSegments` (`VECreator.dll` `0x18273ed20`):
+    // selects every clip across all unlocked tracks (Main, Overlay, Audio — including hidden, muted,
+    // and deactivated clips), skips locked tracks (`0x1827df6b0`), keeps playhead stationary, and
+    // clears any active Media bin selection.
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    let img_mid = st.add_imported_media(
+        "C:/Media/photo.jpg".to_owned(),
+        "photo.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "08:00:00".to_owned(),
+    );
+    let vid_mid = st.add_imported_media(
+        "C:/Media/car.mp4".to_owned(),
+        "car.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.533,
+        1080,
+        1920,
+        30.0,
+        "08:00:01".to_owned(),
+    );
+    let aud_mid = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        53.600,
+        0,
+        0,
+        30.0,
+        "08:00:02".to_owned(),
+    );
+
+    // 1. Empty timeline: clean no-op preserving Media bin selection.
+    st.select_single_media(vid_mid);
+    assert!(!st.select_all_timeline_clips());
+    assert_eq!(st.selected_media_id, Some(vid_mid));
+
+    // 2. Populated multi-track timeline (Photo [0..5s] + Video [5..58.5s] on Main, Overlay on Track 1, Audio on Track 1000).
+    let c_photo = st.add_media_to_timeline(img_mid, 0.0, 1.0, "08:00:03".to_owned()).unwrap();
+    st.timeline_playhead_secs = 5.0;
+    let c_video = st.add_media_to_timeline(vid_mid, 0.0, 1.0, "08:00:04".to_owned()).unwrap();
+    let c_ov = st
+        .add_media_to_timeline_on_track(img_mid, 0.0, 1.0, 1, 10.0, false, "08:00:05".to_owned())
+        .unwrap();
+    st.timeline_playhead_secs = 0.0;
+    let c_audio = st.add_media_to_timeline(aud_mid, 0.0, 1.0, "08:00:06".to_owned()).unwrap();
+    st.timeline_playhead_secs = 48.0;
+    st.select_single_media(img_mid);
+    st.clear_timeline_selection();
+    // Hidden/muted tracks and deactivated clips on unlocked tracks remain selectable (`0x18273ed20`).
+    st.toggle_track_hidden(1);
+    st.toggle_track_muted(audio_track_index(0));
+    st.timeline_clips.iter_mut().find(|c| c.id == c_photo).unwrap().disabled = true;
+
+    assert!(st.select_all_timeline_clips());
+    assert_eq!(
+        st.selected_timeline_clip_ids_effective(),
+        vec![c_photo, c_video, c_ov, c_audio]
+    );
+    assert!(st.selected_media_id.is_none());
+    assert!((st.timeline_playhead_secs - 48.0).abs() < 1e-6);
+
+    // 3. Locking Audio track excludes its clips while selecting all unlocked tracks.
+    st.toggle_track_locked(audio_track_index(0));
+    st.clear_timeline_selection();
+    assert!(st.select_all_timeline_clips());
+    assert_eq!(st.selected_timeline_clip_ids_effective(), vec![c_photo, c_video, c_ov]);
+
+    // 4. Locking every track returns `false` and clears stale selection.
+    st.toggle_track_locked(0);
+    st.toggle_track_locked(1);
+    assert!(!st.select_all_timeline_clips());
+    assert!(st.selected_timeline_clip_ids_effective().is_empty());
+}
