@@ -510,6 +510,30 @@ pub(super) fn paint_player_audio_cover(painter: &egui::Painter, canvas_rect: Rec
     painter.add(Shape::line(pts, stroke));
 }
 
+/// Resolves CapCut 10.0's live Player preview timestamps `(timecode_secs, frame_sample_secs)`
+/// while dragging a Timeline clip's left (`true`) or right (`false`) trim edge
+/// (`VECreator.dll` `MainTimeLineSegmentViewModel::cutLeftPosition` / `cutRightPosition`):
+/// - Left edge: both cyan timecode and sampled frame sit at `clip.start_secs`.
+/// - Right edge: cyan timecode displays `clip.end_secs()` (`f_006`: `00:00:53:16`, `f_020`:
+///   `00:00:53:18`, `f_032`: `00:00:12:20`), while visual frame evaluation samples
+///   `(clip.end_secs() - 1e-3).max(clip.start_secs)` so the trimmed clip's exact last visible
+///   frame stays active even when another clip starts at `clip.end_secs()` or on an overlay track.
+pub(super) fn resolve_trim_preview_timestamps(
+    state: &EditorWorkspaceState,
+    trimming_clip: Option<(u64, bool)>,
+) -> Option<(f64, f64)> {
+    let (clip_id, is_left) = trimming_clip?;
+    let clip = state.timeline_clips.iter().find(|c| c.id == clip_id)?;
+    if is_left {
+        let t = clip.start_secs.max(0.0);
+        Some((t, t))
+    } else {
+        let end = clip.end_secs().max(clip.start_secs);
+        let sample = (end - 1e-3).max(clip.start_secs);
+        Some((end, sample))
+    }
+}
+
 /// Panel 4: Right Full-Height Player (`Player.qml` + `ControlItem.qml` + `AudioIndicatorIcon.qml`).
 pub(super) fn show_player_panel(
     ui: &mut egui::Ui,
@@ -603,13 +627,24 @@ pub(super) fn show_player_panel(
     let display_media_secs = active_media
         .as_ref()
         .map_or(state.preview_time_secs, |(_, secs, _)| *secs);
-    let preview_hovering = selected_asset.is_none() && ui_state.preview_axis_hover_secs.is_some();
-    let display_timeline_secs = ui_state
-        .preview_axis_hover_secs
+    let trim_preview = selected_asset
+        .is_none()
+        .then(|| resolve_trim_preview_timestamps(state, ui_state.trimming_clip))
+        .flatten();
+    let trim_previewing = trim_preview.is_some();
+    let preview_hovering =
+        selected_asset.is_none() && !trim_previewing && ui_state.preview_axis_hover_secs.is_some();
+    let display_timeline_timecode_secs = trim_preview
+        .map(|(tc, _)| tc)
+        .or(ui_state.preview_axis_hover_secs)
+        .unwrap_or(state.timeline_playhead_secs);
+    let display_timeline_sample_secs = trim_preview
+        .map(|(_, sample)| sample)
+        .or(ui_state.preview_axis_hover_secs)
         .unwrap_or(state.timeline_playhead_secs);
     let active_timeline = selected_asset.is_none().then(|| {
         state
-            .active_visible_video_clip_at(display_timeline_secs)
+            .active_visible_video_clip_at(display_timeline_sample_secs)
             .map(|(c, a)| (c.clone(), a.clone()))
     }).flatten();
     let has_timeline = !state.timeline_clips.is_empty();
@@ -805,7 +840,7 @@ pub(super) fn show_player_panel(
 
             // Re-read the active visible video clip after interactive transform / delete updates.
             let active_timeline = state
-                .active_visible_video_clip_at(display_timeline_secs)
+                .active_visible_video_clip_at(display_timeline_sample_secs)
                 .map(|(c, a)| (c.clone(), a.clone()));
 
             // Black composition viewport canvas (`base_rect`), shown even in empty gaps or when hidden.
@@ -815,7 +850,7 @@ pub(super) fn show_player_panel(
             if let Some((ref clip, ref asset)) = active_timeline {
                 let src_w = if asset.width > 0 { asset.width as f32 } else { canvas_w };
                 let src_h = if asset.height > 0 { asset.height as f32 } else { canvas_h };
-                let src_time = timeline_clip_effective_source_secs(clip, display_timeline_secs);
+                let src_time = timeline_clip_effective_source_secs(clip, display_timeline_sample_secs);
                 if asset.kind == MediaAssetKind::Video {
                     ui_state
                         .scrub_cache
@@ -828,7 +863,7 @@ pub(super) fn show_player_panel(
                         frame_phys.0,
                         frame_phys.1,
                     );
-                    if ui_state.playhead_scrubbing || preview_hovering {
+                    if ui_state.playhead_scrubbing || preview_hovering || trim_previewing {
                         // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
                         // 0ms synchronous GPU texture swap from `ScrubCacheManager`, falling back
                         // to ONE coalesced `FastScrub` worker only before the cache covers `src_time`.
@@ -888,7 +923,7 @@ pub(super) fn show_player_panel(
                     .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
                     .or_else(|| ui_state.media_textures.get(&asset.id));
                 let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-                let eff_tf = clip.effective_transform_at(display_timeline_secs);
+                let eff_tf = clip.effective_transform_at(display_timeline_sample_secs);
                 let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
                 if let Some(tex) = preview_tex {
                     if visible_canvas_clip.is_positive() {
@@ -979,7 +1014,14 @@ pub(super) fn show_player_panel(
                     .map(|a| a.fps)
             })
             .unwrap_or(30.0);
-        Some((display_timeline_secs, state.timeline_duration_secs(), fps))
+        let total_tc_secs = if trim_previewing {
+            ui_state
+                .trimming_pre_total_secs
+                .unwrap_or_else(|| state.timeline_duration_secs())
+        } else {
+            state.timeline_duration_secs()
+        };
+        Some((display_timeline_timecode_secs, total_tc_secs, fps))
     } else {
         None
     };

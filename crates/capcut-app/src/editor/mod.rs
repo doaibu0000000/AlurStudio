@@ -627,6 +627,10 @@ pub struct EditorUiState {
     pub timeline_follow_suppressed: bool,
     /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
     pub trimming_clip: Option<(u64, bool)>,
+    /// Pre-trim Timeline total duration captured on trim start, held in Player's white total
+    /// timecode during active edge drag (`f_028`: `00:00:09:25 / 00:00:05:00`, `f_032`:
+    /// `00:00:12:20 / 00:00:03:00`) and refreshed immediately upon release (`f_029`, `f_034`).
+    pub trimming_pre_total_secs: Option<f64>,
     /// Active cyan vertical snap guide X during a Timeline clip edge trim (`Auto snapping`).
     pub trim_snap_line_x: Option<f32>,
     /// Live CapCut 10.0 `MainTimeLineAxis` hover timestamp when `Preview axis (S)` is ON

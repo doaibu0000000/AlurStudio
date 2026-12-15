@@ -7785,3 +7785,252 @@ fn player_ratio_menu_custom_settings_and_safe_area_e2e() {
     assert_eq!(st.details.resolution, "Adapted");
     assert_eq!(st.timeline_canvas_dimensions(), Some((1920, 1080)));
 }
+
+#[test]
+fn timeline_clip_trim_video_audio_clamp_photo_extend_and_live_player_preview_e2e_rea() {
+    // Full headless E2E reproducing CapCut 10.0 `media_1797295090929_a2f71343.mp4` (`f_005..f_035`):
+    // 1. Video (`00:53:16`): dragging right trim edge rightward stays clamped at native duration,
+    //    keeps `trimming_clip` active, live-previews the right-edge frame (`00:00:53:16`), hides
+    //    yellow preview axis during drag, never moves white playhead, and pops no-op undo on release.
+    // 2. Audio (`00:53:18`): dragging right trim edge rightward stays clamped at native duration,
+    //    live-previews `00:00:53:18` over black `16:9` canvas, and clears cleanly on release.
+    // 3. Photo (`00:00:05:00`): dragging right trim edge rightward extends freely past `5.0s`
+    //    (e.g. `~10s`), holds pre-trim total (`5.0s`) during drag while cyan preview tracks live
+    //    `end_secs`, preserves `player_live_texture` (zero black-frame flicker), keeps white playhead
+    //    parked at `0.0s`, and commits updated total + undo entry on release.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    st.timeline.preview_axis = true;
+    st.timeline.auto_snapping = false;
+    let mut ui_st = EditorUiState::default();
+
+    let (v_mid, _) = st.upsert_imported_media(
+        "C:/Media/car.mp4".into(),
+        "car.mp4".into(),
+        MediaAssetKind::Video,
+        53.533,
+        1080,
+        1920,
+        30.0,
+        "07:37:00".into(),
+    );
+    let (a_mid, _) = st.upsert_imported_media(
+        "C:/Media/1214.MP3".into(),
+        "1214.MP3".into(),
+        MediaAssetKind::Audio,
+        53.600,
+        0,
+        0,
+        30.0,
+        "07:37:01".into(),
+    );
+    let (p_mid, _) = st.upsert_imported_media(
+        "C:/Media/photo.jpg".into(),
+        "photo.jpg".into(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "07:37:02".into(),
+    );
+    st.clear_media_selection();
+
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1262.0, 650.0));
+    let rects = compute_panel_rects(
+        Rect::from_min_max(
+            Pos2::new(0.0, EditorLayoutMetrics::TITLEBAR_HEIGHT),
+            win.max,
+        ),
+        &st,
+    );
+    let mut frame_t = 1.0_f64;
+    let mut step = |st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    events: Vec<egui::Event>| {
+        frame_t += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(win),
+            time: Some(frame_t),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_timeline_panel(ui, rects.timeline, st, ui_st, &icons, &mut ct);
+            show_player_panel(ui, rects.player, st, ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+    let right_edge_pos = |st: &EditorWorkspaceState, ui_st: &EditorUiState, clip_id: u64| -> Pos2 {
+        let clip = st.timeline_clips.iter().find(|c| c.id == clip_id).unwrap();
+        let tb_rect = Rect::from_min_size(
+            rects.timeline.min,
+            Vec2::new(rects.timeline.width(), EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT),
+        );
+        let canvas = compute_timeline_canvas_layout_ex(
+            rects.timeline,
+            tb_rect,
+            0.0,
+            ui_st.timeline_header_folded,
+            !st.timeline_clips.is_empty(),
+        );
+        let pps = timeline_px_per_sec(st.timeline.zoom_level);
+        let origin_x = (canvas.playhead_min_x - ui_st.timeline_scroll_x).round();
+        let ov_h: Vec<TrackHeightMode> = (1..=st.overlay_track_count())
+            .map(|ti| st.track_height_mode(ti))
+            .collect();
+        let au_h: Vec<TrackHeightMode> = (0..st.audio_track_count())
+            .map(|slot| st.track_height_mode(audio_track_index(slot)))
+            .collect();
+        let stack = compute_timeline_track_stack_with_heights(
+            rects.timeline,
+            &canvas,
+            st.track_height_mode(0).clip_height_px(),
+            &ov_h,
+            &au_h,
+            ui_st.timeline_scroll_x,
+            ui_st.timeline_scroll_y,
+        );
+        let (band_min_y, band_h) = stack.clip_vertical_band(clip.track_index);
+        let clip_rect = compute_timeline_clip_rect(
+            origin_x,
+            clip.start_secs,
+            clip.duration_secs(),
+            pps,
+            band_min_y,
+            band_h,
+        );
+        Pos2::new((clip_rect.max.x - 1.5).round(), clip_rect.center().y.round())
+    };
+    let drag_edge = |step: &mut dyn FnMut(&mut EditorWorkspaceState, &mut EditorUiState, Vec<egui::Event>),
+                     st: &mut EditorWorkspaceState,
+                     ui_st: &mut EditorUiState,
+                     start: Pos2,
+                     mid: Pos2,
+                     check_mid: &mut dyn FnMut(&EditorWorkspaceState, &EditorUiState)| {
+        step(st, ui_st, vec![egui::Event::PointerMoved(start)]);
+        step(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(st, ui_st, vec![egui::Event::PointerMoved(Pos2::new(start.x + 8.0, start.y))]);
+        step(st, ui_st, vec![egui::Event::PointerMoved(mid)]);
+        step(st, ui_st, vec![egui::Event::PointerMoved(mid)]);
+        check_mid(st, ui_st);
+        step(
+            st,
+            ui_st,
+            vec![
+                egui::Event::PointerMoved(mid),
+                egui::Event::PointerButton {
+                    pos: mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(st, ui_st, vec![egui::Event::PointerMoved(mid)]);
+    };
+
+    // 1. Video (`53.533s`): clamped on far-right drag, live preview at right edge, no-op undo popped.
+    let v_cid = st.add_media_to_timeline(v_mid, 0.0, 1.0, "07:37:03".into()).unwrap();
+    st.select_single_timeline_clip(v_cid);
+    st.timeline.zoom_level = 0.0;
+    step(&mut st, &mut ui_st, vec![]);
+    let v_undo_before = st.timeline_undo_stack.len();
+    let v_edge = right_edge_pos(&st, &ui_st, v_cid);
+    let v_far_right = Pos2::new(v_edge.x + 160.0, v_edge.y);
+    drag_edge(&mut step, &mut st, &mut ui_st, v_edge, v_far_right, &mut |st, ui_st| {
+        assert_eq!(ui_st.trimming_clip, Some((v_cid, false)));
+        assert!((ui_st.trimming_pre_total_secs.unwrap() - 53.533).abs() < 1e-3);
+        assert!((st.timeline_clips[0].duration_secs() - 53.533).abs() < 1e-3);
+        assert!(ui_st.preview_axis_hover_secs.is_none(), "Preview axis hides during trim");
+        assert!((st.timeline_playhead_secs - 0.0).abs() < 1e-6);
+        let (tc, sample) = resolve_trim_preview_timestamps(st, ui_st.trimming_clip).unwrap();
+        assert!((tc - 53.533).abs() < 1e-3);
+        assert_eq!(st.active_visible_video_clip_at(sample).map(|(c, _)| c.id), Some(v_cid));
+    });
+    assert!(ui_st.trimming_clip.is_none());
+    assert!(ui_st.trimming_pre_total_secs.is_none());
+    assert_eq!(st.timeline_undo_stack.len(), v_undo_before, "Clamped no-op drag must not pollute undo stack");
+
+    // 2. Audio (`53.600s`): clamped on far-right drag, 16:9 black canvas + live end timecode.
+    st.timeline_clips.clear();
+    let a_cid = st.add_media_to_timeline(a_mid, 0.0, 1.0, "07:37:04".into()).unwrap();
+    st.select_single_timeline_clip(a_cid);
+    step(&mut st, &mut ui_st, vec![]);
+    let a_edge = right_edge_pos(&st, &ui_st, a_cid);
+    drag_edge(
+        &mut step,
+        &mut st,
+        &mut ui_st,
+        a_edge,
+        Pos2::new(a_edge.x + 140.0, a_edge.y),
+        &mut |st, ui_st| {
+            assert_eq!(ui_st.trimming_clip, Some((a_cid, false)));
+            assert!((st.timeline_clips[0].duration_secs() - 53.600).abs() < 1e-3);
+            assert_eq!(st.timeline_canvas_dimensions(), Some((1920, 1080)));
+            let (tc, _) = resolve_trim_preview_timestamps(st, ui_st.trimming_clip).unwrap();
+            assert!((tc - 53.600).abs() < 1e-3);
+        },
+    );
+    assert!(ui_st.trimming_clip.is_none());
+
+    // 3. Photo (`5.0s` default): extends freely past `5.0s`, preserves pre-trim total (`5.0s`)
+    //    during drag, keeps `player_live_texture` warm (zero black flicker), and commits on release.
+    st.timeline_clips.clear();
+    let p_cid = st.add_media_to_timeline(p_mid, 0.0, 1.0, "07:37:05".into()).unwrap();
+    st.select_single_timeline_clip(p_cid);
+    st.timeline.zoom_level = 0.5;
+    let dummy_tex = ctx.load_texture(
+        "test_trim_warm_frame",
+        egui::ColorImage::filled([4, 4], Color32::WHITE),
+        egui::TextureOptions::LINEAR,
+    );
+    ui_st.player_live_texture = Some((p_mid, dummy_tex));
+    step(&mut st, &mut ui_st, vec![]);
+    let p_edge = right_edge_pos(&st, &ui_st, p_cid);
+    let p_pps = timeline_px_per_sec(st.timeline.zoom_level);
+    let p_target_x = p_edge.x + p_pps * 5.0; // extend 5.0s -> ~10.0s
+    drag_edge(
+        &mut step,
+        &mut st,
+        &mut ui_st,
+        p_edge,
+        Pos2::new(p_target_x, p_edge.y),
+        &mut |st, ui_st| {
+            assert_eq!(ui_st.trimming_clip, Some((p_cid, false)));
+            assert!(
+                (ui_st.trimming_pre_total_secs.unwrap() - 5.0).abs() < 1e-3,
+                "Player white Total must hold pre-trim 5.0s while actively dragging"
+            );
+            let dur = st.timeline_clips[0].duration_secs();
+            assert!(dur > 9.0 && dur < 11.0, "Photo clip must extend freely past 5.0s (got {dur:.3}s)");
+            assert!(
+                ui_st.player_live_texture.is_some(),
+                "Active trim drag must NOT wipe player_live_texture (prevents black-frame flicker)"
+            );
+            assert!((st.timeline_playhead_secs - 0.0).abs() < 1e-6);
+            let (tc, sample) = resolve_trim_preview_timestamps(st, ui_st.trimming_clip).unwrap();
+            assert!((tc - dur).abs() < 1e-3);
+            assert_eq!(st.active_visible_video_clip_at(sample).map(|(c, _)| c.id), Some(p_cid));
+        },
+    );
+    assert!(ui_st.trimming_clip.is_none());
+    assert!(ui_st.trimming_pre_total_secs.is_none());
+    assert!(st.timeline_duration_secs() > 9.0, "Extended photo duration persists after release");
+    assert!(st.undo_timeline(), "Extending photo records an undoable snapshot");
+    assert!((st.timeline_duration_secs() - 5.0).abs() < 1e-3, "Undo restores original 5.0s photo duration");
+}
