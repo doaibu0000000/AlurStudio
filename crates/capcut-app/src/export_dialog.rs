@@ -377,6 +377,14 @@ impl ExportFrameRate {
     }
 }
 
+/// Exact CapCut 10.0 audio sample rate (`44100 Hz`, `0xac44` in `VECreator.dll` `0x180cb9630`
+/// and `cccreator.dll` `0x1802fab1a`).
+pub const CAPCUT_AUDIO_SAMPLE_RATE: u32 = 44_100;
+/// Exact CapCut 10.0 audio lowpass cutoff for `44100 Hz` (`21000 Hz`, `0x5208` in
+/// `cccreator.dll` `TEMCCFMediaWriter::createAudioStream` `0x180a28e3d` and
+/// `TEOnlyAudioWriter::createAudioStream` `0x18102f87b`).
+pub const CAPCUT_AUDIO_CUTOFF_HZ: u32 = 21_000;
+
 /// Audio-only export formats matching CapCut 10.0 (`MP3`, `WAV`, `AAC`, `FLAC`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportAudioFormat {
@@ -409,12 +417,105 @@ impl ExportAudioFormat {
         }
     }
 
+    /// Exact CapCut 10.0 audio sample rate (`44100 Hz`, `VECreator.dll` `0x180cb9630`).
     #[must_use]
-    pub const fn approx_kbps(self) -> f64 {
+    pub const fn sample_rate_hz(self) -> u32 {
+        CAPCUT_AUDIO_SAMPLE_RATE
+    }
+
+    /// Exact CapCut 10.0 audio channel count (`2` stereo, `VECreator.dll` `0x180cb9630`).
+    #[must_use]
+    pub const fn channels(self) -> u8 {
+        2
+    }
+
+    /// Exact CapCut 10.0 audio bit depth (`16`-bit PCM, `0x10` in `VECreator.dll` `0x180cb9630`).
+    #[must_use]
+    pub const fn bit_depth(self) -> u8 {
+        16
+    }
+
+    /// Exact CapCut 10.0 target bitrate in kbps for lossy audio formats (`None` for PCM/FLAC):
+    /// - `MP3`: `128 kbps` CBR (`VECreator.dll` `0x180cb9630` `0x1f400` + `TMEncodeMP3Lame` `0x18409e48b`).
+    /// - `AAC`: `192 kbps` (`cccreator.dll` `TEOnlyAudioWriter` `0x18102f84a` & `TEMediaWriter` `0x181012689` clamp `max(br, 0x2ee00)`).
+    #[must_use]
+    pub const fn target_bitrate_kbps(self) -> Option<u32> {
         match self {
-            Self::Mp3 | Self::Aac => 192.0,
-            Self::Flac => 900.0,
-            Self::Wav => 1536.0,
+            Self::Mp3 => Some(128),
+            Self::Aac => Some(192),
+            Self::Wav | Self::Flac => None,
+        }
+    }
+
+    /// Exact CapCut 10.0 `ExportUtils::calcFileSize` audio bitrate in bits/sec
+    /// (`VECreator.dll` `0x184634d97..0x184634df1`):
+    /// - `WAV`: `44100 * 16 * 2 = 1_411_200` bps (`176_400 B/s`).
+    /// - `MP3` / `AAC` / `FLAC`: `131_072` bps (`0x4100000000000000` = `16_384 B/s` = `1/64 MiB/s`).
+    #[must_use]
+    pub const fn estimated_bits_per_sec(self) -> f64 {
+        match self {
+            Self::Wav => {
+                (self.sample_rate_hz() as f64)
+                    * (self.bit_depth() as f64)
+                    * (self.channels() as f64)
+            }
+            Self::Mp3 | Self::Aac | Self::Flac => 131_072.0,
+        }
+    }
+
+    /// Exact CapCut 10.0 FFmpeg encoder + container muxer arguments per format:
+    /// - `MP3`: `libmp3lame` `128k` CBR, `cutoff 21000`, `mp3` muxer (`TMEncodeMP3Lame` + `TEMCCFMediaWriter`).
+    /// - `WAV`: `pcm_s16le` `s16` (`16`-bit), `wav` muxer (`TEOnlyAudioWriter` + `TMMuxWAV`).
+    /// - `AAC`: `aac` `192k`, `cutoff 21000`, `aac_coder twoloop`, raw ADTS `adts` muxer (`TEOnlyAudioWriter` `0x18102f84a..0x18102f8a4` & `TEMediaWriter` `0x181006329`).
+    /// - `FLAC`: `flac` `s16` (`16`-bit), `flac` muxer (`TEOnlyAudioWriter` `0x18102fcf7`).
+    #[must_use]
+    pub fn ffmpeg_encoder_args(self) -> Vec<String> {
+        let cutoff = CAPCUT_AUDIO_CUTOFF_HZ.to_string();
+        match self {
+            Self::Mp3 => {
+                let kbps = self.target_bitrate_kbps().unwrap_or(128);
+                vec![
+                    "-c:a".to_owned(),
+                    "libmp3lame".to_owned(),
+                    "-b:a".to_owned(),
+                    format!("{kbps}k"),
+                    "-cutoff".to_owned(),
+                    cutoff,
+                    "-f".to_owned(),
+                    "mp3".to_owned(),
+                ]
+            }
+            Self::Wav => vec![
+                "-c:a".to_owned(),
+                "pcm_s16le".to_owned(),
+                "-sample_fmt".to_owned(),
+                "s16".to_owned(),
+                "-f".to_owned(),
+                "wav".to_owned(),
+            ],
+            Self::Aac => {
+                let kbps = self.target_bitrate_kbps().unwrap_or(192);
+                vec![
+                    "-c:a".to_owned(),
+                    "aac".to_owned(),
+                    "-b:a".to_owned(),
+                    format!("{kbps}k"),
+                    "-cutoff".to_owned(),
+                    cutoff,
+                    "-aac_coder".to_owned(),
+                    "twoloop".to_owned(),
+                    "-f".to_owned(),
+                    "adts".to_owned(),
+                ]
+            }
+            Self::Flac => vec![
+                "-c:a".to_owned(),
+                "flac".to_owned(),
+                "-sample_fmt".to_owned(),
+                "s16".to_owned(),
+                "-f".to_owned(),
+                "flac".to_owned(),
+            ],
         }
     }
 }
@@ -705,6 +806,10 @@ pub struct ExportDialogState {
     pub custom_cover_path: Option<String>,
     pub cover_texture: Option<egui::TextureHandle>,
     pub finish_share: ExportFinishShareState,
+    /// Matches CapCut 10.0 `ExportAudioOptionsPanelModel::enableAudioExport`
+    /// (`VECreator.dll` `0x18463d860`): `true` only when the timeline contains at least one
+    /// unmuted, non-zero-volume audio clip or video clip with an audio stream.
+    pub audio_export_available: bool,
     resolution_user_modified: bool,
     title_user_modified: bool,
     last_export_duration_secs: f64,
@@ -728,6 +833,7 @@ impl Default for ExportDialogState {
             custom_cover_path: None,
             cover_texture: None,
             finish_share: ExportFinishShareState::default(),
+            audio_export_available: true,
             resolution_user_modified: false,
             title_user_modified: false,
             last_export_duration_secs: 0.0,
@@ -777,6 +883,12 @@ impl ExportDialogState {
         self.settings.project_fps = proj_fps;
         self.settings.color_space = normalize_color_space_label(&state.details.color_space);
         self.settings.canvas_aspect_ratio = aspect;
+        // CapCut 10.0 `ExportAudioOptionsPanelModel::enableAudioExport` (`VECreator.dll` `0x18463d860`):
+        // disable & uncheck `Audio` whenever the timeline has no audible unmuted audio source.
+        self.audio_export_available = timeline_has_audible_audio(state);
+        if !self.audio_export_available {
+            self.settings.audio_enabled = false;
+        }
         apply_resolution_codec_guard(&mut self.settings);
         apply_on_frame_rate_selected(&mut self.settings, proj_fps);
         self.settings.title = deduplicate_export_title_for_settings(
@@ -1476,7 +1588,9 @@ pub fn estimate_export_size_bytes(settings: &ExportSettings, duration_secs: f64)
         bytes += size_mb * (1024.0 * 1024.0);
     }
     if settings.audio_enabled {
-        bytes += settings.audio_format.approx_kbps() * 1000.0 / 8.0 * dur;
+        // Exact CapCut 10.0 `ExportUtils::calcFileSize` (`VECreator.dll` `0x184634d97..0x184634df1`):
+        // `WAV` = `44100 * 16 * 2 / 8 * dur` (`176_400 B/s`), `MP3`/`AAC`/`FLAC` = `131_072 / 8 * dur` (`16_384 B/s`).
+        bytes += settings.audio_format.estimated_bits_per_sec() / 8.0 * dur;
     }
     if settings.gif_enabled {
         let scale = f64::from(settings.gif_resolution.short_edge()) / 320.0;
@@ -1977,7 +2091,50 @@ pub fn build_ffmpeg_video_args(
     args
 }
 
-/// Builds the complete `ffmpeg` argument list for standalone Audio export (`MP3`, `WAV`, `AAC`, `FLAC`).
+/// Checks whether the timeline has at least one audible, unmuted audio source matching CapCut 10.0
+/// `ExportAudioOptionsPanelModel::enableAudioExport` (`VECreator.dll` `0x18463d860`):
+/// - Unmuted non-disabled `Audio` clip with `volume > 0`, OR
+/// - Unmuted non-disabled `Video` clip (whose audio was not extracted away) with `volume > 0`
+///   and a present audio stream (probed via `ffprobe` when the file exists on disk).
+#[must_use]
+pub fn timeline_has_audible_audio(state: &EditorWorkspaceState) -> bool {
+    // Fast pass: pure Audio clips never require `ffprobe`.
+    for clip in &state.timeline_clips {
+        if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
+            continue;
+        }
+        if clip.volume_linear_gain() <= 1e-4 {
+            continue;
+        }
+        if let Some(asset) = state.media_by_id(clip.media_id) {
+            if asset.kind == MediaAssetKind::Audio {
+                return true;
+            }
+        }
+    }
+    // Second pass: Video clips (and extracted-audio clips backed by a Video asset).
+    for clip in &state.timeline_clips {
+        if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
+            continue;
+        }
+        if clip.volume_linear_gain() <= 1e-4 || clip.quick_tools.audio_extracted {
+            continue;
+        }
+        if let Some(asset) = state.media_by_id(clip.media_id) {
+            if asset.kind == MediaAssetKind::Video {
+                let p = Path::new(&asset.path);
+                if !p.is_file() || probe_has_audio_stream(p) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Builds the complete `ffmpeg` argument list for standalone Audio export (`MP3`, `WAV`, `AAC`, `FLAC`)
+/// matching CapCut 10.0 (`VECreator.dll` `0x180cb9630`, `cccreator.dll` `TMEncodeMP3Lame` & `TEOnlyAudioWriter`):
+/// `44100 Hz`, `2ch` stereo, `16`-bit PCM / `128k` MP3 (`cutoff 21000`) / `192k` ADTS AAC (`twoloop`, `cutoff 21000`) / `s16` FLAC.
 #[must_use]
 pub fn build_ffmpeg_audio_args(
     snapshot: &ExportTimelineSnapshot,
@@ -1986,6 +2143,8 @@ pub fn build_ffmpeg_audio_args(
     output_path: &Path,
 ) -> Vec<String> {
     let total_dur = snapshot.total_duration_secs.max(0.1);
+    let sample_rate = audio_format.sample_rate_hz();
+    let channels = audio_format.channels();
     let mut args: Vec<String> = vec![
         "-y".to_owned(),
         "-v".to_owned(),
@@ -1998,7 +2157,7 @@ pub fn build_ffmpeg_audio_args(
         "-t".to_owned(),
         format!("{total_dur:.4}"),
         "-i".to_owned(),
-        "anullsrc=r=48000:cl=stereo".to_owned(),
+        format!("anullsrc=r={sample_rate}:cl=stereo"),
     ];
 
     let mut filter_parts: Vec<String> = Vec::new();
@@ -2024,7 +2183,7 @@ pub fn build_ffmpeg_audio_args(
         let delay_ms = (clip.start_secs * 1000.0).round().max(0.0) as u64;
         let alabel = format!("[ac{idx}]");
         filter_parts.push(format!(
-            "[{in_idx}:a]aresample=48000,aformat=channel_layouts=stereo,volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
+            "[{in_idx}:a]aresample={sample_rate},aformat=channel_layouts=stereo,volume={:.4},adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{alabel}",
             clip.volume_linear
         ));
         a_labels.push(alabel);
@@ -2044,20 +2203,11 @@ pub fn build_ffmpeg_audio_args(
         "-t".to_owned(),
         format!("{total_dur:.4}"),
         "-ar".to_owned(),
-        "48000".to_owned(),
+        sample_rate.to_string(),
         "-ac".to_owned(),
-        "2".to_owned(),
+        channels.to_string(),
     ]);
-    match audio_format {
-        ExportAudioFormat::Mp3 => {
-            args.extend(["-c:a".to_owned(), "libmp3lame".to_owned(), "-b:a".to_owned(), "192k".to_owned()])
-        }
-        ExportAudioFormat::Wav => args.extend(["-c:a".to_owned(), "pcm_s16le".to_owned()]),
-        ExportAudioFormat::Aac => {
-            args.extend(["-c:a".to_owned(), "aac".to_owned(), "-b:a".to_owned(), "192k".to_owned()])
-        }
-        ExportAudioFormat::Flac => args.extend(["-c:a".to_owned(), "flac".to_owned()]),
-    }
+    args.extend(audio_format.ffmpeg_encoder_args());
     args.push(output_path.to_string_lossy().into_owned());
     args
 }
@@ -2361,7 +2511,12 @@ fn start_export_job(
             );
             let args =
                 build_ffmpeg_audio_args(&snapshot, settings.audio_format, &audio_flags, &path);
-            tasks.push(("Exporting audio", path, args));
+            let stage_lbl = if settings.video_enabled {
+                "Exporting audio"
+            } else {
+                "Exporting"
+            };
+            tasks.push((stage_lbl, path, args));
         }
         if settings.gif_enabled {
             let path = resolve_output_file_path(&target_dir_str, &settings.title, "gif");
@@ -3308,6 +3463,7 @@ pub fn show_export_dialog(
                                     dialog.settings.video_expanded,
                                     None,
                                     true,
+                                    true,
                                     modal_bg,
                                     cleartype_text,
                                 );
@@ -3770,7 +3926,15 @@ pub fn show_export_dialog(
                                 ui.painter().rect_filled(d2, CornerRadius::ZERO, divider_c);
                                 ui.add_space(14.0);
 
-                                // === Section 3: [ ] Audio ▲ (expanded by default, dimmed when unchecked) ===
+                                // === Section 3: [ ] Audio ▲ (`ExportAudioOptionsPanel.qml`:
+                                // disabled & 0.5 dimmed when `!enableAudioExport`) ===
+                                let audio_avail = dialog.audio_export_available;
+                                if !audio_avail {
+                                    dialog.settings.audio_enabled = false;
+                                    if dialog.open_combo == Some(ExportOpenCombo::AudioFormat) {
+                                        dialog.open_combo = None;
+                                    }
+                                }
                                 let (a_toggled, a_exp) = paint_export_section_header(
                                     ui,
                                     avail_w,
@@ -3779,19 +3943,26 @@ pub fn show_export_dialog(
                                     dialog.settings.audio_enabled,
                                     dialog.settings.audio_expanded,
                                     None,
-                                    true,
+                                    audio_avail,
+                                    audio_avail,
                                     modal_bg,
                                     cleartype_text,
                                 );
-                                if a_toggled {
+                                if a_toggled && audio_avail {
                                     dialog.settings.audio_enabled = !dialog.settings.audio_enabled;
+                                    if !dialog.settings.audio_enabled
+                                        && dialog.open_combo == Some(ExportOpenCombo::AudioFormat)
+                                    {
+                                        dialog.open_combo = None;
+                                    }
                                     dialog.refresh_auto_title_dedup();
                                 }
-                                if a_exp {
+                                if a_exp && audio_avail {
                                     dialog.settings.audio_expanded = !dialog.settings.audio_expanded;
                                 }
                                 if dialog.settings.audio_expanded {
                                     ui.add_space(12.0);
+                                    let audio_fmt_en = audio_avail && dialog.settings.audio_enabled;
                                     let (af_clicked, af_rect) = paint_export_combo_row(
                                         ui,
                                         avail_w,
@@ -3799,13 +3970,13 @@ pub fn show_export_dialog(
                                         opt_field_w,
                                         "Format",
                                         dialog.settings.audio_format.label(),
-                                        dialog.settings.audio_enabled,
+                                        audio_fmt_en,
                                         dialog.open_combo == Some(ExportOpenCombo::AudioFormat),
                                         "ed_exp_afmt",
                                         modal_bg,
                                         cleartype_text,
                                     );
-                                    if af_clicked {
+                                    if af_clicked && audio_fmt_en {
                                         dialog.open_combo = toggle_combo(
                                             dialog.open_combo,
                                             ExportOpenCombo::AudioFormat,
@@ -3832,6 +4003,7 @@ pub fn show_export_dialog(
                                     dialog.settings.gif_enabled,
                                     dialog.settings.gif_expanded,
                                     None,
+                                    true,
                                     true,
                                     modal_bg,
                                     cleartype_text,
@@ -3886,6 +4058,7 @@ pub fn show_export_dialog(
                                     dialog.settings.captions_expanded,
                                     Some(editor_icons.proj_vip_diamond.id()),
                                     dialog.settings.captions_enabled,
+                                    true,
                                     modal_bg,
                                     cleartype_text,
                                 );
@@ -4789,8 +4962,17 @@ fn build_export_summary_rows(
     duration_secs: f64,
     finished: Option<(u64, f64, &[PathBuf])>,
 ) -> Vec<(String, String)> {
+    let audio_only = !settings.video_enabled
+        && !settings.gif_enabled
+        && settings.audio_enabled
+        && !settings.captions_enabled;
+    let name_key = if settings.video_enabled {
+        "Video Name:"
+    } else {
+        "Name:"
+    };
     let mut rows = vec![
-        ("Video Name:".to_owned(), settings.title.clone()),
+        (name_key.to_owned(), settings.title.clone()),
         ("Duration:".to_owned(), format_duration_short(duration_secs)),
     ];
     if let Some((bytes, elapsed, paths)) = finished {
@@ -4830,7 +5012,8 @@ fn build_export_summary_rows(
         ));
     }
     if settings.audio_enabled {
-        rows.push(("Audio:".to_owned(), settings.audio_format.label().to_owned()));
+        let key = if audio_only { "Format:" } else { "Audio:" };
+        rows.push((key.to_owned(), settings.audio_format.label().to_owned()));
     }
     if settings.gif_enabled {
         rows.push(("GIF:".to_owned(), settings.gif_resolution.label().to_owned()));
@@ -4903,6 +5086,7 @@ fn paint_export_section_header(
     expanded: bool,
     pro_badge: Option<egui::TextureId>,
     bright_title: bool,
+    interactive: bool,
     bg: Color32,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> (bool, bool) {
@@ -4911,18 +5095,24 @@ fn paint_export_section_header(
         Pos2::new(row.min.x, (row.center().y - 7.5).round()),
         Vec2::splat(15.0),
     );
-    let cb_resp = ui.interact(cb_rect, egui::Id::NULL.with((id_seed, "cb")), Sense::click());
-    if cb_resp.hovered() {
+    let sense = if interactive {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let cb_resp = ui.interact(cb_rect, egui::Id::NULL.with((id_seed, "cb")), sense);
+    if interactive && cb_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    paint_checkbox_box(ui.painter(), cb_rect, checked, bright_title || checked);
+    let visual_active = interactive && (bright_title || checked);
+    paint_checkbox_box(ui.painter(), cb_rect, checked && interactive, visual_active);
 
     let lbl_rect = Rect::from_min_max(Pos2::new(cb_rect.max.x + 8.0, row.min.y), row.max);
-    let lbl_resp = ui.interact(lbl_rect, egui::Id::NULL.with((id_seed, "exp")), Sense::click());
-    if lbl_resp.hovered() {
+    let lbl_resp = ui.interact(lbl_rect, egui::Id::NULL.with((id_seed, "exp")), sense);
+    if interactive && lbl_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let title_col = if bright_title || checked {
+    let title_col = if visual_active {
         Color32::from_rgb(0xE8, 0xE8, 0xEC)
     } else {
         Color32::from_rgb(0x6E, 0x6E, 0x74)
@@ -4944,7 +5134,7 @@ fn paint_export_section_header(
             badge_id,
             Rect::from_center_size(Pos2::new(cursor_x + 12.0, row.center().y), Vec2::splat(13.0)),
             uv,
-            if bright_title || checked {
+            if visual_active {
                 Color32::WHITE
             } else {
                 Color32::from_white_alpha(130)
@@ -4956,13 +5146,16 @@ fn paint_export_section_header(
         ui.painter(),
         Pos2::new(cursor_x + 10.0, row.center().y),
         expanded,
-        if bright_title || checked {
+        if visual_active {
             Color32::from_rgb(0xA4, 0xA4, 0xAA)
         } else {
             Color32::from_rgb(0x68, 0x68, 0x6E)
         },
     );
-    (cb_resp.clicked(), lbl_resp.clicked())
+    (
+        interactive && cb_resp.clicked(),
+        interactive && lbl_resp.clicked(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6810,6 +7003,414 @@ mod tests {
             let (r_rate, avg_rate) = probe_rates(&out);
             assert_eq!(r_rate, expect_probe, "{fps:?} {codec:?} r_frame_rate mismatch");
             assert_eq!(avg_rate, expect_probe, "{fps:?} {codec:?} avg_frame_rate mismatch");
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_export_audio_all_4_formats_parity_and_e2e_match_rea() {
+        // 1. Exact CapCut 10.0 Audio format list, order, labels, extensions, sample rate, channels,
+        // bit depth, target bitrates, and `ExportUtils::calcFileSize` bps (`VECreator.dll`
+        // `0x184c4cbc0`, `0x180cb9630`, `0x184634d97..0x184634df1`; `cccreator.dll` `0x18102f84a`,
+        // `0x18409e48b`).
+        let expected_formats: &[(
+            ExportAudioFormat,
+            &str,
+            &str,
+            Option<u32>,
+            f64,
+        )] = &[
+            (ExportAudioFormat::Mp3, "MP3", "mp3", Some(128), 131_072.0),
+            (
+                ExportAudioFormat::Wav,
+                "WAV",
+                "wav",
+                None,
+                44_100.0 * 16.0 * 2.0,
+            ),
+            (ExportAudioFormat::Aac, "AAC", "aac", Some(192), 131_072.0),
+            (ExportAudioFormat::Flac, "FLAC", "flac", None, 131_072.0),
+        ];
+        assert_eq!(ExportAudioFormat::ALL.len(), 4);
+        for (idx, &(fmt, lbl, ext, target_kbps, calc_bps)) in expected_formats.iter().enumerate() {
+            assert_eq!(ExportAudioFormat::ALL[idx], fmt);
+            assert_eq!(fmt.label(), lbl);
+            assert_eq!(fmt.extension(), ext);
+            assert_eq!(fmt.sample_rate_hz(), 44_100);
+            assert_eq!(fmt.channels(), 2);
+            assert_eq!(fmt.bit_depth(), 16);
+            assert_eq!(fmt.target_bitrate_kbps(), target_kbps);
+            assert!((fmt.estimated_bits_per_sec() - calc_bps).abs() < 1e-6);
+        }
+
+        // Default settings: `Audio` unchecked, default format `MP3` (`ExportAudioOptionsPanelModel`).
+        let def = ExportSettings::default();
+        assert!(!def.audio_enabled);
+        assert_eq!(def.audio_format, ExportAudioFormat::Mp3);
+
+        // 2. Exact `ExportUtils::calcFileSize` byte estimation & 4-row Audio-only `Exporting` summary
+        // (`VECreator.dll` `0x1847def91..0x1847dfac1`).
+        for &(fmt, lbl, ext, _, calc_bps) in expected_formats {
+            let mut s = ExportSettings::default();
+            s.title = "1215".to_owned();
+            s.export_dir = "C:/Users/agung/Downloads".to_owned();
+            s.video_enabled = false;
+            s.audio_enabled = true;
+            s.audio_format = fmt;
+            assert!(!s.export_with_dir());
+            assert_eq!(s.primary_extension(), ext);
+            assert_eq!(
+                s.display_export_path(),
+                format!("C:/Users/agung/Downloads/1215.{ext}")
+            );
+
+            let est_53_6 = estimate_export_size_bytes(&s, 53.6);
+            let expected_bytes = (calc_bps / 8.0 * 53.6).round() as u64;
+            assert_eq!(est_53_6, expected_bytes, "{fmt:?} calcFileSize mismatch");
+
+            let rows = build_compiling_summary_rows(&s, 53.6);
+            let keys: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(
+                keys,
+                vec!["Name:", "Duration:", "Size:", "Format:"],
+                "{fmt:?} Audio-only Compiling card must have exact 4 rows"
+            );
+            assert_eq!(rows[0].1, "1215");
+            assert_eq!(rows[1].1, "54s");
+            assert_eq!(rows[2].1, format!("{}(Estimated)", format_file_size(est_53_6)));
+            assert_eq!(rows[3].1, lbl);
+
+            // Audio-only Finish card summary uses `"Name:"` & `"Format:"` (not `"Video Name:"`).
+            let fin_rows = build_export_summary_rows(&s, 53.6, Some((est_53_6, 1.2, &[])));
+            assert_eq!(fin_rows[0].0, "Name:");
+            assert!(
+                fin_rows.iter().any(|(k, v)| k == "Format:" && v == lbl),
+                "{fmt:?} Finish summary missing Format row: {fin_rows:?}"
+            );
+        }
+
+        // Exact formatted sizes at 53.6s (`858 KB` for MP3/AAC/FLAC vs `9.0 MB` for WAV).
+        let mut s_size = ExportSettings::default();
+        s_size.video_enabled = false;
+        s_size.audio_enabled = true;
+        s_size.audio_format = ExportAudioFormat::Mp3;
+        assert_eq!(format_file_size(estimate_export_size_bytes(&s_size, 53.6)), "858 KB");
+        s_size.audio_format = ExportAudioFormat::Aac;
+        assert_eq!(format_file_size(estimate_export_size_bytes(&s_size, 53.6)), "858 KB");
+        s_size.audio_format = ExportAudioFormat::Flac;
+        assert_eq!(format_file_size(estimate_export_size_bytes(&s_size, 53.6)), "858 KB");
+        s_size.audio_format = ExportAudioFormat::Wav;
+        assert_eq!(format_file_size(estimate_export_size_bytes(&s_size, 53.6)), "9.0 MB");
+
+        // 3. Real temp workspace + FFmpeg media for `timeline_has_audible_audio` (`enableAudioExport`)
+        //    and real FFmpeg/`ffprobe` E2E encoding across ALL 4 formats (`MP3`, `WAV`, `AAC`, `FLAC`).
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_export_audio_all4_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("create temp audio export dir");
+
+        // Synthesize a 2s 48kHz stereo sine WAV source AND a 1s silent video-only MP4.
+        let src_wav = tmp_dir.join("src_tone_48k.wav");
+        let st_wav = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-t",
+                "2",
+                "-i",
+                "sine=frequency=440:sample_rate=48000",
+                "-ac",
+                "2",
+                "-c:a",
+                "pcm_s16le",
+            ])
+            .arg(&src_wav)
+            .status()
+            .expect("generate src wav");
+        assert!(st_wav.success());
+
+        let silent_mp4 = tmp_dir.join("silent_video.mp4");
+        let st_vid = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-t",
+                "1",
+                "-i",
+                "color=c=black:s=320x180:r=30",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&silent_mp4)
+            .status()
+            .expect("generate silent mp4");
+        assert!(st_vid.success());
+
+        let av_mp4 = tmp_dir.join("av_video.mp4");
+        let st_av = hidden_command("ffmpeg")
+            .args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-t",
+                "1",
+                "-i",
+                "color=c=blue:s=320x180:r=30",
+                "-f",
+                "lavfi",
+                "-t",
+                "1",
+                "-i",
+                "sine=frequency=660:sample_rate=48000",
+                "-ac",
+                "2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(&av_mp4)
+            .status()
+            .expect("generate av mp4");
+        assert!(st_av.success());
+
+        // 3a. Verify `enableAudioExport` (`timeline_has_audible_audio`) gating:
+        // Empty timeline -> false, `open_for_project` forces `audio_enabled = false`.
+        let mut ws = EditorWorkspaceState::new_project("AudioTest", "C:/Projects");
+        assert!(!timeline_has_audible_audio(&ws));
+        let mut dlg = ExportDialogState::default();
+        dlg.settings.audio_enabled = true;
+        dlg.open_for_project(&ws);
+        assert!(!dlg.audio_export_available);
+        assert!(!dlg.settings.audio_enabled);
+
+        // Photo-only timeline -> false.
+        let photo_id = ws.add_imported_media(
+            "C:/tmp/photo.png".to_owned(),
+            "photo.png".to_owned(),
+            MediaAssetKind::Photo,
+            5.0,
+            1920,
+            1080,
+            30.0,
+            "12:00:00".to_owned(),
+        );
+        ws.add_media_to_timeline(photo_id, 0.0, 1.0, "12:00:00".to_owned());
+        assert!(!timeline_has_audible_audio(&ws));
+
+        // Silent video-only `.mp4` on disk -> false (`probe_has_audio_stream` detects no audio).
+        let silent_id = ws.add_imported_media(
+            silent_mp4.to_string_lossy().into_owned(),
+            "silent_video.mp4".to_owned(),
+            MediaAssetKind::Video,
+            1.0,
+            320,
+            180,
+            30.0,
+            "12:00:01".to_owned(),
+        );
+        ws.add_media_to_timeline(silent_id, 0.0, 1.0, "12:00:01".to_owned());
+        assert!(!timeline_has_audible_audio(&ws));
+
+        // Video with real audio stream -> true!
+        let av_id = ws.add_imported_media(
+            av_mp4.to_string_lossy().into_owned(),
+            "av_video.mp4".to_owned(),
+            MediaAssetKind::Video,
+            1.0,
+            320,
+            180,
+            30.0,
+            "12:00:02".to_owned(),
+        );
+        let av_clip_id = ws
+            .add_media_to_timeline(av_id, 0.0, 1.0, "12:00:02".to_owned())
+            .expect("add av clip");
+        assert!(timeline_has_audible_audio(&ws));
+        dlg.open_for_project(&ws);
+        assert!(dlg.audio_export_available);
+
+        // Muting the track silences it -> `enableAudioExport` becomes false!
+        let av_track = ws
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == av_clip_id)
+            .expect("find av clip")
+            .track_index;
+        ws.toggle_track_muted(av_track);
+        assert!(!timeline_has_audible_audio(&ws));
+        ws.toggle_track_muted(av_track);
+        assert!(timeline_has_audible_audio(&ws));
+
+        // Extracting audio away on the video clip without leaving an audio clip -> false!
+        ws.timeline_clips
+            .iter_mut()
+            .find(|c| c.id == av_clip_id)
+            .unwrap()
+            .quick_tools
+            .audio_extracted = true;
+        assert!(!timeline_has_audible_audio(&ws));
+
+        // Adding a pure Audio clip -> true!
+        let aud_id = ws.add_imported_media(
+            src_wav.to_string_lossy().into_owned(),
+            "src_tone_48k.wav".to_owned(),
+            MediaAssetKind::Audio,
+            2.0,
+            0,
+            0,
+            0.0,
+            "12:00:03".to_owned(),
+        );
+        ws.add_media_to_timeline(aud_id, 0.0, 1.0, "12:00:03".to_owned());
+        assert!(timeline_has_audible_audio(&ws));
+
+        // 3b. Auto-dedup for Audio-only extensions (`.mp3`, `.wav`, `.aac`, `.flac`).
+        let dir_str = tmp_dir.to_string_lossy().replace('\\', "/");
+        for &(fmt, _, ext, _, _) in expected_formats {
+            let mut d = ExportDialogState::default();
+            d.project_title = "Mix".to_owned();
+            d.settings.export_dir = dir_str.clone();
+            d.settings.video_enabled = false;
+            d.settings.audio_enabled = true;
+            d.settings.audio_format = fmt;
+            std::fs::write(tmp_dir.join(format!("Mix.{ext}")), b"seed").expect("seed audio");
+            d.refresh_auto_title_dedup();
+            assert_eq!(d.settings.title, "Mix(1)", "{fmt:?} dedup mismatch");
+            assert_eq!(
+                d.settings.display_export_path(),
+                format!("{dir_str}/Mix(1).{ext}")
+            );
+        }
+
+        // 4. Real FFmpeg + `ffprobe` E2E test for ALL 4 formats (`MP3`, `WAV`, `AAC`, `FLAC`)!
+        let snap = ExportTimelineSnapshot {
+            clips: vec![ExportClipItem {
+                path: src_wav.clone(),
+                kind: MediaAssetKind::Audio,
+                track_index: 0,
+                start_secs: 0.0,
+                trim_in_secs: 0.0,
+                duration_secs: 2.0,
+                volume_linear: 1.0,
+                include_video: false,
+                include_audio: true,
+                transform: VideoTransform::default(),
+                mirror_h: false,
+                source_w: 2,
+                source_h: 2,
+            }],
+            total_duration_secs: 2.0,
+            canvas_aspect_ratio: 16.0 / 9.0,
+        };
+
+        for &(fmt, _lbl, ext, _kbps, _) in expected_formats {
+            let out_path = tmp_dir.join(format!("e2e_audio.{ext}"));
+            let args = build_ffmpeg_audio_args(&snap, fmt, &[true], &out_path);
+            let joined = args.join(" ");
+            assert!(joined.contains("-ar 44100"), "{fmt:?} must resample to 44100 Hz: {joined}");
+            assert!(joined.contains("-ac 2"), "{fmt:?} must output stereo: {joined}");
+            match fmt {
+                ExportAudioFormat::Mp3 => {
+                    assert!(joined.contains("-c:a libmp3lame -b:a 128k -cutoff 21000 -f mp3"));
+                }
+                ExportAudioFormat::Wav => {
+                    assert!(joined.contains("-c:a pcm_s16le -sample_fmt s16 -f wav"));
+                }
+                ExportAudioFormat::Aac => {
+                    assert!(joined.contains(
+                        "-c:a aac -b:a 192k -cutoff 21000 -aac_coder twoloop -f adts"
+                    ));
+                }
+                ExportAudioFormat::Flac => {
+                    assert!(joined.contains("-c:a flac -sample_fmt s16 -f flac"));
+                }
+            }
+
+            let enc = hidden_command("ffmpeg")
+                .args(&args)
+                .output()
+                .expect("run ffmpeg audio e2e");
+            assert!(
+                enc.status.success(),
+                "{fmt:?} ffmpeg export failed: {}",
+                String::from_utf8_lossy(&enc.stderr)
+            );
+            let file_size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+            assert!(file_size > 4_000, "{fmt:?} output unexpectedly small ({file_size} bytes)");
+
+            let probe = hidden_command("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=format_name,duration:stream=codec_name,sample_rate,channels,sample_fmt,bits_per_raw_sample,bit_rate",
+                    "-of",
+                    "default=nw=1",
+                ])
+                .arg(&out_path)
+                .output()
+                .expect("ffprobe audio output");
+            assert!(probe.status.success());
+            let info = String::from_utf8_lossy(&probe.stdout);
+            let get_kv = |k: &str| -> String {
+                info.lines()
+                    .find_map(|l| l.trim().strip_prefix(&format!("{k}=")))
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            assert_eq!(get_kv("sample_rate"), "44100", "{fmt:?} sample_rate: {info}");
+            assert_eq!(get_kv("channels"), "2", "{fmt:?} channels: {info}");
+            let dur: f64 = get_kv("duration").parse().unwrap_or(0.0);
+            assert!(
+                (1.8..=2.3).contains(&dur),
+                "{fmt:?} duration out of range ({dur}): {info}"
+            );
+            match fmt {
+                ExportAudioFormat::Mp3 => {
+                    assert_eq!(get_kv("codec_name"), "mp3");
+                    assert_eq!(get_kv("format_name"), "mp3");
+                    assert_eq!(get_kv("bit_rate"), "128000");
+                }
+                ExportAudioFormat::Wav => {
+                    assert_eq!(get_kv("codec_name"), "pcm_s16le");
+                    assert_eq!(get_kv("sample_fmt"), "s16");
+                    assert_eq!(get_kv("format_name"), "wav");
+                    assert_eq!(get_kv("bit_rate"), "1411200");
+                }
+                ExportAudioFormat::Aac => {
+                    assert_eq!(get_kv("codec_name"), "aac");
+                    assert_eq!(get_kv("format_name"), "aac");
+                    let br: u64 = get_kv("bit_rate").parse().unwrap_or(0);
+                    assert!(
+                        (150_000..=230_000).contains(&br),
+                        "AAC ADTS bit_rate expected ~192kbps, got {br}: {info}"
+                    );
+                }
+                ExportAudioFormat::Flac => {
+                    assert_eq!(get_kv("codec_name"), "flac");
+                    assert_eq!(get_kv("sample_fmt"), "s16");
+                    assert_eq!(get_kv("bits_per_raw_sample"), "16");
+                    assert_eq!(get_kv("format_name"), "flac");
+                }
+            }
         }
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
