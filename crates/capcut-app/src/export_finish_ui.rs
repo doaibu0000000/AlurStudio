@@ -1960,6 +1960,7 @@ pub(super) struct FinishSharePanelOutput {
     pub combo_anchor: Option<(ExportOpenCombo, Rect)>,
     pub tooltip: Option<(Pos2, &'static str)>,
     pub toast: Option<String>,
+    pub copyright_action: CopyrightSectionAction,
 }
 
 /// Renders CapCut 10.0 `VideoSharePrepareView.qml` + `TikTokVideoSharePrepareView.qml` /
@@ -1975,6 +1976,7 @@ pub(super) fn paint_export_finish_right_share_panel(
         combo_anchor: None,
         tooltip: None,
         toast: None,
+        copyright_action: CopyrightSectionAction::None,
     };
     let modal_bg = Color32::from_rgb(0x26, 0x26, 0x26);
     let card_bg = Color32::from_rgb(0x1C, 0x1C, 0x1E);
@@ -2362,59 +2364,24 @@ pub(super) fn paint_export_finish_right_share_panel(
                         }
                         ui.add_space(10.0);
 
-                        // 3f. Divider + `Check copyright? (?)` switch (`f_019..f_044`).
+                        // 3f. Divider + `Check copyright? (?)` (`ExportPageTTMusicDetectEntry.qml`).
                         let (div_r, _) =
                             ui.allocate_exact_size(Vec2::new(avail_w, 1.0), Sense::hover());
                         ui.painter().rect_filled(div_r, CornerRadius::ZERO, divider_c);
                         ui.add_space(10.0);
 
-                        let (cp_row, _) =
-                            ui.allocate_exact_size(Vec2::new(avail_w, 24.0), Sense::hover());
-                        let cp_lbl = "Check copyright?";
-                        cleartype_text.paint_left_center_w(
+                        out.copyright_action = copyright_ui::paint_copyright_check_section(
                             ui,
-                            Pos2::new(cp_row.min.x, cp_row.center().y),
-                            cp_lbl,
-                            11.5,
-                            CtWeight::Regular,
+                            avail_w,
+                            "ed_exp_finish_copy",
+                            &mut dialog.copyright_check,
                             label_c,
                             modal_bg,
-                        );
-                        let cp_w = cleartype_text.measure_width(
-                            ui,
-                            cp_lbl,
-                            11.5,
-                            CtWeight::Regular,
-                            label_c,
-                            modal_bg,
-                        );
-                        let cp_q = Pos2::new(cp_row.min.x + cp_w + 12.0, cp_row.center().y);
-                        if paint_question_info_icon(
-                            ui,
-                            cp_q,
-                            "ed_exp_finish_copy_q",
-                            modal_bg,
-                            cleartype_text,
-                        ) {
-                            out.tooltip = Some((
-                                Pos2::new(cp_q.x, cp_q.y - 22.0),
-                                "Before sharing a video to TikTok, check whether the sounds in it have copyright issues to prevent it from being muted.",
-                            ));
-                        }
-                        let sw_rect = Rect::from_min_size(
-                            Pos2::new(cp_row.max.x - 36.0, (cp_row.center().y - 9.0).round()),
-                            Vec2::new(36.0, 18.0),
-                        );
-                        if paint_capcut_switch(
-                            ui,
-                            sw_rect,
-                            "ed_exp_finish_copy_sw",
-                            dialog.finish_share.tiktok_copyright_check,
                             true,
-                        ) {
-                            dialog.finish_share.tiktok_copyright_check =
-                                !dialog.finish_share.tiktok_copyright_check;
-                        }
+                            cleartype_text,
+                            &mut out.tooltip,
+                        );
+                        ui.add_space(8.0);
                     }
                     ExportSharePlatform::YouTube => {
                         paint_account_signin_row(
