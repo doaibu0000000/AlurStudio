@@ -1872,7 +1872,8 @@ pub(super) fn show_timeline_clips_pass(
             clip_band_h,
         );
         let vis = clip_rect.intersect(clip_bounds);
-        if !vis.is_positive() {
+        let trimming_this_clip = ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id);
+        if !vis.is_positive() && !trimming_this_clip {
             continue;
         }
         let is_currently_selected = !track_locked && state.is_timeline_clip_selected(clip.id);
@@ -1899,17 +1900,26 @@ pub(super) fn show_timeline_clips_pass(
                 clip.track_index == 0,
             )
         };
-        let fade_anchor_hovered = has_audio_strip
+        let fade_anchor_hovered = vis.is_positive()
+            && has_audio_strip
             && !track_locked
             && !split_mode
             && clip_rect.width() >= 24.0
             && pointer.is_some_and(|p| {
-                let anchor_y = compute_fade_anchor_y_for_clip(clip_rect, is_audio_only);
-                let left_c = Pos2::new((clip_rect.min.x + 5.0).round(), anchor_y);
-                let right_c = Pos2::new((clip_rect.max.x - 5.0).round(), anchor_y);
-                p.distance(left_c) <= 5.5 || p.distance(right_c) <= 5.5
+                // Keep the outer clip trim borders (`<= 2.5px` inside each edge + outer `3px` cap)
+                // exclusively for trim handles so Audio clips (`anchor_y = top + 21px`, right beside
+                // the vertical center of a `50px` audio clip) never lose their trim handles to the
+                // adjacent `4px` fade-in/fade-out dot (`f_020.png`).
+                p.x >= clip_rect.min.x + 2.5
+                    && p.x <= clip_rect.max.x - 2.5
+                    && {
+                        let anchor_y = compute_fade_anchor_y_for_clip(clip_rect, is_audio_only);
+                        let left_c = Pos2::new((clip_rect.min.x + 5.0).round(), anchor_y);
+                        let right_c = Pos2::new((clip_rect.max.x - 5.0).round(), anchor_y);
+                        p.distance(left_c) <= 4.0 || p.distance(right_c) <= 4.0
+                    }
             });
-        let pointer_in_clip = !track_locked && pointer.is_some_and(|p| vis.contains(p));
+        let pointer_in_clip = vis.is_positive() && !track_locked && pointer.is_some_and(|p| vis.contains(p));
         if pointer_in_clip {
             out.over_any_clip = true;
             if split_mode && !marquee_in_progress && !ui_state.playhead_scrubbing {
@@ -1931,7 +1941,7 @@ pub(super) fn show_timeline_clips_pass(
             }
         }
 
-        let resp = (!track_locked).then(|| {
+        let resp = (vis.is_positive() && !track_locked).then(|| {
             ui.interact(
                 vis,
                 egui::Id::NULL.with(("ed_tl_clip", clip.id)),
@@ -1950,9 +1960,8 @@ pub(super) fn show_timeline_clips_pass(
         // Left / right clip edge trim handles (`MainTimeLineSegment.qml` L99-101, L1074-1086, L1352, L1563):
         // Active in `Select`, `Select leftward`, and `Select rightward` (disabled only in `Split` mode!).
         // Keep the active trim widget alive even if the cursor passes over the adjacent fade anchor
-        // mid-drag so `ui_state.trimming_clip` can never deadlock marquee/deselect interactions.
+        // or the edge auto-scrolls outside `clip_bounds`, so `<|>` stays locked and drag never drops.
         let mut edge_hovered = false;
-        let trimming_this_clip = ui_state.trimming_clip.is_some_and(|(id, _)| id == clip.id);
         if !split_mode
             && !track_locked
             && !marquee_in_progress
@@ -1962,6 +1971,7 @@ pub(super) fn show_timeline_clips_pass(
             && !group_drag_active
         {
             for is_left in [true, false] {
+                let trimming_this_edge = ui_state.trimming_clip == Some((clip.id, is_left));
                 let edge_rect = if is_currently_selected {
                     if is_left {
                         Rect::from_min_size(
@@ -1982,10 +1992,22 @@ pub(super) fn show_timeline_clips_pass(
                         Vec2::new(6.0, clip_rect.height()),
                     )
                 };
-                let edge_vis = edge_rect.intersect(clip_bounds);
-                if !edge_vis.is_positive() {
+                let raw_edge_vis = edge_rect.intersect(clip_bounds);
+                let edge_vis = if raw_edge_vis.is_positive() {
+                    raw_edge_vis
+                } else if trimming_this_edge && clip_bounds.is_positive() {
+                    let cx = edge_rect
+                        .center()
+                        .x
+                        .clamp(clip_bounds.min.x, (clip_bounds.max.x - 1.0).max(clip_bounds.min.x));
+                    let cy = edge_rect
+                        .center()
+                        .y
+                        .clamp(clip_bounds.min.y, (clip_bounds.max.y - 1.0).max(clip_bounds.min.y));
+                    Rect::from_min_size(Pos2::new(cx, cy), Vec2::splat(1.0))
+                } else {
                     continue;
-                }
+                };
                 let eresp = ui.interact(
                     edge_vis,
                     egui::Id::NULL.with(("ed_tl_clip_trim", clip.id, is_left)),
@@ -1995,7 +2017,11 @@ pub(super) fn show_timeline_clips_pass(
                     out.clicked_clip = Some(clip.id);
                     out.clicked_clip_x = eresp.interact_pointer_pos().or(pointer).map(|p| p.x);
                 }
-                if eresp.hovered() || eresp.dragged() {
+                if eresp.hovered()
+                    || eresp.dragged()
+                    || eresp.is_pointer_button_down_on()
+                    || (trimming_this_edge && primary_down)
+                {
                     edge_hovered = true;
                     out.over_any_clip = true;
                     out.any_edge_hovered = true;
@@ -2019,6 +2045,9 @@ pub(super) fn show_timeline_clips_pass(
                     ));
                 }
             }
+        }
+        if !vis.is_positive() {
+            continue;
         }
 
         // Interactive horizontal audio volume line (`MainTimeLineSegmentVideo.qml` `SegmentKeyFrameAudioLine`
@@ -3610,6 +3639,11 @@ pub(super) fn show_main_track_content(
 
     if let Some((cid, is_left, dx_secs, started, stopped)) = trim_delta {
         if started {
+            if state.is_playing {
+                state.is_playing = false;
+                ui_state.stop_playback();
+                ui_state.scrub_cache.set_playback_active(false);
+            }
             state.timeline_undo_stack.push(state.timeline_clips.clone());
             state.timeline_redo_stack.clear();
             let preserve_multi = state.is_timeline_clip_selected(cid)
@@ -3618,10 +3652,12 @@ pub(super) fn show_main_track_content(
                 state.select_single_timeline_clip(cid);
             }
             ui_state.trimming_clip = Some((cid, is_left));
+            ui_state.trimming_pre_total_secs = Some(state.timeline_duration_secs());
             ui_state.trim_snap_line_x = None;
+            ui.ctx().request_repaint();
         }
         let mut effective_dx = dx_secs;
-        let mut snap_x: Option<f32> = None;
+        let mut snap_candidate: Option<(f64, f32)> = None;
         if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) {
             let direct_edge_drag = !is_left || clip.track_index > 0 || !state.timeline.main_track_magnet;
             if direct_edge_drag {
@@ -3631,25 +3667,59 @@ pub(super) fn show_main_track_content(
                     let (snapped_edge, sx) =
                         snap_trim_edge_secs(cid, raw_edge, origin_x, px_per_sec, state);
                     effective_dx = snapped_edge - cur_edge;
-                    snap_x = sx;
+                    snap_candidate = sx.map(|x| (snapped_edge, x));
                 }
             }
         }
-        ui_state.trim_snap_line_x = if stopped { None } else { snap_x };
+        let mut trimmed = false;
         if effective_dx.abs() > 1e-4 && state.trim_selected_timeline_clips(cid, is_left, effective_dx) {
-            ui_state.reset_player_cache();
+            trimmed = true;
+            // Flicker-free Player scrub while trimming: preserve `player_live_texture` instead of
+            // calling `reset_player_cache()`, so Video & Photo frames live-preview with zero black flash.
+            ui_state.timeline_still_key = None;
+            ui_state.last_fast_scrub_key = None;
+            ui.ctx().request_repaint();
         }
+        ui_state.trim_snap_line_x = if stopped {
+            None
+        } else {
+            snap_candidate.and_then(|(snapped_edge, sx)| {
+                state.timeline_clips.iter().find(|c| c.id == cid).and_then(|c| {
+                    let actual_edge = if is_left { c.start_secs } else { c.end_secs() };
+                    ((actual_edge - snapped_edge).abs() <= 1e-3).then_some(sx)
+                })
+            })
+        };
         if stopped {
+            if state
+                .timeline_undo_stack
+                .last()
+                .is_some_and(|prev| *prev == state.timeline_clips)
+            {
+                state.timeline_undo_stack.pop();
+            }
             ui_state.trimming_clip = None;
+            ui_state.trimming_pre_total_secs = None;
             ui_state.trim_snap_line_x = None;
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+            ui.ctx().request_repaint();
+        } else if trimmed {
+            ui_state.timeline_seek_dirty = false;
         }
     } else if !primary_down {
-        // Safety release guard matching `dragging_volume_clip_id` (L12696): releasing the mouse
-        // anywhere (even after touching a fade anchor or leaving the viewport) MUST clear `trimming_clip`
+        // Safety release guard matching `dragging_volume_clip_id`: releasing the mouse anywhere
+        // (even after touching a fade anchor or leaving the viewport) MUST clear `trimming_clip`
         // so marquee selection, clip dragging, and click-to-deselect can never deadlock.
+        if ui_state.trimming_clip.is_some() {
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+        }
         ui_state.trimming_clip = None;
+        ui_state.trimming_pre_total_secs = None;
         ui_state.trim_snap_line_x = None;
     } else if ui_state.trimming_clip.is_none() {
+        ui_state.trimming_pre_total_secs = None;
         ui_state.trim_snap_line_x = None;
     }
     if let Some(sx) = ui_state.trim_snap_line_x {

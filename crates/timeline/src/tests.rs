@@ -1818,3 +1818,107 @@ fn deleting_last_clip_resets_emptied_track_height_and_waveform_settings_matching
     assert_eq!(st.track_height_mode(0), TrackHeightMode::Default);
     assert_eq!(st.track_waveform_size(0), AudioWaveformSize::Pct30);
 }
+
+#[test]
+fn trim_clip_bounds_video_audio_clamped_photo_extends_to_3h_rea() {
+    // CapCut 10.0 REA (`videoeditor.dll` `0x181098280` `GetMaterialPhotoMaxDuration` = `10_800s`):
+    // Video & Audio are strictly clamped to native source duration `[0, asset.duration_secs]`,
+    // whereas Photo clips extend freely past their `5.0s` default up to `3.0 hours` (`10_800.0s`)
+    // and shrink down to `0.1s` without overlapping neighbors on overlay tracks.
+    let mut st = EditorWorkspaceState::new_project("1215", "C:/Drafts");
+    let vid_mid = st.add_imported_media(
+        "C:/Media/car.mp4".to_owned(),
+        "car.mp4".to_owned(),
+        MediaAssetKind::Video,
+        53.533,
+        1080,
+        1920,
+        30.0,
+        "07:37:00".to_owned(),
+    );
+    let aud_mid = st.add_imported_media(
+        "C:/Media/1214.MP3".to_owned(),
+        "1214.MP3".to_owned(),
+        MediaAssetKind::Audio,
+        53.600,
+        0,
+        0,
+        30.0,
+        "07:37:01".to_owned(),
+    );
+    let img_mid = st.add_imported_media(
+        "C:/Media/grid.jpg".to_owned(),
+        "grid.jpg".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "07:37:02".to_owned(),
+    );
+
+    // 1. Video clip (`53.533s`): cannot extend past native duration on either edge; can trim shorter & restore.
+    let vid_cid = st.add_media_to_timeline(vid_mid, 0.0, 1.0, "07:37:03".to_owned()).unwrap();
+    assert!(!st.trim_timeline_clip(vid_cid, false, 20.0), "Video right edge must not extend past native duration");
+    assert!(!st.trim_timeline_clip(vid_cid, true, -5.0), "Video left edge must not extend before 0.0");
+    assert!(st.trim_timeline_clip(vid_cid, false, -10.0));
+    assert!((st.timeline_clips[0].duration_secs() - 43.533).abs() < 1e-3);
+    assert!(st.trim_timeline_clip(vid_cid, false, 25.0));
+    assert!((st.timeline_clips[0].duration_secs() - 53.533).abs() < 1e-3);
+
+    // 2. Audio clip (`53.600s`): strictly clamped to native source duration.
+    let aud_cid = st.add_media_to_timeline(aud_mid, 0.0, 1.0, "07:37:04".to_owned()).unwrap();
+    assert!(!st.trim_timeline_clip(aud_cid, false, 20.0), "Audio right edge must not extend past native duration");
+    assert!(st.trim_timeline_clip(aud_cid, false, -15.0));
+    let aud_dur = st.timeline_clips.iter().find(|c| c.id == aud_cid).unwrap().duration_secs();
+    assert!((aud_dur - 38.600).abs() < 1e-3);
+    assert!(st.trim_timeline_clip(aud_cid, false, 30.0));
+    let aud_dur_restored = st.timeline_clips.iter().find(|c| c.id == aud_cid).unwrap().duration_secs();
+    assert!((aud_dur_restored - 53.600).abs() < 1e-3);
+
+    // 3. Photo clip (`5.0s` default): extends freely past `5.0s` (`9.87s -> 3.0s -> 13.4s -> 10_800.0s` cap)
+    //    and shrinks down to `0.1s` (`TIMELINE_MIN_CLIP_DURATION_SECS`).
+    st.timeline_clips.clear();
+    let img_cid = st.add_media_to_timeline(img_mid, 0.0, 1.0, "07:37:05".to_owned()).unwrap();
+    assert!((st.timeline_clips[0].duration_secs() - 5.0).abs() < 1e-4);
+    assert!(st.trim_timeline_clip(img_cid, false, 4.867));
+    assert!((st.timeline_clips[0].duration_secs() - 9.867).abs() < 1e-3);
+    assert!(st.trim_timeline_clip(img_cid, false, -6.867));
+    assert!((st.timeline_clips[0].duration_secs() - 3.0).abs() < 1e-3);
+    assert!(st.trim_timeline_clip(img_cid, false, 10.4));
+    assert!((st.timeline_clips[0].duration_secs() - 13.4).abs() < 1e-3);
+    assert!(st.trim_timeline_clip(img_cid, false, 20_000.0));
+    assert!((st.timeline_clips[0].duration_secs() - PHOTO_MAX_DURATION_SECS).abs() < 1e-3);
+    assert!(!st.trim_timeline_clip(img_cid, false, 10.0), "Photo must clamp cleanly at 3h (10_800s)");
+    assert!(st.trim_timeline_clip(img_cid, false, -20_000.0));
+    assert!((st.timeline_clips[0].duration_secs() - TIMELINE_MIN_CLIP_DURATION_SECS).abs() < 1e-4);
+
+    // 4. Overlay Photo left & right edge extensions stop flush against same-track neighbors (zero overlap).
+    st.timeline_clips.clear();
+    let _base = st.add_media_to_timeline(vid_mid, 0.0, 1.0, "07:37:06".to_owned()).unwrap();
+    let ov_left = st.add_media_to_timeline_on_track(img_mid, 0.0, 1.0, 1, 0.0, false, "07:37:07".to_owned()).unwrap();
+    assert!(st.trim_timeline_clip(ov_left, false, -3.0)); // [0.0 .. 2.0]
+    let ov_mid = st.add_media_to_timeline_on_track(img_mid, 0.0, 1.0, 1, 5.0, false, "07:37:08".to_owned()).unwrap();
+    let _ov_right = st.add_media_to_timeline_on_track(img_mid, 0.0, 1.0, 1, 15.0, false, "07:37:09".to_owned()).unwrap();
+    assert!(st.trim_timeline_clip(ov_mid, true, -10.0));
+    let mid_c = st.timeline_clips.iter().find(|c| c.id == ov_mid).unwrap();
+    assert!((mid_c.start_secs - 2.0).abs() < 1e-4);
+    assert!((mid_c.end_secs() - 10.0).abs() < 1e-4);
+    assert!(st.trim_timeline_clip(ov_mid, false, 10.0));
+    let mid_c = st.timeline_clips.iter().find(|c| c.id == ov_mid).unwrap();
+    assert!((mid_c.start_secs - 2.0).abs() < 1e-4);
+    assert!((mid_c.end_secs() - 15.0).abs() < 1e-4);
+
+    // 5. Overlay Video left-edge extension stops at `0.0s` without shifting `end_secs()`.
+    let ov_vid = st.add_media_to_timeline_on_track(vid_mid, 0.0, 1.0, 2, 2.0, false, "07:37:10".to_owned()).unwrap();
+    {
+        let c = st.timeline_clips.iter_mut().find(|c| c.id == ov_vid).unwrap();
+        c.trim_in_secs = 3.0;
+        c.trim_out_secs = 8.0; // [2.0 .. 7.0]
+    }
+    assert!(st.trim_timeline_clip(ov_vid, true, -5.0));
+    let ov_v = st.timeline_clips.iter().find(|c| c.id == ov_vid).unwrap();
+    assert!((ov_v.start_secs - 0.0).abs() < 1e-4);
+    assert!((ov_v.trim_in_secs - 1.0).abs() < 1e-4);
+    assert!((ov_v.end_secs() - 7.0).abs() < 1e-4);
+}

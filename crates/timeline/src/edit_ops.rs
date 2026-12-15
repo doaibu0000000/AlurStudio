@@ -10,6 +10,14 @@ use crate::track::{
 };
 use crate::workspace::EditorWorkspaceState;
 
+/// CapCut 10.0 `videoeditor.dll` (`?GetMaterialPhotoMaxDuration@lvve@@YA_JXZ` at `0x181098280`,
+/// reading global `0x18438a9d0 = 10_800_000_000 µs`): maximum duration a Photo or frozen still
+/// Timeline clip may be extended to (`3.0 hours` = `10_800.0s`).
+pub const PHOTO_MAX_DURATION_SECS: f64 = 10_800.0;
+
+/// CapCut 10.0 minimum clip duration when trimming an edge (`0.1s`, `3` frames at `30 fps`).
+pub const TIMELINE_MIN_CLIP_DURATION_SECS: f64 = 0.1;
+
 /// Trait boundary (`crates/timeline/README.md`) representing undoable non-destructive timeline edits.
 pub trait EditCommand {
     fn apply(&self, state: &mut EditorWorkspaceState) -> bool;
@@ -1931,8 +1939,17 @@ impl EditorWorkspaceState {
         }
     }
 
-    /// Trims a Timeline clip's left or right edge within its source media bounds and compacts
-    /// subsequent main-track clips when `main_track_magnet` is enabled.
+    /// Trims a Timeline clip's left or right edge and compacts subsequent main-track clips when
+    /// `main_track_magnet` is enabled.
+    ///
+    /// Matches CapCut 10.0 REA (`videoeditor.dll` `?GetMaterialPhotoMaxDuration@lvve@@YA_JXZ`
+    /// at `0x181098280`):
+    /// - `Video` and `Audio` clips are strictly bounded to `[0.0, asset.duration_secs]` (cannot
+    ///   extend beyond native media duration).
+    /// - `Photo` (and frozen still) clips extend freely up to `PHOTO_MAX_DURATION_SECS` (`10_800.0s`
+    ///   = 3 hours) and shrink down to `TIMELINE_MIN_CLIP_DURATION_SECS` (`0.1s`).
+    /// - On overlay/audio tracks or Main Track with magnet OFF, edge extensions stop flush against
+    ///   adjacent clips on the same track without overlapping.
     pub fn trim_timeline_clip(&mut self, clip_id: u64, is_left: bool, delta_secs: f64) -> bool {
         if delta_secs.abs() < 1e-4 {
             return false;
@@ -1963,25 +1980,94 @@ impl EditorWorkspaceState {
             Vec::new()
         };
         let media_id = self.timeline_clips[idx].media_id;
-        let max_src = self
-            .media_by_id(media_id)
-            .map_or(self.timeline_clips[idx].trim_out_secs, |a| a.duration_secs.max(0.1));
+        let (media_kind, media_duration_secs) = self.media_by_id(media_id).map_or(
+            (
+                MediaAssetKind::Video,
+                self.timeline_clips[idx]
+                    .trim_out_secs
+                    .max(TIMELINE_MIN_CLIP_DURATION_SECS),
+            ),
+            |a| (a.kind, a.duration_secs.max(TIMELINE_MIN_CLIP_DURATION_SECS)),
+        );
+        let is_extendable_still = media_kind == MediaAssetKind::Photo
+            || self.timeline_clips[idx].quick_tools.frozen_frame_secs.is_some();
+        let free_track_placement = clip_track > 0 || !self.timeline.main_track_magnet;
+        let cur_start = self.timeline_clips[idx].start_secs;
+        let cur_end = self.timeline_clips[idx].end_secs();
+        let prev_neighbor_end = if free_track_placement {
+            self.timeline_clips
+                .iter()
+                .filter(|c| {
+                    c.id != clip_id
+                        && c.track_index == clip_track
+                        && c.end_secs() <= cur_start + 1e-4
+                })
+                .map(TimelineClip::end_secs)
+                .fold(0.0_f64, f64::max)
+        } else {
+            0.0
+        };
+        let next_neighbor_start = if free_track_placement {
+            self.timeline_clips
+                .iter()
+                .filter(|c| {
+                    c.id != clip_id
+                        && c.track_index == clip_track
+                        && c.start_secs >= cur_end - 1e-4
+                })
+                .map(|c| c.start_secs)
+                .reduce(f64::min)
+        } else {
+            None
+        };
+
         let clip = &mut self.timeline_clips[idx];
-        const MIN_DUR: f64 = 0.2;
+        const MIN_DUR: f64 = TIMELINE_MIN_CLIP_DURATION_SECS;
         if is_left {
-            let new_in = (clip.trim_in_secs + delta_secs)
-                .clamp(0.0, (clip.trim_out_secs - MIN_DUR).max(0.0));
-            if (new_in - clip.trim_in_secs).abs() < 1e-4 {
-                return false;
-            }
-            let shift = new_in - clip.trim_in_secs;
-            clip.trim_in_secs = new_in;
-            if clip_track > 0 || !self.timeline.main_track_magnet {
-                clip.start_secs = (clip.start_secs + shift).max(0.0);
+            if is_extendable_still && free_track_placement {
+                let min_start = prev_neighbor_end
+                    .max(cur_end - PHOTO_MAX_DURATION_SECS)
+                    .max(0.0);
+                let max_start = (cur_end - MIN_DUR).max(min_start);
+                let new_start = (cur_start + delta_secs).clamp(min_start, max_start);
+                if (new_start - cur_start).abs() < 1e-4 {
+                    return false;
+                }
+                clip.start_secs = new_start;
+                clip.trim_in_secs = 0.0;
+                clip.trim_out_secs = (cur_end - new_start).max(MIN_DUR);
+            } else {
+                let min_in = if free_track_placement {
+                    (clip.trim_in_secs + (prev_neighbor_end - cur_start)).max(0.0)
+                } else {
+                    0.0
+                };
+                let max_in = (clip.trim_out_secs - MIN_DUR).max(min_in);
+                let new_in = (clip.trim_in_secs + delta_secs).clamp(min_in, max_in);
+                if (new_in - clip.trim_in_secs).abs() < 1e-4 {
+                    return false;
+                }
+                let shift = new_in - clip.trim_in_secs;
+                clip.trim_in_secs = new_in;
+                if free_track_placement {
+                    clip.start_secs = (clip.start_secs + shift).max(prev_neighbor_end);
+                }
             }
         } else {
-            let new_out = (clip.trim_out_secs + delta_secs)
-                .clamp((clip.trim_in_secs + MIN_DUR).min(max_src), max_src);
+            let max_out_by_media = if is_extendable_still {
+                clip.trim_in_secs + PHOTO_MAX_DURATION_SECS
+            } else {
+                media_duration_secs
+            };
+            let max_out = match next_neighbor_start {
+                Some(next_s) => {
+                    let max_dur_by_neighbor = (next_s - clip.start_secs).max(MIN_DUR);
+                    max_out_by_media.min(clip.trim_in_secs + max_dur_by_neighbor)
+                }
+                None => max_out_by_media,
+            };
+            let min_out = (clip.trim_in_secs + MIN_DUR).min(max_out);
+            let new_out = (clip.trim_out_secs + delta_secs).clamp(min_out, max_out);
             if (new_out - clip.trim_out_secs).abs() < 1e-4 {
                 return false;
             }

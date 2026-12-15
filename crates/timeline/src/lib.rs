@@ -11,7 +11,7 @@ pub mod workspace;
 mod tests;
 
 pub use clip::*;
-pub use edit_ops::EditCommand;
+pub use edit_ops::{EditCommand, PHOTO_MAX_DURATION_SECS, TIMELINE_MIN_CLIP_DURATION_SECS};
 pub use evaluator::TimelineEvaluator;
 pub use linkage::*;
 pub use track::*;
