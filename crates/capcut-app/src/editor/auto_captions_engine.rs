@@ -5,7 +5,7 @@
 //! 1. Collects all active, unmuted timeline video/audio clips with real audio paths.
 //! 2. Mixes timeline audio into a temporary 16 kHz mono PCM16 WAV via `ffmpeg`.
 //! 3. Runs pure-Rust adaptive-floor Voice Activity Detection (VAD) to reject silent clips.
-//! 4. Runs native local `whisper.cpp` (`whisper-cli.exe` + multilingual `ggml-large-v3-turbo-q5_0.bin`
+//! 4. Runs native local `whisper.cpp` (`whisper-cli.exe` + ultra-light `ggml-tiny-q5_1.bin` ~31 MB
 //!    + `ggml-silero-v5.1.2.bin` neural VAD cached in `%LOCALAPPDATA%\AlurStudio\asr\`) supporting all
 //!    50 CapCut languages with per-word JSON timestamps (`-ojf`) and CapCut DP clause grouping.
 //! 5. Falls back to `whisper` on `PATH`, Windows `System.Speech`, or VAD-timed segments if offline
@@ -20,11 +20,11 @@ use std::thread;
 
 const WHISPER_CPP_ZIP_URL: &str =
     "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
-/// Flagship multilingual Whisper Large-v3-Turbo (`q5_0`, ~547 MB): dramatically higher accuracy
-/// on Indonesian/English code-switching & 50 CapCut languages than `small`, with fast 4-layer decoder.
-const WHISPER_MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
+/// Smallest multilingual Whisper model (`ggml-tiny-q5_1.bin`, ~31 MB) paired with Vocal EQ,
+/// Silero neural VAD (`0.8 MB`), beam search 5, and CapCut word-level DP clause grouping.
+const WHISPER_MODEL_FILE: &str = "ggml-tiny-q5_1.bin";
 const WHISPER_MODEL_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin";
 const WHISPER_FALLBACK_MODEL_FILE: &str = "ggml-small-q5_1.bin";
 /// Silero neural VAD (`0.8 MB`) for millisecond-exact speech boundaries (eliminates silence bleed).
 const WHISPER_VAD_MODEL_FILE: &str = "ggml-silero-v5.1.2.bin";
@@ -466,18 +466,18 @@ fn extract_timeline_mix_wav(
         .arg(&src.path);
     }
 
-    let mut filters = Vec::with_capacity(sources.len() + 1);
+    let mut filters = Vec::with_capacity(sources.len() + 2);
     let mut mix_labels = Vec::with_capacity(sources.len());
     for (idx, src) in sources.iter().enumerate() {
         let delay_ms = ASR_LEAD_PAD_MS + (src.timeline_start_secs.max(0.0) * 1000.0).round() as u64;
         let lbl = format!("a{idx}");
         filters.push(format!(
-            "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,highpass=f=60,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
+            "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
             src.linear_gain.clamp(0.0, 10.0)
         ));
         mix_labels.push(format!("[{lbl}]"));
     }
-    let out_label = if sources.len() == 1 {
+    let mixed_label = if sources.len() == 1 {
         "[a0]".to_owned()
     } else {
         filters.push(format!(
@@ -487,9 +487,13 @@ fn extract_timeline_mix_wav(
         ));
         "[amix]".to_owned()
     };
+    // Speech-band Vocal EQ (`80..7600 Hz`) + EBU R128 `-16 LUFS` normalization for maximum small-model SNR.
+    filters.push(format!(
+        "{mixed_label}highpass=f=80,lowpass=f=7600,loudnorm=I=-16:TP=-1.5:LRA=11[aout]"
+    ));
 
     cmd.args(["-filter_complex", &filters.join(";")])
-        .args(["-map", &out_label, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
+        .args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
         .arg(out_wav);
 
     run_cancellable_command(cmd, cancel_flag, 90) && out_wav.is_file()
@@ -713,7 +717,7 @@ fn run_cancellable_command(mut cmd: Command, cancel_flag: &AtomicBool, timeout_s
     }
 }
 
-/// Ensures local `whisper-cli.exe`, `ggml-large-v3-turbo-q5_0.bin` (with offline fallback to
+/// Ensures local `whisper-cli.exe`, `ggml-tiny-q5_1.bin` (~31 MB, with offline fallback to
 /// cached `ggml-small-q5_1.bin`), and optional `ggml-silero-v5.1.2.bin` VAD model exist in
 /// `%LOCALAPPDATA%\AlurStudio\asr\`. Instant zero-network return once cached.
 fn ensure_whisper_cpp_runtime(
@@ -786,8 +790,8 @@ fn ensure_whisper_cpp_runtime(
         let mut dl = hidden_cmd(curl_bin);
         dl.args(["-fL", "--retry", "2", WHISPER_MODEL_URL, "-o"])
             .arg(&tmp_model);
-        let ok = run_cancellable_command(dl, cancel_flag, 480)
-            && std::fs::metadata(&tmp_model).is_ok_and(|m| m.len() > 100_000_000)
+        let ok = run_cancellable_command(dl, cancel_flag, 240)
+            && std::fs::metadata(&tmp_model).is_ok_and(|m| m.len() > 20_000_000)
             && std::fs::rename(&tmp_model, &model_path).is_ok();
         if !ok {
             let _ = std::fs::remove_file(&tmp_model);
@@ -1317,7 +1321,7 @@ pub(super) fn parse_whisper_json_to_synced_cues(
     cues
 }
 
-/// Runs native `whisper-cli.exe` (`ggml-large-v3-turbo-q5_0.bin` + `ggml-silero-v5.1.2.bin` VAD)
+/// Runs native `whisper-cli.exe` (`ggml-tiny-q5_1.bin` ~31 MB + `ggml-silero-v5.1.2.bin` VAD)
 /// with beam search `5`, `-ojf` per-word timestamps, and live progress streaming across all 50
 /// CapCut languages (including Indonesian & `Auto detect`).
 fn run_whisper_cpp_stt(
