@@ -820,22 +820,23 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             y += COMBO_HEIGHT + 24.0;
 
             // 3. `Identify filler words ◆` + toggle switch (`qml_0x98ec658.qml:676-749`:
+            //    `LVFont.SubtitleSemibold11`, `VipFeatureIcon` at `+4px`, `VESwitchButton` right-aligned;
             //    only visible for `Auto detect`, `English`, `Chinese`).
             if show_filler_row {
                 let fl_cy = (y + 11.0).round();
-                let fw = cleartype_text.measure_width(ui, "Identify filler words", 11.5, CtWeight::SemiBold, lbl_fg, panel_bg);
+                let fw = cleartype_text.measure_width(ui, "Identify filler words", 11.0, CtWeight::SemiBold, lbl_fg, panel_bg);
                 cleartype_text.paint_left_center_w(
                     ui,
                     Pos2::new(left_x, fl_cy),
                     "Identify filler words",
-                    11.5,
+                    11.0,
                     CtWeight::SemiBold,
                     lbl_fg,
                     panel_bg,
                 );
                 ui.painter().image(
                     editor_icons.proj_vip_diamond.id(),
-                    Rect::from_min_size(Pos2::new((left_x + fw + 5.0).round(), (fl_cy - 6.5).round()), Vec2::splat(13.0)),
+                    Rect::from_min_size(Pos2::new((left_x + fw + 4.0).round(), (fl_cy - 6.5).round()), Vec2::splat(13.0)),
                     uv,
                     Color32::WHITE,
                 );
@@ -864,11 +865,11 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                 ui.painter().rect_filled(
                     sw_r,
                     CornerRadius::same(8),
-                    if filler_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x48, 0x48, 0x4C) },
+                    if filler_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x46, 0x46, 0x4A) },
                 );
                 ui.painter().circle_filled(
                     Pos2::new(if filler_on { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y),
-                    4.8,
+                    5.0,
                     Color32::WHITE,
                 );
             }
@@ -1258,18 +1259,33 @@ pub(super) fn poll_and_show_auto_caption_overlays(
                 filler_count,
                 delete_current,
                 is_lyrics,
+                identify_filler_words,
             } => {
                 let _count = state.apply_generated_captions(clips, delete_current);
-                // Match CapCut 10.0 (`frame_032.png` / `en.po`: `pc_succeed_to_identify`):
-                // centered rounded pill toast `"Speech recognized"` over Timeline ruler.
-                let toast_msg = if is_lyrics {
-                    "Lyrics recognized".to_owned()
-                } else if filler_count > 0 {
-                    format!("Speech recognized · {filler_count} filler words identified")
+                if identify_filler_words && !is_lyrics {
+                    // Exact CapCut 10.0 `Identify filler words` completion (`FilterWordsView.qml` +
+                    // `en.po`: `not_yet_mood_partical_discover`): jump Panel 2 directly to
+                    // `Captions > Remove filler words` so identified filler words are highlighted
+                    // with cyan strikethrough and ready for one-click `Remove`.
+                    state.caption_inspector_tab = 0;
+                    state.caption_filter_words_mode = true;
+                    let toast_msg = match filler_count {
+                        0 => "No filler words identified".to_owned(),
+                        1 => "1 filler word identified".to_owned(),
+                        n => format!("{n} filler words identified"),
+                    };
+                    ui_state.show_timeline_toast(toast_msg, now);
                 } else {
-                    "Speech recognized".to_owned()
-                };
-                ui_state.show_timeline_toast(toast_msg, now);
+                    // Match CapCut 10.0 (`frame_032.png` / `en.po`: `pc_succeed_to_identify`):
+                    // centered rounded pill toast `"Speech recognized"` over Timeline ruler.
+                    state.caption_filter_words_mode = false;
+                    let toast_msg = if is_lyrics {
+                        "Lyrics recognized".to_owned()
+                    } else {
+                        "Speech recognized".to_owned()
+                    };
+                    ui_state.show_timeline_toast(toast_msg, now);
+                }
             }
             AutoCaptionOutcome::Failed(err) => {
                 ui_state.show_timeline_toast(err, now);
@@ -1287,7 +1303,9 @@ pub(super) fn poll_and_show_auto_caption_overlays(
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         let frac = job.progress_fraction();
         let pct = (frac * 100.0).round() as u32;
-        let label_txt = if job.is_lyrics {
+        let label_txt = if job.is_identifying_fillers() {
+            "Identifying filler words...".to_owned()
+        } else if job.is_lyrics {
             format!("Generating lyrics... {pct}%")
         } else {
             format!("Generating captions... {pct}%")

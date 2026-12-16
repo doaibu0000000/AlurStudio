@@ -16,10 +16,12 @@ use eframe::egui::{
 };
 use timeline::{CaptionCaseMode, EditorWorkspaceState};
 
+use super::auto_captions_engine::scan_captions_for_filler_words;
 use super::captions_panel_ui::paint_chevron;
 use super::{paint_panel_shell, EditorUiState};
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+use crate::editor_icons::EditorIconTextures;
 
 const CAPTION_INSPECTOR_TABS: [&str; 5] = [
     "Captions",
@@ -45,6 +47,7 @@ pub(super) fn show_caption_inspector_panel(
     rect: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let now = ui.input(|i| i.time);
@@ -138,7 +141,16 @@ pub(super) fn show_caption_inspector_panel(
 
     // 2. Body dispatch (`0 = Captions`, `1 = Text`, others = clean category placeholder).
     match state.caption_inspector_tab {
-        0 => show_captions_batch_list_tab(ui, body_rect, state, cleartype_text, panel_bg),
+        0 => show_captions_batch_list_tab(
+            ui,
+            body_rect,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            now,
+        ),
         1 => show_caption_text_tab(ui, body_rect, state, ui_state, cleartype_text, panel_bg, now),
         other => {
             let title = CAPTION_INSPECTOR_TABS.get(other).copied().unwrap_or("Text");
@@ -164,13 +176,19 @@ pub(super) fn show_caption_inspector_panel(
     }
 }
 
-/// `Captions` batch editor tab: lists every caption clip with timestamp & live inline `TextEdit`.
+/// `Captions` tab matching CapCut 10.0 `CaptionsTabHeader.qml` (`0x9d228ac`) + `FilterWordsView.qml`
+/// (`0x9d1ffac`): top `Search` + `Remove filler words` toggle bar, normal inline batch caption
+/// editor, and interactive `FilterWordsView` word-chip highlight/strikethrough + one-click `Remove`.
+#[allow(clippy::too_many_arguments)]
 fn show_captions_batch_list_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
+    now: f64,
 ) {
     if state.caption_clips.is_empty() {
         cleartype_text.paint_center_w(
@@ -184,11 +202,240 @@ fn show_captions_batch_list_tab(
         );
         return;
     }
-    let inner = body_rect.shrink2(Vec2::new(12.0, 10.0));
+
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let pad_x = 12.0;
+    let header_h = 36.0;
+    let header_rect = Rect::from_min_size(body_rect.min, Vec2::new(body_rect.width(), header_h));
+    let content_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x, header_rect.max.y),
+        body_rect.max,
+    );
+
+    // 1. CapCut 10.0 `CaptionsTabHeader.qml` top bar: `Search` + `Remove filler words` toggle pill.
+    let search_id = egui::Id::NULL.with("ed_cap_batch_search_q");
+    let mut search_query = ui
+        .ctx()
+        .data(|d| d.get_temp::<String>(search_id))
+        .unwrap_or_default();
+    let filter_mode = state.caption_filter_words_mode;
+
+    let toggle_lbl = "Filler words";
+    let toggle_txt_w = cleartype_text.measure_width(
+        ui,
+        toggle_lbl,
+        10.5,
+        CtWeight::Medium,
+        Color32::WHITE,
+        panel_bg,
+    );
+    let toggle_w = (12.0 + 14.0 + toggle_txt_w + if filter_mode { 18.0 } else { 8.0 }).round();
+    let toggle_r = Rect::from_min_size(
+        Pos2::new((header_rect.max.x - pad_x - toggle_w).round(), (header_rect.min.y + 6.0).round()),
+        Vec2::new(toggle_w, 24.0),
+    );
+    let search_r = Rect::from_min_max(
+        Pos2::new((header_rect.min.x + pad_x).round(), (header_rect.min.y + 6.0).round()),
+        Pos2::new((toggle_r.min.x - 8.0).max(header_rect.min.x + pad_x + 48.0), (header_rect.min.y + 30.0).round()),
+    );
+
+    // Search input (disabled with exact `pc_caption_menu_search_no` toast when in `Remove filler words` mode).
+    let search_bg = if filter_mode {
+        Color32::from_rgb(0x21, 0x21, 0x24)
+    } else {
+        Color32::from_rgb(0x27, 0x27, 0x2B)
+    };
+    let search_border = if filter_mode {
+        Color32::from_rgb(0x2C, 0x2C, 0x30)
+    } else {
+        Color32::from_rgb(0x36, 0x36, 0x3C)
+    };
+    ui.painter().rect(
+        search_r,
+        CornerRadius::same(4),
+        search_bg,
+        Stroke::new(1.0, search_border),
+        StrokeKind::Inside,
+    );
+    // Magnifier glyph.
+    let mag_c = Pos2::new(search_r.min.x + 11.0, search_r.center().y - 0.5);
+    let mag_col = if filter_mode {
+        Color32::from_rgb(0x52, 0x52, 0x5A)
+    } else {
+        Color32::from_rgb(0x94, 0x94, 0x9E)
+    };
+    ui.painter().circle_stroke(mag_c, 3.6, Stroke::new(1.2, mag_col));
+    ui.painter().line_segment(
+        [Pos2::new(mag_c.x + 2.6, mag_c.y + 2.6), Pos2::new(mag_c.x + 5.2, mag_c.y + 5.2)],
+        Stroke::new(1.2, mag_col),
+    );
+
+    if filter_mode {
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(search_r.min.x + 22.0, search_r.center().y.round()),
+            "Search",
+            11.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x52, 0x52, 0x5A),
+            search_bg,
+        );
+        let dis_resp = ui
+            .interact(search_r, egui::Id::NULL.with("ed_cap_search_disabled"), Sense::click())
+            .on_hover_text("Can’t find and replace text when “Remove filler words” is selected");
+        if dis_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        }
+        if dis_resp.clicked() {
+            ui_state.show_toast(
+                "Can’t find and replace text when “Remove filler words” is selected",
+                now,
+            );
+        }
+    } else {
+        let clear_w = if search_query.is_empty() { 4.0 } else { 20.0 };
+        let edit_r = Rect::from_min_max(
+            Pos2::new(search_r.min.x + 20.0, search_r.min.y + 2.0),
+            Pos2::new((search_r.max.x - clear_w).max(search_r.min.x + 24.0), search_r.max.y - 2.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut search_query)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(edit_r.width())
+                    .hint_text("Search"),
+            );
+        });
+        if !search_query.is_empty() {
+            let clr_r = Rect::from_min_size(
+                Pos2::new(search_r.max.x - 18.0, search_r.min.y + 3.0),
+                Vec2::new(16.0, 18.0),
+            );
+            let cr = ui.interact(clr_r, egui::Id::NULL.with("ed_cap_search_clr"), Sense::click());
+            if cr.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let cc = clr_r.center();
+            let cst = Stroke::new(1.2, if cr.hovered() { Color32::WHITE } else { Color32::from_rgb(0x98, 0x98, 0xA2) });
+            ui.painter().line_segment([Pos2::new(cc.x - 3.0, cc.y - 3.0), Pos2::new(cc.x + 3.0, cc.y + 3.0)], cst);
+            ui.painter().line_segment([Pos2::new(cc.x + 3.0, cc.y - 3.0), Pos2::new(cc.x - 3.0, cc.y + 3.0)], cst);
+            if cr.clicked() {
+                search_query.clear();
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(search_id, search_query.clone()));
+    }
+
+    // `Remove filler words` toggle button (`CaptionsTabHeader.qml:359-412`).
+    let t_resp = ui
+        .interact(toggle_r, egui::Id::NULL.with("ed_cap_filter_words_toggle"), Sense::click())
+        .on_hover_text("Remove filler words");
+    if t_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if t_resp.clicked() {
+        state.caption_filter_words_mode = !state.caption_filter_words_mode;
+    }
+    let filter_mode = state.caption_filter_words_mode;
+    let (t_bg, t_border, t_fg) = if filter_mode {
+        (
+            Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, if t_resp.hovered() { 64 } else { 44 }),
+            rgb(EditorPalette::BRAND_CYAN),
+            rgb(EditorPalette::BRAND_CYAN),
+        )
+    } else if t_resp.hovered() {
+        (
+            Color32::from_rgb(0x3C, 0x3C, 0x42),
+            Color32::from_rgb(0x4C, 0x4C, 0x54),
+            Color32::WHITE,
+        )
+    } else {
+        (
+            Color32::from_rgb(0x2D, 0x2D, 0x32),
+            Color32::from_rgb(0x3B, 0x3B, 0x42),
+            Color32::from_rgb(0xD8, 0xD8, 0xE0),
+        )
+    };
+    ui.painter().rect(toggle_r, CornerRadius::same(4), t_bg, Stroke::new(1.0, t_border), StrokeKind::Inside);
+    ui.painter().image(
+        editor_icons.proj_vip_diamond.id(),
+        Rect::from_min_size(
+            Pos2::new((toggle_r.min.x + 6.0).round(), (toggle_r.center().y - 5.5).round()),
+            Vec2::splat(11.0),
+        ),
+        uv,
+        Color32::WHITE,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((toggle_r.min.x + 20.0).round(), toggle_r.center().y.round()),
+        toggle_lbl,
+        10.5,
+        CtWeight::Medium,
+        t_fg,
+        if filter_mode { Color32::from_rgb(0x1B, 0x34, 0x38) } else { t_bg },
+    );
+    if filter_mode {
+        let xc = Pos2::new(toggle_r.max.x - 9.0, toggle_r.center().y);
+        let xst = Stroke::new(1.2, rgb(EditorPalette::BRAND_CYAN));
+        ui.painter().line_segment([Pos2::new(xc.x - 2.6, xc.y - 2.6), Pos2::new(xc.x + 2.6, xc.y + 2.6)], xst);
+        ui.painter().line_segment([Pos2::new(xc.x + 2.6, xc.y - 2.6), Pos2::new(xc.x - 2.6, xc.y + 2.6)], xst);
+    }
+
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(header_rect.min.x, header_rect.max.y - 1.0), Vec2::new(header_rect.width(), 1.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x2C, 0x2C, 0x31),
+    );
+
+    if filter_mode {
+        show_caption_filter_words_view(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            now,
+        );
+        return;
+    }
+
+    // 2. Normal inline batch editor list (with live search filtering).
+    let inner = content_rect.shrink2(Vec2::new(12.0, 8.0));
+    let query_lower = search_query.trim().to_lowercase();
+    let matching_indices: Vec<usize> = state
+        .caption_clips
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            query_lower.is_empty()
+                || c.text.to_lowercase().contains(&query_lower)
+                || c.bilingual_text
+                    .as_deref()
+                    .is_some_and(|b| b.to_lowercase().contains(&query_lower))
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    if matching_indices.is_empty() {
+        cleartype_text.paint_center_w(
+            ui,
+            inner.center().round(),
+            "No matching captions",
+            11.5,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            panel_bg,
+        );
+        return;
+    }
+
     let scroll_id = egui::Id::NULL.with("ed_cap_batch_scroll");
     let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
     let row_h = 34.0;
-    let total_h = (state.caption_clips.len() as f32) * (row_h + 6.0);
+    let total_h = (matching_indices.len() as f32) * (row_h + 6.0);
     let max_scroll = (total_h - inner.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| inner.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -206,7 +453,8 @@ fn show_captions_batch_list_tab(
         let mut y = (inner.min.y - scroll_y).round();
         let locked = state.caption_track_locked;
         let selected_id = state.selected_caption_clip_id;
-        for clip in &mut state.caption_clips {
+        for clip_idx in matching_indices {
+            let clip = &mut state.caption_clips[clip_idx];
             let rr = Rect::from_min_size(Pos2::new(inner.min.x, y), Vec2::new(inner.width(), row_h));
             if rr.max.y >= inner.min.y && rr.min.y <= inner.max.y {
                 let is_sel = selected_id == Some(clip.id);
@@ -244,9 +492,20 @@ fn show_captions_batch_list_tab(
                     &ts,
                     10.5,
                     CtWeight::Regular,
-                    Color32::from_rgb(0x9A, 0x9A, 0xA4),
+                    if is_sel {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::from_rgb(0x9A, 0x9A, 0xA4)
+                    },
                     rbg,
                 );
+                if !clip.filler_word_indices.is_empty() {
+                    ui.painter().circle_filled(
+                        Pos2::new(rr.min.x + 43.0, rr.center().y),
+                        2.5,
+                        rgb(EditorPalette::BRAND_CYAN),
+                    );
+                }
 
                 let edit_r = Rect::from_min_max(
                     Pos2::new(rr.min.x + 50.0, rr.min.y + 4.0),
@@ -259,6 +518,13 @@ fn show_captions_batch_list_tab(
                             .frame(egui::Frame::NONE)
                             .desired_width(edit_r.width()),
                     );
+                    if resp.changed() {
+                        let wc = clip.text.split_whitespace().count();
+                        clip.filler_word_indices.retain(|&idx| idx < wc);
+                        if clip.filler_word_indices.is_empty() {
+                            clip.filler_words.clear();
+                        }
+                    }
                     if resp.gained_focus() {
                         select_and_seek = Some((clip.id, clip.start_secs));
                     }
@@ -272,6 +538,347 @@ fn show_captions_batch_list_tab(
         state.select_single_caption_clip(cid);
         state.timeline_playhead_secs = t;
     }
+}
+
+/// CapCut 10.0 `FilterWordsView.qml` (`0x9d1ffac`): interactive word-chip transcript view where
+/// identified filler/repeated words appear highlighted in cyan (`Alpha20CY2` + `#00C1CD`) with
+/// horizontal strikethrough, any word can be clicked to mark/unmark, and the `36px` bottom bar
+/// provides `Identify filler words` re-scan and one-click `Remove`.
+#[allow(clippy::too_many_arguments)]
+fn show_caption_filter_words_view(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    now: f64,
+) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let footer_h = 36.0;
+    let list_outer = Rect::from_min_max(
+        content_rect.min,
+        Pos2::new(content_rect.max.x, (content_rect.max.y - footer_h).max(content_rect.min.y)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(content_rect.min.x, list_outer.max.y),
+        content_rect.max,
+    );
+    let inner = list_outer.shrink2(Vec2::new(12.0, 8.0));
+
+    // Pre-compute flow-wrapped word-chip rectangles for every clip so height & scrolling are exact.
+    let card_pad_x = 8.0;
+    let card_pad_top = 24.0; // header timestamp + optional `Filler` tag row
+    let card_pad_bot = 8.0;
+    let chip_h = 22.0;
+    let chip_pad_x = 6.0;
+    let chip_gap_x = 4.0;
+    let chip_gap_y = 4.0;
+    let card_gap = 6.0;
+    let chips_avail_w = (inner.width() - card_pad_x * 2.0).max(60.0);
+
+    struct ClipWordLayout {
+        clip_id: u64,
+        start_secs: f64,
+        end_secs: f64,
+        has_fillers: bool,
+        card_h: f32,
+        /// `(word_idx, word_text, rel_x, rel_y, width, is_marked)`
+        chips: Vec<(usize, String, f32, f32, f32, bool)>,
+    }
+
+    let mut layouts: Vec<ClipWordLayout> = Vec::with_capacity(state.caption_clips.len());
+    let mut total_h = 0.0_f32;
+    let chip_normal_bg = Color32::from_rgb(0x31, 0x31, 0x35);
+    let chip_normal_fg = Color32::from_rgb(0xC2, 0xC2, 0xCA);
+
+    for clip in &state.caption_clips {
+        let mut chips = Vec::new();
+        let mut cx = 0.0_f32;
+        let mut cy = 0.0_f32;
+        let mut rows_used = 0usize;
+        for (word_idx, word) in clip.text.split_whitespace().enumerate() {
+            let tw = cleartype_text.measure_width(ui, word, 11.0, CtWeight::Regular, chip_normal_fg, chip_normal_bg);
+            let cw = (tw + chip_pad_x * 2.0).min(chips_avail_w).max(18.0).round();
+            if cx > 0.0 && cx + cw > chips_avail_w {
+                cx = 0.0;
+                cy += chip_h + chip_gap_y;
+            }
+            let is_marked = clip.filler_word_indices.contains(&word_idx);
+            chips.push((word_idx, word.to_owned(), cx, cy, cw, is_marked));
+            cx += cw + chip_gap_x;
+            rows_used = rows_used.max(1);
+        }
+        let body_h = if rows_used == 0 { chip_h } else { cy + chip_h };
+        let card_h = card_pad_top + body_h + card_pad_bot;
+        total_h += card_h + card_gap;
+        layouts.push(ClipWordLayout {
+            clip_id: clip.id,
+            start_secs: clip.start_secs,
+            end_secs: clip.end_secs,
+            has_fillers: !clip.filler_word_indices.is_empty(),
+            card_h,
+            chips,
+        });
+    }
+
+    let scroll_id = egui::Id::NULL.with("ed_cap_filter_scroll");
+    let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+    let max_scroll = (total_h - inner.height()).max(0.0);
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| inner.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            scroll_y = (scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    } else {
+        scroll_y = scroll_y.clamp(0.0, max_scroll);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+    let mut select_and_seek: Option<(u64, f64)> = None;
+    let mut toggle_word: Option<(u64, usize, f64)> = None;
+    let selected_id = state.selected_caption_clip_id;
+    let playhead = state.timeline_playhead_secs;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        ui.set_clip_rect(inner);
+        let mut y = (inner.min.y - scroll_y).round();
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        for item in &layouts {
+            let card_r = Rect::from_min_size(Pos2::new(inner.min.x, y), Vec2::new(inner.width(), item.card_h));
+            if card_r.max.y >= inner.min.y && card_r.min.y <= inner.max.y {
+                let is_sel = selected_id == Some(item.clip_id);
+                let is_at_playhead = playhead >= item.start_secs - 1e-3 && playhead < item.end_secs;
+                let card_bg = if is_sel {
+                    Color32::from_rgb(0x2B, 0x2B, 0x30)
+                } else {
+                    Color32::from_rgb(0x24, 0x24, 0x28)
+                };
+                ui.painter().rect(
+                    card_r,
+                    CornerRadius::same(5),
+                    card_bg,
+                    Stroke::new(1.0, if is_sel { cyan } else { Color32::from_rgb(0x30, 0x30, 0x36) }),
+                    StrokeKind::Inside,
+                );
+
+                // Timestamp + optional cyan `Filler` tag pill (`FilterWordsView.qml:88-165`).
+                let ts = format_mm_ss(item.start_secs);
+                let ts_r = Rect::from_min_size(Pos2::new(card_r.min.x + card_pad_x, card_r.min.y + 4.0), Vec2::new(42.0, 16.0));
+                let ts_hit = ts_r.intersect(inner);
+                if ts_hit.is_positive() {
+                    let ts_resp = ui.interact(ts_hit, egui::Id::NULL.with(("ed_cap_fw_ts", item.clip_id)), Sense::click());
+                    if ts_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if ts_resp.clicked() {
+                        select_and_seek = Some((item.clip_id, item.start_secs));
+                    }
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(ts_r.min.x, ts_r.center().y.round()),
+                    &ts,
+                    10.5,
+                    CtWeight::Regular,
+                    if is_sel || is_at_playhead { cyan } else { Color32::from_rgb(0x8E, 0x8E, 0x96) },
+                    card_bg,
+                );
+                if item.has_fillers {
+                    let tag_r = Rect::from_min_size(
+                        Pos2::new((ts_r.max.x + 2.0).round(), (card_r.min.y + 4.0).round()),
+                        Vec2::new(36.0, 16.0),
+                    );
+                    let tag_bg = Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 51);
+                    ui.painter().rect_filled(tag_r, CornerRadius::same(2), tag_bg);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        tag_r.center().round(),
+                        "Filler",
+                        9.5,
+                        CtWeight::SemiBold,
+                        cyan,
+                        Color32::from_rgb(0x1C, 0x3A, 0x3E),
+                    );
+                }
+
+                // Flow-wrapped interactive word chips (`height: 22`, `radius: 2`).
+                let chips_origin = Pos2::new(card_r.min.x + card_pad_x, card_r.min.y + card_pad_top);
+                for (w_idx, word, rx, ry, cw, is_marked) in &item.chips {
+                    let cr = Rect::from_min_size(
+                        Pos2::new((chips_origin.x + *rx).round(), (chips_origin.y + *ry).round()),
+                        Vec2::new(*cw, chip_h),
+                    );
+                    let chit = cr.intersect(inner);
+                    let hov = if chit.is_positive() {
+                        let resp = ui.interact(
+                            chit,
+                            egui::Id::NULL.with(("ed_cap_fw_chip", item.clip_id, *w_idx)),
+                            Sense::click(),
+                        );
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            toggle_word = Some((item.clip_id, *w_idx, item.start_secs));
+                        }
+                        resp.hovered()
+                    } else {
+                        false
+                    };
+                    let (c_bg, c_text_bg, c_fg) = if *is_marked {
+                        (
+                            Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, if hov { 72 } else { 51 }),
+                            Color32::from_rgb(0x1C, 0x3D, 0x42),
+                            cyan,
+                        )
+                    } else if hov {
+                        (
+                            Color32::from_rgb(0x3D, 0x3D, 0x44),
+                            Color32::from_rgb(0x3D, 0x3D, 0x44),
+                            Color32::WHITE,
+                        )
+                    } else {
+                        (chip_normal_bg, chip_normal_bg, chip_normal_fg)
+                    };
+                    ui.painter().rect_filled(cr, CornerRadius::same(2), c_bg);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        cr.center().round(),
+                        word,
+                        11.0,
+                        CtWeight::Regular,
+                        c_fg,
+                        c_text_bg,
+                    );
+                    // CapCut `FilterWordsView.qml:179`: `<del>word</del>` horizontal strikethrough.
+                    if *is_marked {
+                        let sy = (cr.center().y + 0.5).round();
+                        ui.painter().line_segment(
+                            [Pos2::new(cr.min.x + chip_pad_x - 1.0, sy), Pos2::new(cr.max.x - chip_pad_x + 1.0, sy)],
+                            Stroke::new(1.1, cyan),
+                        );
+                    }
+                }
+            }
+            y += item.card_h + card_gap;
+        }
+    });
+
+    if let Some((cid, t)) = select_and_seek {
+        state.select_single_caption_clip(cid);
+        state.timeline_playhead_secs = t;
+    }
+    if let Some((cid, w_idx, t)) = toggle_word {
+        state.toggle_caption_filler_word(cid, w_idx);
+        state.select_single_caption_clip(cid);
+        state.timeline_playhead_secs = t;
+    }
+
+    // Fixed `36px` `#303030` bottom bar (`FilterWordsView.qml:301-405`: `Identify filler words` + `Remove`).
+    let footer_bg = Color32::from_rgb(0x30, 0x30, 0x30);
+    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, footer_bg);
+    ui.painter().rect_filled(
+        Rect::from_min_size(footer_rect.min, Vec2::new(footer_rect.width(), 1.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x3C, 0x3C, 0x42),
+    );
+
+    let marked_count = state.total_marked_filler_words();
+    let btn_h = 24.0;
+    let btn_y = (footer_rect.center().y - btn_h * 0.5).round();
+    let remove_w = 72.0;
+    let remove_r = Rect::from_min_size(
+        Pos2::new((footer_rect.max.x - 12.0 - remove_w).round(), btn_y),
+        Vec2::new(remove_w, btn_h),
+    );
+    let identify_r = Rect::from_min_max(
+        Pos2::new((footer_rect.min.x + 12.0).round(), btn_y),
+        Pos2::new((remove_r.min.x - 8.0).max(footer_rect.min.x + 100.0), btn_y + btn_h),
+    );
+
+    // Left button: `◆ Identify filler words` (`pc_caption_menu_auto_mark_redundant`).
+    let id_resp = ui.interact(identify_r, egui::Id::NULL.with("ed_cap_fw_auto_detect"), Sense::click());
+    let id_bg = if id_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(0x49, 0x49, 0x50)
+    } else {
+        Color32::from_rgb(0x3D, 0x3D, 0x43)
+    };
+    ui.painter().rect_filled(identify_r, CornerRadius::same(4), id_bg);
+    let id_lbl = "Identify filler words";
+    let id_tw = cleartype_text.measure_width(ui, id_lbl, 11.0, CtWeight::Medium, Color32::WHITE, id_bg);
+    let id_row_w = 11.0 + 4.0 + id_tw;
+    let id_start_x = (identify_r.center().x - id_row_w * 0.5).max(identify_r.min.x + 6.0).round();
+    ui.painter().image(
+        editor_icons.proj_vip_diamond.id(),
+        Rect::from_min_size(Pos2::new(id_start_x, (identify_r.center().y - 5.5).round()), Vec2::splat(11.0)),
+        uv,
+        Color32::WHITE,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((id_start_x + 15.0).round(), identify_r.center().y.round()),
+        id_lbl,
+        11.0,
+        CtWeight::Medium,
+        Color32::WHITE,
+        id_bg,
+    );
+    if id_resp.clicked() {
+        if state.caption_track_locked {
+            ui_state.show_toast("Caption track is locked", now);
+        } else {
+            let found = scan_captions_for_filler_words(&mut state.caption_clips);
+            let msg = match found {
+                0 => "No filler words identified".to_owned(),
+                1 => "1 filler word identified".to_owned(),
+                n => format!("{n} filler words identified"),
+            };
+            ui_state.show_timeline_toast(msg, now);
+        }
+    }
+
+    // Right button: primary cyan `Remove` (`pc_caption_menu_delete`, enabled when `selectedWordsCount > 0`).
+    let can_remove = marked_count > 0 && !state.caption_track_locked;
+    let rm_resp = ui.interact(
+        remove_r,
+        egui::Id::NULL.with("ed_cap_fw_remove"),
+        if can_remove { Sense::click() } else { Sense::hover() },
+    );
+    let (rm_bg, rm_fg) = if !can_remove {
+        (Color32::from_rgb(0x3B, 0x3B, 0x40), Color32::from_rgb(0x74, 0x74, 0x7C))
+    } else if rm_resp.is_pointer_button_down_on() {
+        (Color32::from_rgb(0x00, 0x8C, 0x96), Color32::WHITE)
+    } else if rm_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        (rgb(EditorPalette::BRAND_CYAN_HOVER), Color32::WHITE)
+    } else {
+        (rgb(EditorPalette::BRAND_CYAN), Color32::WHITE)
+    };
+    ui.painter().rect_filled(remove_r, CornerRadius::same(4), rm_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        remove_r.center().round(),
+        "Remove",
+        11.0,
+        CtWeight::SemiBold,
+        rm_fg,
+        rm_bg,
+    );
+    if can_remove && rm_resp.clicked() {
+        let removed = state.remove_marked_caption_filler_words();
+        if removed > 0 {
+            let msg = if removed == 1 {
+                "1 filler word removed".to_owned()
+            } else {
+                format!("{removed} filler words removed")
+            };
+            ui_state.show_timeline_toast(msg, now);
+        }
+    }
+    let _ = panel_bg;
 }
 
 /// `Text` tab matching `frame_032.png` & `frame_038.png` (`Basic | Templates | Bubble | Effects`).

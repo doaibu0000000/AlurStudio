@@ -1452,6 +1452,7 @@ pub fn show_editor_workspace(
             rects.details,
             state,
             ui_state,
+            editor_icons,
             cleartype_text,
         );
     } else if has_clip_sel && !has_cap_sel && state.selected_timeline_clip().is_some() && !marquee_dragging {

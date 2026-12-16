@@ -1276,6 +1276,7 @@ fn caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work() {
         text: "Hello world".to_owned(),
         bilingual_text: Some("Halo dunia".to_owned()),
         filler_words: vec![],
+        filler_word_indices: vec![],
         spoken_language: "English".to_owned(),
         hidden: false,
     }];
@@ -1293,6 +1294,7 @@ fn caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work() {
         text: "Second pass".to_owned(),
         bilingual_text: None,
         filler_words: vec!["um".to_owned()],
+        filler_word_indices: vec![],
         spoken_language: "Auto detect".to_owned(),
         hidden: false,
     }];
@@ -2232,6 +2234,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 text: "kalimat pertama".to_owned(),
                 bilingual_text: None,
                 filler_words: Vec::new(),
+                filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
             },
@@ -2243,6 +2246,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 text: "kalimat kedua".to_owned(),
                 bilingual_text: None,
                 filler_words: Vec::new(),
+                filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
             },
@@ -2300,6 +2304,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 text: "baris satu".to_owned(),
                 bilingual_text: None,
                 filler_words: Vec::new(),
+                filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
             },
@@ -2311,6 +2316,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 text: "baris dua".to_owned(),
                 bilingual_text: None,
                 filler_words: Vec::new(),
+                filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
             },
@@ -2345,4 +2351,69 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
     assert!(st.delete_selected_timeline_clip());
     assert!(st.timeline_clips.is_empty());
     assert!(st.caption_clips.is_empty());
+}
+
+#[test]
+fn caption_filler_word_toggle_and_one_click_removal_match_capcut_10() {
+    use crate::CaptionClip;
+
+    let mut st = EditorWorkspaceState::new_project("1216", "C:/Drafts");
+    assert!(!st.caption_filter_words_mode);
+
+    st.apply_generated_captions(
+        vec![
+            CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: 0.0,
+                end_secs: 2.0,
+                text: "Um, hello actually world".to_owned(),
+                bilingual_text: None,
+                filler_words: vec!["um".to_owned(), "actually".to_owned()],
+                filler_word_indices: vec![0, 2],
+                spoken_language: "Auto detect".to_owned(),
+                hidden: false,
+            },
+            CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: 2.0,
+                end_secs: 3.0,
+                text: "uh umm".to_owned(),
+                bilingual_text: None,
+                filler_words: vec!["uh".to_owned(), "umm".to_owned()],
+                filler_word_indices: vec![0, 1],
+                spoken_language: "Auto detect".to_owned(),
+                hidden: false,
+            },
+        ],
+        true,
+    );
+    let id1 = st.caption_clips[0].id;
+    let id2 = st.caption_clips[1].id;
+    assert_eq!(st.total_marked_filler_words(), 4);
+
+    // Clicking an unmarked word marks it; clicking a marked word unmarks it (`FilterWordsView.qml`).
+    assert!(st.toggle_caption_filler_word(id1, 1)); // mark "hello"
+    assert_eq!(st.total_marked_filler_words(), 5);
+    assert!(st.toggle_caption_filler_word(id1, 1)); // unmark "hello"
+    assert_eq!(st.total_marked_filler_words(), 4);
+
+    // Locked caption track blocks both toggling and removal.
+    st.caption_track_locked = true;
+    assert!(!st.toggle_caption_filler_word(id1, 0));
+    assert_eq!(st.remove_marked_caption_filler_words(), 0);
+    st.caption_track_locked = false;
+
+    // One-click `Remove` strips marked filler words and drops clips whose words were all fillers.
+    st.select_single_caption_clip(id2);
+    let removed = st.remove_marked_caption_filler_words();
+    assert_eq!(removed, 4);
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(st.caption_clips[0].id, id1);
+    assert_eq!(st.caption_clips[0].text, "hello world");
+    assert!(st.caption_clips[0].filler_word_indices.is_empty());
+    assert_eq!(st.total_marked_filler_words(), 0);
+    // Selection automatically falls back to surviving clip so Panel 2 stays open.
+    assert_eq!(st.selected_caption_clip_id, Some(id1));
 }
