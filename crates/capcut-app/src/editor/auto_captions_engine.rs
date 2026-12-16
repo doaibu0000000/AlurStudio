@@ -1954,10 +1954,10 @@ pub(super) fn chunk_stt_phrases_to_captions(
 /// word repetitions inside a caption line, returning `(sorted_word_indices, human_labels)`.
 #[must_use]
 pub(super) fn detect_filler_word_indices(text: &str) -> (Vec<usize>, Vec<String>) {
-    const SINGLE_FILLERS: [&str; 24] = [
-        "um", "umm", "uh", "uhh", "er", "erm", "ah", "ahh", "hmm", "hm",
-        "eh", "em", "emm", "anu", "eee", "aaa",
-        "like", "basically", "actually", "literally", "well", "嗯", "啊", "呃",
+    const SINGLE_FILLERS: [&str; 29] = [
+        "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "hmm", "hm", "mm", "mmm",
+        "eh", "em", "emm", "anu", "ee", "eee", "aaa",
+        "like", "basically", "actually", "literally", "well", "嗯", "啊", "呃", "额",
     ];
     const MULTI_FILLERS: [(&str, &str); 5] = [
         ("you", "know"),

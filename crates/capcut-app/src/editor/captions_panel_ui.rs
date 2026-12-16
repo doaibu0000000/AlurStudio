@@ -4,9 +4,9 @@
 //! `NewTextInspector.qml` (`qml_0x968d3d0.qml`), and `FusionUI.dll` (`LVColor.Black5` `#343337`,
 //! `LVColor.Black4` `#29292D`, `LVColor.Fill_Background_Level4` `#303030`):
 //! - Shared `Auto captions` view used by BOTH `Text > Auto captions` and `Captions > Auto captions`.
-//! - Conditional `Identify filler words ◆` visibility (`["Auto", "en-US", "zh-CN"]`).
-//! - Mutual exclusion between `Identify filler words` and `Bilingual captions` (`opacity: 0.2`,
-//!   `pc_caption_menu_bio_no` toast).
+//! - Conditional `Identify filler words ◆` visibility (`["Auto", "en-US", "zh-CN"]`), fresh default
+//!   `false` (OFF), persisted across launches in `User Data/Config/auto_caption.ini` (`filterWords`),
+//!   while keeping `Bilingual captions` enabled (`CaptionRecognitionPanelView.qml:483-526`).
 //! - Real background audio-to-caption recognition (`auto_captions_engine`) with cancelable
 //!   `"Generating captions..."` progress dialog and real `.srt` / `.lrc` / `.ass` file import.
 
@@ -182,6 +182,117 @@ const CAPTION_PRO_BADGE_HEIGHT: f32 = 12.0;
 const CAPTION_PRO_BADGE_TOP_OFFSET: f32 = -6.0;
 const CAPTION_PRO_BADGE_BG: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
 const CAPTION_PRO_BADGE_BORDER: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+
+/// Exact CapCut 10.0 `VESwitchButton` metrics for `Identify filler words` verified pixel-for-pixel
+/// against `media_1797394432248_d432b08c.png` (ON) & `media_1797391822905_1d85c431.png` (OFF),
+/// plus fresh default `false` (`VECreator.dll` `0x1866f388b` + `0x1867187f6`:
+/// `QSettings("auto_caption.ini").value("filterWords", false)`).
+const AUTO_CAPTION_FILTER_WORDS_DEFAULT: bool = false;
+const FILLER_SWITCH_WIDTH: f32 = 36.0;
+const FILLER_SWITCH_HEIGHT: f32 = 16.0;
+const FILLER_SWITCH_RADIUS: u8 = 8;
+const FILLER_SWITCH_KNOB_RADIUS: f32 = 4.0;
+const FILLER_SWITCH_KNOB_INSET: f32 = 8.0;
+const FILLER_SWITCH_OFF_BG: Color32 = Color32::from_rgb(0x4F, 0x4F, 0x4F);
+const FILLER_SWITCH_OFF_HOVER_BG: Color32 = Color32::from_rgb(0x5C, 0x5C, 0x5E);
+const FILLER_SWITCH_ON_BG: Color32 = Color32::from_rgb(0x00, 0xC1, 0xCD);
+const FILLER_SWITCH_ON_HOVER_BG: Color32 = Color32::from_rgb(0x14, 0xD2, 0xDE);
+
+/// Path to AlurStudio's `auto_caption.ini` config file, mirroring CapCut 10.0's
+/// `%LOCALAPPDATA%\CapCut\User Data\Config\auto_caption.ini` (`VECreator.dll` `0x18eaa0510`).
+fn auto_caption_config_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        std::path::PathBuf::from(base)
+            .join("AlurStudio")
+            .join("User Data")
+            .join("Config")
+            .join("auto_caption.ini")
+    })
+}
+
+/// Loads `filterWords` from an INI file (`[General]\nfilterWords=true|false`), defaulting to
+/// `false` (OFF) on fresh install (`VECreator.dll` `0x1867187f6`).
+fn load_filter_words_from_ini(path: &std::path::Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return AUTO_CAPTION_FILTER_WORDS_DEFAULT;
+    };
+    let mut in_general = true;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_general = trimmed[1..trimmed.len() - 1].trim().eq_ignore_ascii_case("General");
+            continue;
+        }
+        if !in_general {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("filterWords") {
+                let val = v.trim();
+                return val.eq_ignore_ascii_case("true") || val == "1";
+            }
+        }
+    }
+    AUTO_CAPTION_FILTER_WORDS_DEFAULT
+}
+
+/// Persists `filterWords=true|false` under `[General]` in `auto_caption.ini`
+/// (`VECreator.dll` `0x1820556e2 -> 0x1867297c0`), preserving any other keys in the file.
+fn save_filter_words_to_ini(path: &std::path::Path, enabled: bool) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let val_str = if enabled { "true" } else { "false" };
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
+    let mut in_general = false;
+    let mut has_general = false;
+    let mut general_insert_idx: Option<usize> = None;
+    let mut updated = false;
+
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_general && general_insert_idx.is_none() {
+                general_insert_idx = Some(idx);
+            }
+            in_general = trimmed[1..trimmed.len() - 1].trim().eq_ignore_ascii_case("General");
+            if in_general {
+                has_general = true;
+            }
+            continue;
+        }
+        if in_general {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("filterWords") {
+                    *line = format!("filterWords={val_str}");
+                    updated = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !updated {
+        if has_general {
+            let pos = general_insert_idx.unwrap_or(lines.len());
+            lines.insert(pos, format!("filterWords={val_str}"));
+        } else {
+            if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[General]".to_owned());
+            lines.push(format!("filterWords={val_str}"));
+        }
+    }
+
+    let mut out = lines.join("\n");
+    out.push('\n');
+    let _ = std::fs::write(path, out);
+}
 
 /// Computes exact CapCut 10.0 `VEComboBox.qml:195-198` `preparePopupHeight()` for `item_count` rows.
 #[must_use]
@@ -591,6 +702,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     let lyrics_id = egui::Id::NULL.with("ed_cap_lyrics_idx");
     let bilingual_id = egui::Id::NULL.with("ed_cap_bilingual_idx");
     let filler_id = egui::Id::NULL.with("ed_cap_filler");
+    let filler_loaded_id = egui::Id::NULL.with("ed_cap_filler_loaded");
     let delete_id = egui::Id::NULL.with(if is_lyrics { "ed_cap_del_lyrics" } else { "ed_cap_delete_cur" });
     let open_pop_id = egui::Id::NULL.with("ed_cap_open_pop");
     let last_mode_id = egui::Id::NULL.with("ed_cap_last_mode");
@@ -598,7 +710,20 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     let spoken_idx = ui.ctx().data(|d| d.get_temp::<usize>(spoken_id)).unwrap_or(0).min(SPOKEN_LANGUAGES.len() - 1);
     let lyrics_idx = ui.ctx().data(|d| d.get_temp::<usize>(lyrics_id)).unwrap_or(0).min(LYRICS_LANGUAGES.len() - 1);
     let mut bilingual_idx = ui.ctx().data(|d| d.get_temp::<usize>(bilingual_id)).unwrap_or(0).min(BILINGUAL_LANGUAGES.len() - 1);
-    let mut filler_on = ui.ctx().data(|d| d.get_temp::<bool>(filler_id)).unwrap_or(false);
+    let mut filler_on = if ui.ctx().data(|d| d.get_temp::<bool>(filler_loaded_id)).unwrap_or(false) {
+        ui.ctx()
+            .data(|d| d.get_temp::<bool>(filler_id))
+            .unwrap_or(AUTO_CAPTION_FILTER_WORDS_DEFAULT)
+    } else {
+        let initial = auto_caption_config_path()
+            .as_deref()
+            .map_or(AUTO_CAPTION_FILTER_WORDS_DEFAULT, load_filter_words_from_ini);
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(filler_loaded_id, true);
+            d.insert_temp(filler_id, initial);
+        });
+        initial
+    };
     let mut delete_cur = ui.ctx().data(|d| d.get_temp::<bool>(delete_id)).unwrap_or(false);
     let last_mode = ui.ctx().data(|d| d.get_temp::<bool>(last_mode_id)).unwrap_or(is_lyrics);
     let mut open_pop = if last_mode != is_lyrics {
@@ -612,21 +737,15 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     };
 
     // Enforce CapCut 10.0 `CaptionRecognitionPanelView.qml` invariants:
-    // 1. `Identify filler words` only available for `Auto detect`, `English`, `Chinese`.
+    // 1. `Identify filler words` row only shown for `Auto detect`, `English`, `Chinese`
+    //    (hiding the row preserves the persisted `auto_caption.ini` toggle state when returning).
     let spoken_lang = SPOKEN_LANGUAGES[spoken_idx];
     let show_filler_row = !is_lyrics && spoken_language_supports_filler_words(spoken_lang);
-    if !show_filler_row && filler_on {
-        filler_on = false;
-        ui.ctx().data_mut(|d| d.insert_temp(filler_id, false));
-    }
     // 2. `updateBilingualLanguageListWhenLanguageIndexChanged`: bilingual cannot duplicate spoken language.
+    //    Note: `Bilingual captions` stays enabled even when `Identify filler words` is ON
+    //    (`CaptionRecognitionPanelView.qml:483-526` + `media_1797394432248_d432b08c.png`;
+    //    `pc_caption_menu_bio_no` only applies in Panel 2 `MassEditHeaderView.qml:434,455`).
     if !is_lyrics && bilingual_idx > 0 && BILINGUAL_LANGUAGES[bilingual_idx] == spoken_lang {
-        bilingual_idx = 0;
-        ui.ctx().data_mut(|d| d.insert_temp(bilingual_id, 0usize));
-    }
-    // 3. `pc_caption_menu_bio_no`: when filler words is ON, bilingual resets to `None` & disables (`opacity: 0.2`).
-    let bilingual_disabled = !is_lyrics && filler_on;
-    if bilingual_disabled && bilingual_idx != 0 {
         bilingual_idx = 0;
         ui.ctx().data_mut(|d| d.insert_temp(bilingual_id, 0usize));
     }
@@ -760,7 +879,8 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         y += COMBO_HEIGHT + 24.0;
 
         if !is_lyrics {
-            // 2. `Bilingual captions ◆` + full-width `VEComboBox` (`height: 22`, `opacity: 0.2` when filler ON).
+            // 2. `Bilingual captions ◆` + full-width `VEComboBox` (`height: 22`, stays enabled
+            //    regardless of `Identify filler words`, matching `CaptionRecognitionPanelView.qml:483-526`).
             let bi_cy = (y + 7.0).round();
             let bw = cleartype_text.measure_width(ui, "Bilingual captions", 11.0, CtWeight::SemiBold, lbl_fg, panel_bg);
             cleartype_text.paint_left_center_w(
@@ -784,35 +904,17 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             let bi_sense = if pointer_over_open_popup { Sense::hover() } else { Sense::click() };
             let bi_resp = ui.interact(bi_r, egui::Id::NULL.with("ed_cap_bi_combo"), bi_sense);
             if bi_resp.hovered() {
-                ui.ctx().set_cursor_icon(if bilingual_disabled {
-                    CursorIcon::NotAllowed
-                } else {
-                    CursorIcon::PointingHand
-                });
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if bi_resp.clicked() {
-                if bilingual_disabled {
-                    ui_state.show_toast(
-                        "Can’t generate bilingual captions when “Remove filler words” is selected",
-                        now,
-                    );
-                } else {
-                    open_pop = if open_pop == 2 { 0 } else { 2 };
-                    opened_now = open_pop == 2;
-                    ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, open_pop));
-                }
+                open_pop = if open_pop == 2 { 0 } else { 2 };
+                opened_now = open_pop == 2;
+                ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, open_pop));
             }
-            let bi_bg = if bilingual_disabled {
-                Color32::from_rgb(0x24, 0x24, 0x27)
-            } else if bi_resp.hovered() || open_pop == 2 {
+            let bi_bg = if bi_resp.hovered() || open_pop == 2 {
                 combo_hover_bg
             } else {
                 combo_idle_bg
-            };
-            let bi_fg = if bilingual_disabled {
-                Color32::from_rgb(0x5E, 0x5E, 0x64)
-            } else {
-                Color32::WHITE
             };
             ui.painter().rect(
                 bi_r,
@@ -827,24 +929,21 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                 BILINGUAL_LANGUAGES[bilingual_idx],
                 11.0,
                 CtWeight::Regular,
-                bi_fg,
+                Color32::WHITE,
                 bi_bg,
             );
             paint_chevron(
                 ui.painter(),
                 Pos2::new((bi_r.max.x - 9.0).round(), bi_r.center().y.round()),
-                open_pop == 2 && !bilingual_disabled,
-                if bilingual_disabled {
-                    Color32::from_rgb(0x5A, 0x5A, 0x60)
-                } else {
-                    Color32::from_rgb(0xC8, 0xC8, 0xD0)
-                },
+                open_pop == 2,
+                Color32::from_rgb(0xC8, 0xC8, 0xD0),
             );
             y += COMBO_HEIGHT + 24.0;
 
-            // 3. `Identify filler words ◆` + toggle switch (`qml_0x98ec658.qml:676-749`:
-            //    `LVFont.SubtitleSemibold11`, `VipFeatureIcon` at `+4px`, `VESwitchButton` right-aligned;
-            //    only visible for `Auto detect`, `English`, `Chinese`).
+            // 3. `Identify filler words ◆` + CapCut 10.0 `VESwitchButton` (`qml_0x98ec658.qml:676-749`,
+            //    `36×16`, `radius: 8`, OFF `#4F4F4F` / ON `#00C1CD`, `8×8` white knob at `±8px` inset;
+            //    fresh default `false`, persisted in `auto_caption.ini`; only visible for
+            //    `Auto detect`, `English`, `Chinese`).
             if show_filler_row {
                 let fl_cy = (y + 11.0).round();
                 let fw = cleartype_text.measure_width(ui, "Identify filler words", 11.0, CtWeight::SemiBold, lbl_fg, panel_bg);
@@ -863,7 +962,13 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                     uv,
                     Color32::WHITE,
                 );
-                let sw_r = Rect::from_min_size(Pos2::new((right_x - 32.0).round(), (fl_cy - 8.0).round()), Vec2::new(32.0, 16.0));
+                let sw_r = Rect::from_min_size(
+                    Pos2::new(
+                        (right_x - FILLER_SWITCH_WIDTH).round(),
+                        (fl_cy - FILLER_SWITCH_HEIGHT * 0.5).round(),
+                    ),
+                    Vec2::new(FILLER_SWITCH_WIDTH, FILLER_SWITCH_HEIGHT),
+                );
                 let sw_resp = ui.interact(
                     sw_r,
                     egui::Id::NULL.with("ed_cap_filler_sw"),
@@ -876,23 +981,29 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                     filler_on = !filler_on;
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(filler_id, filler_on);
-                        if filler_on {
-                            d.insert_temp(bilingual_id, 0usize);
-                            if open_pop == 2 {
-                                d.insert_temp(open_pop_id, 0usize);
-                                open_pop = 0;
-                            }
-                        }
+                        d.insert_temp(filler_loaded_id, true);
                     });
+                    if let Some(cfg_path) = auto_caption_config_path() {
+                        save_filter_words_to_ini(&cfg_path, filler_on);
+                    }
                 }
-                ui.painter().rect_filled(
-                    sw_r,
-                    CornerRadius::same(8),
-                    if filler_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x46, 0x46, 0x4A) },
-                );
+                let sw_bg = match (filler_on, sw_resp.hovered()) {
+                    (true, true) => FILLER_SWITCH_ON_HOVER_BG,
+                    (true, false) => FILLER_SWITCH_ON_BG,
+                    (false, true) => FILLER_SWITCH_OFF_HOVER_BG,
+                    (false, false) => FILLER_SWITCH_OFF_BG,
+                };
+                ui.painter().rect_filled(sw_r, CornerRadius::same(FILLER_SWITCH_RADIUS), sw_bg);
                 ui.painter().circle_filled(
-                    Pos2::new(if filler_on { sw_r.max.x - 8.0 } else { sw_r.min.x + 8.0 }, sw_r.center().y),
-                    5.0,
+                    Pos2::new(
+                        if filler_on {
+                            sw_r.max.x - FILLER_SWITCH_KNOB_INSET
+                        } else {
+                            sw_r.min.x + FILLER_SWITCH_KNOB_INSET
+                        },
+                        sw_r.center().y,
+                    ),
+                    FILLER_SWITCH_KNOB_RADIUS,
                     Color32::WHITE,
                 );
             }
@@ -999,7 +1110,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         if sources.is_empty() {
             ui_state.show_toast("Couldn’t add captions. No speech in your video.", now);
         } else {
-            let bilingual_language = if !is_lyrics && !bilingual_disabled && bilingual_idx > 0 {
+            let bilingual_language = if !is_lyrics && bilingual_idx > 0 {
                 Some(BILINGUAL_LANGUAGES[bilingual_idx].to_owned())
             } else {
                 None
@@ -1062,7 +1173,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             lang_idx,
             lang_state_id,
         ),
-        2 if !bilingual_disabled => (
+        2 => (
             bilingual_rect,
             filtered_bilingual_options(spoken_lang),
             bilingual_idx,
@@ -1727,5 +1838,49 @@ mod tests {
         assert_eq!(CAPTION_PRO_BADGE_TOP_OFFSET, -6.0);
         assert_eq!(CAPTION_PRO_BADGE_BG, Color32::from_rgb(0x1C, 0x1C, 0x1C));
         assert_eq!(CAPTION_PRO_BADGE_BORDER, Color32::from_rgb(0x24, 0x24, 0x24));
+
+        // Exact CapCut 10.0 `VESwitchButton` (`media_1797394432248_d432b08c.png`) + fresh default OFF
+        // (`VECreator.dll` `0x1866f388b` + `0x1867187f6`).
+        assert!(!AUTO_CAPTION_FILTER_WORDS_DEFAULT);
+        assert_eq!(FILLER_SWITCH_WIDTH, 36.0);
+        assert_eq!(FILLER_SWITCH_HEIGHT, 16.0);
+        assert_eq!(FILLER_SWITCH_RADIUS, 8);
+        assert_eq!(FILLER_SWITCH_KNOB_RADIUS, 4.0);
+        assert_eq!(FILLER_SWITCH_KNOB_INSET, 8.0);
+        assert_eq!(FILLER_SWITCH_OFF_BG, Color32::from_rgb(0x4F, 0x4F, 0x4F));
+        assert_eq!(FILLER_SWITCH_ON_BG, Color32::from_rgb(0x00, 0xC1, 0xCD));
+    }
+
+    #[test]
+    fn auto_caption_ini_filter_words_default_and_roundtrip_match_capcut_10() {
+        let dir = std::env::temp_dir().join(format!(
+            "alurstudio_autocap_ini_test_{}",
+            std::process::id()
+        ));
+        let path = dir.join("auto_caption.ini");
+        let _ = std::fs::remove_file(&path);
+
+        // Fresh install without `auto_caption.ini` defaults to OFF (`false`).
+        assert!(!load_filter_words_from_ini(&path));
+
+        // Saving `true` persists `[General]\nfilterWords=true\n`.
+        save_filter_words_to_ini(&path, true);
+        assert!(load_filter_words_from_ini(&path));
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains("[General]"));
+        assert!(content.contains("filterWords=true"));
+
+        // Preserves unrelated keys in `[General]` and other sections when toggling back to `false`.
+        std::fs::write(&path, "[General]\notherKey=123\nfilterWords=true\n\n[Extra]\nfoo=bar\n")
+            .unwrap();
+        save_filter_words_to_ini(&path, false);
+        assert!(!load_filter_words_from_ini(&path));
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert!(updated.contains("otherKey=123"));
+        assert!(updated.contains("filterWords=false"));
+        assert!(updated.contains("[Extra]"));
+        assert!(updated.contains("foo=bar"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

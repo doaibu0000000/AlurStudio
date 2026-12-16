@@ -14,7 +14,7 @@ use capcut_core::editor::{EditorLayoutMetrics, EditorPalette};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{CaptionCaseMode, EditorWorkspaceState};
+use timeline::{caption_word_time_span, CaptionCaseMode, EditorWorkspaceState};
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
 use super::captions_panel_ui::paint_chevron;
@@ -326,7 +326,9 @@ fn show_captions_batch_list_tab(
         ui.ctx().data_mut(|d| d.insert_temp(search_id, search_query.clone()));
     }
 
-    // `Remove filler words` toggle button (`CaptionsTabHeader.qml:359-412`).
+    // `Remove filler words` toggle button (`MassEditHeaderView.qml:358-414`).
+    // Entering `Remove filler words` mode runs `runAutoDetect()` immediately if no filler words are
+    // currently marked (`MassEditView.qml:605-614`).
     let t_resp = ui
         .interact(toggle_r, egui::Id::NULL.with("ed_cap_filter_words_toggle"), Sense::click())
         .on_hover_text("Remove filler words");
@@ -335,6 +337,18 @@ fn show_captions_batch_list_tab(
     }
     if t_resp.clicked() {
         state.caption_filter_words_mode = !state.caption_filter_words_mode;
+        if state.caption_filter_words_mode
+            && !state.caption_track_locked
+            && state.total_marked_filler_words() == 0
+        {
+            let found = scan_captions_for_filler_words(&mut state.caption_clips);
+            let msg = match found {
+                0 => "No filler words identified".to_owned(),
+                1 => "1 filler word identified".to_owned(),
+                n => format!("{n} filler words identified"),
+            };
+            ui_state.show_timeline_toast(msg, now);
+        }
     }
     let filter_mode = state.caption_filter_words_mode;
     let (t_bg, t_border, t_fg) = if filter_mode {
@@ -584,8 +598,8 @@ fn show_caption_filter_words_view(
         end_secs: f64,
         has_fillers: bool,
         card_h: f32,
-        /// `(word_idx, word_text, rel_x, rel_y, width, is_marked)`
-        chips: Vec<(usize, String, f32, f32, f32, bool)>,
+        /// `(word_idx, word_text, rel_x, rel_y, width, is_marked, word_start_secs)`
+        chips: Vec<(usize, String, f32, f32, f32, bool, f64)>,
     }
 
     let mut layouts: Vec<ClipWordLayout> = Vec::with_capacity(state.caption_clips.len());
@@ -606,7 +620,9 @@ fn show_caption_filter_words_view(
                 cy += chip_h + chip_gap_y;
             }
             let is_marked = clip.filler_word_indices.contains(&word_idx);
-            chips.push((word_idx, word.to_owned(), cx, cy, cw, is_marked));
+            let word_start_secs = caption_word_time_span(clip, word_idx)
+                .map_or(clip.start_secs, |(ws, _)| ws);
+            chips.push((word_idx, word.to_owned(), cx, cy, cw, is_marked, word_start_secs));
             cx += cw + chip_gap_x;
             rows_used = rows_used.max(1);
         }
@@ -636,7 +652,7 @@ fn show_caption_filter_words_view(
     }
     ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
 
-    let mut select_and_seek: Option<(u64, f64)> = None;
+    let mut select_and_seek: Option<(u64, f64, bool)> = None;
     let mut toggle_word: Option<(u64, usize, f64)> = None;
     let selected_id = state.selected_caption_clip_id;
     let playhead = state.timeline_playhead_secs;
@@ -672,8 +688,10 @@ fn show_caption_filter_words_view(
                     if ts_resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    if ts_resp.clicked() {
-                        select_and_seek = Some((item.clip_id, item.start_secs));
+                    if ts_resp.double_clicked() {
+                        select_and_seek = Some((item.clip_id, item.start_secs, true));
+                    } else if ts_resp.clicked() {
+                        select_and_seek = Some((item.clip_id, item.start_secs, false));
                     }
                 }
                 cleartype_text.paint_left_center_w(
@@ -705,7 +723,7 @@ fn show_caption_filter_words_view(
 
                 // Flow-wrapped interactive word chips (`height: 22`, `radius: 2`).
                 let chips_origin = Pos2::new(card_r.min.x + card_pad_x, card_r.min.y + card_pad_top);
-                for (w_idx, word, rx, ry, cw, is_marked) in &item.chips {
+                for (w_idx, word, rx, ry, cw, is_marked, word_start_secs) in &item.chips {
                     let cr = Rect::from_min_size(
                         Pos2::new((chips_origin.x + *rx).round(), (chips_origin.y + *ry).round()),
                         Vec2::new(*cw, chip_h),
@@ -721,7 +739,7 @@ fn show_caption_filter_words_view(
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                         if resp.clicked() {
-                            toggle_word = Some((item.clip_id, *w_idx, item.start_secs));
+                            toggle_word = Some((item.clip_id, *w_idx, *word_start_secs));
                         }
                         resp.hovered()
                     } else {
@@ -766,9 +784,12 @@ fn show_caption_filter_words_view(
         }
     });
 
-    if let Some((cid, t)) = select_and_seek {
+    if let Some((cid, t, start_play)) = select_and_seek {
         state.select_single_caption_clip(cid);
         state.timeline_playhead_secs = t;
+        if start_play {
+            state.is_playing = true;
+        }
     }
     if let Some((cid, w_idx, t)) = toggle_word {
         state.toggle_caption_filler_word(cid, w_idx);

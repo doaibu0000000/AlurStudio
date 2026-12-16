@@ -2709,7 +2709,7 @@ impl EditorWorkspaceState {
         }
     }
 
-    fn compact_main_track(&mut self) {
+    pub(crate) fn compact_main_track(&mut self) {
         let mut main_order: Vec<(u64, f64)> = self
             .timeline_clips
             .iter()
