@@ -9780,3 +9780,92 @@ fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
         out.textures_delta.clear();
     }
 }
+
+#[test]
+fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
+    // 1. Tall screen (`1080px` > `955px`): no scrollbar clutter.
+    let tall_menu = Rect::from_min_size(Pos2::new(100.0, 40.0), Vec2::new(TL_CTX_MENU_WIDTH, TL_CTX_MENU_FULL_HEIGHT));
+    assert!(compute_timeline_menu_scrollbar_geometry(tall_menu, TL_CTX_MENU_FULL_HEIGHT, 0.0).is_none());
+
+    // 2. Compact laptop screen (`640px` < `955px`): proportional thumb travels exact track bounds.
+    let short_menu = Rect::from_min_size(Pos2::new(100.0, 20.0), Vec2::new(TL_CTX_MENU_WIDTH, 640.0));
+    let max_scroll = TL_CTX_MENU_FULL_HEIGHT - 640.0;
+    let (track0, thumb0) = compute_timeline_menu_scrollbar_geometry(short_menu, TL_CTX_MENU_FULL_HEIGHT, 0.0)
+        .expect("overflow menu must expose scrollbar");
+    assert_eq!(thumb0.min.y, track0.min.y);
+    assert!(thumb0.height() >= 28.0 && thumb0.height() < track0.height());
+    let (track1, thumb1) = compute_timeline_menu_scrollbar_geometry(short_menu, TL_CTX_MENU_FULL_HEIGHT, max_scroll)
+        .expect("scrollbar at bottom");
+    assert!((thumb1.max.y - track1.max.y).abs() <= 1.0);
+
+    // 3. Headless interaction: dragging scrollbar thumb scrolls down & keeps menu open.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("MenuScroll", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "17:20:00".to_owned(),
+    );
+    let cid = st.add_media_to_timeline(mid, 0.0, 1.0, "17:20:01".to_owned()).unwrap();
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 680.0));
+    open_timeline_clip_context_menu(&mut st, &mut ui_st, cid, Pos2::new(300.0, 200.0));
+
+    // Prime frame so menu rect & scrollbar render.
+    ctx.run_ui(egui::RawInput { screen_rect: Some(win), ..Default::default() }, |ui| {
+        show_timeline_clip_context_menu(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+    })
+    .textures_delta
+    .clear();
+    let menu_r = ui_st.tl_clip_ctx_menu.last_menu_rect.expect("menu rect");
+    let (tr, th) = compute_timeline_menu_scrollbar_geometry(menu_r, TL_CTX_MENU_FULL_HEIGHT, 0.0)
+        .expect("scrollbar present on 680px window");
+
+    // Drag thumb downward by 120px.
+    let start_p = th.center();
+    let drag_p = Pos2::new(tr.center().x, (start_p.y + 120.0).min(tr.max.y - 2.0));
+    for events in [
+        vec![
+            egui::Event::PointerMoved(start_p),
+            egui::Event::PointerButton {
+                pos: start_p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        vec![egui::Event::PointerMoved(drag_p)],
+        vec![egui::Event::PointerButton {
+            pos: drag_p,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                show_timeline_clip_context_menu(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    assert!(ui_st.tl_clip_ctx_menu.open, "dragging scrollbar must keep menu open");
+    assert!(
+        ui_st.tl_clip_ctx_menu.scroll_y > 80.0,
+        "dragging scrollbar must advance scroll_y (got {})",
+        ui_st.tl_clip_ctx_menu.scroll_y
+    );
+}

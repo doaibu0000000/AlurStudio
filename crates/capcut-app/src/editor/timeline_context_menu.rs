@@ -385,6 +385,7 @@ pub struct TimelineClipContextMenuState {
     pub target_clip_ids: Vec<u64>,
     pub open_submenu: Option<TimelineClipSubmenu>,
     pub scroll_y: f32,
+    pub scrollbar_drag_offset: Option<f32>,
     pub last_menu_rect: Option<Rect>,
     pub last_submenu_rect: Option<Rect>,
 }
@@ -394,9 +395,89 @@ impl TimelineClipContextMenuState {
         self.open = false;
         self.open_submenu = None;
         self.scroll_y = 0.0;
+        self.scrollbar_drag_offset = None;
         self.last_menu_rect = None;
         self.last_submenu_rect = None;
     }
+}
+
+/// Width reserved on the right inner edge of the context menu when vertical scrolling is active
+/// so the thin `4px` CapCut scrollbar never overlaps shortcut keycaps or submenu chevrons.
+pub(super) const TL_CTX_MENU_SCROLLBAR_GUTTER: f32 = 8.0;
+
+/// Computes `(track_rect, thumb_rect)` for the Timeline Clip context menu's floating right-edge
+/// vertical scrollbar when `max_scroll > 0.5`.
+#[must_use]
+pub(super) fn compute_timeline_menu_scrollbar_geometry(
+    menu_rect: Rect,
+    full_height: f32,
+    scroll_y: f32,
+) -> Option<(Rect, Rect)> {
+    let max_scroll = (full_height - menu_rect.height()).max(0.0);
+    if max_scroll <= 0.5 || full_height <= 1.0 {
+        return None;
+    }
+    let track_top = (menu_rect.min.y + MEDIA_CTX_MENU_PAD_Y + 4.0).round();
+    let track_bot = (menu_rect.max.y - MEDIA_CTX_MENU_PAD_Y - 4.0).round();
+    let track_h = (track_bot - track_top).max(28.0);
+    let track_w = 4.0;
+    let track_x = (menu_rect.max.x - 6.0).round();
+    let track_rect = Rect::from_min_size(Pos2::new(track_x, track_top), Vec2::new(track_w, track_h));
+    let ratio = (menu_rect.height() / full_height).clamp(0.12, 0.92);
+    let thumb_h = (track_h * ratio).clamp(28.0, track_h).round();
+    let travel = (track_h - thumb_h).max(0.0);
+    let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = (track_top + frac * travel).round();
+    let thumb_rect = Rect::from_min_size(Pos2::new(track_x, thumb_y), Vec2::new(track_w, thumb_h));
+    Some((track_rect, thumb_rect))
+}
+
+/// Paints a smooth vertical fade scrim (`#303030` -> transparent) at the top or bottom of a
+/// scrollable `LVMenu` surface so truncated overflow items fade gracefully behind the scroll cue.
+fn paint_menu_vertical_fade(painter: &egui::Painter, rect: Rect, opaque_at_top: bool) {
+    if !rect.is_positive() {
+        return;
+    }
+    let solid = Color32::from_rgba_unmultiplied(
+        MEDIA_CTX_MENU_BG.r(),
+        MEDIA_CTX_MENU_BG.g(),
+        MEDIA_CTX_MENU_BG.b(),
+        235,
+    );
+    let clear = Color32::from_rgba_unmultiplied(
+        MEDIA_CTX_MENU_BG.r(),
+        MEDIA_CTX_MENU_BG.g(),
+        MEDIA_CTX_MENU_BG.b(),
+        0,
+    );
+    let (top_col, bot_col) = if opaque_at_top {
+        (solid, clear)
+    } else {
+        (clear, solid)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_top(),
+        uv: Pos2::ZERO,
+        color: top_col,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_top(),
+        uv: Pos2::ZERO,
+        color: top_col,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_bottom(),
+        uv: Pos2::ZERO,
+        color: bot_col,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_bottom(),
+        uv: Pos2::ZERO,
+        color: bot_col,
+    });
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Computes exact CapCut 10.0 enabled/disabled rules and dynamic labels for `target_clip_ids`.
@@ -646,6 +727,7 @@ pub(super) fn open_timeline_clip_context_menu(
         target_clip_ids: targets,
         open_submenu: None,
         scroll_y: 0.0,
+        scrollbar_drag_offset: None,
         last_menu_rect: None,
         last_submenu_rect: None,
     };
@@ -801,21 +883,41 @@ pub(super) fn show_timeline_clip_context_menu(
     let (menu_rect, scrollable) =
         compute_timeline_clip_menu_rect(ui_state.tl_clip_ctx_menu.anchor, parent_rect);
     let max_scroll = (TL_CTX_MENU_FULL_HEIGHT - menu_rect.height()).max(0.0);
-    let pointer_pos = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
-    if scrollable && pointer_pos.is_some_and(|p| menu_rect.contains(p)) {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.1 {
-            ui_state.tl_clip_ctx_menu.scroll_y =
-                (ui_state.tl_clip_ctx_menu.scroll_y - dy).clamp(0.0, max_scroll);
+    let (pointer_pos, primary_down, primary_pressed) = ui.input(|i| {
+        (
+            i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+            i.pointer.primary_down(),
+            i.pointer.primary_pressed(),
+        )
+    });
+    if !primary_down {
+        ui_state.tl_clip_ctx_menu.scrollbar_drag_offset = None;
+    }
+    if scrollable && max_scroll > 0.5 {
+        ui_state.tl_clip_ctx_menu.scroll_y =
+            ui_state.tl_clip_ctx_menu.scroll_y.clamp(0.0, max_scroll);
+        if pointer_pos.is_some_and(|p| menu_rect.contains(p)) {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.1 {
+                ui_state.tl_clip_ctx_menu.scroll_y =
+                    (ui_state.tl_clip_ctx_menu.scroll_y - dy).clamp(0.0, max_scroll);
+            }
         }
-    } else if !scrollable {
+    } else {
         ui_state.tl_clip_ctx_menu.scroll_y = 0.0;
+        ui_state.tl_clip_ctx_menu.scrollbar_drag_offset = None;
     }
 
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     let mut triggered: Option<TimelineClipMenuItem> = None;
     let mut hovered_item: Option<TimelineClipMenuItem> = None;
     let mut submenu_anchor_rects: [Option<Rect>; 6] = [None; 6];
+    let has_scrollbar = scrollable && max_scroll > 0.5;
+    let row_right_extra = if has_scrollbar {
+        TL_CTX_MENU_SCROLLBAR_GUTTER
+    } else {
+        0.0
+    };
 
     egui::Area::new(egui::Id::NULL.with("ed_tl_clip_context_menu"))
         .order(egui::Order::Foreground)
@@ -828,6 +930,69 @@ pub(super) fn show_timeline_clip_context_menu(
             ui_state.tl_clip_ctx_menu.last_menu_rect = Some(rect);
 
             let clip_inner = rect.shrink2(Vec2::new(1.0, MEDIA_CTX_MENU_PAD_Y));
+            let scroll_geom = if has_scrollbar {
+                compute_timeline_menu_scrollbar_geometry(
+                    rect,
+                    TL_CTX_MENU_FULL_HEIGHT,
+                    ui_state.tl_clip_ctx_menu.scroll_y,
+                )
+            } else {
+                None
+            };
+            let sb_hit_rect = scroll_geom.map(|(track, _)| track.expand2(Vec2::new(4.0, 2.0)));
+            let show_top_cue = has_scrollbar && ui_state.tl_clip_ctx_menu.scroll_y > 1.0;
+            let show_bot_cue =
+                has_scrollbar && ui_state.tl_clip_ctx_menu.scroll_y < max_scroll - 1.0;
+            let content_right = rect.max.x - row_right_extra;
+            let top_cue_rect = show_top_cue.then(|| {
+                Rect::from_min_max(
+                    Pos2::new(clip_inner.min.x, clip_inner.min.y),
+                    Pos2::new(content_right, (clip_inner.min.y + 18.0).min(clip_inner.max.y)),
+                )
+            });
+            let bot_cue_rect = show_bot_cue.then(|| {
+                Rect::from_min_max(
+                    Pos2::new(clip_inner.min.x, (clip_inner.max.y - 18.0).max(clip_inner.min.y)),
+                    Pos2::new(content_right, clip_inner.max.y),
+                )
+            });
+
+            // Process draggable right-edge scrollbar BEFORE rows so dragging never fires an item.
+            if let (Some((track_rect, thumb_rect)), Some(hit_r)) = (scroll_geom, sb_hit_rect) {
+                let travel = (track_rect.height() - thumb_rect.height()).max(1.0);
+                if primary_pressed
+                    && let Some(ptr) = pointer_pos
+                    && hit_r.contains(ptr)
+                {
+                    if ptr.y >= thumb_rect.min.y && ptr.y <= thumb_rect.max.y {
+                        ui_state.tl_clip_ctx_menu.scrollbar_drag_offset = Some(ptr.y - thumb_rect.min.y);
+                    } else {
+                        let new_thumb_y = (ptr.y - thumb_rect.height() * 0.5)
+                            .clamp(track_rect.min.y, track_rect.min.y + travel);
+                        ui_state.tl_clip_ctx_menu.scroll_y =
+                            ((new_thumb_y - track_rect.min.y) / travel) * max_scroll;
+                        ui_state.tl_clip_ctx_menu.scrollbar_drag_offset =
+                            Some(thumb_rect.height() * 0.5);
+                    }
+                }
+                if primary_down
+                    && let Some(grab_off) = ui_state.tl_clip_ctx_menu.scrollbar_drag_offset
+                    && let Some(ptr) = pointer_pos
+                {
+                    let new_thumb_y = (ptr.y - grab_off)
+                        .clamp(track_rect.min.y, track_rect.min.y + travel);
+                    ui_state.tl_clip_ctx_menu.scroll_y =
+                        ((new_thumb_y - track_rect.min.y) / travel) * max_scroll;
+                }
+            }
+
+            let over_scroll_ui = ui_state.tl_clip_ctx_menu.scrollbar_drag_offset.is_some()
+                || pointer_pos.is_some_and(|p| {
+                    sb_hit_rect.is_some_and(|r| r.contains(p))
+                        || top_cue_rect.is_some_and(|r| r.contains(p))
+                        || bot_cue_rect.is_some_and(|r| r.contains(p))
+                });
+
             ui.scope_builder(egui::UiBuilder::new().max_rect(clip_inner), |ui| {
                 ui.set_clip_rect(clip_inner);
                 let mut y = rect.min.y + MEDIA_CTX_MENU_PAD_Y - ui_state.tl_clip_ctx_menu.scroll_y;
@@ -836,7 +1001,7 @@ pub(super) fn show_timeline_clip_context_menu(
                         let div_y = (y + TL_CTX_MENU_DIVIDER_H * 0.5).round();
                         if div_y >= clip_inner.min.y && div_y <= clip_inner.max.y {
                             ui.painter().hline(
-                                (rect.min.x + 10.0)..=(rect.max.x - 10.0),
+                                (rect.min.x + 10.0)..=(content_right - 10.0),
                                 div_y,
                                 Stroke::new(1.0, TL_CTX_MENU_DIVIDER_COLOR),
                             );
@@ -845,7 +1010,10 @@ pub(super) fn show_timeline_clip_context_menu(
                     }
                     let row_rect = Rect::from_min_size(
                         Pos2::new(rect.min.x + MEDIA_CTX_MENU_PAD_X, y.round()),
-                        Vec2::new(rect.width() - MEDIA_CTX_MENU_PAD_X * 2.0, MEDIA_CTX_MENU_ROW_H),
+                        Vec2::new(
+                            (content_right - rect.min.x - MEDIA_CTX_MENU_PAD_X * 2.0).max(80.0),
+                            MEDIA_CTX_MENU_ROW_H,
+                        ),
                     );
                     y += MEDIA_CTX_MENU_ROW_H;
 
@@ -861,10 +1029,14 @@ pub(super) fn show_timeline_clip_context_menu(
                     let resp = ui.interact(
                         vis_row,
                         egui::Id::NULL.with(("ed_tl_ctx_item", idx)),
-                        if enabled { Sense::click() } else { Sense::hover() },
+                        if enabled && !over_scroll_ui {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
                     );
-                    let is_hovered =
-                        resp.hovered() || pointer_pos.is_some_and(|p| vis_row.contains(p));
+                    let is_hovered = !over_scroll_ui
+                        && (resp.hovered() || pointer_pos.is_some_and(|p| vis_row.contains(p)));
                     if is_hovered {
                         hovered_item = Some(item);
                     }
@@ -983,11 +1155,103 @@ pub(super) fn show_timeline_clip_context_menu(
                         );
                     }
 
-                    if enabled && resp.clicked() && item.submenu().is_none() {
+                    if enabled && !over_scroll_ui && resp.clicked() && item.submenu().is_none() {
                         triggered = Some(item);
                     }
                 }
             });
+
+            // Paint CapCut-style top/bottom overflow fade + clickable chevron cues (`⌃` / `⌄`)
+            // and draggable right-edge vertical scrollbar when the menu exceeds viewport height.
+            if let Some(top_r) = top_cue_rect {
+                let fade_r = Rect::from_min_max(
+                    top_r.min,
+                    Pos2::new(top_r.max.x, (top_r.min.y + 22.0).min(clip_inner.max.y)),
+                );
+                paint_menu_vertical_fade(ui.painter(), fade_r, true);
+                let top_resp = ui.interact(
+                    top_r,
+                    egui::Id::NULL.with("ed_tl_ctx_scroll_up_cue"),
+                    Sense::click(),
+                );
+                let hov = top_resp.hovered();
+                if hov {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let cx = top_r.center().x.round();
+                let cy = (top_r.min.y + 8.0).round();
+                let col = if hov {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(0xB8, 0xB8, 0xC0)
+                };
+                let st = Stroke::new(1.4, col);
+                ui.painter().line_segment([Pos2::new(cx - 4.0, cy + 2.0), Pos2::new(cx, cy - 2.0)], st);
+                ui.painter().line_segment([Pos2::new(cx, cy - 2.0), Pos2::new(cx + 4.0, cy + 2.0)], st);
+                if top_resp.clicked() {
+                    ui_state.tl_clip_ctx_menu.scroll_y =
+                        (ui_state.tl_clip_ctx_menu.scroll_y - MEDIA_CTX_MENU_ROW_H * 4.0)
+                            .clamp(0.0, max_scroll);
+                }
+            }
+
+            if let Some(bot_r) = bot_cue_rect {
+                let fade_r = Rect::from_min_max(
+                    Pos2::new(bot_r.min.x, (bot_r.max.y - 22.0).max(clip_inner.min.y)),
+                    bot_r.max,
+                );
+                paint_menu_vertical_fade(ui.painter(), fade_r, false);
+                let bot_resp = ui.interact(
+                    bot_r,
+                    egui::Id::NULL.with("ed_tl_ctx_scroll_down_cue"),
+                    Sense::click(),
+                );
+                let hov = bot_resp.hovered();
+                if hov {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let cx = bot_r.center().x.round();
+                let cy = (bot_r.max.y - 8.0).round();
+                let col = if hov {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(0xB8, 0xB8, 0xC0)
+                };
+                let st = Stroke::new(1.4, col);
+                ui.painter().line_segment([Pos2::new(cx - 4.0, cy - 2.0), Pos2::new(cx, cy + 2.0)], st);
+                ui.painter().line_segment([Pos2::new(cx, cy + 2.0), Pos2::new(cx + 4.0, cy - 2.0)], st);
+                if bot_resp.clicked() {
+                    ui_state.tl_clip_ctx_menu.scroll_y =
+                        (ui_state.tl_clip_ctx_menu.scroll_y + MEDIA_CTX_MENU_ROW_H * 4.0)
+                            .clamp(0.0, max_scroll);
+                }
+            }
+
+            if let Some((track_rect, thumb_rect)) = compute_timeline_menu_scrollbar_geometry(
+                rect,
+                TL_CTX_MENU_FULL_HEIGHT,
+                ui_state.tl_clip_ctx_menu.scroll_y,
+            ) {
+                let sb_hov = sb_hit_rect.is_some_and(|r| pointer_pos.is_some_and(|p| r.contains(p)));
+                let sb_dragging = ui_state.tl_clip_ctx_menu.scrollbar_drag_offset.is_some();
+                if sb_hov || sb_dragging {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    track_rect,
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                );
+                let thumb_col = if sb_dragging {
+                    Color32::from_rgb(0xBC, 0xBC, 0xC6)
+                } else if sb_hov {
+                    Color32::from_rgb(0x9A, 0x9A, 0xA4)
+                } else {
+                    Color32::from_rgb(0x74, 0x74, 0x7C)
+                };
+                ui.painter()
+                    .rect_filled(thumb_rect, CornerRadius::same(2), thumb_col);
+            }
         });
 
     // Submenu open/close management with generous diagonal bridge so moving diagonally into a submenu stays stable.
@@ -1046,6 +1310,7 @@ pub(super) fn show_timeline_clip_context_menu(
         )
     });
     if (prim_press || sec_press)
+        && ui_state.tl_clip_ctx_menu.scrollbar_drag_offset.is_none()
         && press_pos.is_some_and(|p| {
             let in_main = ui_state
                 .tl_clip_ctx_menu
