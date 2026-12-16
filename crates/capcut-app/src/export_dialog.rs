@@ -904,6 +904,11 @@ pub struct ExportDialogState {
     /// Matches CapCut 10.0 `GifExportViewModel` (`VECreator.dll` `0x184c4dbcd` -> `0x184638980`):
     /// `true` only when timeline duration is strictly under `600.0` seconds (10 minutes).
     pub gif_export_available: bool,
+    /// Matches CapCut 10.0 `ExportSubtitleOptionsPanelModel::allowToExportSubtitles`
+    /// (`VECreator.dll` `0x184718013` + `export_captions_qml.qml:23-26`):
+    /// `true` only when the timeline contains at least one visible, non-empty caption clip.
+    pub captions_export_available: bool,
+    subtitle_prefs_loaded: bool,
     resolution_user_modified: bool,
     title_user_modified: bool,
     last_export_duration_secs: f64,
@@ -930,6 +935,8 @@ impl Default for ExportDialogState {
             copyright_check: CopyrightCheckState::default(),
             audio_export_available: true,
             gif_export_available: true,
+            captions_export_available: true,
+            subtitle_prefs_loaded: false,
             resolution_user_modified: false,
             title_user_modified: false,
             last_export_duration_secs: 0.0,
@@ -990,6 +997,23 @@ impl ExportDialogState {
         self.gif_export_available = timeline_supports_gif_export(state.timeline_duration_secs());
         if !self.gif_export_available {
             self.settings.gif_enabled = false;
+        }
+        // CapCut 10.0 `ExportSubtitleOptionsPanelModel` (`VECreator.dll` `0x18471758f..0x184718054`
+        // + `export_captions_qml.qml:23-26`): load persisted `Modules/SubtitleExport` (`checked`,
+        // `currentIndex`: `0 = SRT`, `1 = TXT`), and disable & uncheck whenever timeline has no
+        // visible non-empty caption clips (`hasSubtitleTrack == false`).
+        if !self.subtitle_prefs_loaded {
+            self.subtitle_prefs_loaded = true;
+            #[cfg(not(test))]
+            if let Some(cfg_path) = subtitle_export_config_path() {
+                let (saved_checked, saved_fmt) = load_subtitle_export_prefs_from_ini(&cfg_path);
+                self.settings.captions_enabled = saved_checked;
+                self.settings.caption_format = saved_fmt;
+            }
+        }
+        self.captions_export_available = timeline_has_exportable_captions(state);
+        if !self.captions_export_available {
+            self.settings.captions_enabled = false;
         }
         apply_resolution_codec_guard(&mut self.settings);
         apply_on_frame_rate_selected(&mut self.settings, proj_fps);
@@ -2481,7 +2505,151 @@ pub fn build_ffmpeg_gif_args(
     args
 }
 
-/// Formats a UTF-8 `.srt` or `.txt` caption export file for the timeline.
+/// Matches CapCut 10.0 `ExportSubtitleOptionsPanelModel::allowToExportSubtitles`
+/// (`VECreator.dll` `0x184718013..0x184718054` + `SubtitleManagerImpl` `0x1816271f2`):
+/// returns `true` only when the caption track is visible and contains at least one visible,
+/// non-empty caption clip.
+#[must_use]
+pub fn timeline_has_exportable_captions(state: &EditorWorkspaceState) -> bool {
+    !state.caption_track_hidden
+        && state
+            .caption_clips
+            .iter()
+            .any(|c| !c.hidden && !c.text.trim().is_empty())
+}
+
+/// Formats all visible, non-empty timeline caption clips as CapCut 10.0 UTF-8 `.srt` or `.txt`
+/// (`cccreator.dll` `TESrtSubtitleWriter` / `TETxtSubtitleWriter`), returning `None` if no
+/// exportable captions exist.
+#[must_use]
+pub fn format_exportable_captions(
+    state: &EditorWorkspaceState,
+    format: ExportCaptionFormat,
+) -> Option<String> {
+    if !timeline_has_exportable_captions(state) {
+        return None;
+    }
+    let content = match format {
+        ExportCaptionFormat::Srt => timeline::format_captions_as_srt(&state.caption_clips),
+        ExportCaptionFormat::Txt => timeline::format_captions_as_txt(&state.caption_clips),
+    };
+    (!content.is_empty()).then_some(content)
+}
+
+/// Path to AlurStudio's persisted export preferences INI, mirroring CapCut 10.0's
+/// `Modules/SubtitleExport` (`checked`, `currentIndex`: `0 = SRT`, `1 = TXT` at `0x18471758f`).
+#[cfg(not(test))]
+fn subtitle_export_config_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("AlurStudio")
+            .join("User Data")
+            .join("Config")
+            .join("export_settings.ini")
+    })
+}
+
+/// Loads `(checked, format)` for `[SubtitleExport]` from an INI file, defaulting to
+/// `(false, ExportCaptionFormat::Srt)` (`VECreator.dll` `0x18471771d` & `0x184717867`).
+fn load_subtitle_export_prefs_from_ini(path: &Path) -> (bool, ExportCaptionFormat) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return (false, ExportCaptionFormat::Srt);
+    };
+    let mut in_section = false;
+    let mut checked = false;
+    let mut fmt = ExportCaptionFormat::Srt;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_section = trimmed[1..trimmed.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("SubtitleExport");
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("checked") {
+                checked = val.eq_ignore_ascii_case("true") || val == "1";
+            } else if key.eq_ignore_ascii_case("currentIndex") {
+                fmt = if val == "1" || val.eq_ignore_ascii_case("TXT") {
+                    ExportCaptionFormat::Txt
+                } else {
+                    ExportCaptionFormat::Srt
+                };
+            }
+        }
+    }
+    (checked, fmt)
+}
+
+/// Persists `[SubtitleExport]` (`checked`, `currentIndex`: `0 = SRT`, `1 = TXT`) to `path`
+/// while preserving any unrelated sections in the file.
+fn save_subtitle_export_prefs_to_ini(path: &Path, checked: bool, format: ExportCaptionFormat) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let idx = match format {
+        ExportCaptionFormat::Srt => 0,
+        ExportCaptionFormat::Txt => 1,
+    };
+    let checked_str = if checked { "true" } else { "false" };
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut wrote_section = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_section {
+                in_section = false;
+            }
+            if trimmed[1..trimmed.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("SubtitleExport")
+            {
+                in_section = true;
+                wrote_section = true;
+                out_lines.push("[SubtitleExport]".to_owned());
+                out_lines.push(format!("checked={checked_str}"));
+                out_lines.push(format!("currentIndex={idx}"));
+                continue;
+            }
+        }
+        if !in_section {
+            out_lines.push(line.to_owned());
+        }
+    }
+    if !wrote_section {
+        if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            out_lines.push(String::new());
+        }
+        out_lines.push("[SubtitleExport]".to_owned());
+        out_lines.push(format!("checked={checked_str}"));
+        out_lines.push(format!("currentIndex={idx}"));
+    }
+    let mut out = out_lines.join("\n");
+    out.push('\n');
+    let _ = std::fs::write(path, out);
+}
+
+fn persist_subtitle_export_prefs(settings: &ExportSettings) {
+    #[cfg(not(test))]
+    if let Some(cfg_path) = subtitle_export_config_path() {
+        save_subtitle_export_prefs_to_ini(&cfg_path, settings.captions_enabled, settings.caption_format);
+    }
+    #[cfg(test)]
+    let _ = settings;
+}
+
+/// Formats a fallback UTF-8 `.srt` or `.txt` caption block (used by unit tests).
+#[cfg(test)]
 #[must_use]
 pub fn build_caption_export_content(
     title: &str,
@@ -2626,10 +2794,15 @@ fn start_export_job(
 ) {
     dialog.settings.title = clean_export_title_on_blur(&dialog.settings.title);
     let snapshot = build_timeline_export_snapshot(state);
-    let caption_clips = if state.caption_track_hidden {
+    let caption_clips: Vec<timeline::CaptionClip> = if state.caption_track_hidden {
         Vec::new()
     } else {
-        state.caption_clips.clone()
+        state
+            .caption_clips
+            .iter()
+            .filter(|c| !c.hidden && !c.text.trim().is_empty())
+            .cloned()
+            .collect()
     };
     dialog.settings.canvas_aspect_ratio = snapshot.canvas_aspect_ratio;
     let settings = dialog.settings.clone();
@@ -2708,9 +2881,21 @@ fn start_export_job(
             tasks.push((stage_lbl, path, args));
         }
 
-        let task_count = tasks.len().max(1);
+        let do_captions = settings.captions_enabled && !caption_clips.is_empty();
+        if settings.captions_enabled && !do_captions && tasks.is_empty() {
+            let _ = tx.send(ExportWorkerEvent::Finished {
+                exported_paths: Vec::new(),
+                total_bytes: 0,
+                elapsed_secs: started_at.elapsed().as_secs_f64(),
+                error: Some("No captions on timeline to export.".to_owned()),
+            });
+            ctx.request_repaint();
+            return;
+        }
+        let task_count = (tasks.len() + usize::from(do_captions)).max(1);
         let mut exported_paths = Vec::new();
         let mut total_bytes = 0_u64;
+        let ffmpeg_count = tasks.len();
 
         for (idx, (label, path, args)) in tasks.into_iter().enumerate() {
             let _ = tx.send(ExportWorkerEvent::Progress {
@@ -2747,23 +2932,27 @@ fn start_export_job(
             exported_paths.push(path);
         }
 
-        if settings.captions_enabled {
+        if do_captions {
+            let stage_lbl = if ffmpeg_count > 0 {
+                "Exporting captions"
+            } else {
+                "Exporting"
+            };
+            let _ = tx.send(ExportWorkerEvent::Progress {
+                progress: ((ffmpeg_count as f32) + 0.5) / (task_count as f32),
+                elapsed_secs: started_at.elapsed().as_secs_f64(),
+                stage_label: stage_lbl.to_owned(),
+            });
+            ctx.request_repaint();
+
             let cap_path = resolve_output_file_path(
                 &target_dir_str,
                 &settings.title,
                 settings.caption_format.extension(),
             );
-            let content = if !caption_clips.is_empty() {
-                match settings.caption_format {
-                    ExportCaptionFormat::Srt => timeline::format_captions_as_srt(&caption_clips),
-                    ExportCaptionFormat::Txt => timeline::format_captions_as_txt(&caption_clips),
-                }
-            } else {
-                build_caption_export_content(
-                    &settings.title,
-                    snapshot.total_duration_secs,
-                    settings.caption_format,
-                )
+            let content = match settings.caption_format {
+                ExportCaptionFormat::Srt => timeline::format_captions_as_srt(&caption_clips),
+                ExportCaptionFormat::Txt => timeline::format_captions_as_txt(&caption_clips),
             };
             if let Err(e) = std::fs::write(&cap_path, content.as_bytes()) {
                 let _ = tx.send(ExportWorkerEvent::Finished {
@@ -2775,6 +2964,12 @@ fn start_export_job(
                 ctx.request_repaint();
                 return;
             }
+            let _ = tx.send(ExportWorkerEvent::Progress {
+                progress: 1.0,
+                elapsed_secs: started_at.elapsed().as_secs_f64(),
+                stage_label: stage_lbl.to_owned(),
+            });
+            ctx.request_repaint();
             total_bytes = total_bytes.saturating_add(content.len() as u64);
             exported_paths.push(cap_path);
         }
@@ -3275,45 +3470,86 @@ pub fn show_export_dialog(
                     left_rect.min,
                     Vec2::new(left_w, 320.0_f32.min(left_rect.height())),
                 );
-                let audio_only = !dialog.settings.video_enabled
+                let non_video_preview = !dialog.settings.video_enabled
                     && !dialog.settings.gif_enabled
                     && (dialog.settings.audio_enabled || dialog.settings.captions_enabled);
 
-                let drawn_cover_rect = if audio_only {
+                let drawn_cover_rect = if non_video_preview {
                     let box_r = Rect::from_center_size(
                         Pos2::new(cover_bounds.center().x, cover_bounds.min.y + 120.0),
                         Vec2::splat(200.0),
                     );
-                    ui.painter().rect_filled(
-                        box_r,
-                        CornerRadius::same(8),
-                        Color32::from_rgb(0x1B, 0x1B, 0x1E),
-                    );
+                    let card_bg = Color32::from_rgb(0x1B, 0x1B, 0x1E);
+                    ui.painter().rect_filled(box_r, CornerRadius::same(8), card_bg);
                     let c = box_r.center();
-                    ui.painter()
-                        .circle_filled(c, 32.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
-                    for (i, h) in [12.0_f32, 24.0, 32.0, 20.0, 28.0, 14.0].iter().enumerate() {
-                        let bx = c.x - 15.0 + (i as f32) * 6.0;
+                    let captions_only = dialog.settings.captions_enabled && !dialog.settings.audio_enabled;
+                    if captions_only {
+                        // Exact CapCut 10.0 `ExportSubtitleOptionsPanelModel` (`VECreator.dll` `0x184718391`):
+                        // `SRT` (`srt.jpg`) / `TXT` (`txt.jpg`) document preview card with caption lines glyph.
+                        let doc_r = Rect::from_center_size(Pos2::new(c.x, c.y - 10.0), Vec2::new(56.0, 68.0));
+                        ui.painter().rect(
+                            doc_r,
+                            CornerRadius::same(6),
+                            Color32::from_rgb(0x28, 0x28, 0x2D),
+                            Stroke::new(1.2, Color32::from_rgb(0x3D, 0x3D, 0x45)),
+                            StrokeKind::Inside,
+                        );
+                        let line_col = rgb(EditorPalette::BRAND_CYAN);
+                        for (row_i, w_frac) in [0.68_f32, 0.52, 0.62].iter().enumerate() {
+                            let ly = doc_r.min.y + 18.0 + (row_i as f32) * 11.0;
+                            let lw = (doc_r.width() - 18.0) * *w_frac;
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(Pos2::new(doc_r.min.x + 9.0, ly), Vec2::new(lw, 3.0)),
+                                CornerRadius::same(1),
+                                if row_i == 0 { line_col } else { Color32::from_rgb(0x7E, 0x7E, 0x88) },
+                            );
+                        }
+                        let pill_r = Rect::from_center_size(Pos2::new(c.x, c.y + 46.0), Vec2::new(52.0, 20.0));
                         ui.painter().rect_filled(
-                            Rect::from_center_size(Pos2::new(bx, c.y), Vec2::new(3.0, *h)),
-                            CornerRadius::same(1),
-                            rgb(EditorPalette::BRAND_CYAN),
+                            pill_r,
+                            CornerRadius::same(4),
+                            Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 36),
+                        );
+                        cleartype_text.paint_center_w(
+                            ui,
+                            pill_r.center(),
+                            dialog.settings.caption_format.label(),
+                            11.5,
+                            CtWeight::SemiBold,
+                            line_col,
+                            Color32::from_rgb(0x18, 0x30, 0x34),
+                        );
+                    } else {
+                        ui.painter()
+                            .circle_filled(c, 32.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
+                        for (i, h) in [12.0_f32, 24.0, 32.0, 20.0, 28.0, 14.0].iter().enumerate() {
+                            let bx = c.x - 15.0 + (i as f32) * 6.0;
+                            ui.painter().rect_filled(
+                                Rect::from_center_size(Pos2::new(bx, c.y), Vec2::new(3.0, *h)),
+                                CornerRadius::same(1),
+                                rgb(EditorPalette::BRAND_CYAN),
+                            );
+                        }
+                        // Exact CapCut 10.0 (`0xda30d94`): `SRT+MP3`, `SRT+AAC`, `TXT+WAV`, or audio-only badge.
+                        let badge_lbl = if dialog.settings.captions_enabled {
+                            format!(
+                                "{}+{}",
+                                dialog.settings.caption_format.label(),
+                                dialog.settings.audio_format.label()
+                            )
+                        } else {
+                            dialog.settings.audio_format.label().to_owned()
+                        };
+                        cleartype_text.paint_center_w(
+                            ui,
+                            Pos2::new(c.x, c.y + 52.0),
+                            &badge_lbl,
+                            12.0,
+                            CtWeight::SemiBold,
+                            Color32::from_rgb(0xD4, 0xD4, 0xDA),
+                            card_bg,
                         );
                     }
-                    let badge_lbl = if dialog.settings.audio_enabled {
-                        dialog.settings.audio_format.label()
-                    } else {
-                        dialog.settings.caption_format.label()
-                    };
-                    cleartype_text.paint_center_w(
-                        ui,
-                        Pos2::new(c.x, c.y + 52.0),
-                        badge_lbl,
-                        12.0,
-                        CtWeight::SemiBold,
-                        Color32::from_rgb(0xD4, 0xD4, 0xDA),
-                        Color32::from_rgb(0x1B, 0x1B, 0x1E),
-                    );
                     box_r
                 } else {
                     let cover_tex = dialog
@@ -4275,7 +4511,15 @@ pub fn show_export_dialog(
                                 ui.painter().rect_filled(d4, CornerRadius::ZERO, divider_c);
                                 ui.add_space(14.0);
 
-                                // === Section 5: [ ] Captions [💎] ▲ ===
+                                // === Section 5: [ ] Captions [💎] ▲ (`export_captions_qml.qml` + `0x184718013`) ===
+                                let cap_avail = dialog.captions_export_available
+                                    && timeline_has_exportable_captions(state);
+                                if !cap_avail {
+                                    dialog.settings.captions_enabled = false;
+                                    if dialog.open_combo == Some(ExportOpenCombo::CaptionFormat) {
+                                        dialog.open_combo = None;
+                                    }
+                                }
                                 let (c_toggled, c_exp) = paint_export_section_header(
                                     ui,
                                     avail_w,
@@ -4284,22 +4528,28 @@ pub fn show_export_dialog(
                                     dialog.settings.captions_enabled,
                                     dialog.settings.captions_expanded,
                                     Some(editor_icons.proj_vip_diamond.id()),
-                                    dialog.settings.captions_enabled,
-                                    true,
+                                    cap_avail,
+                                    cap_avail,
                                     modal_bg,
                                     cleartype_text,
                                 );
-                                if c_toggled {
+                                if c_toggled && cap_avail {
                                     dialog.settings.captions_enabled =
                                         !dialog.settings.captions_enabled;
+                                    if !dialog.settings.captions_enabled
+                                        && dialog.open_combo == Some(ExportOpenCombo::CaptionFormat)
+                                    {
+                                        dialog.open_combo = None;
+                                    }
+                                    persist_subtitle_export_prefs(&dialog.settings);
                                     dialog.refresh_auto_title_dedup();
                                 }
-                                if c_exp {
+                                if c_exp && cap_avail {
                                     dialog.settings.captions_expanded =
                                         !dialog.settings.captions_expanded;
                                 }
                                 if dialog.settings.captions_expanded {
-                                    let cen = dialog.settings.captions_enabled;
+                                    let cen = cap_avail && dialog.settings.captions_enabled;
                                     ui.add_space(12.0);
                                     let (cf_clicked, cf_rect) = paint_export_combo_row(
                                         ui,
@@ -4314,7 +4564,7 @@ pub fn show_export_dialog(
                                         modal_bg,
                                         cleartype_text,
                                     );
-                                    if cf_clicked {
+                                    if cf_clicked && cen {
                                         dialog.open_combo = toggle_combo(
                                             dialog.open_combo,
                                             ExportOpenCombo::CaptionFormat,
@@ -4329,6 +4579,8 @@ pub fn show_export_dialog(
                                         Vec2::new(avail_w, 20.0),
                                         Sense::hover(),
                                     );
+                                    // Exact `export_captions_qml.qml:106-115`:
+                                    // `LVColor.Grey2`, `LVFont.ButtonRegular11`, `opacity: enabled ? 1 : 0.5`.
                                     let enc_col = if cen {
                                         Color32::from_rgb(0x9A, 0x9A, 0xA2)
                                     } else {
@@ -4337,16 +4589,7 @@ pub fn show_export_dialog(
                                     cleartype_text.paint_left_center_w(
                                         ui,
                                         Pos2::new(enc_row.min.x, enc_row.center().y),
-                                        "Character encoding:",
-                                        11.0,
-                                        CtWeight::Regular,
-                                        enc_col,
-                                        modal_bg,
-                                    );
-                                    cleartype_text.paint_left_center_w(
-                                        ui,
-                                        Pos2::new(enc_row.min.x + 114.0, enc_row.center().y),
-                                        "Unicode / UTF-8",
+                                        "Character encoding : Unicode / UTF-8",
                                         11.0,
                                         CtWeight::Regular,
                                         enc_col,
@@ -4526,7 +4769,15 @@ pub fn show_export_dialog(
             match &dialog.stage {
                 ExportUiStage::Home => {
                     let dur = state.timeline_duration_secs();
-                    let est = estimate_export_size_bytes(&dialog.settings, dur);
+                    let mut est = estimate_export_size_bytes(&dialog.settings, dur);
+                    if dialog.settings.captions_enabled {
+                        if let Some(real_cap) =
+                            format_exportable_captions(state, dialog.settings.caption_format)
+                        {
+                            let base_without_cap = est.saturating_sub(2048);
+                            est = (base_without_cap + real_cap.len() as u64).max(1024);
+                        }
+                    }
                     let any_en = dialog.settings.any_output_enabled();
 
                     // CapCut `ExportHomeBottom.qml`: `20×20` `#AEAEB2` `video.svg` + `4px` gap +
@@ -4604,7 +4855,10 @@ pub fn show_export_dialog(
                         Pos2::new(cancel_rect.min.x - 8.0 - 72.0, (foot_cy - 14.0).round()),
                         Vec2::new(72.0, 28.0),
                     );
-                    let can_export = any_en && !state.timeline_clips.is_empty();
+                    let can_export = any_en
+                        && (!state.timeline_clips.is_empty()
+                            || (dialog.settings.captions_enabled
+                                && timeline_has_exportable_captions(state)));
                     let ok_resp = ui.interact(
                         ok_rect,
                         egui::Id::NULL.with("ed_export_ok_btn"),
@@ -5180,6 +5434,7 @@ fn show_export_combo_popup(
             }
             ExportOpenCombo::CaptionFormat => {
                 dialog.settings.caption_format = ExportCaptionFormat::ALL[idx];
+                persist_subtitle_export_prefs(&dialog.settings);
                 dialog.refresh_auto_title_dedup();
             }
             ExportOpenCombo::TikTokVisibility => {
@@ -5230,6 +5485,10 @@ fn build_export_summary_rows(
         && !settings.audio_enabled
         && settings.gif_enabled
         && !settings.captions_enabled;
+    let captions_only = !settings.video_enabled
+        && !settings.audio_enabled
+        && !settings.gif_enabled
+        && settings.captions_enabled;
     let name_key = if settings.video_enabled {
         "Video Name:"
     } else {
@@ -5298,10 +5557,8 @@ fn build_export_summary_rows(
         }
     }
     if settings.captions_enabled {
-        rows.push((
-            "Captions:".to_owned(),
-            settings.caption_format.label().to_owned(),
-        ));
+        let key = if captions_only { "Format:" } else { "Captions:" };
+        rows.push((key.to_owned(), settings.caption_format.label().to_owned()));
     }
     if finished.is_none() {
         rows.push((
@@ -8163,6 +8420,185 @@ mod tests {
         assert_eq!(cp.status, CopyrightCheckStatus::WaitDetect);
         assert!(!cp.status.is_switch_checked());
         assert!(!cp.status.is_expanded());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capcut_10_export_captions_srt_and_txt_full_rea_parity() {
+        use timeline::CaptionClip;
+
+        // 1. `hasSubtitleTrack` availability guard (`export_captions_qml.qml:23-26` + `0x184718013`).
+        let mut ws = EditorWorkspaceState::new_project("SahamSummary", "C:/Drafts");
+        assert!(!timeline_has_exportable_captions(&ws));
+        assert!(format_exportable_captions(&ws, ExportCaptionFormat::Srt).is_none());
+
+        let mut dlg = ExportDialogState::default();
+        dlg.settings.captions_enabled = true;
+        dlg.open_for_project(&ws);
+        assert!(!dlg.captions_export_available);
+        assert!(!dlg.settings.captions_enabled, "Captions must uncheck & disable when timeline has no captions");
+
+        // Hidden or whitespace-only caption clips still count as unavailable (`SubtitleContent : zero content`).
+        ws.apply_generated_captions(
+            vec![
+                CaptionClip {
+                    start_secs: 0.0,
+                    end_secs: 1.5,
+                    text: "   ".to_owned(),
+                    ..CaptionClip::default()
+                },
+                CaptionClip {
+                    start_secs: 1.5,
+                    end_secs: 3.0,
+                    text: "Hidden line".to_owned(),
+                    hidden: true,
+                    ..CaptionClip::default()
+                },
+            ],
+            true,
+        );
+        assert!(!timeline_has_exportable_captions(&ws));
+
+        // 2. Visible captions (including Unicode + bilingual + unsorted + hidden/empty interspersed).
+        ws.apply_generated_captions(
+            vec![
+                CaptionClip {
+                    start_secs: 3.25,
+                    end_secs: 5.5,
+                    text: "  Halo dunia — tes UTF-8! ".to_owned(),
+                    bilingual_text: Some("Hello world — UTF-8 test!".to_owned()),
+                    ..CaptionClip::default()
+                },
+                CaptionClip {
+                    start_secs: 0.5,
+                    end_secs: 2.1,
+                    text: "Baris pertama".to_owned(),
+                    ..CaptionClip::default()
+                },
+                CaptionClip {
+                    start_secs: 2.1,
+                    end_secs: 3.0,
+                    text: "Tersembunyi".to_owned(),
+                    hidden: true,
+                    ..CaptionClip::default()
+                },
+                CaptionClip {
+                    start_secs: 3.0,
+                    end_secs: 3.2,
+                    text: "   ".to_owned(),
+                    ..CaptionClip::default()
+                },
+            ],
+            true,
+        );
+        assert!(timeline_has_exportable_captions(&ws));
+        ws.caption_track_hidden = true;
+        assert!(!timeline_has_exportable_captions(&ws));
+        ws.caption_track_hidden = false;
+
+        dlg.open_for_project(&ws);
+        assert!(dlg.captions_export_available);
+        assert_eq!(dlg.settings.caption_format, ExportCaptionFormat::Srt);
+
+        // 3. Exact `TESrtSubtitleWriter.cpp` (`SRT`) & `TETxtSubtitleWriter.cpp` (`TXT`) output:
+        //    UTF-8 (no BOM), hidden/empty skipped, chronologically sorted.
+        let srt = format_exportable_captions(&ws, ExportCaptionFormat::Srt).unwrap();
+        assert!(!srt.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(
+            srt,
+            "1\n00:00:00,500 --> 00:00:02,100\nBaris pertama\n\n2\n00:00:03,250 --> 00:00:05,500\nHalo dunia — tes UTF-8!\nHello world — UTF-8 test!\n\n"
+        );
+        let reparsed = timeline::parse_subtitle_file_content("srt", &srt);
+        assert_eq!(reparsed.len(), 2);
+        assert_eq!(reparsed[0].text, "Baris pertama");
+        assert_eq!(reparsed[1].text, "Halo dunia — tes UTF-8!");
+        assert_eq!(
+            reparsed[1].bilingual_text.as_deref(),
+            Some("Hello world — UTF-8 test!")
+        );
+
+        let txt = format_exportable_captions(&ws, ExportCaptionFormat::Txt).unwrap();
+        assert!(!txt.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(
+            txt,
+            "Baris pertama\nHalo dunia — tes UTF-8!\nHello world — UTF-8 test!\n"
+        );
+        assert!(!txt.contains("-->"), "TXT export must not contain SRT timestamps");
+
+        // 4. `Modules/SubtitleExport` INI persistence (`checked`, `currentIndex`: 0 = SRT, 1 = TXT).
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "alurstudio_export_captions_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let ini_path = tmp_dir.join("export_settings.ini");
+        assert_eq!(
+            load_subtitle_export_prefs_from_ini(&ini_path),
+            (false, ExportCaptionFormat::Srt)
+        );
+        std::fs::write(&ini_path, "[Other]\nkeep=yes\n").unwrap();
+        save_subtitle_export_prefs_to_ini(&ini_path, true, ExportCaptionFormat::Txt);
+        assert_eq!(
+            load_subtitle_export_prefs_from_ini(&ini_path),
+            (true, ExportCaptionFormat::Txt)
+        );
+        let ini_raw = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(ini_raw.contains("[Other]"));
+        assert!(ini_raw.contains("keep=yes"));
+        assert!(ini_raw.contains("checked=true"));
+        assert!(ini_raw.contains("currentIndex=1"));
+
+        save_subtitle_export_prefs_to_ini(&ini_path, false, ExportCaptionFormat::Srt);
+        assert_eq!(
+            load_subtitle_export_prefs_from_ini(&ini_path),
+            (false, ExportCaptionFormat::Srt)
+        );
+
+        // 5. Captions-only single-output paths, auto-dedup (`SRT` & `TXT`), 4-row Compiling summary,
+        //    Finish heading, and multi-output folder (`Video + Captions`).
+        let dir_str = tmp_dir.to_string_lossy().replace('\\', "/");
+        let mut cap_dlg = ExportDialogState::default();
+        cap_dlg.project_title = "MyCaps".to_owned();
+        cap_dlg.settings.title = "MyCaps".to_owned();
+        cap_dlg.settings.export_dir = dir_str.clone();
+        cap_dlg.settings.video_enabled = false;
+        cap_dlg.settings.audio_enabled = false;
+        cap_dlg.settings.gif_enabled = false;
+        cap_dlg.settings.captions_enabled = true;
+        cap_dlg.settings.caption_format = ExportCaptionFormat::Srt;
+        assert_eq!(cap_dlg.settings.primary_extension(), "srt");
+        assert!(!cap_dlg.settings.export_with_dir());
+        assert_eq!(cap_dlg.settings.display_export_path(), format!("{dir_str}/MyCaps.srt"));
+        std::fs::write(tmp_dir.join("MyCaps.srt"), srt.as_bytes()).unwrap();
+        cap_dlg.refresh_auto_title_dedup();
+        assert_eq!(cap_dlg.settings.title, "MyCaps(1)");
+
+        cap_dlg.settings.caption_format = ExportCaptionFormat::Txt;
+        cap_dlg.refresh_auto_title_dedup();
+        assert_eq!(cap_dlg.settings.title, "MyCaps");
+        assert_eq!(cap_dlg.settings.primary_extension(), "txt");
+        assert_eq!(cap_dlg.settings.display_export_path(), format!("{dir_str}/MyCaps.txt"));
+        std::fs::write(tmp_dir.join("MyCaps.txt"), txt.as_bytes()).unwrap();
+        cap_dlg.refresh_auto_title_dedup();
+        assert_eq!(cap_dlg.settings.title, "MyCaps(1)");
+
+        // Exact CapCut 10.0 `ExportCompileRightPanelModel` (`0x1847defa1..0x1847dfac1`) 4 rows.
+        let comp_rows = finish_ui::build_compiling_summary_rows(&cap_dlg.settings, 5.5);
+        assert_eq!(comp_rows.len(), 4);
+        assert_eq!(comp_rows[0], ("Name:".to_owned(), "MyCaps(1)".to_owned()));
+        assert_eq!(comp_rows[1], ("Duration:".to_owned(), "6s".to_owned()));
+        assert_eq!(comp_rows[2].0, "Size:");
+        assert_eq!(comp_rows[3], ("Format:".to_owned(), "TXT".to_owned()));
+        assert_eq!(format_non_video_finish_heading(&cap_dlg.settings), "Captions exported");
+
+        let fin_rows = build_export_summary_rows(&cap_dlg.settings, 5.5, None);
+        assert!(fin_rows.iter().any(|(k, v)| k == "Format:" && v == "TXT"));
+
+        // Video + Captions exports into `<dir>/<title>` subfolder (`export_with_dir == true`).
+        cap_dlg.settings.video_enabled = true;
+        assert!(cap_dlg.settings.export_with_dir());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
