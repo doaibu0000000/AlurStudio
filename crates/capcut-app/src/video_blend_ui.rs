@@ -17,8 +17,11 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::video_transform_ui::{
     begin_drag_undo_snapshot, commit_drag_undo_snapshot, paint_interactive_keyframe_cluster,
-    paint_numeric_spinbox_split, paint_small_caret, VideoInspectorFeedback,
+    paint_numeric_spinbox_split, paint_small_caret, VideoBasicAction, VideoInspectorFeedback,
 };
+
+/// Exact CapCut 10.0 `Enhance quality > Level (?)` tooltip (`Resources/po/en.po` `pc_uhd_clear`).
+pub const ENHANCE_QUALITY_LEVEL_TOOLTIP: &str = "HD (high-definition) makes videos clearer and more natural. UHD (ultra high-definition) provides more precise and vivid details of videos.";
 
 /// Estimates vertical height of the `Blend` section for scroll clamping.
 #[must_use]
@@ -659,7 +662,7 @@ pub fn render_stabilize_section(
         "ed_vstab",
         "Stabilize",
         "Level",
-        false,
+        None,
         false,
         summary.enabled_state,
         &mut expanded,
@@ -681,15 +684,17 @@ pub fn render_stabilize_section(
     if let Some(enabled) = next_enabled {
         if state.set_stabilize_enabled(enabled) {
             feedback.pause_playback = true;
+            feedback.action = Some(VideoBasicAction::RefreshFxCache);
         }
         if enabled {
             state.stabilize_expanded = true;
         }
     }
-    if let Some(level) = picked {
-        if state.set_stabilize_level(level) {
-            feedback.pause_playback = true;
-        }
+    if let Some(level) = picked
+        && state.set_stabilize_level(level)
+    {
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 }
 
@@ -718,7 +723,7 @@ pub fn render_enhance_quality_section(
         "ed_venhq",
         "Enhance quality",
         "Level",
-        true,
+        Some(ENHANCE_QUALITY_LEVEL_TOOLTIP),
         false,
         enabled_state,
         &mut expanded,
@@ -740,15 +745,17 @@ pub fn render_enhance_quality_section(
     if let Some(enabled) = next_enabled {
         if state.set_enhance_quality_enabled(enabled) {
             feedback.pause_playback = true;
+            feedback.action = Some(VideoBasicAction::RefreshFxCache);
         }
         if enabled {
             state.enhance_quality_expanded = true;
         }
     }
-    if let Some(lvl) = picked {
-        if state.set_enhance_quality_level(lvl) {
-            feedback.pause_playback = true;
-        }
+    if let Some(lvl) = picked
+        && state.set_enhance_quality_level(lvl)
+    {
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 }
 
@@ -777,7 +784,7 @@ pub fn render_reduce_image_noise_section(
         "ed_vrnoise",
         "Reduce image noise",
         "Level",
-        false,
+        None,
         false,
         enabled_state,
         &mut expanded,
@@ -799,15 +806,17 @@ pub fn render_reduce_image_noise_section(
     if let Some(enabled) = next_enabled {
         if state.set_reduce_image_noise_enabled(enabled) {
             feedback.pause_playback = true;
+            feedback.action = Some(VideoBasicAction::RefreshFxCache);
         }
         if enabled {
             state.reduce_image_noise_expanded = true;
         }
     }
-    if let Some(lvl) = picked {
-        if state.set_reduce_image_noise_level(lvl) {
-            feedback.pause_playback = true;
-        }
+    if let Some(lvl) = picked
+        && state.set_reduce_image_noise_level(lvl)
+    {
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 }
 
@@ -836,7 +845,7 @@ pub fn render_optical_flow_section(
         "ed_voptflow",
         "Optical flow",
         "Frame rate:",
-        false,
+        None,
         true,
         enabled_state,
         &mut expanded,
@@ -858,6 +867,7 @@ pub fn render_optical_flow_section(
     if let Some(enabled) = next_enabled {
         if state.set_optical_flow_enabled(enabled) {
             feedback.pause_playback = true;
+            feedback.action = Some(VideoBasicAction::RefreshFxCache);
         }
         if enabled {
             state.optical_flow_expanded = true;
@@ -865,11 +875,14 @@ pub fn render_optical_flow_section(
     }
     if apply_all && state.apply_optical_flow_to_all() {
         feedback.pause_playback = true;
+        feedback.toast = Some("Optical flow applied to all clips");
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
-    if let Some(target_fps) = picked {
-        if state.set_optical_flow_fps(target_fps) {
-            feedback.pause_playback = true;
-        }
+    if let Some(target_fps) = picked
+        && state.set_optical_flow_fps(target_fps)
+    {
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 }
 
@@ -918,11 +931,12 @@ pub fn render_ai_remove_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(
         Pos2::new(left_x, (hdr_cy - 6.0).round()),
         Vec2::splat(12.0),
     );
-    let chk_state = if state.ai_remove_enabled {
+    let chk_state = if fx.ai_remove_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -935,10 +949,12 @@ pub fn render_ai_remove_section(
         chk_state,
     ) {
         state.ai_remove_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.ai_remove_enabled = next_enabled);
         if next_enabled {
             state.ai_remove_expanded = true;
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
@@ -1014,7 +1030,15 @@ pub fn render_ai_remove_section(
         state.ai_remove_tool = 0;
         state.ai_remove_size = 20.0;
         state.ai_remove_prompt.clear();
+        state.mutate_selected_basic_fx(true, |b| {
+            b.ai_remove_tool = 0;
+            b.ai_remove_size = 20.0;
+            b.ai_remove_prompt.clear();
+            b.ai_remove_strokes.clear();
+            b.ai_remove_applied = false;
+        });
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     *y += hdr_h;
@@ -1022,7 +1046,8 @@ pub fn render_ai_remove_section(
         return;
     }
 
-    let controls_enabled = state.ai_remove_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.ai_remove_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -1035,7 +1060,7 @@ pub fn render_ai_remove_section(
     for idx in 0..3u8 {
         let bx = left_x + (idx as f32) * 34.0;
         let brect = Rect::from_min_size(Pos2::new(bx, tools_y), Vec2::splat(26.0));
-        let selected = state.ai_remove_tool == idx;
+        let selected = fx.ai_remove_tool == idx;
         let bhit = brect.intersect(scroll_rect);
         let bresp = if controls_enabled && bhit.is_positive() {
             Some(
@@ -1121,12 +1146,14 @@ pub fn render_ai_remove_section(
         }
         if bresp.is_some_and(|r| r.clicked()) {
             state.ai_remove_tool = idx;
+            state.mutate_selected_basic_fx(false, |b| b.ai_remove_tool = idx);
             feedback.pause_playback = true;
         }
     }
     *y += 38.0;
 
     // --- 2. `Size` slider (`1..=100`, default `20`) + split SpinBox ---
+    let mut cur_size = fx.ai_remove_size;
     let size_y = y.round();
     let lbl_w = cleartype_text.measure_width(ui, "Size", 11.0, CtWeight::Regular, fg_color, panel_bg);
     let lbl_rect = Rect::from_min_size(Pos2::new(left_x, size_y - 2.0), Vec2::new(lbl_w + 6.0, 16.0));
@@ -1138,7 +1165,9 @@ pub fn render_ai_remove_section(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if lbl_resp.double_clicked() {
+                cur_size = 20.0;
                 state.ai_remove_size = 20.0;
+                state.mutate_selected_basic_fx(true, |b| b.ai_remove_size = 20.0);
                 feedback.pause_playback = true;
             }
         }
@@ -1161,7 +1190,7 @@ pub fn render_ai_remove_section(
             ui,
             "ed_vairem_size",
             box_rect,
-            state.ai_remove_size,
+            cur_size,
             false,
             1.0..=100.0,
             1.0,
@@ -1171,13 +1200,15 @@ pub fn render_ai_remove_section(
             state,
         );
         if let Some(nv) = spin_res.new_value {
-            state.ai_remove_size = nv.round().clamp(1.0, 100.0);
+            cur_size = nv.round().clamp(1.0, 100.0);
+            state.ai_remove_size = cur_size;
+            state.mutate_selected_basic_fx(spin_res.record_undo, |b| b.ai_remove_size = cur_size);
             feedback.pause_playback = true;
         }
     } else {
         ui.painter()
             .rect_filled(box_rect, CornerRadius::same(4), Color32::from_rgb(0x18, 0x18, 0x1A));
-        let txt = format!("{}", state.ai_remove_size.round() as i32);
+        let txt = format!("{}", cur_size.round() as i32);
         let tw = cleartype_text.measure_width(ui, &txt, 11.0, CtWeight::Regular, fg_color, Color32::from_rgb(0x18, 0x18, 0x1A));
         cleartype_text.paint_left_center_w(
             ui,
@@ -1205,14 +1236,16 @@ pub fn render_ai_remove_section(
             if sresp.hovered() || sresp.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if sresp.clicked() || sresp.dragged() {
-                if let Some(p) = sresp.interact_pointer_pos() {
-                    let t = ((p.x - (slider_rect.min.x + 5.0))
-                        / (slider_rect.width() - 10.0).max(1.0))
-                    .clamp(0.0, 1.0);
-                    state.ai_remove_size = (1.0 + t * 99.0).round().clamp(1.0, 100.0);
-                    feedback.pause_playback = true;
-                }
+            if (sresp.clicked() || sresp.dragged())
+                && let Some(p) = sresp.interact_pointer_pos()
+            {
+                let t = ((p.x - (slider_rect.min.x + 5.0))
+                    / (slider_rect.width() - 10.0).max(1.0))
+                .clamp(0.0, 1.0);
+                cur_size = (1.0 + t * 99.0).round().clamp(1.0, 100.0);
+                state.ai_remove_size = cur_size;
+                state.mutate_selected_basic_fx(false, |b| b.ai_remove_size = cur_size);
+                feedback.pause_playback = true;
             }
         }
     }
@@ -1223,7 +1256,7 @@ pub fn render_ai_remove_section(
     );
     ui.painter()
         .rect_filled(track, CornerRadius::same(1), Color32::from_rgb(0x46, 0x46, 0x4A));
-    let frac = ((state.ai_remove_size - 1.0) / 99.0).clamp(0.0, 1.0);
+    let frac = ((cur_size - 1.0) / 99.0).clamp(0.0, 1.0);
     let knob_x = (slider_rect.min.x + 5.0 + frac * (slider_rect.width() - 10.0)).round();
     ui.painter().rect_filled(
         Rect::from_min_max(track.min, Pos2::new(knob_x, track.max.y)),
@@ -1262,10 +1295,11 @@ pub fn render_ai_remove_section(
     ui.painter()
         .rect_filled(prompt_rect, CornerRadius::same(6), prompt_bg);
     let inner_prompt = prompt_rect.shrink2(Vec2::new(10.0, 8.0));
+    let mut rem_prompt = fx.ai_remove_prompt.clone();
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner_prompt), |ui| {
-        ui.add_enabled(
+        let te = ui.add_enabled(
             controls_enabled,
-            egui::TextEdit::multiline(&mut state.ai_remove_prompt)
+            egui::TextEdit::multiline(&mut rem_prompt)
                 .desired_width(inner_prompt.width())
                 .desired_rows(4)
                 .frame(egui::Frame::NONE)
@@ -1277,6 +1311,10 @@ pub fn render_ai_remove_section(
                 .font(egui::FontId::proportional(11.5))
                 .text_color(fg_color),
         );
+        if te.changed() {
+            state.ai_remove_prompt = rem_prompt.clone();
+            state.mutate_selected_basic_fx(false, |b| b.ai_remove_prompt = rem_prompt.clone());
+        }
     });
     *y += 102.0;
 
@@ -1408,6 +1446,7 @@ pub fn render_ai_remove_section(
     );
     if btn_resp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RunAiRemove);
     }
 
     *y += 34.0;
@@ -1456,11 +1495,12 @@ pub fn render_ai_expand_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(
         Pos2::new(left_x, (hdr_cy - 6.0).round()),
         Vec2::splat(12.0),
     );
-    let chk_state = if state.ai_expand_enabled {
+    let chk_state = if fx.ai_expand_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -1473,10 +1513,12 @@ pub fn render_ai_expand_section(
         chk_state,
     ) {
         state.ai_expand_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.ai_expand_enabled = next_enabled);
         if next_enabled {
             state.ai_expand_expanded = true;
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
@@ -1561,7 +1603,12 @@ pub fn render_ai_expand_section(
         .image(editor_icons.insp_reset.id(), reset_rect, uv, reset_tint);
     if reset_resp.is_some_and(|r| r.clicked()) {
         state.ai_expand_aspect_idx = 0;
+        state.mutate_selected_basic_fx(true, |b| {
+            b.ai_expand_aspect_idx = 0;
+            b.ai_expand_applied = false;
+        });
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     *y += hdr_h;
@@ -1569,7 +1616,8 @@ pub fn render_ai_expand_section(
         return;
     }
 
-    let controls_enabled = state.ai_expand_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.ai_expand_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -1623,7 +1671,7 @@ pub fn render_ai_expand_section(
             StrokeKind::Inside,
         );
     }
-    let cur_idx = state.ai_expand_aspect_idx.min(AI_EXPAND_RATIOS.len() - 1);
+    let cur_idx = fx.ai_expand_aspect_idx.min(AI_EXPAND_RATIOS.len() - 1);
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(combo_rect.min.x + 10.0, combo_rect.center().y.round()),
@@ -1744,6 +1792,7 @@ pub fn render_ai_expand_section(
 
                         if iresp.clicked() {
                             state.ai_expand_aspect_idx = idx;
+                            state.mutate_selected_basic_fx(true, |b| b.ai_expand_aspect_idx = idx);
                             feedback.pause_playback = true;
                             ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
                         }
@@ -1824,6 +1873,7 @@ pub fn render_ai_expand_section(
     );
     if btn_resp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RunAiExpand);
     }
 
     *y += 40.0;
@@ -1859,11 +1909,12 @@ pub fn render_ai_remix_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(
         Pos2::new(left_x, (hdr_cy - 6.0).round()),
         Vec2::splat(12.0),
     );
-    let chk_state = if state.ai_remix_enabled {
+    let chk_state = if fx.ai_remix_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -1876,10 +1927,12 @@ pub fn render_ai_remix_section(
         chk_state,
     ) {
         state.ai_remix_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.ai_remix_enabled = next_enabled);
         if next_enabled {
             state.ai_remix_expanded = true;
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
@@ -1964,7 +2017,12 @@ pub fn render_ai_remix_section(
         .image(editor_icons.insp_reset.id(), reset_rect, uv, reset_tint);
     if reset_resp.is_some_and(|r| r.clicked()) {
         state.ai_remix_prompt.clear();
+        state.mutate_selected_basic_fx(true, |b| {
+            b.ai_remix_prompt.clear();
+            b.ai_remix_local_style = None;
+        });
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     *y += hdr_h;
@@ -1972,7 +2030,8 @@ pub fn render_ai_remix_section(
         return;
     }
 
-    let controls_enabled = state.ai_remix_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.ai_remix_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -1996,10 +2055,11 @@ pub fn render_ai_remix_section(
     ui.painter()
         .rect_filled(prompt_rect, CornerRadius::same(6), prompt_bg);
     let inner_prompt = prompt_rect.shrink2(Vec2::new(10.0, 8.0));
+    let mut remix_buf = fx.ai_remix_prompt.clone();
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner_prompt), |ui| {
-        ui.add_enabled(
+        let te = ui.add_enabled(
             controls_enabled,
-            egui::TextEdit::multiline(&mut state.ai_remix_prompt)
+            egui::TextEdit::multiline(&mut remix_buf)
                 .desired_width(inner_prompt.width())
                 .desired_rows(4)
                 .frame(egui::Frame::NONE)
@@ -2011,6 +2071,10 @@ pub fn render_ai_remix_section(
                 .font(egui::FontId::proportional(11.5))
                 .text_color(fg_color),
         );
+        if te.changed() {
+            state.ai_remix_prompt = remix_buf.clone();
+            state.mutate_selected_basic_fx(false, |b| b.ai_remix_prompt = remix_buf.clone());
+        }
     });
     *y += 106.0;
 
@@ -2140,6 +2204,7 @@ pub fn render_ai_remix_section(
     );
     if btn_resp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RunAiRemix);
     }
 
     *y += 36.0;
@@ -2152,7 +2217,7 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
     id_prefix: &str,
     title: &str,
     row_label: &str,
-    has_row_help: bool,
+    row_help_tip: Option<&str>,
     has_apply_to_all: bool,
     enabled_state: UniformScaleCheckState,
     expanded: &mut bool,
@@ -2235,6 +2300,7 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
         }
     }
 
+    let controls_enabled = enabled_state != UniformScaleCheckState::Unchecked;
     let mut apply_all_clicked = false;
     if has_apply_to_all {
         let btn_w = 68.0;
@@ -2243,7 +2309,7 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
             Vec2::new(btn_w, 22.0),
         );
         let btn_hit = btn_rect.intersect(scroll_rect);
-        let btn_resp = if btn_hit.is_positive() {
+        let btn_resp = if controls_enabled && btn_hit.is_positive() {
             Some(ui.interact(btn_hit, egui::Id::NULL.with((id_prefix, "apply_all")), Sense::click()))
         } else {
             None
@@ -2252,10 +2318,17 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let btn_bg = if hovered {
+        let btn_bg = if !controls_enabled {
+            Color32::from_rgb(0x2B, 0x2B, 0x2F)
+        } else if hovered {
             Color32::from_rgb(0x46, 0x46, 0x4C)
         } else {
             Color32::from_rgb(0x38, 0x38, 0x3D)
+        };
+        let btn_fg = if controls_enabled {
+            text_primary
+        } else {
+            Color32::from_rgb(0x6C, 0x6C, 0x72)
         };
         ui.painter().rect_filled(btn_rect, CornerRadius::same(4), btn_bg);
         cleartype_text.paint_center_w(
@@ -2264,7 +2337,7 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
             "Apply to all",
             10.5,
             CtWeight::Regular,
-            text_primary,
+            btn_fg,
             btn_bg,
         );
         if btn_resp.is_some_and(|r| r.clicked()) {
@@ -2277,7 +2350,6 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
         return (toggled, apply_all_clicked, None);
     }
 
-    let controls_enabled = enabled_state != UniformScaleCheckState::Unchecked;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -2300,13 +2372,19 @@ fn render_pro_combo_section<T: Copy + PartialEq>(
         fg_color,
         panel_bg,
     );
-    if has_row_help {
+    if let Some(tip) = row_help_tip {
+        let help_r = Rect::from_min_size(
+            Pos2::new((left_x + row_lbl_w + 5.0).round(), (row_cy - 5.0).round()),
+            Vec2::splat(10.0),
+        );
+        let hhit = help_r.expand(3.0).intersect(scroll_rect);
+        if hhit.is_positive() {
+            ui.interact(hhit, egui::Id::NULL.with((id_prefix, "help")), Sense::hover())
+                .on_hover_text(tip);
+        }
         ui.painter().image(
             editor_icons.help_tip.id(),
-            Rect::from_min_size(
-                Pos2::new((left_x + row_lbl_w + 5.0).round(), (row_cy - 5.0).round()),
-                Vec2::splat(10.0),
-            ),
+            help_r,
             uv,
             if controls_enabled {
                 Color32::from_rgb(0x88, 0x88, 0x90)

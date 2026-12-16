@@ -856,7 +856,22 @@ pub(super) fn show_player_panel(
                 state,
                 ui_state,
             );
-            let edit_hovered_corner = if caption_consumed {
+            let basic_fx_consumed = if caption_consumed {
+                ui_state.basic_fx_gizmo_drag = None;
+                false
+            } else {
+                update_player_basic_fx_interaction(
+                    ui,
+                    canvas_rect,
+                    base_rect,
+                    canvas_w,
+                    canvas_h,
+                    display_timeline_sample_secs,
+                    state,
+                    ui_state,
+                )
+            };
+            let edit_hovered_corner = if caption_consumed || basic_fx_consumed {
                 ui_state.player_edit_drag = None;
                 None
             } else {
@@ -897,6 +912,17 @@ pub(super) fn show_player_panel(
                 canvas_h,
                 frame_phys,
                 ui_state.playhead_scrubbing || preview_hovering || trim_previewing,
+            );
+
+            paint_player_basic_fx_overlays(
+                ui,
+                &canvas_painter,
+                base_rect,
+                canvas_w,
+                canvas_h,
+                display_timeline_sample_secs,
+                state,
+                cleartype_text,
             );
 
             // CapCut `PlayerSafeArea.qml`: operator 5%/10% safe frame and `9:16` social-media HUD mask.
@@ -3832,15 +3858,31 @@ fn paint_timeline_composited_layers(
     let mut active_video_slots: Vec<u64> = Vec::new();
     let mut topmost_still_key: Option<(u64, u32, u32, i64)> = None;
 
+    let mut prev_layer_img: Option<Arc<egui::ColorImage>> = None;
+    let mut active_canvas_solid = Color32::BLACK;
+
     for (clip, asset) in active_layers {
         let src_time = timeline_clip_effective_source_secs(clip, display_sample_secs);
         let mirror_primary = topmost_video_clip_id == Some(clip.id);
+        let fx_sig = clip.video_fx_processing_signature(&asset.path);
+        let prev_sig = ui_state.timeline_clip_fx_sigs.insert(clip.id, fx_sig);
+        if prev_sig.is_some() && prev_sig != Some(fx_sig) {
+            ui_state.timeline_clip_still_keys.remove(&clip.id);
+            ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+            if fx_sig.is_some() {
+                trigger_video_fx_processing_for_clip(clip, asset, ui_state, ui.ctx());
+            }
+        }
+        let effective_path = resolve_clip_effective_video_path(clip, asset, ui_state);
+        let using_processed = effective_path != asset.path;
 
         if asset.kind == MediaAssetKind::Video {
             active_video_slots.push(clip.id);
-            ui_state
-                .scrub_cache
-                .ensure_cached(asset, frame_phys, ui.ctx().clone());
+            if !using_processed {
+                ui_state
+                    .scrub_cache
+                    .ensure_cached(asset, frame_phys, ui.ctx().clone());
+            }
             if !state.is_playing {
                 let target_phys = media_playback::compute_viewport_playback_dimensions(
                     asset.width,
@@ -3851,15 +3893,17 @@ fn paint_timeline_composited_layers(
                 if scrubbing_now {
                     // CapCut realtime scrubbing (`SeekMode::FastScrub` + in-memory frame cache):
                     // 0ms synchronous GPU texture swap per layer, falling back to per-slot
-                    // coalesced `FastScrub` only before `ScrubCacheManager` covers `src_time`.
-                    if !ui_state.apply_cached_scrub_frame_for_clip(
-                        ui.ctx(),
-                        clip.id,
-                        asset.id,
-                        src_time,
-                        0.35,
-                        mirror_primary,
-                    ) {
+                    // coalesced `FastScrub` when a processed FFmpeg effect is active or before cache warms.
+                    let covered = !using_processed
+                        && ui_state.apply_cached_scrub_frame_for_clip(
+                            ui.ctx(),
+                            clip.id,
+                            asset.id,
+                            src_time,
+                            0.35,
+                            mirror_primary,
+                        );
+                    if !covered {
                         let bucket = (src_time * 30.0).round() as i64;
                         if ui_state.timeline_clip_fast_scrub_keys.get(&clip.id) != Some(&bucket) {
                             ui_state.timeline_clip_fast_scrub_keys.insert(clip.id, bucket);
@@ -3869,7 +3913,7 @@ fn paint_timeline_composited_layers(
                             ui_state.seek_worker.request_for_slot(
                                 clip.id,
                                 asset.id,
-                                asset.path.clone(),
+                                effective_path.clone(),
                                 src_time,
                                 target_phys,
                                 SeekMode::FastScrub,
@@ -3891,11 +3935,12 @@ fn paint_timeline_composited_layers(
                         if mirror_primary {
                             ui_state.last_fast_scrub_key = None;
                         }
-                        let needs_instant_preview = ui_state.timeline_seek_dirty
-                            || ui_state
-                                .timeline_clip_textures
-                                .get(&clip.id)
-                                .is_none_or(|(id, _)| *id != asset.id);
+                        let needs_instant_preview = !using_processed
+                            && (ui_state.timeline_seek_dirty
+                                || ui_state
+                                    .timeline_clip_textures
+                                    .get(&clip.id)
+                                    .is_none_or(|(id, _)| *id != asset.id));
                         if needs_instant_preview {
                             let _ = ui_state.apply_cached_scrub_frame_for_clip(
                                 ui.ctx(),
@@ -3909,7 +3954,7 @@ fn paint_timeline_composited_layers(
                         ui_state.seek_worker.request_for_slot(
                             clip.id,
                             asset.id,
-                            asset.path.clone(),
+                            effective_path.clone(),
                             src_time,
                             target_phys,
                             SeekMode::Exact,
@@ -3920,25 +3965,27 @@ fn paint_timeline_composited_layers(
             }
         }
 
-        let preview_tex = if asset.kind == MediaAssetKind::Photo {
-            ui_state.media_textures.get(&asset.id)
+        let preview_tex: Option<egui::TextureHandle> = if asset.kind == MediaAssetKind::Photo {
+            fx_sig
+                .and_then(|s| ui_state.video_fx_photo_textures.get(&(clip.id, s)).cloned())
+                .or_else(|| ui_state.media_textures.get(&asset.id).cloned())
         } else {
             ui_state
                 .timeline_clip_textures
                 .get(&clip.id)
-                .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                .and_then(|(id, tex)| (*id == asset.id).then_some(tex.clone()))
                 .or_else(|| {
                     ui_state
                         .player_live_texture
                         .as_ref()
-                        .and_then(|(id, tex)| (*id == asset.id).then_some(tex))
+                        .and_then(|(id, tex)| (*id == asset.id).then_some(tex.clone()))
                 })
-                .or_else(|| ui_state.media_textures.get(&asset.id))
+                .or_else(|| ui_state.media_textures.get(&asset.id).cloned())
         };
 
         let (src_w, src_h) = if asset.width > 0 && asset.height > 0 {
             (asset.width as f32, asset.height as f32)
-        } else if let Some(tex) = preview_tex {
+        } else if let Some(ref tex) = preview_tex {
             let ts = tex.resolution_vec2();
             if ts.x > 0.0 && ts.y > 0.0 {
                 (ts.x, ts.y)
@@ -3950,9 +3997,19 @@ fn paint_timeline_composited_layers(
         };
 
         let media_fit = fit_media_rect_in_canvas(base_rect, src_w, src_h);
-        let eff_tf = clip.effective_transform_at(display_sample_secs);
+        let mut eff_tf = clip.effective_transform_at(display_sample_secs);
+        // Compose procedural `Video > Basic > AI movement` curve live during scrub & playback.
+        let ai_mv = ::timeline::effective_ai_movement_offset(clip, display_sample_secs);
+        if ai_mv != ::timeline::AiMovementOffset::default() {
+            eff_tf.scale_x = (eff_tf.scale_x * ai_mv.scale_mul).clamp(1.0, 2000.0);
+            eff_tf.scale_y = (eff_tf.scale_y * ai_mv.scale_mul).clamp(1.0, 2000.0);
+            eff_tf.rotate_deg += ai_mv.rotate_deg;
+            eff_tf.pos_x += ai_mv.pos_x;
+            eff_tf.pos_y += ai_mv.pos_y;
+        }
         let eff_blend = clip.effective_blend_at(display_sample_secs);
-        let layer_tint = Color32::from_white_alpha((eff_blend.effective_opacity() * 255.0).round() as u8);
+        let eff_mode = eff_blend.effective_mode();
+        let eff_opacity = eff_blend.effective_opacity();
         let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
         let crop = clip.meta.crop;
         let clip_uv = if crop.is_full() {
@@ -3971,23 +4028,100 @@ fn paint_timeline_composited_layers(
                 ),
             )
         };
-        if let Some(tex) = preview_tex {
-            if visible_canvas_clip.is_positive() {
-                let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
+        if visible_canvas_clip.is_positive() {
+            let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
+            // `Video > Basic > Canvas` backdrop (`Blur`, `Color`, `Pattern`, `Brand`) behind Track 0 / clip.
+            if clip.meta.basic_fx.canvas_enabled {
+                if clip.meta.basic_fx.canvas_mode_idx == 2 {
+                    let [r, g, b] = clip.meta.basic_fx.canvas_color_rgb;
+                    active_canvas_solid = Color32::from_rgb(r, g, b);
+                }
+                paint_clip_canvas_background(
+                    ui.ctx(),
+                    &clip_painter,
+                    clip,
+                    preview_tex.as_ref(),
+                    base_rect,
+                    ui_state,
+                );
+            }
+            // Grab or lazily load CPU ColorImage for real per-pixel non-Default Blend compositing.
+            let cur_layer_img: Option<(u64, Arc<egui::ColorImage>)> =
+                if asset.kind == MediaAssetKind::Photo {
+                    if !ui_state.media_photo_images.contains_key(&asset.id)
+                        && std::path::Path::new(&asset.path).is_file()
+                        && let Some(frame) = ::media::decode_video_frame_at(
+                            std::path::Path::new(&asset.path),
+                            0.0,
+                            Some((640, 360)),
+                        )
+                    {
+                        let ci = egui::ColorImage::from_rgba_unmultiplied(
+                            frame.dimensions(),
+                            &frame.rgba,
+                        );
+                        ui_state.media_photo_images.insert(asset.id, Arc::new(ci));
+                    }
+                    ui_state
+                        .media_photo_images
+                        .get(&asset.id)
+                        .map(|img| (asset.id, Arc::clone(img)))
+                } else {
+                    ui_state
+                        .timeline_clip_images
+                        .get(&clip.id)
+                        .and_then(|(aid, fgen, img)| {
+                            (*aid == asset.id).then_some((*fgen, Arc::clone(img)))
+                        })
+                };
+
+            if let Some(ref tex) = preview_tex {
+                let (paint_tex_id, paint_tint) = if eff_mode != capcut_core::editor::VideoBlendMode::Default
+                    && let Some((fgen, ref src_ci)) = cur_layer_img
+                {
+                    let blended_id = resolve_blended_clip_texture(
+                        ui.ctx(),
+                        ui_state,
+                        clip.id,
+                        src_ci,
+                        prev_layer_img.as_deref(),
+                        active_canvas_solid,
+                        eff_mode,
+                        eff_opacity,
+                        fgen,
+                    );
+                    (blended_id, Color32::WHITE)
+                } else {
+                    (
+                        tex.id(),
+                        Color32::from_white_alpha((eff_opacity * 255.0).round() as u8),
+                    )
+                };
                 if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
-                    clip_painter.image(tex.id(), eff_draw_rect, clip_uv, layer_tint);
+                    clip_painter.image(paint_tex_id, eff_draw_rect, clip_uv, paint_tint);
                 } else {
                     paint_rotated_image_cropped_mirrored(
                         &clip_painter,
-                        tex.id(),
+                        paint_tex_id,
                         eff_draw_rect.center(),
                         eff_draw_rect.size(),
                         eff_tf.rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
                         clip_uv,
-                        layer_tint,
+                        paint_tint,
                     );
                 }
+                // `Video > Basic > Relight` live multi-light shader mesh overlay.
+                paint_clip_relight_overlay(
+                    ui,
+                    clip,
+                    display_sample_secs,
+                    eff_draw_rect,
+                    visible_canvas_clip,
+                );
+            }
+            if let Some((_, ci)) = cur_layer_img {
+                prev_layer_img = Some(ci);
             }
         }
     }

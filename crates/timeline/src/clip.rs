@@ -1,6 +1,6 @@
 use capcut_core::editor::{
-    TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
-    VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
+    ScalarKeyframe, TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel,
+    VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
 };
 
 /// Minimum Timeline clip audio volume in dB (`MainTimeLineSegmentVideo.qml` L1602: `volumeDown: -60`, displayed as `-∞dB`).
@@ -187,9 +187,297 @@ impl ClipCropRect {
     }
 }
 
-/// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations:
-/// `Group`/`Ungroup`, `Create compound clip (subproject)`, `Create multi-camera clip`,
-/// `Edit > Crop`, `Restore LUT`, `Edit effects`, and `Show variable speed animation`.
+/// One circular brush stroke painted onto the Player canvas for `Video > Basic > AI remove`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AiRemoveBrushStroke {
+    /// Normalized center X (`0.0..=1.0`) inside the clip frame.
+    pub x_norm: f32,
+    /// Normalized center Y (`0.0..=1.0`) inside the clip frame.
+    pub y_norm: f32,
+    /// Normalized brush radius (`0.005..=0.25`) relative to frame shorter edge.
+    pub radius_norm: f32,
+}
+
+/// One independent light source inside `Video > Basic > Relight` (`Light 1..=3`),
+/// complete with real per-channel keyframes (`VECreator.dll` `VideoSmartRelightSubView.qml`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelightLightSlot {
+    /// `0` = Point (radial), `1` = Directional.
+    pub type_idx: usize,
+    /// `0` = People, `1` = Background, `2` = Both.
+    pub object_idx: usize,
+    pub color_rgb: [u8; 3],
+    pub intensity: f32,
+    pub radius: f32,
+    pub distance: f32,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub highlights: f32,
+    pub brightness: f32,
+    pub kf_intensity: Vec<ScalarKeyframe>,
+    pub kf_radius: Vec<ScalarKeyframe>,
+    pub kf_distance: Vec<ScalarKeyframe>,
+    pub kf_pos_x: Vec<ScalarKeyframe>,
+    pub kf_pos_y: Vec<ScalarKeyframe>,
+    pub kf_highlights: Vec<ScalarKeyframe>,
+}
+
+impl Default for RelightLightSlot {
+    fn default() -> Self {
+        Self {
+            type_idx: 1,
+            object_idx: 2,
+            color_rgb: [0xC6, 0xE0, 0xF2],
+            intensity: 35.0,
+            radius: 60.0,
+            distance: 60.0,
+            pos_x: -605.0,
+            pos_y: -672.0,
+            highlights: 20.0,
+            brightness: 80.0,
+            kf_intensity: Vec::new(),
+            kf_radius: Vec::new(),
+            kf_distance: Vec::new(),
+            kf_pos_x: Vec::new(),
+            kf_pos_y: Vec::new(),
+            kf_highlights: Vec::new(),
+        }
+    }
+}
+
+impl RelightLightSlot {
+    /// Creates a secondary fill light default (`Light 2` / `Light 3`).
+    #[must_use]
+    pub fn secondary_fill(slot_idx: usize) -> Self {
+        if slot_idx == 1 {
+            Self {
+                type_idx: 0,
+                object_idx: 2,
+                color_rgb: [0xFF, 0xCA, 0x9E],
+                intensity: 30.0,
+                radius: 65.0,
+                distance: 55.0,
+                pos_x: 520.0,
+                pos_y: -420.0,
+                highlights: 15.0,
+                brightness: 70.0,
+                ..Self::default()
+            }
+        } else {
+            Self {
+                type_idx: 0,
+                object_idx: 2,
+                color_rgb: [0x92, 0x7A, 0xD8],
+                intensity: 28.0,
+                radius: 58.0,
+                distance: 50.0,
+                pos_x: 0.0,
+                pos_y: 480.0,
+                highlights: 15.0,
+                brightness: 70.0,
+                ..Self::default()
+            }
+        }
+    }
+}
+
+/// Complete per-clip CapCut 10.0 `Video > Basic` effects state (excluding `Transform`, `Blend`,
+/// and the 4 `ClipQuickTools` toggles `Stabilize`/`Enhance quality`/`Reduce image noise`/`Optical flow`),
+/// stored per `TimelineClip` so every change is clip-isolated and supports atomic Undo/Redo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoBasicEffects {
+    // --- AI remove ---
+    pub ai_remove_enabled: bool,
+    /// `0` = Smart brush, `1` = Brush, `2` = Eraser.
+    pub ai_remove_tool: u8,
+    pub ai_remove_size: f32,
+    pub ai_remove_prompt: String,
+    pub ai_remove_strokes: Vec<AiRemoveBrushStroke>,
+    pub ai_remove_applied: bool,
+
+    // --- AI expand ---
+    pub ai_expand_enabled: bool,
+    pub ai_expand_aspect_idx: usize,
+    pub ai_expand_applied: bool,
+
+    // --- AI remix ---
+    pub ai_remix_enabled: bool,
+    pub ai_remix_prompt: String,
+    /// Optional local FFmpeg visual style tag applied from prompt keywords (e.g. `"cinematic"`, `"bw"`, `"warm"`).
+    pub ai_remix_local_style: Option<String>,
+
+    // --- Eye contact (`VideoEyeCorrectView.qml`) ---
+    pub eye_contact_enabled: bool,
+
+    // --- Lip sync ---
+    pub lip_sync_enabled: bool,
+    pub lip_sync_tab: u8,
+    pub lip_sync_text: String,
+    pub lip_sync_voice_idx: usize,
+    pub lip_sync_keep_bg_sound: bool,
+
+    // --- Relight (`VideoSmartRelightSubView.qml`) ---
+    pub relight_enabled: bool,
+    pub relight_tab: u8,
+    pub relight_preset_idx: usize,
+    pub relight_light_idx: usize,
+    pub relight_lights: Vec<RelightLightSlot>,
+
+    // --- Auto reframe (`VideoSmartCropView.qml`) ---
+    pub auto_reframe_enabled: bool,
+    pub auto_reframe_ratio_idx: usize,
+    pub auto_reframe_stab_idx: usize,
+    pub auto_reframe_speed_idx: usize,
+    pub auto_reframe_applied: bool,
+
+    // --- Remove flickers (`VideoDeflickerView.qml`) ---
+    pub remove_flickers_enabled: bool,
+    /// `0` = Flashlight, `1` = Time-lapse.
+    pub remove_flickers_mode_idx: usize,
+    /// `0` = Weak, `1` = Recommended, `2` = Strong.
+    pub remove_flickers_level_idx: usize,
+
+    // --- AI movement (`VideoSmartMotionView.qml`) ---
+    pub ai_movement_enabled: bool,
+    /// `0` = None, `1` = Dynamic, `2` = Zoom, `3` = Shake, `4` = Soft.
+    pub ai_movement_preset_idx: usize,
+    pub ai_movement_scale: f32,
+    pub ai_movement_rotation: f32,
+    pub ai_movement_distance: f32,
+
+    // --- Camera tracking (`VideoObjectLockedSubView.qml`) ---
+    pub camera_tracking_enabled: bool,
+    /// `0` = Face, `1` = Body, `2` = Hand, `3` = Custom.
+    pub camera_tracking_target_idx: usize,
+    /// Normalized target ROI `[cx, cy, w, h]` inside the clip frame (`0..=1`).
+    pub camera_tracking_roi: [f32; 4],
+    pub camera_tracking_applied: bool,
+
+    // --- Motion blur (`VideoMotionBlurView.qml`) ---
+    pub motion_blur_enabled: bool,
+    pub motion_blur_blur: f32,
+    pub motion_blur_blend: f32,
+    /// `0` = Both, `1` = Forward, `2` = Backward.
+    pub motion_blur_dir_idx: usize,
+    /// `0` = Once, `1` = Twice, `2` = 4 times, `3` = 6 times.
+    pub motion_blur_speed_idx: usize,
+
+    // --- Canvas (`VideoBackgroundSettingSubView.qml`) ---
+    pub canvas_enabled: bool,
+    /// `0` = None, `1` = Blur, `2` = Color, `3` = Pattern, `4` = Brand backgrounds.
+    pub canvas_mode_idx: usize,
+    /// Blur strength index `0..=3` matching CapCut `model: [1/16, 6/16, 12/16, 16/16]`.
+    pub canvas_blur_idx: usize,
+    pub canvas_color_rgb: [u8; 3],
+    pub canvas_pattern_idx: usize,
+    pub canvas_brand_image_path: Option<String>,
+}
+
+impl Default for VideoBasicEffects {
+    fn default() -> Self {
+        Self {
+            ai_remove_enabled: false,
+            ai_remove_tool: 0,
+            ai_remove_size: 20.0,
+            ai_remove_prompt: String::new(),
+            ai_remove_strokes: Vec::new(),
+            ai_remove_applied: false,
+            ai_expand_enabled: false,
+            ai_expand_aspect_idx: 0,
+            ai_expand_applied: false,
+            ai_remix_enabled: false,
+            ai_remix_prompt: String::new(),
+            ai_remix_local_style: None,
+            eye_contact_enabled: false,
+            lip_sync_enabled: false,
+            lip_sync_tab: 0,
+            lip_sync_text: String::new(),
+            lip_sync_voice_idx: 0,
+            lip_sync_keep_bg_sound: false,
+            relight_enabled: false,
+            relight_tab: 0,
+            relight_preset_idx: 1,
+            relight_light_idx: 0,
+            relight_lights: vec![RelightLightSlot::default(), RelightLightSlot::secondary_fill(1)],
+            auto_reframe_enabled: false,
+            auto_reframe_ratio_idx: 0,
+            auto_reframe_stab_idx: 0,
+            auto_reframe_speed_idx: 0,
+            auto_reframe_applied: false,
+            remove_flickers_enabled: false,
+            remove_flickers_mode_idx: 0,
+            remove_flickers_level_idx: 1,
+            ai_movement_enabled: false,
+            ai_movement_preset_idx: 0,
+            ai_movement_scale: 50.0,
+            ai_movement_rotation: 50.0,
+            ai_movement_distance: 50.0,
+            camera_tracking_enabled: false,
+            camera_tracking_target_idx: 0,
+            camera_tracking_roi: [0.5, 0.42, 0.26, 0.30],
+            camera_tracking_applied: false,
+            motion_blur_enabled: false,
+            motion_blur_blur: 100.0,
+            motion_blur_blend: 0.0,
+            motion_blur_dir_idx: 0,
+            motion_blur_speed_idx: 0,
+            canvas_enabled: true,
+            canvas_mode_idx: 0,
+            canvas_blur_idx: 1,
+            canvas_color_rgb: [0x1A, 0x1A, 0x1E],
+            canvas_pattern_idx: 0,
+            canvas_brand_image_path: None,
+        }
+    }
+}
+
+impl VideoBasicEffects {
+    /// Returns the currently selected Relight light slot (clamping index safely).
+    #[must_use]
+    pub fn active_relight_light(&self) -> RelightLightSlot {
+        self.relight_lights
+            .get(self.relight_light_idx)
+            .or_else(|| self.relight_lights.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Returns a mutable reference to the currently selected Relight light slot.
+    pub fn active_relight_light_mut(&mut self) -> &mut RelightLightSlot {
+        if self.relight_lights.is_empty() {
+            self.relight_lights.push(RelightLightSlot::default());
+        }
+        let idx = self.relight_light_idx.min(self.relight_lights.len() - 1);
+        self.relight_light_idx = idx;
+        &mut self.relight_lights[idx]
+    }
+
+    /// Returns `true` when any per-clip `Video > Basic` visual effect is active.
+    #[must_use]
+    pub fn has_any_active(&self) -> bool {
+        self.ai_remove_enabled
+            || self.ai_expand_enabled
+            || self.ai_remix_enabled
+            || self.eye_contact_enabled
+            || self.lip_sync_enabled
+            || self.relight_enabled
+            || self.auto_reframe_enabled
+            || self.remove_flickers_enabled
+            || (self.ai_movement_enabled && self.ai_movement_preset_idx > 0)
+            || self.camera_tracking_enabled
+            || self.motion_blur_enabled
+            || (self.canvas_enabled && self.canvas_mode_idx > 0)
+    }
+
+    /// Returns `true` when `Canvas` is enabled with a non-`None` background mode.
+    #[must_use]
+    pub const fn has_active_canvas_bg(&self) -> bool {
+        self.canvas_enabled && self.canvas_mode_idx > 0
+    }
+}
+
+/// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations &
+/// `Video > Basic` per-clip inspector effects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipExtendedMeta {
     /// Shared group ID assigned by `Group` (`Ctrl+G`).
@@ -215,6 +503,9 @@ pub struct ClipExtendedMeta {
     pub restore_lut: Option<String>,
     /// Active applied effect/filter labels (e.g. `"AI edit: Cinematic"`, `"Relight"`).
     pub active_effects: Vec<String>,
+    /// Per-clip CapCut 10.0 `Video > Basic` inspector effects (`Relight`, `Remove flickers`,
+    /// `Motion blur`, `Canvas`, `AI movement`, `Camera tracking`, `Auto reframe`, `Eye contact`, etc.).
+    pub basic_fx: VideoBasicEffects,
 }
 
 impl Default for ClipExtendedMeta {
@@ -231,6 +522,7 @@ impl Default for ClipExtendedMeta {
             speed_rate: 1.0,
             restore_lut: None,
             active_effects: Vec::new(),
+            basic_fx: VideoBasicEffects::default(),
         }
     }
 }
@@ -252,6 +544,7 @@ impl ClipExtendedMeta {
             speed_rate: self.speed_rate,
             restore_lut: self.restore_lut.clone(),
             active_effects: self.active_effects.clone(),
+            basic_fx: self.basic_fx.clone(),
         }
     }
 }
@@ -308,6 +601,116 @@ impl TimelineClip {
             || self.meta.restore_lut.is_some()
             || !self.meta.active_effects.is_empty()
             || !self.meta.crop.is_full()
+            || self.meta.basic_fx.has_any_active()
+    }
+
+    /// Returns CapCut 10.0 `MainTimeLineSegmentVideo.qml` header effect pill labels active on
+    /// this clip (e.g. `"Enhance quality"`, `"Stabilize"`, `"Reduce image noise"`, `"Optical flow"`).
+    #[must_use]
+    pub fn active_effect_badges(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        let fx = &self.meta.basic_fx;
+        if self.quick_tools.stabilize {
+            out.push("Stabilize");
+        }
+        if self.quick_tools.enhance_quality {
+            out.push("Enhance quality");
+        }
+        if self.quick_tools.reduce_image_noise {
+            out.push("Reduce image noise");
+        }
+        if self.quick_tools.optical_flow {
+            out.push("Optical flow");
+        }
+        if fx.remove_flickers_enabled {
+            out.push("Remove flickers");
+        }
+        if fx.motion_blur_enabled {
+            out.push("Motion blur");
+        }
+        if fx.camera_tracking_enabled && fx.camera_tracking_applied {
+            out.push("Camera tracking");
+        }
+        if fx.auto_reframe_enabled && fx.auto_reframe_applied {
+            out.push("Auto reframe");
+        }
+        if fx.ai_movement_enabled && fx.ai_movement_preset_idx > 0 {
+            out.push("AI movement");
+        }
+        if fx.relight_enabled && fx.relight_preset_idx > 0 {
+            out.push("Relight");
+        }
+        if fx.eye_contact_enabled {
+            out.push("Eye contact");
+        }
+        if fx.ai_remove_enabled && fx.ai_remove_applied {
+            out.push("AI remove");
+        }
+        if fx.ai_expand_enabled && fx.ai_expand_applied {
+            out.push("AI expand");
+        }
+        if fx.ai_remix_enabled && fx.ai_remix_local_style.is_some() {
+            out.push("AI remix");
+        }
+        out
+    }
+
+    /// Computes a deterministic content-addressed FNV-1a signature when this clip has one or more
+    /// heavy FFmpeg pre-processing effects enabled (`Stabilize`, `Enhance quality`, `Reduce image noise`,
+    /// `Optical flow`, `Remove flickers`, `Motion blur`, applied `AI remove` / `AI expand` / `AI remix`).
+    /// Returns `None` when the raw source file can be decoded directly without pre-processing.
+    #[must_use]
+    pub fn video_fx_processing_signature(&self, source_path: &str) -> Option<u64> {
+        let fx = &self.meta.basic_fx;
+        let has_ai_remove = fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty();
+        let has_ai_expand = fx.ai_expand_enabled && fx.ai_expand_applied && fx.ai_expand_aspect_idx > 0;
+        let has_ai_remix = fx.ai_remix_enabled && fx.ai_remix_local_style.is_some();
+        let active = self.quick_tools.stabilize
+            || self.quick_tools.enhance_quality
+            || self.quick_tools.reduce_image_noise
+            || self.quick_tools.optical_flow
+            || fx.remove_flickers_enabled
+            || fx.motion_blur_enabled
+            || has_ai_remove
+            || has_ai_expand
+            || has_ai_remix;
+        if !active {
+            return None;
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix_bytes(&mut h, source_path.as_bytes());
+        mix_bytes(&mut h, &(self.trim_in_secs.to_bits().to_le_bytes()));
+        mix_bytes(&mut h, &(self.trim_out_secs.to_bits().to_le_bytes()));
+        mix_bytes(&mut h, &[u8::from(self.quick_tools.stabilize), self.quick_tools.stabilize_level as u8]);
+        mix_bytes(&mut h, &[u8::from(self.quick_tools.enhance_quality), self.quick_tools.enhance_quality_level as u8]);
+        mix_bytes(&mut h, &[u8::from(self.quick_tools.reduce_image_noise), self.quick_tools.reduce_image_noise_level as u8]);
+        mix_bytes(&mut h, &[u8::from(self.quick_tools.optical_flow), self.quick_tools.optical_flow_fps as u8]);
+        mix_bytes(&mut h, &[u8::from(fx.remove_flickers_enabled), fx.remove_flickers_mode_idx as u8, fx.remove_flickers_level_idx as u8]);
+        mix_bytes(&mut h, &[u8::from(fx.motion_blur_enabled), fx.motion_blur_blur.round() as u8, fx.motion_blur_blend.round() as u8, fx.motion_blur_dir_idx as u8, fx.motion_blur_speed_idx as u8]);
+        if has_ai_remove {
+            mix_bytes(&mut h, &[1u8, fx.ai_remove_strokes.len().min(255) as u8]);
+            for s in &fx.ai_remove_strokes {
+                mix_bytes(&mut h, &((s.x_norm * 1000.0).round() as i32).to_le_bytes());
+                mix_bytes(&mut h, &((s.y_norm * 1000.0).round() as i32).to_le_bytes());
+                mix_bytes(&mut h, &((s.radius_norm * 1000.0).round() as i32).to_le_bytes());
+            }
+        }
+        if has_ai_expand {
+            mix_bytes(&mut h, &[2u8, fx.ai_expand_aspect_idx as u8]);
+        }
+        if let Some(style) = &fx.ai_remix_local_style
+            && has_ai_remix
+        {
+            mix_bytes(&mut h, &[3u8]);
+            mix_bytes(&mut h, style.as_bytes());
+        }
+        Some(h)
     }
 
     /// Returns `true` when variable/curve speed is enabled (`Show variable speed animation`).

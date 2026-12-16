@@ -10,7 +10,7 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 use crate::video_blend_ui::{paint_four_point_sparkle, paint_section_checkbox};
-use crate::video_transform_ui::{paint_small_caret, VideoInspectorFeedback};
+use crate::video_transform_ui::{paint_small_caret, VideoBasicAction, VideoInspectorFeedback};
 
 struct VoicePreset {
     name: &'static str,
@@ -72,8 +72,9 @@ pub fn render_lip_sync_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.lip_sync_enabled {
+    let chk_state = if fx.lip_sync_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -82,6 +83,7 @@ pub fn render_lip_sync_section(
         paint_section_checkbox(ui, "ed_vlipsync_chk", chk_rect, scroll_rect, chk_state)
     {
         state.lip_sync_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.lip_sync_enabled = next_enabled);
         if next_enabled {
             state.lip_sync_expanded = true;
         }
@@ -133,7 +135,8 @@ pub fn render_lip_sync_section(
         return;
     }
 
-    let controls_enabled = state.lip_sync_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.lip_sync_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -145,7 +148,7 @@ pub fn render_lip_sync_section(
     for (idx, label, w) in [(0u8, "Enter text", 76.0_f32), (1u8, "Add audio", 80.0_f32)] {
         let px = if idx == 0 { left_x } else { left_x + 84.0 };
         let prect = Rect::from_min_size(Pos2::new(px, pill_y), Vec2::new(w, 26.0));
-        let active = state.lip_sync_tab == idx;
+        let active = fx.lip_sync_tab == idx;
         let phit = prect.intersect(scroll_rect);
         let presp = if controls_enabled && phit.is_positive() {
             Some(ui.interact(phit, egui::Id::NULL.with(("ed_vlipsync_tab", idx)), Sense::click()))
@@ -165,21 +168,23 @@ pub fn render_lip_sync_section(
         cleartype_text.paint_center_w(ui, prect.center(), label, 11.0, CtWeight::Medium, pfg, pbg);
         if presp.is_some_and(|r| r.clicked()) {
             state.lip_sync_tab = idx;
+            state.mutate_selected_basic_fx(false, |b| b.lip_sync_tab = idx);
             feedback.pause_playback = true;
         }
     }
     *y += 36.0;
 
-    if state.lip_sync_tab == 0 {
+    if fx.lip_sync_tab == 0 {
         // --- 2a. Multiline speech text ---
         let prompt_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 86.0));
         let prompt_bg = Color32::from_rgb(0x18, 0x18, 0x1A);
         ui.painter().rect_filled(prompt_rect, CornerRadius::same(6), prompt_bg);
         let inner_prompt = prompt_rect.shrink2(Vec2::new(10.0, 8.0));
+        let mut speech_buf = fx.lip_sync_text.clone();
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner_prompt), |ui| {
-            ui.add_enabled(
+            let te = ui.add_enabled(
                 controls_enabled,
-                egui::TextEdit::multiline(&mut state.lip_sync_text)
+                egui::TextEdit::multiline(&mut speech_buf)
                     .desired_width(inner_prompt.width())
                     .desired_rows(4)
                     .frame(egui::Frame::NONE)
@@ -191,6 +196,10 @@ pub fn render_lip_sync_section(
                     .font(egui::FontId::proportional(11.5))
                     .text_color(fg_color),
             );
+            if te.changed() {
+                state.lip_sync_text = speech_buf.clone();
+                state.mutate_selected_basic_fx(false, |b| b.lip_sync_text = speech_buf.clone());
+            }
         });
         *y += 96.0;
 
@@ -284,12 +293,14 @@ pub fn render_lip_sync_section(
     if sw_resp.as_ref().is_some_and(egui::Response::hovered) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let sw_bg = if state.lip_sync_keep_bg_sound { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x4A, 0x4A, 0x50) };
+    let sw_bg = if fx.lip_sync_keep_bg_sound { rgb(EditorPalette::BRAND_CYAN) } else { Color32::from_rgb(0x4A, 0x4A, 0x50) };
     ui.painter().rect_filled(sw_rect, CornerRadius::same(8), sw_bg);
-    let thumb_x = if state.lip_sync_keep_bg_sound { sw_rect.max.x - 8.0 } else { sw_rect.min.x + 8.0 };
+    let thumb_x = if fx.lip_sync_keep_bg_sound { sw_rect.max.x - 8.0 } else { sw_rect.min.x + 8.0 };
     ui.painter().circle_filled(Pos2::new(thumb_x, sw_rect.center().y), 5.5, Color32::WHITE);
     if sw_resp.is_some_and(|r| r.clicked()) {
-        state.lip_sync_keep_bg_sound = !state.lip_sync_keep_bg_sound;
+        let next = !fx.lip_sync_keep_bg_sound;
+        state.lip_sync_keep_bg_sound = next;
+        state.mutate_selected_basic_fx(true, |b| b.lip_sync_keep_bg_sound = next);
         feedback.pause_playback = true;
     }
     *y += 30.0;
@@ -350,6 +361,7 @@ pub fn render_lip_sync_section(
     cleartype_text.paint_center_w(ui, pill_rect.center(), "1 use", 9.0, CtWeight::Medium, text_primary, pill_bg);
     if btn_resp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RunLipSync);
     }
     *y += 38.0;
 }
@@ -369,7 +381,7 @@ fn paint_voice_card(
     feedback: &mut VideoInspectorFeedback,
 ) {
     let v = &VOICE_PRESETS[idx];
-    let selected = state.lip_sync_voice_idx == idx;
+    let selected = state.selected_basic_fx().map_or(state.lip_sync_voice_idx, |b| b.lip_sync_voice_idx) == idx;
     let hit = clip_opt.map_or(rect, |c| rect.intersect(c));
     let resp = if enabled && hit.is_positive() {
         Some(ui.interact(hit, egui::Id::NULL.with(("ed_vlipsync_vcard", idx, rect.min.y as i32)), Sense::click()))
@@ -409,6 +421,7 @@ fn paint_voice_card(
     cleartype_text.paint_left_center_w(ui, Pos2::new(tx, rect.min.y + 34.0), v.tag, 10.0, CtWeight::Regular, Color32::from_rgb(0x90, 0x90, 0x98), bg);
     if resp.is_some_and(|r| r.clicked()) {
         state.lip_sync_voice_idx = idx;
+        state.mutate_selected_basic_fx(false, |b| b.lip_sync_voice_idx = idx);
         feedback.pause_playback = true;
     }
 }

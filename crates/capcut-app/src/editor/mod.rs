@@ -2,8 +2,8 @@
 //! `NewTabPanel.qml`, `LocalMediaImport2.qml`, `ProjectConfigView.qml`, `MainTimeLine.qml`,
 //! `Player.qml`, and `CommonAgentCollapsedBubble.qml`).
 
-use std::collections::HashMap;
-use std::sync::mpsc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, mpsc};
 
 use capcut_core::APP_NAME;
 use capcut_core::editor::{
@@ -52,6 +52,8 @@ mod timeline_context_workers;
 mod timeline_layout;
 mod timeline_toolbar;
 mod titlebar;
+mod video_basic_render;
+mod video_basic_workers;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +68,8 @@ use timeline_context_workers::*;
 use timeline_layout::*;
 use timeline_toolbar::*;
 use titlebar::*;
+use video_basic_render::*;
+use video_basic_workers::*;
 /// Actions returned from the Editor workspace back to `AlurStudioApp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorCommand {
@@ -785,6 +789,33 @@ pub struct EditorUiState {
     pub prerender_busy: bool,
     pub tl_ctx_async_tx: Option<mpsc::Sender<TimelineContextAsyncResult>>,
     pub tl_ctx_async_rx: Option<mpsc::Receiver<TimelineContextAsyncResult>>,
+    /// Async channel, content-addressed FFmpeg cache, live progress, and render caches for
+    /// CapCut 10.0's `Video > Basic` Inspector (all 18 sections).
+    pub video_fx_async_tx: Option<mpsc::Sender<VideoFxAsyncEvent>>,
+    pub video_fx_async_rx: Option<mpsc::Receiver<VideoFxAsyncEvent>>,
+    pub video_fx_cache: HashMap<(u64, u64), std::path::PathBuf>,
+    pub video_fx_in_flight: HashSet<(u64, u64)>,
+    pub video_fx_progress: HashMap<u64, (String, u8)>,
+    pub video_fx_photo_textures: HashMap<(u64, u64), egui::TextureHandle>,
+    pub timeline_clip_fx_sigs: HashMap<u64, Option<u64>>,
+    pub relight_saved_presets: Vec<::timeline::RelightPresetRecord>,
+    pub relight_presets_loaded: bool,
+    pub canvas_pattern_textures: HashMap<usize, egui::TextureHandle>,
+    pub canvas_brand_textures: HashMap<String, egui::TextureHandle>,
+    pub blend_composite_cache: Option<(u64, (u64, u64), egui::TextureHandle)>,
+    pub timeline_clip_images: HashMap<u64, (u64, u64, Arc<egui::ColorImage>)>,
+    pub media_photo_images: HashMap<u64, Arc<egui::ColorImage>>,
+    pub blend_frame_gen: u64,
+    basic_fx_gizmo_drag: Option<BasicFxGizmoDrag>,
+}
+
+/// Active interactive drag mode for expanded `Video > Basic` Player overlays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BasicFxGizmoDrag {
+    AiRemoveBrush,
+    CameraRoiMove { offset: Vec2 },
+    CameraRoiResize,
+    RelightLight(usize),
 }
 
 /// Active scale corner dot in CapCut 10.0 `EditControl.qml` (`dotRT`, `dotLB`, `dotRB`; `dotLT` is delete `×`).
@@ -1100,6 +1131,9 @@ impl EditorUiState {
         frame_img: egui::ColorImage,
         mirror_to_primary: bool,
     ) {
+        self.blend_frame_gen = self.blend_frame_gen.wrapping_add(1);
+        self.timeline_clip_images
+            .insert(clip_id, (asset_id, self.blend_frame_gen, Arc::new(frame_img.clone())));
         let handle = match self.timeline_clip_textures.get_mut(&clip_id) {
             Some((id, tex)) if *id == asset_id => {
                 tex.set(frame_img, egui::TextureOptions::LINEAR);
@@ -1628,6 +1662,8 @@ pub fn show_editor_workspace(
         } else {
             // `DraftInspectorVideo.qml` replaces `Details` while a Timeline Video/Photo clip is selected
             // (staying on `Project | Details` while actively dragging a marquee box, matching CapCut).
+            ensure_relight_presets_loaded(ui_state);
+            let saved_relight = ui_state.relight_saved_presets.clone();
             let vol_before = state.selected_timeline_clip().map(|c| c.volume_db);
             let fb = video_inspector::show_video_inspector_panel(
                 ui,
@@ -1635,6 +1671,7 @@ pub fn show_editor_workspace(
                 state,
                 &mut ui_state.video_inspector_scroll_y,
                 &mut ui_state.video_inspector_tab_scroll_x,
+                &saved_relight,
                 editor_icons,
                 cleartype_text,
             );
@@ -1653,6 +1690,15 @@ pub fn show_editor_workspace(
             }
             if let Some(msg) = fb.toast {
                 ui_state.show_toast(msg, ui.input(|i| i.time));
+            }
+            if let Some(action) = fb.action {
+                handle_video_basic_action(
+                    action,
+                    state,
+                    ui_state,
+                    ui.ctx(),
+                    ui.input(|i| i.time),
+                );
             }
         }
     } else if !state.timeline_clips.is_empty() {
@@ -1865,6 +1911,7 @@ pub fn show_editor_workspace(
     captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, brand_mark, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
     poll_timeline_context_async(ui, state, ui_state);
+    poll_video_basic_async(ui, state, ui_state);
     show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_timeline_clip_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_timeline_context_modals(ui, full, state, ui_state, editor_icons, cleartype_text);

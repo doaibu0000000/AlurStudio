@@ -4,7 +4,10 @@ use capcut_core::editor::{EditorPalette, TransformKeyframeGroup};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{EditorWorkspaceState, KeyframeNavState, UniformScaleCheckState};
+use timeline::{
+    EditorWorkspaceState, KeyframeNavState, RelightKeyframeField, RelightLightSlot,
+    RelightPresetRecord, UniformScaleCheckState,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -12,8 +15,53 @@ use crate::editor_icons::EditorIconTextures;
 use crate::video_blend_ui::{paint_capcut_combo, paint_section_checkbox};
 use crate::video_transform_ui::{
     paint_interactive_keyframe_cluster, paint_numeric_spinbox_split,
-    paint_numeric_spinbox_split_prefix, paint_small_caret, VideoInspectorFeedback,
+    paint_numeric_spinbox_split_prefix, paint_small_caret, VideoBasicAction,
+    VideoInspectorFeedback,
 };
+
+/// Exact CapCut 10.0 `Eye contact (?)` tooltip (`Resources/po/en.po` `pc_eye_contact_guide`).
+pub const EYE_CONTACT_TOOLTIP: &str =
+    "Redirect your gaze to the camera, making your video more natural and engaging.";
+
+/// Exact CapCut 10.0 `Remove flickers > Level (?)` tooltip (`pc_fast_for_weak_and_slow_for_strong`).
+pub const REMOVE_FLICKERS_LEVEL_TOOLTIP: &str =
+    "Select Weaker if picture changes fast. Select Stronger if picture changes slowly.";
+
+/// Exact CapCut 10.0 `Motion blur (?)` tooltip (`pc_motion_blur_apply_fragment`).
+pub const MOTION_BLUR_TOOLTIP: &str = "Motion blur uses an optical flow to create an apparent streaking of moving objects in a video. To apply motion blur to multiple clips, create a compound clip with these clips and apply motion blur to the compound clip.";
+
+/// Built-in CapCut-matched `Canvas > Color` swatch palette (`VideoBackgroundSettingSubView.qml`).
+pub const CANVAS_COLOR_SWATCHES: [[u8; 3]; 17] = [
+    [0xFF, 0xFF, 0xFF],
+    [0x00, 0x00, 0x00],
+    [0x1E, 0x1E, 0x24],
+    [0x48, 0x48, 0x52],
+    [0x9A, 0x9A, 0xA4],
+    [0xE6, 0x39, 0x46],
+    [0xFF, 0x7A, 0x2E],
+    [0xFF, 0xC8, 0x3D],
+    [0x2A, 0x9D, 0x8F],
+    [0x00, 0xC1, 0xCD],
+    [0x26, 0x67, 0xFF],
+    [0x7B, 0x2C, 0xBF],
+    [0xFF, 0x5D, 0x8F],
+    [0xF4, 0xD3, 0x5E],
+    [0x1B, 0x3A, 0x4B],
+    [0x3D, 0x2C, 0x2E],
+    [0xD8, 0xE2, 0xDC],
+];
+
+/// Built-in `Canvas > Pattern` visual presets (`(label, top_rgb, bottom_rgb)`).
+pub const CANVAS_PATTERN_PRESETS: [(&str, [u8; 3], [u8; 3]); 8] = [
+    ("Dark Grid", [0x1C, 0x1E, 0x26], [0x2C, 0x30, 0x3E]),
+    ("Sunset", [0xFF, 0x6B, 0x5B], [0x4A, 0x22, 0x5D]),
+    ("Cyber", [0x0D, 0x1B, 0x3E], [0x00, 0xB8, 0xC8]),
+    ("Bokeh", [0x3B, 0x25, 0x1E], [0xC9, 0x88, 0x4E]),
+    ("Paper", [0xE8, 0xE2, 0xD5], [0xCF, 0xC6, 0xB4]),
+    ("Stripes", [0x25, 0x25, 0x30], [0x3A, 0x3A, 0x4A]),
+    ("Studio", [0x2A, 0x2E, 0x35], [0x11, 0x13, 0x17]),
+    ("Pastel", [0xC6, 0xDF, 0xF5], [0xF5, 0xCE, 0xE2]),
+];
 
 struct RelightPreset {
     label: &'static str,
@@ -67,11 +115,16 @@ fn presets_for_tab(tab: u8) -> &'static [RelightPreset] {
 
 /// Estimates vertical height of the `Relight` section for scroll clamping.
 #[must_use]
-pub fn estimate_relight_section_height(expanded: bool, tab: u8) -> f32 {
+pub fn estimate_relight_section_height(expanded: bool, tab: u8, saved_count: usize) -> f32 {
     if !expanded {
         return 44.0;
     }
-    let rows = presets_for_tab(tab).len().div_ceil(4) as f32;
+    let count = if tab == 3 {
+        1 + saved_count.max(1)
+    } else {
+        presets_for_tab(tab).len()
+    };
+    let rows = count.div_ceil(4) as f32;
     // Header (40) + Tabs (36) + Grid (rows * 82) + Light tabs (36) + Type/Object/Color (3*34) + 5 sliders (5*52) + Pos (38) + Save (42)
     40.0 + 36.0 + rows * 82.0 + 36.0 + 102.0 + 260.0 + 38.0 + 42.0
 }
@@ -128,14 +181,239 @@ pub fn estimate_motion_blur_section_height(expanded: bool) -> f32 {
     }
 }
 
-/// Estimates vertical height of the `Canvas` section for scroll clamping.
+/// Estimates vertical height of the `Canvas` section for scroll clamping (`VideoBackgroundSettingSubView.qml`).
 #[must_use]
-pub fn estimate_canvas_section_height(expanded: bool) -> f32 {
-    if expanded {
-        78.0
-    } else {
-        44.0
+pub fn estimate_canvas_section_height(expanded: bool, mode_idx: usize) -> f32 {
+    if !expanded {
+        return 44.0;
     }
+    match mode_idx {
+        1 => 154.0, // Blur: 4 blur tiles
+        2 => 194.0, // Color: 18 swatch grid (3 rows)
+        3 => 206.0, // Pattern: 8 pattern tiles (2 rows)
+        4 => 170.0, // Brand backgrounds: 4 tiles + Import image button
+        _ => 78.0,  // None
+    }
+}
+
+/// Paints CapCut's interactive `< ◇ >` keyframe cluster wired to a real `RelightKeyframeField`.
+#[allow(clippy::too_many_arguments)]
+fn paint_relight_keyframe_cluster(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: Rect,
+    field: RelightKeyframeField,
+    state: &mut EditorWorkspaceState,
+    feedback: &mut VideoInspectorFeedback,
+) {
+    let nav: KeyframeNavState = state.relight_keyframe_nav_state(field);
+    let cy = rect.center().y.round();
+    let cx = rect.center().x.round();
+
+    let prev_r = Rect::from_min_max(rect.min, Pos2::new(cx - 5.5, rect.max.y));
+    let mid_r = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(12.0, rect.height()));
+    let next_r = Rect::from_min_max(Pos2::new(cx + 5.5, rect.min.y), rect.max);
+
+    let prev_resp = if nav.enabled && nav.has_prev {
+        let r = ui
+            .interact(prev_r, egui::Id::NULL.with((id, "prev")), Sense::click())
+            .on_hover_text("Previous keyframe");
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        Some(r)
+    } else {
+        None
+    };
+    let mid_resp = if nav.enabled {
+        let r = ui
+            .interact(mid_r, egui::Id::NULL.with((id, "tog")), Sense::click())
+            .on_hover_text(if nav.at_keyframe {
+                "Delete keyframe"
+            } else {
+                "Add keyframe"
+            });
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        Some(r)
+    } else {
+        None
+    };
+    let next_resp = if nav.enabled && nav.has_next {
+        let r = ui
+            .interact(next_r, egui::Id::NULL.with((id, "next")), Sense::click())
+            .on_hover_text("Next keyframe");
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        Some(r)
+    } else {
+        None
+    };
+
+    let prev_c = if nav.enabled && nav.has_prev {
+        Color32::from_rgb(0xDC, 0xDC, 0xE2)
+    } else {
+        Color32::from_rgb(0x52, 0x52, 0x58)
+    };
+    let next_c = if nav.enabled && nav.has_next {
+        Color32::from_rgb(0xDC, 0xDC, 0xE2)
+    } else {
+        Color32::from_rgb(0x52, 0x52, 0x58)
+    };
+    ui.painter().line_segment(
+        [Pos2::new(cx - 10.0, cy - 3.0), Pos2::new(cx - 13.0, cy)],
+        Stroke::new(1.1, prev_c),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(cx - 13.0, cy), Pos2::new(cx - 10.0, cy + 3.0)],
+        Stroke::new(1.1, prev_c),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(cx + 10.0, cy - 3.0), Pos2::new(cx + 13.0, cy)],
+        Stroke::new(1.1, next_c),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(cx + 13.0, cy), Pos2::new(cx + 10.0, cy + 3.0)],
+        Stroke::new(1.1, next_c),
+    );
+
+    let d = 3.8;
+    let pts = vec![
+        Pos2::new(cx, cy - d),
+        Pos2::new(cx + d, cy),
+        Pos2::new(cx, cy + d),
+        Pos2::new(cx - d, cy),
+    ];
+    if nav.at_keyframe {
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, rgb(EditorPalette::BRAND_CYAN), Stroke::NONE));
+    } else {
+        let dc = if nav.enabled {
+            Color32::from_rgb(0xA4, 0xA4, 0xAE)
+        } else {
+            Color32::from_rgb(0x56, 0x56, 0x5C)
+        };
+        ui.painter()
+            .add(egui::Shape::closed_line(pts, Stroke::new(1.2, dc)));
+    }
+
+    if prev_resp.is_some_and(|r| r.clicked()) && state.jump_relight_keyframe(field, false) {
+        feedback.pause_playback = true;
+        feedback.seeked_playhead = true;
+    } else if next_resp.is_some_and(|r| r.clicked()) && state.jump_relight_keyframe(field, true) {
+        feedback.pause_playback = true;
+        feedback.seeked_playhead = true;
+    } else if mid_resp.is_some_and(|r| r.clicked())
+        && state.toggle_relight_keyframe_at_playhead(field)
+    {
+        feedback.pause_playback = true;
+    }
+}
+
+/// Renders CapCut 10.0 `Video > Basic > Eye contact` (`VideoEyeCorrectView.qml`: non-collapsible
+/// single row with checkbox, `Eye contact`, `(?)` tooltip, and `[Free]` badge).
+#[allow(clippy::too_many_arguments)]
+pub fn render_eye_contact_section(
+    ui: &mut egui::Ui,
+    state: &mut EditorWorkspaceState,
+    scroll_rect: Rect,
+    left_x: f32,
+    content_w: f32,
+    y: &mut f32,
+    panel_bg: Color32,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    feedback: &mut VideoInspectorFeedback,
+) {
+    let text_primary = rgb(EditorPalette::TEXT_PRIMARY);
+    let div_color = Color32::from_rgb(0x37, 0x37, 0x37);
+
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 1.0)),
+        CornerRadius::ZERO,
+        div_color,
+    );
+
+    let hdr_h = 44.0;
+    let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
+    let hdr_cy = hdr_rect.center().y.round();
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+
+    let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
+    let chk_state = if fx.eye_contact_enabled {
+        UniformScaleCheckState::Checked
+    } else {
+        UniformScaleCheckState::Unchecked
+    };
+    if let Some(next_enabled) =
+        paint_section_checkbox(ui, "ed_veye_chk", chk_rect, scroll_rect, chk_state)
+    {
+        state.mutate_selected_basic_fx(true, |b| b.eye_contact_enabled = next_enabled);
+        feedback.pause_playback = true;
+        feedback.toast = Some(if next_enabled {
+            "Eye contact enabled (neural gaze redirection requires cloud AI)"
+        } else {
+            "Eye contact disabled"
+        });
+    }
+
+    let lbl_x = (chk_rect.max.x + 8.0).round();
+    let lbl_w = cleartype_text.measure_width(
+        ui,
+        "Eye contact",
+        11.5,
+        CtWeight::Medium,
+        text_primary,
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(lbl_x, hdr_cy),
+        "Eye contact",
+        11.5,
+        CtWeight::Medium,
+        text_primary,
+        panel_bg,
+    );
+
+    let help_x = (lbl_x + lbl_w + 5.0).round();
+    let help_r = Rect::from_min_size(Pos2::new(help_x, (hdr_cy - 5.0).round()), Vec2::splat(10.0));
+    let hhit = help_r.expand(3.0).intersect(scroll_rect);
+    if hhit.is_positive() {
+        ui.interact(hhit, egui::Id::NULL.with("ed_veye_help"), Sense::hover())
+            .on_hover_text(EYE_CONTACT_TOOLTIP);
+    }
+    ui.painter().image(
+        editor_icons.help_tip.id(),
+        help_r,
+        uv,
+        Color32::from_rgb(0x88, 0x88, 0x90),
+    );
+
+    let badge_x = (help_x + 15.0).round();
+    let bfill = Color32::from_rgb(0x87, 0x7B, 0xF4);
+    let bw = cleartype_text.measure_width(ui, "Free", 9.5, CtWeight::SemiBold, Color32::WHITE, bfill)
+        + 10.0;
+    let brect = Rect::from_min_size(
+        Pos2::new(badge_x, (hdr_cy - 7.0).round()),
+        Vec2::new(bw.round(), 14.0),
+    );
+    ui.painter()
+        .rect_filled(brect, CornerRadius::same(4), bfill);
+    cleartype_text.paint_center_w(
+        ui,
+        brect.center(),
+        "Free",
+        9.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        bfill,
+    );
+
+    *y += hdr_h;
 }
 
 /// Renders CapCut 10.0 `Video > Basic > Relight`.
@@ -143,6 +421,7 @@ pub fn estimate_canvas_section_height(expanded: bool) -> f32 {
 pub fn render_relight_section(
     ui: &mut egui::Ui,
     state: &mut EditorWorkspaceState,
+    saved_relight_presets: &[RelightPresetRecord],
     scroll_rect: Rect,
     left_x: f32,
     right_x: f32,
@@ -167,8 +446,9 @@ pub fn render_relight_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.relight_enabled {
+    let chk_state = if fx.relight_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -177,6 +457,7 @@ pub fn render_relight_section(
         paint_section_checkbox(ui, "ed_vrelight_chk", chk_rect, scroll_rect, chk_state)
     {
         state.relight_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.relight_enabled = next_enabled);
         if next_enabled {
             state.relight_expanded = true;
         }
@@ -212,14 +493,15 @@ pub fn render_relight_section(
 
     let kf_w = 34.0;
     let kf_hdr = Rect::from_min_size(Pos2::new(right_x - kf_w, (hdr_cy - 11.0).round()), Vec2::new(kf_w, 22.0));
-    paint_interactive_keyframe_cluster(ui, "ed_vrelight_kf_hdr", kf_hdr, KeyframeNavState::default(), TransformKeyframeGroup::Opacity, state, feedback);
+    paint_relight_keyframe_cluster(ui, "ed_vrelight_kf_hdr", kf_hdr, RelightKeyframeField::All, state, feedback);
 
     *y += hdr_h;
     if !state.relight_expanded {
         return;
     }
 
-    let controls_enabled = state.relight_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.relight_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -232,7 +514,7 @@ pub fn render_relight_section(
     for (idx, label) in ["Facial", "Ambient", "Creative", "Presets"].into_iter().enumerate() {
         let pw = (cleartype_text.measure_width(ui, label, 11.0, CtWeight::Medium, text_primary, panel_bg) + 22.0).max(52.0);
         let prect = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pw, 24.0));
-        let active = state.relight_tab == idx as u8;
+        let active = fx.relight_tab == idx as u8;
         let phit = prect.intersect(scroll_rect);
         let presp = if controls_enabled && phit.is_positive() {
             Some(ui.interact(phit, egui::Id::NULL.with(("ed_vrelight_tab", idx)), Sense::click()))
@@ -248,78 +530,152 @@ pub fn render_relight_section(
         cleartype_text.paint_center_w(ui, prect.center(), label, 11.0, CtWeight::Medium, pfg, pbg);
         if presp.is_some_and(|r| r.clicked()) {
             state.relight_tab = idx as u8;
-            state.relight_preset_idx = 0;
+            state.mutate_selected_basic_fx(false, |b| b.relight_tab = idx as u8);
             feedback.pause_playback = true;
         }
         px += pw + 8.0;
     }
     *y += 36.0;
 
-    // --- 2. 4-column thumbnail grid ---
-    let presets = presets_for_tab(state.relight_tab);
+    // --- 2. 4-column thumbnail grid (built-in or saved Presets tab) ---
     let tile_gap = 8.0;
     let tile_w = ((content_w - tile_gap * 3.0) / 4.0).floor().max(48.0);
-    let rows = presets.len().div_ceil(4);
-    for (idx, preset) in presets.iter().enumerate() {
-        let row = idx / 4;
-        let col = idx % 4;
-        let tx = left_x + (col as f32) * (tile_w + tile_gap);
-        let ty = y.round() + (row as f32) * 82.0;
-        let trect = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_w));
-        let selected = state.relight_preset_idx == idx;
-        let thit = trect.intersect(scroll_rect);
-        let tresp = if controls_enabled && thit.is_positive() {
-            Some(ui.interact(thit, egui::Id::NULL.with(("ed_vrelight_tile", state.relight_tab, idx)), Sense::click()))
-        } else {
-            None
-        };
-        if tresp.as_ref().is_some_and(egui::Response::hovered) {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    if fx.relight_tab == 3 {
+        let total = 1 + saved_relight_presets.len().max(1);
+        let rows = total.div_ceil(4);
+        for idx in 0..total {
+            let row = idx / 4;
+            let col = idx % 4;
+            let tx = left_x + (col as f32) * (tile_w + tile_gap);
+            let ty = y.round() + (row as f32) * 82.0;
+            let trect = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_w));
+            let selected = fx.relight_preset_idx == idx;
+            let (label, tint) = if idx == 0 {
+                ("None", [0x38, 0x38, 0x3D])
+            } else if let Some(saved) = saved_relight_presets.get(idx - 1) {
+                (saved.name.as_str(), saved.color_rgb)
+            } else {
+                ("Custom", [0x38, 0x38, 0x3D])
+            };
+            let thit = trect.intersect(scroll_rect);
+            let tresp = if controls_enabled && thit.is_positive() {
+                Some(ui.interact(thit, egui::Id::NULL.with(("ed_vrelight_saved", idx)), Sense::click()))
+            } else {
+                None
+            };
+            if tresp.as_ref().is_some_and(egui::Response::hovered) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().rect(
+                trect,
+                CornerRadius::same(6),
+                Color32::from_rgb(tint[0], tint[1], tint[2]),
+                if selected { Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)) } else { Stroke::NONE },
+                StrokeKind::Inside,
+            );
+            if idx == 0 {
+                let c = trect.center();
+                ui.painter().circle_stroke(c, 9.0, Stroke::new(1.3, Color32::from_rgb(0xB4, 0xB4, 0xBC)));
+                ui.painter().line_segment([Pos2::new(c.x - 6.0, c.y - 6.0), Pos2::new(c.x + 6.0, c.y + 6.0)], Stroke::new(1.3, Color32::from_rgb(0xB4, 0xB4, 0xBC)));
+            }
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(trect.center().x, trect.max.y + 11.0),
+                label,
+                10.0,
+                CtWeight::Regular,
+                if selected { fg_color } else { Color32::from_rgb(0x98, 0x98, 0xA0) },
+                panel_bg,
+            );
+            if tresp.is_some_and(|r| r.clicked()) {
+                let saved_clone = idx.checked_sub(1).and_then(|si| saved_relight_presets.get(si)).cloned();
+                state.mutate_selected_basic_fx(true, |b| {
+                    b.relight_preset_idx = idx;
+                    if let Some(sp) = &saved_clone {
+                        sp.apply_to_light(b.active_relight_light_mut());
+                    }
+                });
+                feedback.pause_playback = true;
+            }
         }
-        let tile_bg = Color32::from_rgb(preset.tint[0], preset.tint[1], preset.tint[2]);
-        ui.painter().rect(
-            trect,
-            CornerRadius::same(6),
-            tile_bg,
-            if selected { Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)) } else { Stroke::NONE },
-            StrokeKind::Inside,
-        );
-        if idx == 0 {
-            let c = trect.center();
-            ui.painter().circle_stroke(c, 9.0, Stroke::new(1.3, Color32::from_rgb(0xB4, 0xB4, 0xBC)));
-            ui.painter().line_segment([Pos2::new(c.x - 6.0, c.y - 6.0), Pos2::new(c.x + 6.0, c.y + 6.0)], Stroke::new(1.3, Color32::from_rgb(0xB4, 0xB4, 0xBC)));
-        } else if preset.downloadable {
-            let dc = Pos2::new(trect.max.x - 11.0, trect.max.y - 11.0);
-            ui.painter().circle_filled(dc, 8.0, Color32::from_rgba_unmultiplied(0x18, 0x18, 0x1A, 180));
-            let dst = Stroke::new(1.3, Color32::WHITE);
-            ui.painter().line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 2.5)], dst);
-            ui.painter().line_segment([Pos2::new(dc.x - 2.5, dc.y), Pos2::new(dc.x, dc.y + 2.5)], dst);
-            ui.painter().line_segment([Pos2::new(dc.x + 2.5, dc.y), Pos2::new(dc.x, dc.y + 2.5)], dst);
-            ui.painter().line_segment([Pos2::new(dc.x - 3.0, dc.y + 4.0), Pos2::new(dc.x + 3.0, dc.y + 4.0)], dst);
+        *y += (rows as f32) * 82.0;
+    } else {
+        let presets = presets_for_tab(fx.relight_tab);
+        let rows = presets.len().div_ceil(4);
+        for (idx, preset) in presets.iter().enumerate() {
+            let row = idx / 4;
+            let col = idx % 4;
+            let tx = left_x + (col as f32) * (tile_w + tile_gap);
+            let ty = y.round() + (row as f32) * 82.0;
+            let trect = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_w));
+            let selected = fx.relight_preset_idx == idx;
+            let thit = trect.intersect(scroll_rect);
+            let tresp = if controls_enabled && thit.is_positive() {
+                Some(ui.interact(thit, egui::Id::NULL.with(("ed_vrelight_tile", fx.relight_tab, idx)), Sense::click()))
+            } else {
+                None
+            };
+            if tresp.as_ref().is_some_and(egui::Response::hovered) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let tile_bg = Color32::from_rgb(preset.tint[0], preset.tint[1], preset.tint[2]);
+            ui.painter().rect(
+                trect,
+                CornerRadius::same(6),
+                tile_bg,
+                if selected { Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)) } else { Stroke::NONE },
+                StrokeKind::Inside,
+            );
+            if idx == 0 {
+                let c = trect.center();
+                ui.painter().circle_stroke(c, 9.0, Stroke::new(1.3, Color32::from_rgb(0xB4, 0xB4, 0xBC)));
+                ui.painter().line_segment([Pos2::new(c.x - 6.0, c.y - 6.0), Pos2::new(c.x + 6.0, c.y + 6.0)], Stroke::new(1.3, Color32::from_rgb(0xB4, 0xB4, 0xBC)));
+            } else if preset.downloadable {
+                let dc = Pos2::new(trect.max.x - 11.0, trect.max.y - 11.0);
+                ui.painter().circle_filled(dc, 8.0, Color32::from_rgba_unmultiplied(0x18, 0x18, 0x1A, 180));
+                let dst = Stroke::new(1.3, Color32::WHITE);
+                ui.painter().line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 2.5)], dst);
+                ui.painter().line_segment([Pos2::new(dc.x - 2.5, dc.y), Pos2::new(dc.x, dc.y + 2.5)], dst);
+                ui.painter().line_segment([Pos2::new(dc.x + 2.5, dc.y), Pos2::new(dc.x, dc.y + 2.5)], dst);
+                ui.painter().line_segment([Pos2::new(dc.x - 3.0, dc.y + 4.0), Pos2::new(dc.x + 3.0, dc.y + 4.0)], dst);
+            }
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(trect.center().x, trect.max.y + 11.0),
+                preset.label,
+                10.0,
+                CtWeight::Regular,
+                if selected { fg_color } else { Color32::from_rgb(0x98, 0x98, 0xA0) },
+                panel_bg,
+            );
+            if tresp.is_some_and(|r| r.clicked()) {
+                let tint = preset.tint;
+                let tab = fx.relight_tab;
+                state.mutate_selected_basic_fx(true, |b| {
+                    b.relight_preset_idx = idx;
+                    if idx > 0 {
+                        let l = b.active_relight_light_mut();
+                        l.color_rgb = tint;
+                        l.type_idx = usize::from(tab == 0);
+                        l.intensity = if tab == 2 { 55.0 } else { 42.0 };
+                        l.radius = if tab == 0 { 68.0 } else { 60.0 };
+                    }
+                });
+                feedback.pause_playback = true;
+            }
         }
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(trect.center().x, trect.max.y + 11.0),
-            preset.label,
-            10.0,
-            CtWeight::Regular,
-            if selected { fg_color } else { Color32::from_rgb(0x98, 0x98, 0xA0) },
-            panel_bg,
-        );
-        if tresp.is_some_and(|r| r.clicked()) {
-            state.relight_preset_idx = idx;
-            feedback.pause_playback = true;
-        }
+        *y += (rows as f32) * 82.0;
     }
-    *y += (rows as f32) * 82.0;
 
     // --- 3. Light slot pills (`Light 1`, `Light 2`, `+`) + `↺` Reset ---
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let light_count = fx.relight_lights.len().clamp(1, 3);
     let ly = y.round();
     let mut lx = left_x;
-    for li in 0..state.relight_light_count.clamp(1, 3) {
+    for li in 0..light_count {
         let ltxt = format!("Light {}", li + 1);
         let lrect = Rect::from_min_size(Pos2::new(lx, ly), Vec2::new(56.0, 24.0));
-        let active = state.relight_light_idx == li;
+        let active = fx.relight_light_idx == li;
         let lhit = lrect.intersect(scroll_rect);
         let lresp = if controls_enabled && lhit.is_positive() {
             Some(ui.interact(lhit, egui::Id::NULL.with(("ed_vrelight_lbtn", li)), Sense::click()))
@@ -333,11 +689,11 @@ pub fn render_relight_section(
         ui.painter().rect_filled(lrect, CornerRadius::same(5), lbg);
         cleartype_text.paint_center_w(ui, lrect.center(), &ltxt, 11.0, CtWeight::Medium, if active { fg_color } else { Color32::from_rgb(0x98, 0x98, 0xA0) }, lbg);
         if lresp.is_some_and(|r| r.clicked()) {
-            state.relight_light_idx = li;
+            state.mutate_selected_basic_fx(false, |b| b.relight_light_idx = li);
         }
         lx += 64.0;
     }
-    if state.relight_light_count < 3 {
+    if light_count < 3 {
         let plus_r = Rect::from_center_size(Pos2::new(lx + 10.0, ly + 12.0), Vec2::splat(20.0));
         let phit = plus_r.intersect(scroll_rect);
         let presp = if controls_enabled && phit.is_positive() {
@@ -353,8 +709,14 @@ pub fn render_relight_section(
         ui.painter().line_segment([Pos2::new(plus_r.center().x - 4.0, plus_r.center().y), Pos2::new(plus_r.center().x + 4.0, plus_r.center().y)], pst);
         ui.painter().line_segment([Pos2::new(plus_r.center().x, plus_r.center().y - 4.0), Pos2::new(plus_r.center().x, plus_r.center().y + 4.0)], pst);
         if presp.is_some_and(|r| r.clicked()) {
-            state.relight_light_count = (state.relight_light_count + 1).min(3);
-            state.relight_light_idx = state.relight_light_count - 1;
+            state.mutate_selected_basic_fx(true, |b| {
+                if b.relight_lights.len() < 3 {
+                    let next_slot = b.relight_lights.len();
+                    b.relight_lights.push(RelightLightSlot::secondary_fill(next_slot));
+                    b.relight_light_idx = next_slot;
+                }
+            });
+            feedback.pause_playback = true;
         }
     }
     let reset_r = Rect::from_min_size(Pos2::new((right_x - 18.0).round(), (ly + 3.0).round()), Vec2::splat(18.0));
@@ -372,34 +734,38 @@ pub fn render_relight_section(
     };
     ui.painter().image(editor_icons.insp_reset.id(), reset_r, uv, rtint);
     if rresp.is_some_and(|r| r.clicked()) {
-        state.relight_type_idx = 1;
-        state.relight_object_idx = 2;
-        state.relight_color_rgb = [0xC6, 0xE0, 0xF2];
-        state.relight_intensity = 35.0;
-        state.relight_radius = 60.0;
-        state.relight_distance = 60.0;
-        state.relight_pos_x = -605.0;
-        state.relight_pos_y = -672.0;
-        state.relight_highlights = 20.0;
-        state.relight_brightness = 80.0;
+        state.mutate_selected_basic_fx(true, |b| {
+            let idx = b.relight_light_idx;
+            *b.active_relight_light_mut() = if idx == 0 {
+                RelightLightSlot::default()
+            } else {
+                RelightLightSlot::secondary_fill(idx)
+            };
+        });
+        feedback.pause_playback = true;
     }
     *y += 36.0;
 
     // --- 4. `Type`, `Object`, `Color` ---
+    let light = state
+        .selected_basic_fx()
+        .map_or_else(RelightLightSlot::default, |b| b.active_relight_light());
     let combo_x = (left_x + (content_w * 0.36).round()).max(left_x + 64.0);
     let combo_w = (right_x - combo_x).max(100.0);
 
     let type_rect = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, type_rect.center().y.round()), "Type", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(nt) = paint_capcut_combo(ui, "ed_vrelight_type", scroll_rect, type_rect, controls_enabled, state.relight_type_idx, false, &[0usize, 1], |i| if i == 0 { "Point" } else { "Directional" }, fg_color, text_primary, cleartype_text) {
-        state.relight_type_idx = nt;
+    if let Some(nt) = paint_capcut_combo(ui, "ed_vrelight_type", scroll_rect, type_rect, controls_enabled, light.type_idx, false, &[0usize, 1], |i| if i == 0 { "Point" } else { "Directional" }, fg_color, text_primary, cleartype_text) {
+        state.mutate_selected_basic_fx(true, |b| b.active_relight_light_mut().type_idx = nt);
+        feedback.pause_playback = true;
     }
     *y += 34.0;
 
     let obj_rect = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, obj_rect.center().y.round()), "Object", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(no) = paint_capcut_combo(ui, "ed_vrelight_obj", scroll_rect, obj_rect, controls_enabled, state.relight_object_idx, false, &[0usize, 1, 2], |i| match i { 0 => "People", 1 => "Background", _ => "Both" }, fg_color, text_primary, cleartype_text) {
-        state.relight_object_idx = no;
+    if let Some(no) = paint_capcut_combo(ui, "ed_vrelight_obj", scroll_rect, obj_rect, controls_enabled, light.object_idx, false, &[0usize, 1, 2], |i| match i { 0 => "People", 1 => "Background", _ => "Both" }, fg_color, text_primary, cleartype_text) {
+        state.mutate_selected_basic_fx(true, |b| b.active_relight_light_mut().object_idx = no);
+        feedback.pause_playback = true;
     }
     *y += 34.0;
 
@@ -423,61 +789,76 @@ pub fn render_relight_section(
     }
     ui.painter().rect_filled(col_rect, CornerRadius::same(4), Color32::from_rgb(0x33, 0x33, 0x37));
     let swatch_r = Rect::from_min_size(Pos2::new(col_rect.min.x + 3.0, col_rect.min.y + 3.0), Vec2::new(col_rect.width() - 20.0, col_rect.height() - 6.0));
-    ui.painter().rect_filled(swatch_r, CornerRadius::same(3), Color32::from_rgb(state.relight_color_rgb[0], state.relight_color_rgb[1], state.relight_color_rgb[2]));
+    ui.painter().rect_filled(swatch_r, CornerRadius::same(3), Color32::from_rgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]));
     let ccx = col_rect.max.x - 9.0;
     let ccy = col_rect.center().y;
     let cst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xC6));
     if cpop_open {
         ui.painter().line_segment([Pos2::new(ccx - 2.8, ccy + 1.4), Pos2::new(ccx, ccy - 1.4)], cst);
         ui.painter().line_segment([Pos2::new(ccx, ccy - 1.4), Pos2::new(ccx + 2.8, ccy + 1.4)], cst);
-        paint_color_picker_popup(ui, state, col_rect, cpop_id, text_primary, cleartype_text);
+        if let Some(new_rgb) = paint_color_picker_popup(ui, "ed_vrelight_cpicker", light.color_rgb, col_rect, cpop_id, text_primary, cleartype_text) {
+            state.mutate_selected_basic_fx(true, |b| b.active_relight_light_mut().color_rgb = new_rgb);
+            feedback.pause_playback = true;
+        }
     } else {
         ui.painter().line_segment([Pos2::new(ccx - 2.8, ccy - 1.4), Pos2::new(ccx, ccy + 1.4)], cst);
         ui.painter().line_segment([Pos2::new(ccx, ccy + 1.4), Pos2::new(ccx + 2.8, ccy - 1.4)], cst);
     }
-    paint_interactive_keyframe_cluster(ui, "ed_vrelight_col_kf", Rect::from_min_size(Pos2::new(right_x - kf_w, y.round()), Vec2::new(kf_w, 24.0)), KeyframeNavState::default(), TransformKeyframeGroup::Opacity, state, feedback);
+    paint_relight_keyframe_cluster(ui, "ed_vrelight_col_kf", Rect::from_min_size(Pos2::new(right_x - kf_w, y.round()), Vec2::new(kf_w, 24.0)), RelightKeyframeField::All, state, feedback);
     *y += 34.0;
 
     // --- 5. `Intensity`, `Radius`, `Distance`, `Position`, `Highlights`, `Brightness` ---
-    let mut intensity = state.relight_intensity;
-    paint_relight_slider(ui, "ed_vrelight_int", "Intensity", &mut intensity, 35.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.relight_intensity = intensity;
+    let mut intensity = light.intensity;
+    if paint_relight_slider(ui, "ed_vrelight_int", "Intensity", &mut intensity, 35.0, Some(RelightKeyframeField::Intensity), scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.set_selected_relight_value(RelightKeyframeField::Intensity, intensity, None, false);
+        feedback.pause_playback = true;
+    }
 
-    let mut radius = state.relight_radius;
-    paint_relight_slider(ui, "ed_vrelight_rad", "Radius", &mut radius, 60.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.relight_radius = radius;
+    let mut radius = light.radius;
+    if paint_relight_slider(ui, "ed_vrelight_rad", "Radius", &mut radius, 60.0, Some(RelightKeyframeField::Radius), scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.set_selected_relight_value(RelightKeyframeField::Radius, radius, None, false);
+        feedback.pause_playback = true;
+    }
 
-    let mut dist = state.relight_distance;
-    paint_relight_slider(ui, "ed_vrelight_dist", "Distance", &mut dist, 60.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.relight_distance = dist;
+    let mut dist = light.distance;
+    if paint_relight_slider(ui, "ed_vrelight_dist", "Distance", &mut dist, 60.0, Some(RelightKeyframeField::Distance), scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.set_selected_relight_value(RelightKeyframeField::Distance, dist, None, false);
+        feedback.pause_playback = true;
+    }
 
     // `Position` X/Y + `< ◇ >`
     let pos_cy = (*y + 11.0).round();
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, pos_cy), "Position", 11.0, CtWeight::Regular, fg_color, panel_bg);
     let kf_pos = Rect::from_min_size(Pos2::new(right_x - kf_w, y.round()), Vec2::new(kf_w, 22.0));
-    paint_interactive_keyframe_cluster(ui, "ed_vrelight_pos_kf", kf_pos, KeyframeNavState::default(), TransformKeyframeGroup::Opacity, state, feedback);
+    paint_relight_keyframe_cluster(ui, "ed_vrelight_pos_kf", kf_pos, RelightKeyframeField::Position, state, feedback);
     let boxes_left = (left_x + 86.0).min(kf_pos.min.x - 150.0).max(left_x + 56.0);
     let avail = (kf_pos.min.x - 6.0 - boxes_left).max(110.0);
     let bw = ((avail - 6.0) * 0.5).floor().max(52.0);
     if controls_enabled {
-        let xr = paint_numeric_spinbox_split_prefix(ui, "ed_vrelight_px", Rect::from_min_size(Pos2::new(boxes_left.round(), y.round()), Vec2::new(bw, 22.0)), state.relight_pos_x, false, -2000.0..=2000.0, 1.0, 0, "", "X", cleartype_text, state);
+        let xr = paint_numeric_spinbox_split_prefix(ui, "ed_vrelight_px", Rect::from_min_size(Pos2::new(boxes_left.round(), y.round()), Vec2::new(bw, 22.0)), light.pos_x, false, -2000.0..=2000.0, 1.0, 0, "", "X", cleartype_text, state);
         if let Some(nv) = xr.new_value {
-            state.relight_pos_x = nv.round();
+            state.set_selected_relight_value(RelightKeyframeField::Position, nv.round(), None, xr.record_undo);
+            feedback.pause_playback = true;
         }
-        let yr = paint_numeric_spinbox_split_prefix(ui, "ed_vrelight_py", Rect::from_min_size(Pos2::new((boxes_left + bw + 6.0).round(), y.round()), Vec2::new(bw, 22.0)), state.relight_pos_y, false, -2000.0..=2000.0, 1.0, 0, "", "Y", cleartype_text, state);
+        let yr = paint_numeric_spinbox_split_prefix(ui, "ed_vrelight_py", Rect::from_min_size(Pos2::new((boxes_left + bw + 6.0).round(), y.round()), Vec2::new(bw, 22.0)), light.pos_y, false, -2000.0..=2000.0, 1.0, 0, "", "Y", cleartype_text, state);
         if let Some(nv) = yr.new_value {
-            state.relight_pos_y = nv.round();
+            state.set_selected_relight_value(RelightKeyframeField::Position, light.pos_x, Some(nv.round()), yr.record_undo);
+            feedback.pause_playback = true;
         }
     }
     *y += 38.0;
 
-    let mut hl = state.relight_highlights;
-    paint_relight_slider(ui, "ed_vrelight_hl", "Highlights", &mut hl, 20.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.relight_highlights = hl;
+    let mut hl = light.highlights;
+    if paint_relight_slider(ui, "ed_vrelight_hl", "Highlights", &mut hl, 20.0, Some(RelightKeyframeField::Highlights), scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.set_selected_relight_value(RelightKeyframeField::Highlights, hl, None, false);
+        feedback.pause_playback = true;
+    }
 
-    let mut br = state.relight_brightness;
-    paint_relight_slider(ui, "ed_vrelight_br", "Brightness", &mut br, 80.0, false, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.relight_brightness = br;
+    let mut br = light.brightness;
+    if paint_relight_slider(ui, "ed_vrelight_br", "Brightness", &mut br, 80.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.mutate_selected_basic_fx(false, |b| b.active_relight_light_mut().brightness = br);
+        feedback.pause_playback = true;
+    }
 
     // --- 6. `Save as preset` button with `Free` pill ---
     let sbtn_w = 96.0;
@@ -502,6 +883,10 @@ pub fn render_relight_section(
     let pill_r = Rect::from_min_size(Pos2::new(sbtn_r.max.x - 28.0, sbtn_r.min.y - 7.0), Vec2::new(28.0, 14.0));
     ui.painter().rect_filled(pill_r, CornerRadius::same(4), bfill);
     cleartype_text.paint_center_w(ui, pill_r.center(), "Free", 9.0, CtWeight::SemiBold, Color32::WHITE, bfill);
+    if sresp.is_some_and(|r| r.clicked()) {
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::SaveRelightPreset);
+    }
 
     *y += 42.0;
 }
@@ -513,7 +898,7 @@ fn paint_relight_slider(
     label: &str,
     val: &mut f32,
     default_val: f32,
-    has_kf: bool,
+    kf_field: Option<RelightKeyframeField>,
     scroll_rect: Rect,
     left_x: f32,
     right_x: f32,
@@ -524,7 +909,8 @@ fn paint_relight_slider(
     cleartype_text: &mut ClearTypeTextCache,
     state: &mut EditorWorkspaceState,
     feedback: &mut VideoInspectorFeedback,
-) {
+) -> bool {
+    let mut changed = false;
     let sy = y.round();
     let lw = cleartype_text.measure_width(ui, label, 11.0, CtWeight::Regular, fg_color, panel_bg);
     if controls_enabled {
@@ -536,6 +922,7 @@ fn paint_relight_slider(
             }
             if lr.double_clicked() {
                 *val = default_val;
+                changed = true;
             }
         }
     }
@@ -544,12 +931,12 @@ fn paint_relight_slider(
     let row_y = (sy + 18.0).round();
     let kf_w = 34.0;
     let kf_rect = Rect::from_min_size(Pos2::new(right_x - kf_w, row_y), Vec2::new(kf_w, 22.0));
-    if has_kf {
-        paint_interactive_keyframe_cluster(ui, &format!("{id}_kf"), kf_rect, KeyframeNavState::default(), TransformKeyframeGroup::Opacity, state, feedback);
+    if let Some(field) = kf_field {
+        paint_relight_keyframe_cluster(ui, &format!("{id}_kf"), kf_rect, field, state, feedback);
     }
 
     let box_w = 70.0;
-    let box_x = if has_kf {
+    let box_x = if kf_field.is_some() {
         (kf_rect.min.x - 6.0 - box_w).round()
     } else {
         (right_x - box_w).round()
@@ -559,6 +946,7 @@ fn paint_relight_slider(
         let sr = paint_numeric_spinbox_split(ui, id, box_rect, *val, false, 0.0..=100.0, 1.0, 0, "", cleartype_text, state);
         if let Some(nv) = sr.new_value {
             *val = nv.round().clamp(0.0, 100.0);
+            changed = true;
         }
     } else {
         ui.painter().rect_filled(box_rect, CornerRadius::same(4), Color32::from_rgb(0x18, 0x18, 0x1A));
@@ -572,10 +960,14 @@ fn paint_relight_slider(
             if sr.hovered() || sr.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            if sr.clicked() || sr.dragged() {
-                if let Some(p) = sr.interact_pointer_pos() {
-                    let t = ((p.x - (slider_rect.min.x + 5.0)) / (slider_rect.width() - 10.0).max(1.0)).clamp(0.0, 1.0);
-                    *val = (t * 100.0).round();
+            if (sr.clicked() || sr.dragged())
+                && let Some(p) = sr.interact_pointer_pos()
+            {
+                let t = ((p.x - (slider_rect.min.x + 5.0)) / (slider_rect.width() - 10.0).max(1.0)).clamp(0.0, 1.0);
+                let next = (t * 100.0).round();
+                if (next - *val).abs() > 0.01 {
+                    *val = next;
+                    changed = true;
                 }
             }
         }
@@ -588,16 +980,19 @@ fn paint_relight_slider(
     ui.painter().rect_filled(Rect::from_min_max(track.min, Pos2::new(kx, track.max.y)), CornerRadius::same(1), Color32::from_rgb(0xD8, 0xD8, 0xDE));
     ui.painter().rect_filled(Rect::from_center_size(Pos2::new(kx, cy), Vec2::new(7.0, 13.0)), CornerRadius::same(3), Color32::WHITE);
     *y += 52.0;
+    changed
 }
 
 fn paint_color_picker_popup(
     ui: &mut egui::Ui,
-    state: &mut EditorWorkspaceState,
+    id_prefix: &str,
+    cur_rgb: [u8; 3],
     anchor: Rect,
     popup_id: egui::Id,
     text_primary: Color32,
     cleartype_text: &mut ClearTypeTextCache,
-) {
+) -> Option<[u8; 3]> {
+    let mut picked: Option<[u8; 3]> = None;
     let screen = ui.ctx().content_rect();
     let pw = 236.0;
     let ph = 304.0;
@@ -614,7 +1009,7 @@ fn paint_color_picker_popup(
         || ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !popup_rect.contains(p) && !anchor.contains(p)))
     {
         ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
-        return;
+        return None;
     }
 
     const SWATCHES: [[u8; 3]; 27] = [
@@ -626,7 +1021,22 @@ fn paint_color_picker_popup(
         [0x9C, 0x00, 0x24], [0xFF, 0xBE, 0xA6], [0xFF, 0x9C, 0x7A], [0xFF, 0x7A, 0x2E],
     ];
 
-    egui::Area::new(egui::Id::NULL.with("ed_vrelight_cpicker"))
+    let hue_id = egui::Id::NULL.with((id_prefix, "hue"));
+    let mut hue_t = ui.ctx().data(|d| d.get_temp::<f32>(hue_id)).unwrap_or(0.58);
+    let hue_rgb = |h: f32| -> [f32; 3] {
+        let h6 = (h.clamp(0.0, 1.0) * 6.0) % 6.0;
+        let x = 1.0 - (h6 % 2.0 - 1.0).abs();
+        match h6 as u32 {
+            0 => [1.0, x, 0.0],
+            1 => [x, 1.0, 0.0],
+            2 => [0.0, 1.0, x],
+            3 => [0.0, x, 1.0],
+            4 => [x, 0.0, 1.0],
+            _ => [1.0, 0.0, x],
+        }
+    };
+
+    egui::Area::new(egui::Id::NULL.with(id_prefix))
         .order(egui::Order::Debug)
         .fixed_pos(popup_rect.min)
         .show(ui.ctx(), |ui| {
@@ -636,30 +1046,49 @@ fn paint_color_picker_popup(
 
             let pad = 12.0;
             let iw = rect.width() - pad * 2.0;
-            // SV gradient box
+            let base_h = hue_rgb(hue_t);
+            let base_col = Color32::from_rgb(
+                (base_h[0] * 255.0).round() as u8,
+                (base_h[1] * 255.0).round() as u8,
+                (base_h[2] * 255.0).round() as u8,
+            );
             let sv_r = Rect::from_min_size(Pos2::new(rect.min.x + pad, rect.min.y + 12.0), Vec2::new(iw, 96.0));
-            let sv_resp = ui.interact(sv_r, egui::Id::NULL.with("ed_vrelight_sv"), Sense::click_and_drag());
+            let sv_resp = ui.interact(sv_r, egui::Id::NULL.with((id_prefix, "sv")), Sense::click_and_drag());
             let mut mesh = egui::Mesh::default();
             mesh.colored_vertex(sv_r.left_top(), Color32::WHITE);
-            mesh.colored_vertex(sv_r.right_top(), Color32::from_rgb(0x00, 0x99, 0xFF));
+            mesh.colored_vertex(sv_r.right_top(), base_col);
             mesh.colored_vertex(sv_r.right_bottom(), Color32::BLACK);
             mesh.colored_vertex(sv_r.left_bottom(), Color32::BLACK);
             mesh.add_triangle(0, 1, 2);
             mesh.add_triangle(0, 2, 3);
             ui.painter().add(mesh);
-            if sv_resp.clicked() || sv_resp.dragged() {
-                if let Some(p) = sv_resp.interact_pointer_pos() {
-                    let tx = ((p.x - sv_r.min.x) / sv_r.width()).clamp(0.0, 1.0);
-                    let ty = ((p.y - sv_r.min.y) / sv_r.height()).clamp(0.0, 1.0);
-                    let r = ((1.0 - ty) * (255.0 * (1.0 - tx))).round() as u8;
-                    let g = ((1.0 - ty) * (255.0 - tx * 102.0)).round() as u8;
-                    let b = ((1.0 - ty) * 255.0).round() as u8;
-                    state.relight_color_rgb = [r, g, b];
-                }
+            if (sv_resp.clicked() || sv_resp.dragged())
+                && let Some(p) = sv_resp.interact_pointer_pos()
+            {
+                let tx = ((p.x - sv_r.min.x) / sv_r.width()).clamp(0.0, 1.0);
+                let ty = ((p.y - sv_r.min.y) / sv_r.height()).clamp(0.0, 1.0);
+                let v = 1.0 - ty;
+                let r = (v * ((1.0 - tx) + tx * base_h[0]) * 255.0).round() as u8;
+                let g = (v * ((1.0 - tx) + tx * base_h[1]) * 255.0).round() as u8;
+                let b = (v * ((1.0 - tx) + tx * base_h[2]) * 255.0).round() as u8;
+                picked = Some([r, g, b]);
             }
 
-            // Hue bar
+            // Interactive Hue bar
             let hue_r = Rect::from_min_size(Pos2::new(rect.min.x + pad + 26.0, sv_r.max.y + 12.0), Vec2::new(iw - 26.0, 14.0));
+            let hue_resp = ui.interact(hue_r, egui::Id::NULL.with((id_prefix, "hue_bar")), Sense::click_and_drag());
+            if (hue_resp.clicked() || hue_resp.dragged())
+                && let Some(p) = hue_resp.interact_pointer_pos()
+            {
+                hue_t = ((p.x - hue_r.min.x) / hue_r.width()).clamp(0.0, 1.0);
+                ui.ctx().data_mut(|d| d.insert_temp(hue_id, hue_t));
+                let nh = hue_rgb(hue_t);
+                picked = Some([
+                    (nh[0] * 255.0).round() as u8,
+                    (nh[1] * 255.0).round() as u8,
+                    (nh[2] * 255.0).round() as u8,
+                ]);
+            }
             let stops = [
                 Color32::from_rgb(0xFF, 0x00, 0x00),
                 Color32::from_rgb(0xFF, 0xFF, 0x00),
@@ -681,30 +1110,32 @@ fn paint_color_picker_popup(
                 hm.add_triangle(0, 2, 3);
                 ui.painter().add(hm);
             }
+            let hx = (hue_r.min.x + hue_t * hue_r.width()).round();
+            ui.painter().circle_stroke(Pos2::new(hx, hue_r.center().y), 5.5, Stroke::new(1.5, Color32::WHITE));
 
-            // Hex display
+            let show_rgb = picked.unwrap_or(cur_rgb);
             let hex_r = Rect::from_min_size(Pos2::new(rect.min.x + pad, hue_r.max.y + 12.0), Vec2::new(iw, 22.0));
             ui.painter().rect_filled(hex_r, CornerRadius::same(4), Color32::from_rgb(0x18, 0x18, 0x1A));
-            let hex_txt = format!("Hex   {:02X}{:02X}{:02X}", state.relight_color_rgb[0], state.relight_color_rgb[1], state.relight_color_rgb[2]);
+            let hex_txt = format!("Hex   {:02X}{:02X}{:02X}", show_rgb[0], show_rgb[1], show_rgb[2]);
             cleartype_text.paint_left_center_w(ui, Pos2::new(hex_r.min.x + 8.0, hex_r.center().y), &hex_txt, 11.0, CtWeight::Regular, text_primary, Color32::from_rgb(0x18, 0x18, 0x1A));
 
-            // `My colors` + swatch grid
             cleartype_text.paint_left_center_w(ui, Pos2::new(rect.min.x + pad, hex_r.max.y + 18.0), "My colors", 11.0, CtWeight::Regular, text_primary, bg);
             let gy = hex_r.max.y + 32.0;
             for (idx, sw) in SWATCHES.into_iter().enumerate() {
                 let col = (idx + 1) % 9;
                 let row = (idx + 1) / 9;
                 let sr = Rect::from_min_size(Pos2::new(rect.min.x + pad + (col as f32) * 24.0, gy + (row as f32) * 24.0), Vec2::splat(18.0));
-                let sresp = ui.interact(sr, egui::Id::NULL.with(("ed_vrelight_sw", idx)), Sense::click());
+                let sresp = ui.interact(sr, egui::Id::NULL.with((id_prefix, "sw", idx)), Sense::click());
                 if sresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 ui.painter().rect_filled(sr, CornerRadius::same(3), Color32::from_rgb(sw[0], sw[1], sw[2]));
                 if sresp.clicked() {
-                    state.relight_color_rgb = sw;
+                    picked = Some(sw);
                 }
             }
         });
+    picked
 }
 
 /// Renders CapCut 10.0 `Video > Basic > Auto reframe` (`[✓] Auto reframe 💎 ▲`,
@@ -737,8 +1168,9 @@ pub fn render_auto_reframe_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.auto_reframe_enabled {
+    let chk_state = if fx.auto_reframe_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -747,6 +1179,7 @@ pub fn render_auto_reframe_section(
         paint_section_checkbox(ui, "ed_varef_chk", chk_rect, scroll_rect, chk_state)
     {
         state.auto_reframe_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.auto_reframe_enabled = next_enabled);
         if next_enabled {
             state.auto_reframe_expanded = true;
         }
@@ -785,7 +1218,8 @@ pub fn render_auto_reframe_section(
         return;
     }
 
-    let controls_enabled = state.auto_reframe_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.auto_reframe_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -797,29 +1231,32 @@ pub fn render_auto_reframe_section(
 
     let r1 = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r1.center().y.round()), "Aspect ratio", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(nr) = paint_capcut_combo(ui, "ed_varef_ratio", scroll_rect, r1, controls_enabled, state.auto_reframe_ratio_idx, false, &[0usize, 1, 2, 3, 4, 5, 6, 7], |i| match i {
+    if let Some(nr) = paint_capcut_combo(ui, "ed_varef_ratio", scroll_rect, r1, controls_enabled, fx.auto_reframe_ratio_idx, false, &[0usize, 1, 2, 3, 4, 5, 6, 7], |i| match i {
         0 => "Original", 1 => "16:9", 2 => "4:3", 3 => "2:1", 4 => "1.85:1", 5 => "9:16", 6 => "3:4", _ => "1:1"
     }, fg_color, text_primary, cleartype_text) {
         state.auto_reframe_ratio_idx = nr;
+        state.mutate_selected_basic_fx(true, |b| b.auto_reframe_ratio_idx = nr);
     }
     *y += 34.0;
 
     let r2 = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r2.center().y.round()), "Image stabilization", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(ns) = paint_capcut_combo(ui, "ed_varef_stab", scroll_rect, r2, controls_enabled, state.auto_reframe_stab_idx, false, &[0usize, 1, 2], |i| match i {
+    if let Some(ns) = paint_capcut_combo(ui, "ed_varef_stab", scroll_rect, r2, controls_enabled, fx.auto_reframe_stab_idx, false, &[0usize, 1, 2], |i| match i {
         0 => "Default", 1 => "Flexible", _ => "Stable"
     }, fg_color, text_primary, cleartype_text) {
         state.auto_reframe_stab_idx = ns;
+        state.mutate_selected_basic_fx(true, |b| b.auto_reframe_stab_idx = ns);
     }
     *y += 34.0;
 
     let r3 = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (*y + 9.0).round()), "Camera moving", 11.0, CtWeight::Regular, fg_color, panel_bg);
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (*y + 24.0).round()), "speed", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(nsp) = paint_capcut_combo(ui, "ed_varef_spd", scroll_rect, r3, controls_enabled, state.auto_reframe_speed_idx, false, &[0usize, 1, 2], |i| match i {
+    if let Some(nsp) = paint_capcut_combo(ui, "ed_varef_spd", scroll_rect, r3, controls_enabled, fx.auto_reframe_speed_idx, false, &[0usize, 1, 2], |i| match i {
         0 => "Default", 1 => "Slow", _ => "Fast"
     }, fg_color, text_primary, cleartype_text) {
         state.auto_reframe_speed_idx = nsp;
+        state.mutate_selected_basic_fx(true, |b| b.auto_reframe_speed_idx = nsp);
     }
     *y += 46.0;
 
@@ -843,6 +1280,7 @@ pub fn render_auto_reframe_section(
     cleartype_text.paint_center_w(ui, btn_r.center(), "Apply", 11.0, CtWeight::Medium, fg_color, bbg);
     if bresp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RunAutoReframe);
     }
     *y += 38.0;
 }
@@ -877,8 +1315,9 @@ pub fn render_remove_flickers_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.remove_flickers_enabled {
+    let chk_state = if fx.remove_flickers_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -887,10 +1326,12 @@ pub fn render_remove_flickers_section(
         paint_section_checkbox(ui, "ed_vremflk_chk", chk_rect, scroll_rect, chk_state)
     {
         state.remove_flickers_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.remove_flickers_enabled = next_enabled);
         if next_enabled {
             state.remove_flickers_expanded = true;
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
@@ -925,7 +1366,8 @@ pub fn render_remove_flickers_section(
         return;
     }
 
-    let controls_enabled = state.remove_flickers_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.remove_flickers_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -937,8 +1379,11 @@ pub fn render_remove_flickers_section(
 
     let r1 = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r1.center().y.round()), "Mode", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(nm) = paint_capcut_combo(ui, "ed_vremflk_mode", scroll_rect, r1, controls_enabled, state.remove_flickers_mode_idx, false, &[0usize, 1], |i| if i == 0 { "Flashlight" } else { "Time-lapse" }, fg_color, text_primary, cleartype_text) {
+    if let Some(nm) = paint_capcut_combo(ui, "ed_vremflk_mode", scroll_rect, r1, controls_enabled, fx.remove_flickers_mode_idx, false, &[0usize, 1], |i| if i == 0 { "Flashlight" } else { "Time-lapse" }, fg_color, text_primary, cleartype_text) {
         state.remove_flickers_mode_idx = nm;
+        state.mutate_selected_basic_fx(true, |b| b.remove_flickers_mode_idx = nm);
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
     *y += 34.0;
 
@@ -946,16 +1391,25 @@ pub fn render_remove_flickers_section(
     let r2_cy = r2.center().y.round();
     let lw = cleartype_text.measure_width(ui, "Level", 11.0, CtWeight::Regular, fg_color, panel_bg);
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r2_cy), "Level", 11.0, CtWeight::Regular, fg_color, panel_bg);
+    let flk_help_r = Rect::from_min_size(Pos2::new((left_x + lw + 5.0).round(), (r2_cy - 5.0).round()), Vec2::splat(10.0));
+    let flk_hhit = flk_help_r.expand(3.0).intersect(scroll_rect);
+    if flk_hhit.is_positive() {
+        ui.interact(flk_hhit, egui::Id::NULL.with("ed_vremflk_help"), Sense::hover())
+            .on_hover_text(REMOVE_FLICKERS_LEVEL_TOOLTIP);
+    }
     ui.painter().image(
         editor_icons.help_tip.id(),
-        Rect::from_min_size(Pos2::new((left_x + lw + 5.0).round(), (r2_cy - 5.0).round()), Vec2::splat(10.0)),
+        flk_help_r,
         uv,
         if controls_enabled { Color32::from_rgb(0x88, 0x88, 0x90) } else { Color32::from_rgba_unmultiplied(0x88, 0x88, 0x90, 90) },
     );
-    if let Some(nl) = paint_capcut_combo(ui, "ed_vremflk_lvl", scroll_rect, r2, controls_enabled, state.remove_flickers_level_idx, false, &[0usize, 1, 2], |i| match i {
+    if let Some(nl) = paint_capcut_combo(ui, "ed_vremflk_lvl", scroll_rect, r2, controls_enabled, fx.remove_flickers_level_idx, false, &[0usize, 1, 2], |i| match i {
         0 => "Weak", 1 => "Recommended", _ => "Strong"
     }, fg_color, text_primary, cleartype_text) {
         state.remove_flickers_level_idx = nl;
+        state.mutate_selected_basic_fx(true, |b| b.remove_flickers_level_idx = nl);
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
     *y += 36.0;
 }
@@ -998,8 +1452,9 @@ pub fn render_ai_movement_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.ai_movement_enabled {
+    let chk_state = if fx.ai_movement_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -1008,6 +1463,12 @@ pub fn render_ai_movement_section(
         paint_section_checkbox(ui, "ed_vaimov_chk", chk_rect, scroll_rect, chk_state)
     {
         state.ai_movement_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| {
+            b.ai_movement_enabled = next_enabled;
+            if next_enabled && b.ai_movement_preset_idx == 0 {
+                b.ai_movement_preset_idx = 1;
+            }
+        });
         if next_enabled {
             state.ai_movement_expanded = true;
         }
@@ -1060,6 +1521,12 @@ pub fn render_ai_movement_section(
         state.ai_movement_scale = 50.0;
         state.ai_movement_rotation = 50.0;
         state.ai_movement_distance = 50.0;
+        state.mutate_selected_basic_fx(true, |b| {
+            b.ai_movement_preset_idx = 0;
+            b.ai_movement_scale = 50.0;
+            b.ai_movement_rotation = 50.0;
+            b.ai_movement_distance = 50.0;
+        });
         feedback.pause_playback = true;
     }
 
@@ -1068,7 +1535,8 @@ pub fn render_ai_movement_section(
         return;
     }
 
-    let controls_enabled = state.ai_movement_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.ai_movement_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -1084,7 +1552,7 @@ pub fn render_ai_movement_section(
         let tx = left_x + (col as f32) * (tile_w + tile_gap);
         let ty = y.round() + (row as f32) * 82.0;
         let trect = Rect::from_min_size(Pos2::new(tx, ty), Vec2::splat(tile_w));
-        let selected = state.ai_movement_preset_idx == idx;
+        let selected = fx.ai_movement_preset_idx == idx;
         let thit = trect.intersect(scroll_rect);
         let tresp = if controls_enabled && thit.is_positive() {
             Some(ui.interact(thit, egui::Id::NULL.with(("ed_vaimov_tile", idx)), Sense::click()))
@@ -1117,23 +1585,33 @@ pub fn render_ai_movement_section(
         );
         if tresp.is_some_and(|r| r.clicked()) {
             state.ai_movement_preset_idx = idx;
+            state.mutate_selected_basic_fx(true, |b| b.ai_movement_preset_idx = idx);
             feedback.pause_playback = true;
         }
     }
     *y += 164.0;
 
     // --- 2. `Scale`, `Rotation`, `Distance` sliders ---
-    let mut sc = state.ai_movement_scale;
-    paint_relight_slider(ui, "ed_vaimov_sc", "Scale", &mut sc, 50.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.ai_movement_scale = sc;
+    let mut sc = fx.ai_movement_scale;
+    if paint_relight_slider(ui, "ed_vaimov_sc", "Scale", &mut sc, 50.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.ai_movement_scale = sc;
+        state.mutate_selected_basic_fx(false, |b| b.ai_movement_scale = sc);
+        feedback.pause_playback = true;
+    }
 
-    let mut rot = state.ai_movement_rotation;
-    paint_relight_slider(ui, "ed_vaimov_rot", "Rotation", &mut rot, 50.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.ai_movement_rotation = rot;
+    let mut rot = fx.ai_movement_rotation;
+    if paint_relight_slider(ui, "ed_vaimov_rot", "Rotation", &mut rot, 50.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.ai_movement_rotation = rot;
+        state.mutate_selected_basic_fx(false, |b| b.ai_movement_rotation = rot);
+        feedback.pause_playback = true;
+    }
 
-    let mut dist = state.ai_movement_distance;
-    paint_relight_slider(ui, "ed_vaimov_dist", "Distance", &mut dist, 50.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.ai_movement_distance = dist;
+    let mut dist = fx.ai_movement_distance;
+    if paint_relight_slider(ui, "ed_vaimov_dist", "Distance", &mut dist, 50.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.ai_movement_distance = dist;
+        state.mutate_selected_basic_fx(false, |b| b.ai_movement_distance = dist);
+        feedback.pause_playback = true;
+    }
 }
 
 /// Renders CapCut 10.0 `Video > Basic > Camera tracking` (`[✓] Camera tracking 💎 ▲` + `↺`,
@@ -1166,8 +1644,9 @@ pub fn render_camera_tracking_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.camera_tracking_enabled {
+    let chk_state = if fx.camera_tracking_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -1176,6 +1655,7 @@ pub fn render_camera_tracking_section(
         paint_section_checkbox(ui, "ed_vcamtrk_chk", chk_rect, scroll_rect, chk_state)
     {
         state.camera_tracking_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.camera_tracking_enabled = next_enabled);
         if next_enabled {
             state.camera_tracking_expanded = true;
         }
@@ -1225,6 +1705,11 @@ pub fn render_camera_tracking_section(
     ui.painter().image(editor_icons.insp_reset.id(), reset_r, uv, rtint);
     if rresp.is_some_and(|r| r.clicked()) {
         state.camera_tracking_target_idx = 0;
+        state.mutate_selected_basic_fx(true, |b| {
+            b.camera_tracking_target_idx = 0;
+            b.camera_tracking_roi = [0.5, 0.42, 0.26, 0.30];
+            b.camera_tracking_applied = false;
+        });
         feedback.pause_playback = true;
     }
 
@@ -1233,7 +1718,8 @@ pub fn render_camera_tracking_section(
         return;
     }
 
-    let controls_enabled = state.camera_tracking_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.camera_tracking_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
@@ -1248,7 +1734,7 @@ pub fn render_camera_tracking_section(
     for (idx, label) in ["Face", "Body", "Hand", "Custom"].into_iter().enumerate() {
         let tx = left_x + (idx as f32) * (tile_w + tile_gap);
         let trect = Rect::from_min_size(Pos2::new(tx, y.round()), Vec2::splat(tile_w));
-        let selected = state.camera_tracking_target_idx == idx;
+        let selected = fx.camera_tracking_target_idx == idx;
         let thit = trect.intersect(scroll_rect);
         let tresp = if controls_enabled && thit.is_positive() {
             Some(ui.interact(thit, egui::Id::NULL.with(("ed_vcamtrk_tile", idx)), Sense::click()))
@@ -1318,6 +1804,16 @@ pub fn render_camera_tracking_section(
         );
         if tresp.is_some_and(|r| r.clicked()) {
             state.camera_tracking_target_idx = idx;
+            let preset_roi = match idx {
+                0 => [0.50, 0.34, 0.24, 0.26], // Face (upper center)
+                1 => [0.50, 0.52, 0.36, 0.56], // Body
+                2 => [0.54, 0.58, 0.20, 0.22], // Hand
+                _ => [0.50, 0.50, 0.28, 0.28], // Custom
+            };
+            state.mutate_selected_basic_fx(true, |b| {
+                b.camera_tracking_target_idx = idx;
+                b.camera_tracking_roi = preset_roi;
+            });
             feedback.pause_playback = true;
         }
     }
@@ -1354,6 +1850,7 @@ pub fn render_camera_tracking_section(
     );
     if bresp.is_some_and(|r| r.clicked()) {
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RunCameraTracking);
     }
     *y += 38.0;
 }
@@ -1388,8 +1885,9 @@ pub fn render_motion_blur_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.motion_blur_enabled {
+    let chk_state = if fx.motion_blur_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -1398,19 +1896,27 @@ pub fn render_motion_blur_section(
         paint_section_checkbox(ui, "ed_vmotblur_chk", chk_rect, scroll_rect, chk_state)
     {
         state.motion_blur_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.motion_blur_enabled = next_enabled);
         if next_enabled {
             state.motion_blur_expanded = true;
         }
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     let lbl_x = (chk_rect.max.x + 8.0).round();
     let lbl_w = cleartype_text.measure_width(ui, "Motion blur", 11.5, CtWeight::Medium, text_primary, panel_bg);
     cleartype_text.paint_left_center_w(ui, Pos2::new(lbl_x, hdr_cy), "Motion blur", 11.5, CtWeight::Medium, text_primary, panel_bg);
     let help_x = (lbl_x + lbl_w + 5.0).round();
+    let mb_help_r = Rect::from_min_size(Pos2::new(help_x, (hdr_cy - 5.0).round()), Vec2::splat(10.0));
+    let mb_hhit = mb_help_r.expand(3.0).intersect(scroll_rect);
+    if mb_hhit.is_positive() {
+        ui.interact(mb_hhit, egui::Id::NULL.with("ed_vmotblur_help"), Sense::hover())
+            .on_hover_text(MOTION_BLUR_TOOLTIP);
+    }
     ui.painter().image(
         editor_icons.help_tip.id(),
-        Rect::from_min_size(Pos2::new(help_x, (hdr_cy - 5.0).round()), Vec2::splat(10.0)),
+        mb_help_r,
         uv,
         Color32::from_rgb(0x88, 0x88, 0x90),
     );
@@ -1457,7 +1963,14 @@ pub fn render_motion_blur_section(
         state.motion_blur_blend = 0.0;
         state.motion_blur_dir_idx = 0;
         state.motion_blur_speed_idx = 0;
+        state.mutate_selected_basic_fx(true, |b| {
+            b.motion_blur_blur = 100.0;
+            b.motion_blur_blend = 0.0;
+            b.motion_blur_dir_idx = 0;
+            b.motion_blur_speed_idx = 0;
+        });
         feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
 
     *y += hdr_h;
@@ -1465,45 +1978,62 @@ pub fn render_motion_blur_section(
         return;
     }
 
-    let controls_enabled = state.motion_blur_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.motion_blur_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
         Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
     };
 
-    let mut blur = state.motion_blur_blur;
-    paint_relight_slider(ui, "ed_vmotblur_blur", "Blur", &mut blur, 100.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.motion_blur_blur = blur;
+    let mut blur = fx.motion_blur_blur;
+    if paint_relight_slider(ui, "ed_vmotblur_blur", "Blur", &mut blur, 100.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.motion_blur_blur = blur;
+        state.mutate_selected_basic_fx(false, |b| b.motion_blur_blur = blur);
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
+    }
 
-    let mut blend = state.motion_blur_blend;
-    paint_relight_slider(ui, "ed_vmotblur_blend", "Blend", &mut blend, 0.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
-    state.motion_blur_blend = blend;
+    let mut blend = fx.motion_blur_blend;
+    if paint_relight_slider(ui, "ed_vmotblur_blend", "Blend", &mut blend, 0.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback) {
+        state.motion_blur_blend = blend;
+        state.mutate_selected_basic_fx(false, |b| b.motion_blur_blend = blend);
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
+    }
 
     let combo_x = (left_x + (content_w * 0.36).round()).max(left_x + 64.0);
     let combo_w = (right_x - combo_x).max(100.0);
 
     let r1 = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r1.center().y.round()), "Direction", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(nd) = paint_capcut_combo(ui, "ed_vmotblur_dir", scroll_rect, r1, controls_enabled, state.motion_blur_dir_idx, false, &[0usize, 1, 2], |i| match i {
+    if let Some(nd) = paint_capcut_combo(ui, "ed_vmotblur_dir", scroll_rect, r1, controls_enabled, fx.motion_blur_dir_idx, false, &[0usize, 1, 2], |i| match i {
         0 => "Both", 1 => "Forward", _ => "Backward"
     }, fg_color, text_primary, cleartype_text) {
         state.motion_blur_dir_idx = nd;
+        state.mutate_selected_basic_fx(true, |b| b.motion_blur_dir_idx = nd);
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
     *y += 34.0;
 
     let r2 = Rect::from_min_size(Pos2::new(combo_x, y.round()), Vec2::new(combo_w, 24.0));
     cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, r2.center().y.round()), "Speed", 11.0, CtWeight::Regular, fg_color, panel_bg);
-    if let Some(ns) = paint_capcut_combo(ui, "ed_vmotblur_spd", scroll_rect, r2, controls_enabled, state.motion_blur_speed_idx, false, &[0usize, 1, 2, 3], |i| match i {
+    if let Some(ns) = paint_capcut_combo(ui, "ed_vmotblur_spd", scroll_rect, r2, controls_enabled, fx.motion_blur_speed_idx, false, &[0usize, 1, 2, 3], |i| match i {
         0 => "Once", 1 => "Twice", 2 => "4 times", _ => "6 times"
     }, fg_color, text_primary, cleartype_text) {
         state.motion_blur_speed_idx = ns;
+        state.mutate_selected_basic_fx(true, |b| b.motion_blur_speed_idx = ns);
+        feedback.pause_playback = true;
+        feedback.action = Some(VideoBasicAction::RefreshFxCache);
     }
     *y += 36.0;
 }
 
-/// Renders CapCut 10.0 `Video > Basic > Canvas` (`[✓] Canvas ▲` + `Apply to all`,
-/// full-width combo `None` / `Blur` / `Color` / `Pattern` / `Brand backgrounds`).
+/// Renders CapCut 10.0 `Video > Basic > Canvas` (`VideoBackgroundSettingSubView.qml`:
+/// `[✓] Canvas ▲` + `Apply to all`, full-width combo `None` / `Blur` / `Color` / `Pattern` /
+/// `Brand backgrounds`, plus interactive Blur 4-tile grid, Color rainbow+17 swatches, Pattern 8-tile
+/// grid, and Brand image picker).
 #[allow(clippy::too_many_arguments)]
 pub fn render_canvas_section(
     ui: &mut egui::Ui,
@@ -1530,8 +2060,9 @@ pub fn render_canvas_section(
     let hdr_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, hdr_h));
     let hdr_cy = hdr_rect.center().y.round();
 
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
     let chk_rect = Rect::from_min_size(Pos2::new(left_x, (hdr_cy - 6.0).round()), Vec2::splat(12.0));
-    let chk_state = if state.canvas_enabled {
+    let chk_state = if fx.canvas_enabled {
         UniformScaleCheckState::Checked
     } else {
         UniformScaleCheckState::Unchecked
@@ -1540,6 +2071,7 @@ pub fn render_canvas_section(
         paint_section_checkbox(ui, "ed_vcanvas_chk", chk_rect, scroll_rect, chk_state)
     {
         state.canvas_enabled = next_enabled;
+        state.mutate_selected_basic_fx(true, |b| b.canvas_enabled = next_enabled);
         if next_enabled {
             state.canvas_expanded = true;
         }
@@ -1581,8 +2113,9 @@ pub fn render_canvas_section(
     let btn_bg = if hovered { Color32::from_rgb(0x46, 0x46, 0x4C) } else { Color32::from_rgb(0x38, 0x38, 0x3D) };
     ui.painter().rect_filled(btn_rect, CornerRadius::same(4), btn_bg);
     cleartype_text.paint_center_w(ui, btn_rect.center(), "Apply to all", 10.5, CtWeight::Regular, text_primary, btn_bg);
-    if bresp.is_some_and(|r| r.clicked()) {
+    if bresp.is_some_and(|r| r.clicked()) && state.apply_canvas_to_all() {
         feedback.pause_playback = true;
+        feedback.toast = Some("Canvas applied to all clips");
     }
 
     *y += hdr_h;
@@ -1590,20 +2123,225 @@ pub fn render_canvas_section(
         return;
     }
 
-    let controls_enabled = state.canvas_enabled;
+    let fx = state.selected_basic_fx().cloned().unwrap_or_default();
+    let controls_enabled = fx.canvas_enabled;
     let fg_color = if controls_enabled {
         text_primary
     } else {
         Color32::from_rgba_unmultiplied(text_primary.r(), text_primary.g(), text_primary.b(), 90)
     };
     let combo_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 24.0));
-    if let Some(nm) = paint_capcut_combo(ui, "ed_vcanvas_mode", scroll_rect, combo_rect, controls_enabled, state.canvas_mode_idx, false, &[0usize, 1, 2, 3, 4], |i| match i {
+    if let Some(nm) = paint_capcut_combo(ui, "ed_vcanvas_mode", scroll_rect, combo_rect, controls_enabled, fx.canvas_mode_idx, false, &[0usize, 1, 2, 3, 4], |i| match i {
         0 => "None", 1 => "Blur", 2 => "Color", 3 => "Pattern", _ => "Brand backgrounds"
     }, fg_color, text_primary, cleartype_text) {
         state.canvas_mode_idx = nm;
+        state.mutate_selected_basic_fx(true, |b| b.canvas_mode_idx = nm);
         feedback.pause_playback = true;
     }
-    *y += 38.0;
+    *y += 34.0;
+
+    // --- Canvas sub-panels matching `VideoBackgroundSettingSubView.qml` ---
+    match fx.canvas_mode_idx {
+        // 1: Blur (4 blur strength tiles: 1/16, 6/16, 12/16, 16/16)
+        1 => {
+            let gap = 8.0;
+            let tw = ((content_w - gap * 3.0) / 4.0).floor().max(48.0);
+            let th = 54.0;
+            let labels = ["Subtle", "Light", "Medium", "Strong"];
+            let shades = [0x58u8, 0x4C, 0x40, 0x34];
+            for idx in 0..4usize {
+                let tx = left_x + (idx as f32) * (tw + gap);
+                let trect = Rect::from_min_size(Pos2::new(tx, y.round()), Vec2::new(tw, th));
+                let sel = fx.canvas_blur_idx == idx;
+                let thit = trect.intersect(scroll_rect);
+                let tresp = if controls_enabled && thit.is_positive() {
+                    Some(ui.interact(thit, egui::Id::NULL.with(("ed_vcanvas_blur", idx)), Sense::click()))
+                } else {
+                    None
+                };
+                if tresp.as_ref().is_some_and(egui::Response::hovered) {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let s = shades[idx];
+                ui.painter().rect(
+                    trect,
+                    CornerRadius::same(6),
+                    Color32::from_rgb(s, s + 4, s + 10),
+                    if sel { Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)) } else { Stroke::NONE },
+                    StrokeKind::Inside,
+                );
+                // Soft concentric blur rings icon inside tile
+                let c = trect.center();
+                let ring_r = 6.0 + (idx as f32) * 3.5;
+                ui.painter().circle_filled(c, ring_r, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 28));
+                ui.painter().circle_filled(c, ring_r * 0.55, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 52));
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(trect.center().x, trect.max.y + 11.0),
+                    labels[idx],
+                    10.0,
+                    CtWeight::Regular,
+                    if sel { fg_color } else { Color32::from_rgb(0x98, 0x98, 0xA0) },
+                    panel_bg,
+                );
+                if tresp.is_some_and(|r| r.clicked()) {
+                    state.mutate_selected_basic_fx(true, |b| b.canvas_blur_idx = idx);
+                    feedback.pause_playback = true;
+                }
+            }
+            *y += th + 26.0;
+        }
+        // 2: Color (Index 0 = Rainbow custom color picker + 17 CapCut swatches, 30×30)
+        2 => {
+            let sw_sz = 30.0;
+            let gap = 8.0;
+            let cols = ((content_w + gap) / (sw_sz + gap)).floor().max(6.0) as usize;
+            let cpop_id = egui::Id::NULL.with("ed_vcanvas_col_open");
+            let mut cpop_open = controls_enabled && ui.ctx().data(|d| d.get_temp::<bool>(cpop_id)).unwrap_or(false);
+            let mut rainbow_rect = Rect::NOTHING;
+
+            for slot in 0..=CANVAS_COLOR_SWATCHES.len() {
+                let row = slot / cols;
+                let col = slot % cols;
+                let sx = left_x + (col as f32) * (sw_sz + gap);
+                let sy = y.round() + (row as f32) * (sw_sz + gap);
+                let sr = Rect::from_min_size(Pos2::new(sx, sy), Vec2::splat(sw_sz));
+                let shit = sr.intersect(scroll_rect);
+                let sresp = if controls_enabled && shit.is_positive() {
+                    Some(ui.interact(shit, egui::Id::NULL.with(("ed_vcanvas_sw", slot)), Sense::click()))
+                } else {
+                    None
+                };
+                if sresp.as_ref().is_some_and(egui::Response::hovered) {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if slot == 0 {
+                    rainbow_rect = sr;
+                    let mut m = egui::Mesh::default();
+                    m.colored_vertex(sr.left_top(), Color32::from_rgb(0xFF, 0x4D, 0x6D));
+                    m.colored_vertex(sr.right_top(), Color32::from_rgb(0xFF, 0xD1, 0x66));
+                    m.colored_vertex(sr.right_bottom(), Color32::from_rgb(0x06, 0xD6, 0xA0));
+                    m.colored_vertex(sr.left_bottom(), Color32::from_rgb(0x43, 0x61, 0xEE));
+                    m.add_triangle(0, 1, 2);
+                    m.add_triangle(0, 2, 3);
+                    ui.painter().add(m);
+                    ui.painter().rect_stroke(sr, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgb(0x52, 0x52, 0x5A)), StrokeKind::Inside);
+                    if sresp.is_some_and(|r| r.clicked()) {
+                        cpop_open = !cpop_open;
+                        ui.ctx().data_mut(|d| d.insert_temp(cpop_id, cpop_open));
+                    }
+                } else {
+                    let sw = CANVAS_COLOR_SWATCHES[slot - 1];
+                    let sel = fx.canvas_color_rgb == sw;
+                    ui.painter().rect(
+                        sr,
+                        CornerRadius::same(4),
+                        Color32::from_rgb(sw[0], sw[1], sw[2]),
+                        if sel { Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)) } else { Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)) },
+                        StrokeKind::Inside,
+                    );
+                    if sresp.is_some_and(|r| r.clicked()) {
+                        state.mutate_selected_basic_fx(true, |b| b.canvas_color_rgb = sw);
+                        feedback.pause_playback = true;
+                    }
+                }
+            }
+            if cpop_open
+                && let Some(new_rgb) = paint_color_picker_popup(ui, "ed_vcanvas_cpicker", fx.canvas_color_rgb, rainbow_rect, cpop_id, text_primary, cleartype_text)
+            {
+                state.mutate_selected_basic_fx(true, |b| b.canvas_color_rgb = new_rgb);
+                feedback.pause_playback = true;
+            }
+            let total_rows = (CANVAS_COLOR_SWATCHES.len() + 1).div_ceil(cols);
+            *y += (total_rows as f32) * (sw_sz + gap) + 6.0;
+        }
+        // 3: Pattern (8 procedural visual pattern tiles in 4x2 grid)
+        3 => {
+            let gap = 8.0;
+            let tw = ((content_w - gap * 3.0) / 4.0).floor().max(48.0);
+            let th = 44.0;
+            for (idx, (label, c1, c2)) in CANVAS_PATTERN_PRESETS.into_iter().enumerate() {
+                let row = idx / 4;
+                let col = idx % 4;
+                let tx = left_x + (col as f32) * (tw + gap);
+                let ty = y.round() + (row as f32) * (th + 22.0);
+                let trect = Rect::from_min_size(Pos2::new(tx, ty), Vec2::new(tw, th));
+                let sel = fx.canvas_pattern_idx == idx;
+                let thit = trect.intersect(scroll_rect);
+                let tresp = if controls_enabled && thit.is_positive() {
+                    Some(ui.interact(thit, egui::Id::NULL.with(("ed_vcanvas_pat", idx)), Sense::click()))
+                } else {
+                    None
+                };
+                if tresp.as_ref().is_some_and(egui::Response::hovered) {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let mut m = egui::Mesh::default();
+                let top_c = Color32::from_rgb(c1[0], c1[1], c1[2]);
+                let bot_c = Color32::from_rgb(c2[0], c2[1], c2[2]);
+                m.colored_vertex(trect.left_top(), top_c);
+                m.colored_vertex(trect.right_top(), top_c);
+                m.colored_vertex(trect.right_bottom(), bot_c);
+                m.colored_vertex(trect.left_bottom(), bot_c);
+                m.add_triangle(0, 1, 2);
+                m.add_triangle(0, 2, 3);
+                ui.painter().add(m);
+                ui.painter().rect_stroke(
+                    trect,
+                    CornerRadius::same(5),
+                    if sel { Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)) } else { Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x44)) },
+                    StrokeKind::Inside,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(trect.center().x, trect.max.y + 10.0),
+                    label,
+                    9.5,
+                    CtWeight::Regular,
+                    if sel { fg_color } else { Color32::from_rgb(0x98, 0x98, 0xA0) },
+                    panel_bg,
+                );
+                if tresp.is_some_and(|r| r.clicked()) {
+                    state.mutate_selected_basic_fx(true, |b| b.canvas_pattern_idx = idx);
+                    feedback.pause_playback = true;
+                }
+            }
+            *y += 2.0 * (th + 22.0) + 4.0;
+        }
+        // 4: Brand backgrounds (Import custom background image + status)
+        4 => {
+            let imp_rect = Rect::from_min_size(Pos2::new(left_x, y.round()), Vec2::new(content_w, 28.0));
+            let ihit = imp_rect.intersect(scroll_rect);
+            let iresp = if controls_enabled && ihit.is_positive() {
+                Some(ui.interact(ihit, egui::Id::NULL.with("ed_vcanvas_brand_imp"), Sense::click()))
+            } else {
+                None
+            };
+            if iresp.as_ref().is_some_and(egui::Response::hovered) {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let ibg = if iresp.as_ref().is_some_and(egui::Response::hovered) {
+                Color32::from_rgb(0x42, 0x42, 0x48)
+            } else {
+                Color32::from_rgb(0x34, 0x34, 0x3A)
+            };
+            ui.painter().rect_filled(imp_rect, CornerRadius::same(5), ibg);
+            let btn_lbl = fx
+                .canvas_brand_image_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()))
+                .map_or_else(|| "+ Import brand background image".to_owned(), |n| format!("Brand: {n}"));
+            cleartype_text.paint_center_w(ui, imp_rect.center(), &btn_lbl, 11.0, CtWeight::Medium, fg_color, ibg);
+            if iresp.is_some_and(|r| r.clicked()) {
+                feedback.pause_playback = true;
+                feedback.action = Some(VideoBasicAction::PickCanvasBrandImage);
+            }
+            *y += 40.0;
+        }
+        _ => {
+            *y += 4.0;
+        }
+    }
 }
 
 const STROKE_PRESETS: [(&str, bool, [u8; 3]); 8] = [
@@ -1749,15 +2487,15 @@ pub fn render_remove_bg_stroke_section(
     *y += 168.0;
     if state.remove_bg_stroke_idx > 0 {
         let mut sz = state.remove_bg_stroke_size;
-        paint_relight_slider(ui, "ed_vremovebg_st_sz", "Size", &mut sz, 35.0, false, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+        paint_relight_slider(ui, "ed_vremovebg_st_sz", "Size", &mut sz, 35.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.remove_bg_stroke_size = sz;
 
         let mut sp = state.remove_bg_stroke_spacing;
-        paint_relight_slider(ui, "ed_vremovebg_st_sp", "Spacing", &mut sp, 25.0, false, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+        paint_relight_slider(ui, "ed_vremovebg_st_sp", "Spacing", &mut sp, 25.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.remove_bg_stroke_spacing = sp;
 
         let mut tx = state.remove_bg_stroke_texture;
-        paint_relight_slider(ui, "ed_vremovebg_st_tx", "Object texture", &mut tx, 60.0, false, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+        paint_relight_slider(ui, "ed_vremovebg_st_tx", "Object texture", &mut tx, 60.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.remove_bg_stroke_texture = tx;
     }
 }
@@ -1950,7 +2688,7 @@ pub fn render_custom_removal_section(
     *y += 38.0;
 
     let mut sz = state.custom_removal_size;
-    paint_relight_slider(ui, "ed_vcustrem_sz", "Size", &mut sz, 20.0, false, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+    paint_relight_slider(ui, "ed_vcustrem_sz", "Size", &mut sz, 20.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
     state.custom_removal_size = sz;
 
     let btn_w = 76.0;
@@ -2135,11 +2873,11 @@ pub fn render_chroma_key_section(
     };
 
     let mut int = state.chroma_key_intensity;
-    paint_relight_slider(ui, "ed_vchroma_int", "Intensity", &mut int, 20.0, true, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
+    paint_relight_slider(ui, "ed_vchroma_int", "Intensity", &mut int, 20.0, None, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
     state.chroma_key_intensity = int;
 
     let mut sh = state.chroma_key_shadow;
-    paint_relight_slider(ui, "ed_vchroma_sh", "Shadow", &mut sh, 0.0, true, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
+    paint_relight_slider(ui, "ed_vchroma_sh", "Shadow", &mut sh, 0.0, None, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
     state.chroma_key_shadow = sh;
 
     // `Feather edge` + `Free` pill
@@ -2150,7 +2888,7 @@ pub fn render_chroma_key_section(
     ui.painter().rect_filled(fe_brect, CornerRadius::same(4), bfill);
     cleartype_text.paint_center_w(ui, fe_brect.center(), "Free", 9.0, CtWeight::SemiBold, Color32::WHITE, bfill);
     let mut fe = state.chroma_key_feather;
-    paint_relight_slider(ui, "ed_vchroma_fe", "Feather edge", &mut fe, 0.0, true, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
+    paint_relight_slider(ui, "ed_vchroma_fe", "Feather edge", &mut fe, 0.0, None, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
     state.chroma_key_feather = fe;
 
     // `Clean up edge` + 💎 badge
@@ -2163,7 +2901,7 @@ pub fn render_chroma_key_section(
         Color32::WHITE,
     );
     let mut cu = state.chroma_key_cleanup;
-    paint_relight_slider(ui, "ed_vchroma_cu", "Clean up edge", &mut cu, 0.0, true, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
+    paint_relight_slider(ui, "ed_vchroma_cu", "Clean up edge", &mut cu, 0.0, None, scroll_rect, left_x, right_x, y, panel_bg, s_fg, sliders_enabled, cleartype_text, state, feedback);
     state.chroma_key_cleanup = cu;
 }
 
@@ -2333,11 +3071,11 @@ pub fn render_mask_settings_and_track(
 
         // `Feather` & `Round corners`
         let mut fe = state.mask_feather;
-        paint_relight_slider(ui, "ed_vmask_fe", "Feather", &mut fe, 0.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+        paint_relight_slider(ui, "ed_vmask_fe", "Feather", &mut fe, 0.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.mask_feather = fe;
 
         let mut rc = state.mask_round_corners;
-        paint_relight_slider(ui, "ed_vmask_rc", "Round corners", &mut rc, 0.0, true, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
+        paint_relight_slider(ui, "ed_vmask_rc", "Round corners", &mut rc, 0.0, None, scroll_rect, left_x, right_x, y, panel_bg, fg_color, controls_enabled, cleartype_text, state, feedback);
         state.mask_round_corners = rc;
     }
 

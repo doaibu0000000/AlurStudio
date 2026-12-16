@@ -231,7 +231,7 @@ impl EditorWorkspaceState {
             project_inspector_tab: ProjectInspectorTab::Project,
             global_edits: [false; 6],
             transform_expanded: true,
-            blend_expanded: true,
+            blend_expanded: false,
             stabilize_expanded: false,
             enhance_quality_expanded: false,
             reduce_image_noise_expanded: false,

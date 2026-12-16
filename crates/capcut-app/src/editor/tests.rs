@@ -9612,3 +9612,171 @@ fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
     });
     out.textures_delta.clear();
 }
+
+#[test]
+fn video_basic_inspector_all_18_sections_ui_workers_and_export_parity() {
+    use capcut_core::editor::{
+        VideoBlendMode, VideoEnhanceQualityLevel, VideoOpticalFlowFps, VideoReduceNoiseLevel,
+        VideoStabilizeLevel,
+    };
+    use ::timeline::{AiRemoveBrushStroke, RelightPresetRecord};
+    use crate::export_dialog::{
+        build_ffmpeg_video_args, build_timeline_export_snapshot, ExportSettings,
+    };
+    use crate::video_blend_ui::ENHANCE_QUALITY_LEVEL_TOOLTIP;
+    use crate::video_relight_ui::{
+        EYE_CONTACT_TOOLTIP, MOTION_BLUR_TOOLTIP, REMOVE_FLICKERS_LEVEL_TOOLTIP,
+    };
+
+    // 1. Exact CapCut 10.0 `Resources/po/en.po` tooltip strings are present & non-empty.
+    assert!(ENHANCE_QUALITY_LEVEL_TOOLTIP.contains("HD"));
+    assert!(EYE_CONTACT_TOOLTIP.contains("Redirect your gaze"));
+    assert!(REMOVE_FLICKERS_LEVEL_TOOLTIP.contains("Weaker"));
+    assert!(MOTION_BLUR_TOOLTIP.contains("optical flow"));
+
+    let mut st = EditorWorkspaceState::new_project("VideoBasicE2E", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "16:30:00".to_owned(),
+    );
+    let cid = st.add_media_to_timeline(mid, 0.0, 1.0, "16:30:01".to_owned()).unwrap();
+    st.select_single_timeline_clip(cid);
+
+    // 2. FFmpeg processing plan builds real filters for ALL heavy Video > Basic effects.
+    assert!(st.mutate_selected_clip_quick_tools(true, |q| {
+        q.stabilize = true;
+        q.stabilize_level = VideoStabilizeLevel::MostStable;
+        q.enhance_quality = true;
+        q.enhance_quality_level = VideoEnhanceQualityLevel::Uhd;
+        q.reduce_image_noise = true;
+        q.reduce_image_noise_level = VideoReduceNoiseLevel::Strong;
+        q.optical_flow = true;
+        q.optical_flow_fps = VideoOpticalFlowFps::Fps60;
+    }));
+    assert!(st.mutate_selected_basic_fx(true, |fx| {
+        fx.remove_flickers_enabled = true;
+        fx.remove_flickers_mode_idx = 1;
+        fx.remove_flickers_level_idx = 2;
+        fx.motion_blur_enabled = true;
+        fx.motion_blur_blur = 60.0;
+        fx.motion_blur_blend = 40.0;
+        fx.motion_blur_dir_idx = 1;
+        fx.ai_remove_enabled = true;
+        fx.ai_remove_applied = true;
+        fx.ai_remove_strokes.push(AiRemoveBrushStroke {
+            x_norm: 0.5,
+            y_norm: 0.5,
+            radius_norm: 0.06,
+        });
+        fx.ai_expand_enabled = true;
+        fx.ai_expand_applied = true;
+        fx.ai_expand_aspect_idx = 2; // 16:9 / 9:16
+        fx.ai_remix_enabled = true;
+        fx.ai_remix_local_style = Some("vintage".to_owned());
+    }));
+    let clip = st.selected_timeline_clip().unwrap();
+    let plan = build_video_fx_ffmpeg_plan(clip, 1920, 1080, false).expect("plan must be active");
+    assert!(plan.needs_vidstab);
+    assert_eq!(plan.vidstab_smoothing, 24);
+    assert_eq!(plan.vidstab_zoom, 8);
+    let joined = plan.vf_chain.join(",");
+    assert!(joined.contains("unsharp="), "Enhance quality filter missing: {joined}");
+    assert!(joined.contains("hqdn3d=8:6:10:8"), "Reduce noise Strong missing: {joined}");
+    assert!(joined.contains("deflicker=mode=gm:size=15"), "Remove flickers missing: {joined}");
+    assert!(joined.contains("tmix=frames="), "Motion blur tmix missing: {joined}");
+    assert!(joined.contains("minterpolate=fps=60"), "Optical flow minterpolate missing: {joined}");
+    assert!(joined.contains("delogo="), "AI remove delogo missing: {joined}");
+    assert!(joined.contains("colorchannelmixer="), "AI remix vintage missing: {joined}");
+    assert!(plan.ai_expand_dims.is_some(), "AI expand output dims missing");
+
+    // 3. Export parity: Blend modes (including LinearBurn `all_expr`), Canvas Blur/Color, Relight,
+    //    AI movement, and inline FFmpeg fallbacks all appear in `build_ffmpeg_video_args`.
+    assert!(st.mutate_selected_basic_fx(false, |fx| {
+        fx.relight_enabled = true;
+        fx.canvas_enabled = true;
+        fx.canvas_mode_idx = 2; // Color
+        fx.canvas_color_rgb = [0x11, 0x22, 0x33];
+        fx.ai_movement_enabled = true;
+        fx.ai_movement_preset_idx = 1; // Dynamic
+    }));
+    for mode in [VideoBlendMode::Multiply, VideoBlendMode::Screen, VideoBlendMode::LinearBurn] {
+        st.timeline_clips[0].blend.enabled = true;
+        st.timeline_clips[0].blend.mode = mode;
+        st.timeline_clips[0].blend.opacity = 75.0;
+        let snap = build_timeline_export_snapshot(&st);
+        let args = build_ffmpeg_video_args(
+            &snap,
+            &ExportSettings::default(),
+            &[true],
+            std::path::Path::new("C:/tmp/export_basic_fx.mp4"),
+        );
+        let fc_idx = args.iter().position(|a| a == "-filter_complex").expect("filter_complex");
+        let fc = &args[fc_idx + 1];
+        assert!(fc.contains("color=c=#112233"), "Canvas Color missing in export: {fc}");
+        assert!(fc.contains("colorbalance="), "Relight colorbalance missing in export: {fc}");
+        assert!(fc.contains("sin(2*PI*"), "AI movement motion expr missing in export: {fc}");
+        if let Some(m) = mode.ffmpeg_blend_mode() {
+            assert!(fc.contains(&format!("blend=all_mode={m}:all_opacity=0.7500")), "Blend {m} missing: {fc}");
+        } else {
+            assert!(fc.contains("blend=all_expr='max(A+B-255,0)':all_opacity=0.7500"), "LinearBurn missing: {fc}");
+        }
+    }
+
+    // 4. Headless UI render across ALL 18 `Video > Basic` sections expanded (and Canvas Blur/Color/Pattern/Brand)
+    //    plus Timeline effect badge pill rendering — guarantees zero layout panics.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    ui_st.video_fx_progress.insert(cid, ("Enhancing".to_owned(), 62));
+    st.transform_expanded = true;
+    st.blend_expanded = true;
+    st.stabilize_expanded = true;
+    st.enhance_quality_expanded = true;
+    st.reduce_image_noise_expanded = true;
+    st.optical_flow_expanded = true;
+    st.ai_remove_expanded = true;
+    st.ai_expand_expanded = true;
+    st.ai_remix_expanded = true;
+    st.lip_sync_expanded = true;
+    st.relight_expanded = true;
+    st.auto_reframe_expanded = true;
+    st.remove_flickers_expanded = true;
+    st.ai_movement_expanded = true;
+    st.camera_tracking_expanded = true;
+    st.motion_blur_expanded = true;
+    st.canvas_expanded = true;
+
+    let saved_relight = vec![RelightPresetRecord::from_light(
+        "Custom 1".to_owned(),
+        &st.selected_basic_fx().unwrap().active_relight_light(),
+    )];
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0));
+    let insp_rect = Rect::from_min_size(Pos2::new(900.0, 44.0), Vec2::new(360.0, 820.0));
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 520.0), Vec2::new(880.0, 360.0));
+    let mut scroll_y = 0.0_f32;
+    let mut tab_scroll_x = 0.0_f32;
+    for canvas_mode in 0..=4 {
+        let _ = st.mutate_selected_basic_fx(false, |fx| fx.canvas_mode_idx = canvas_mode);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(win), ..Default::default() }, |ui| {
+            let _ = video_inspector::show_video_inspector_panel(
+                ui,
+                insp_rect,
+                &mut st,
+                &mut scroll_y,
+                &mut tab_scroll_x,
+                &saved_relight,
+                &icons,
+                &mut ct,
+            );
+            show_timeline_panel(ui, tl_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    }
+}

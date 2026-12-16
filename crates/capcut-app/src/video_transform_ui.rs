@@ -20,6 +20,30 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::editor_icons::EditorIconTextures;
 
+/// Action requests emitted by `Video > Basic` controls to the editor shell (`editor/mod.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoBasicAction {
+    /// Content-addressed FFmpeg background processing (`Stabilize`, `Enhance quality`,
+    /// `Reduce image noise`, `Optical flow`, `Remove flickers`, `Motion blur`).
+    RefreshFxCache,
+    /// `AI remove` -> `✦ Remove` clicked (local delogo/inpainting on brushed strokes).
+    RunAiRemove,
+    /// `AI expand` -> `✦ Generate` clicked (local aspect canvas expansion).
+    RunAiExpand,
+    /// `AI remix` -> `✦ Generate` clicked (local style prompt or honest cloud-limit toast).
+    RunAiRemix,
+    /// `Lip sync` -> `✦ Generate` clicked (local SAPI voice synthesis + honest video note).
+    RunLipSync,
+    /// `Relight` -> `Save as preset` clicked (`relight_presets.json`).
+    SaveRelightPreset,
+    /// `Auto reframe` -> `Apply` clicked (background saliency tracking + smooth reframing).
+    RunAutoReframe,
+    /// `Camera tracking` -> `Start` clicked (background template matching + lock-on keyframes).
+    RunCameraTracking,
+    /// `Canvas > Brand backgrounds` -> `Import image` clicked (Win32 image file picker).
+    PickCanvasBrandImage,
+}
+
 /// Side-effect signals emitted by the Video Inspector back to the editor shell (`appContext`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct VideoInspectorFeedback {
@@ -29,6 +53,8 @@ pub struct VideoInspectorFeedback {
     pub seeked_playhead: bool,
     /// Optional status toast (e.g. `"Maximum scale reached"` from `maxScaleToast`).
     pub toast: Option<&'static str>,
+    /// Optional background processing or persistence action requested by `Video > Basic`.
+    pub action: Option<VideoBasicAction>,
 }
 
 /// CapCut 10.0 `VESlider` linear mapping for Scale (`1%..=500%` track; values `> 500%` pin at `1.0`).

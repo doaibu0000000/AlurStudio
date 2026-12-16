@@ -2855,3 +2855,162 @@ fn capcut_10_timeline_clip_menu_domain_ops_all_work_with_undo() {
     assert_eq!(st.apply_saved_preset_to_selected_clips(&parsed[0]), 1);
     assert_eq!(st.selected_timeline_clip().unwrap().meta.restore_lut.as_deref(), Some("Rec709"));
 }
+
+#[test]
+fn video_basic_inspector_all_18_sections_domain_undo_cv_and_relight_keyframes() {
+    let mut st = EditorWorkspaceState::new_project("VideoBasicAll18", "C:/Drafts");
+    // CapCut 10.0 default: Blend starts collapsed (`VideoBlendGroupView { collapsed: true }`).
+    assert!(!st.blend_expanded);
+
+    let m1 = st.add_imported_media(
+        "C:/Videos/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "16:00:00".to_owned(),
+    );
+    let m2 = st.add_imported_media(
+        "C:/Videos/b.mp4".to_owned(),
+        "b.mp4".to_owned(),
+        MediaAssetKind::Video,
+        8.0,
+        1920,
+        1080,
+        30.0,
+        "16:00:01".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "16:00:02".to_owned()).unwrap();
+    let c2 = st.add_media_to_timeline(m2, 0.0, 1.0, "16:00:03".to_owned()).unwrap();
+
+    // 1. Per-clip isolation + atomic Undo/Redo + active effect pills (`active_effect_badges`).
+    st.select_single_timeline_clip(c1);
+    assert!(st.mutate_selected_clip_quick_tools(true, |q| q.enhance_quality = true));
+    assert!(st.mutate_selected_basic_fx(true, |fx| {
+        fx.eye_contact_enabled = true;
+        fx.remove_flickers_enabled = true;
+        fx.motion_blur_enabled = true;
+    }));
+    let clip1 = st.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+    let clip2 = st.timeline_clips.iter().find(|c| c.id == c2).unwrap();
+    let badges1 = clip1.active_effect_badges();
+    assert!(badges1.contains(&"Enhance quality"));
+    assert!(badges1.contains(&"Eye contact"));
+    assert!(badges1.contains(&"Remove flickers"));
+    assert!(badges1.contains(&"Motion blur"));
+    assert!(clip2.active_effect_badges().is_empty(), "clip 2 must stay isolated");
+    assert!(clip1.video_fx_processing_signature("C:/Videos/a.mp4").is_some());
+    assert!(clip2.video_fx_processing_signature("C:/Videos/b.mp4").is_none());
+
+    // Undo reverts basic_fx cleanly while keeping clip 1's enhance_quality until next Undo.
+    assert!(st.undo_timeline());
+    assert!(!st.selected_basic_fx().unwrap().eye_contact_enabled);
+    assert!(st.undo_timeline());
+    assert!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().active_effect_badges().is_empty());
+
+    // 2. Relight multi-light keyframes (`< ◇ >` toggle, interpolate, jump) + JSON preset round-trip.
+    st.select_single_timeline_clip(c1);
+    let c1_start = st.timeline_clips.iter().find(|c| c.id == c1).unwrap().start_secs;
+    st.timeline_playhead_secs = c1_start + 1.0;
+    assert!(st.mutate_selected_basic_fx(true, |fx| {
+        fx.relight_enabled = true;
+        fx.relight_light_idx = 0;
+        fx.relight_lights[0].intensity = 20.0;
+    }));
+    assert!(st.toggle_relight_keyframe_at_playhead(RelightKeyframeField::Intensity));
+    st.timeline_playhead_secs = c1_start + 5.0;
+    assert!(st.set_selected_relight_value(RelightKeyframeField::Intensity, 80.0, None, true));
+    let nav_at_5 = st.relight_keyframe_nav_state(RelightKeyframeField::Intensity);
+    assert!(nav_at_5.enabled && nav_at_5.at_keyframe && nav_at_5.has_prev && !nav_at_5.has_next);
+    // Midpoint t=c1_start+3.0s interpolates linearly halfway between 20.0 and 80.0 -> 50.0.
+    let eval_mid = effective_relight_lights_at(
+        st.timeline_clips.iter().find(|c| c.id == c1).unwrap(),
+        c1_start + 3.0,
+    );
+    assert_eq!(eval_mid.len(), 2);
+    assert!((eval_mid[0].intensity - 50.0).abs() < 1e-3);
+    // Jump previous keyframe returns playhead to c1_start + 1.0s.
+    assert!(st.jump_relight_keyframe(RelightKeyframeField::Intensity, false));
+    assert!((st.timeline_playhead_secs - (c1_start + 1.0)).abs() < 1e-4);
+
+    let rec = RelightPresetRecord::from_light(
+        "Studio \"Warm\"".to_owned(),
+        &st.selected_basic_fx().unwrap().relight_lights[0],
+    );
+    let json = serialize_relight_presets_json(std::slice::from_ref(&rec));
+    let parsed = parse_relight_presets_json(&json);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].name, "Studio \"Warm\"");
+    assert_eq!(parsed[0].color_rgb, rec.color_rgb);
+
+    // 3. AI movement procedural curves (`Dynamic`, `Zoom`, `Shake`, `Soft`) produce non-trivial motion.
+    for preset in 1..=4 {
+        assert!(st.mutate_selected_basic_fx(false, |fx| {
+            fx.ai_movement_enabled = true;
+            fx.ai_movement_preset_idx = preset;
+            fx.ai_movement_scale = 50.0;
+            fx.ai_movement_rotation = 30.0;
+            fx.ai_movement_distance = 60.0;
+        }));
+        let clip_now = st.timeline_clips.iter().find(|c| c.id == c1).unwrap();
+        let mv = effective_ai_movement_offset(clip_now, c1_start + 1.37);
+        assert_ne!(mv, AiMovementOffset::default(), "AI movement preset {preset} must animate");
+    }
+
+    // 4. Canvas `Apply to all` copies to all unlocked visual clips and respects locked tracks!
+    assert!(st.mutate_selected_basic_fx(true, |fx| {
+        fx.canvas_enabled = true;
+        fx.canvas_mode_idx = 2; // Color
+        fx.canvas_color_rgb = [0x12, 0x34, 0x56];
+    }));
+    assert!(st.apply_canvas_to_all());
+    let c2_fx = &st.timeline_clips.iter().find(|c| c.id == c2).unwrap().meta.basic_fx;
+    assert!(c2_fx.canvas_enabled);
+    assert_eq!(c2_fx.canvas_mode_idx, 2);
+    assert_eq!(c2_fx.canvas_color_rgb, [0x12, 0x34, 0x56]);
+
+    // 5. Pure-Rust CV `Camera tracking` template tracker tracks a moving bright block accurately.
+    const W: usize = 64;
+    const H: usize = 48;
+    let mut frames = Vec::new();
+    for f in 0..6 {
+        let mut buf = vec![20u8; W * H];
+        let bx = 14 + f * 5;
+        let by = 16 + f * 2;
+        for y in by..(by + 10) {
+            for x in bx..(bx + 10) {
+                buf[y * W + x] = 235;
+            }
+        }
+        frames.push(buf);
+    }
+    let init_roi = [
+        (14.0 + 5.0) / (W as f32),
+        (16.0 + 5.0) / (H as f32),
+        10.0 / (W as f32),
+        10.0 / (H as f32),
+    ];
+    let tracked = track_template_sequence_luma(&frames, W, H, init_roi);
+    assert_eq!(tracked.len(), 6);
+    let expected_end_x = (14.0 + 25.0 + 5.0) / (W as f32);
+    assert!(
+        (tracked[5].0 - expected_end_x).abs() < 0.06,
+        "tracker must follow moving target (expected ~{expected_end_x:.3}, got {:.3})",
+        tracked[5].0
+    );
+
+    // 6. Pure-Rust CV `Auto reframe` saliency tracker pulls center toward bright moving subject.
+    let sal = analyze_saliency_centers_luma(&frames, W, H, 1, 1);
+    assert_eq!(sal.len(), 6);
+    assert!(sal[5].0 > sal[0].0, "saliency center must shift right with moving subject");
+    assert!(st.apply_auto_reframe_result(c1, 135.0, vec![(0.0, 0.0, 0.0), (5.0, -120.0, 0.0)], Some("9:16")));
+    assert_eq!(st.details.aspect_ratio, "9:16");
+    assert_eq!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().transform_keyframes.pos_x.len(), 2);
+
+    // 7. Local AI remix style keyword detector.
+    assert_eq!(detect_local_ai_remix_style("Make this cinematic noir"), Some("cinematic"));
+    assert_eq!(detect_local_ai_remix_style("black and white film"), Some("bw"));
+    assert_eq!(detect_local_ai_remix_style("replace background dog with dragon"), None);
+}
