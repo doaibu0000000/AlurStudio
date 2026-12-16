@@ -842,6 +842,46 @@ fn paint_menu_shortcut_keycaps(
     }
 }
 
+/// Consumes mouse-wheel scroll events at the top of the Editor frame whenever a foreground
+/// context menu (`tl_clip_ctx_menu` or `media_ctx_menu`) is open:
+/// - Applies vertical wheel scroll to `tl_clip_ctx_menu.scroll_y` when hovering the clip menu.
+/// - Clears `smooth_scroll_delta`, `raw_scroll_delta`, and `Event::MouseWheel` so NONE of the
+///   docked background panels (`Video Inspector`, `Timeline`, `Media`, `Player`, spinboxes)
+///   scroll behind the open popup menu (matching native Windows/Qt `LVMenu` modal wheel capture).
+pub(super) fn consume_foreground_context_menu_scroll(
+    ctx: &egui::Context,
+    parent_rect: Rect,
+    ui_state: &mut EditorUiState,
+) {
+    if !ui_state.tl_clip_ctx_menu.open && !ui_state.media_ctx_menu.open {
+        return;
+    }
+    let (pointer_pos, dy) = ctx.input(|i| {
+        (
+            i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
+            i.smooth_scroll_delta.y,
+        )
+    });
+    if ui_state.tl_clip_ctx_menu.open {
+        let (menu_rect, scrollable) =
+            compute_timeline_clip_menu_rect(ui_state.tl_clip_ctx_menu.anchor, parent_rect);
+        let max_scroll = (TL_CTX_MENU_FULL_HEIGHT - menu_rect.height()).max(0.0);
+        if scrollable && max_scroll > 0.5 && pointer_pos.is_some_and(|p| menu_rect.contains(p)) {
+            if dy.abs() > 0.1 {
+                ui_state.tl_clip_ctx_menu.scroll_y =
+                    (ui_state.tl_clip_ctx_menu.scroll_y - dy).clamp(0.0, max_scroll);
+            }
+        } else if !scrollable {
+            ui_state.tl_clip_ctx_menu.scroll_y = 0.0;
+        }
+    }
+    ctx.input_mut(|i| {
+        i.smooth_scroll_delta = Vec2::ZERO;
+        i.events
+            .retain(|ev| !matches!(ev, egui::Event::MouseWheel { .. }));
+    });
+}
+
 /// Renders CapCut 10.0's Timeline Clip right-click context menu (`306×955`, 33 items, 6 submenus)
 /// and dispatches every triggered action cleanly.
 pub(super) fn show_timeline_clip_context_menu(
