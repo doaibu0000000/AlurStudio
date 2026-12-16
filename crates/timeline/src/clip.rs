@@ -882,16 +882,41 @@ impl CaptionStyle {
     }
 }
 
-/// A timed caption/subtitle segment on the Timeline (`LVColor.Track_Brown` `#9C4937` bar,
-/// matching CapCut 10.0 `Auto captions` / `Auto lyrics` / `Local captions`).
+/// Default duration in seconds when inserting `Text > Add text > Default text` onto the Timeline.
+pub const DEFAULT_TEXT_DURATION_SECS: f64 = 3.0;
+/// Default font size for a CapCut 10.0 `Default text` clip (`Text > Basic > Font size`).
+pub const DEFAULT_TEXT_FONT_SIZE: f32 = 15.0;
+
+/// Distinguishes CapCut subtitle/caption clips from freeform `Text` overlay clips (`Default text`)
+/// sharing the `#9C4937` upper text/caption timeline lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextOverlayKind {
+    #[default]
+    Caption,
+    Text,
+}
+
+/// User-saved text styling preset created by `Save as preset` in the Text/Caption Inspector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedTextPreset {
+    pub name: String,
+    pub style: CaptionStyle,
+}
+
+/// A timed caption/subtitle or text overlay segment on the Timeline (`LVColor.Track_Brown`
+/// `#9C4937` bar, matching CapCut 10.0 `Auto captions` / `Auto lyrics` / `Local captions` / `Default text`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CaptionClip {
     pub id: u64,
-    /// Caption lane (`0` = primary subtitle track above video tracks; `1+` stacked lanes).
+    /// Distinguishes timed subtitle `Caption` clips from `Text` clips (`Default text`).
+    pub kind: TextOverlayKind,
+    /// Optional per-clip styling for `TextOverlayKind::Text` clips (default `font_size = 15.0`).
+    pub text_style: Option<CaptionStyle>,
+    /// Caption/Text lane (`0` = primary track above video tracks; `1+` stacked lanes).
     pub lane_index: usize,
     pub start_secs: f64,
     pub end_secs: f64,
-    /// Primary caption line (recognized speech or imported subtitle text).
+    /// Primary caption or text overlay string.
     pub text: String,
     /// Optional translated second subtitle line when `Bilingual captions` is active.
     pub bilingual_text: Option<String>,
@@ -915,6 +940,32 @@ pub struct CaptionClip {
 
 impl CaptionClip {
     #[must_use]
+    pub const fn is_text_overlay(&self) -> bool {
+        matches!(self.kind, TextOverlayKind::Text)
+    }
+
+    /// Default CapCut 10.0 `Text > Basic` style for newly added `Default text` clips (`Font size = 15`).
+    #[must_use]
+    pub fn default_text_style() -> CaptionStyle {
+        CaptionStyle {
+            apply_to_all: false,
+            font_size: DEFAULT_TEXT_FONT_SIZE,
+            ..CaptionStyle::default()
+        }
+    }
+
+    /// Returns the effective style for this clip (per-clip `text_style` for `Text` clips,
+    /// or the shared `caption_style` for `Caption` clips).
+    #[must_use]
+    pub fn effective_style<'a>(&'a self, caption_style: &'a CaptionStyle) -> &'a CaptionStyle {
+        if self.is_text_overlay() {
+            self.text_style.as_ref().unwrap_or(caption_style)
+        } else {
+            caption_style
+        }
+    }
+
+    #[must_use]
     pub fn duration_secs(&self) -> f64 {
         (self.end_secs - self.start_secs).max(0.1)
     }
@@ -926,26 +977,28 @@ impl CaptionClip {
 
     #[must_use]
     pub fn effective_pos_offset(&self, style: &CaptionStyle) -> [f32; 2] {
-        self.pos_offset_norm.unwrap_or(style.pos_offset_norm)
+        self.pos_offset_norm
+            .unwrap_or(self.effective_style(style).pos_offset_norm)
     }
 
     #[must_use]
     pub fn effective_scale(&self, style: &CaptionStyle) -> f32 {
         self.scale
-            .unwrap_or(style.scale)
+            .unwrap_or(self.effective_style(style).scale)
             .clamp(CAPTION_SCALE_MIN, CAPTION_SCALE_MAX)
     }
 
     #[must_use]
     pub fn effective_fixed_width_norm(&self, style: &CaptionStyle) -> Option<f32> {
         self.fixed_width_norm
-            .or(style.fixed_width_norm)
+            .or(self.effective_style(style).fixed_width_norm)
             .map(|w| w.clamp(CAPTION_FIXED_WIDTH_MIN_NORM, CAPTION_FIXED_WIDTH_MAX_NORM))
     }
 
     #[must_use]
     pub fn effective_rotation_deg(&self, style: &CaptionStyle) -> f32 {
-        self.rotation_deg.unwrap_or(style.rotation_deg)
+        self.rotation_deg
+            .unwrap_or(self.effective_style(style).rotation_deg)
     }
 }
 
@@ -969,7 +1022,7 @@ pub fn format_srt_timestamp(secs: f64) -> String {
 pub fn format_captions_as_srt(clips: &[CaptionClip]) -> String {
     let mut sorted: Vec<&CaptionClip> = clips
         .iter()
-        .filter(|c| !c.hidden && !c.text.trim().is_empty())
+        .filter(|c| !c.is_text_overlay() && !c.hidden && !c.text.trim().is_empty())
         .collect();
     sorted.sort_by(|a, b| {
         a.start_secs
@@ -1005,7 +1058,7 @@ pub fn format_captions_as_srt(clips: &[CaptionClip]) -> String {
 pub fn format_captions_as_txt(clips: &[CaptionClip]) -> String {
     let mut sorted: Vec<&CaptionClip> = clips
         .iter()
-        .filter(|c| !c.hidden && !c.text.trim().is_empty())
+        .filter(|c| !c.is_text_overlay() && !c.hidden && !c.text.trim().is_empty())
         .collect();
     sorted.sort_by(|a, b| {
         a.start_secs

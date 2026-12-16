@@ -3167,3 +3167,61 @@ fn two_hour_4000_captions_selection_edit_undo_and_delete_stay_fast() {
         "4,000-caption selection/edit/undo/delete suite took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn default_text_clip_add_style_isolation_undo_and_preset_save_work() {
+    let mut st = EditorWorkspaceState::new_project("TextClipDomain", "C:/Drafts");
+    let t1 = st
+        .add_default_text_clip(0.0, DEFAULT_TEXT_DURATION_SECS)
+        .expect("Default text clip must insert on unlocked track");
+    assert_eq!(st.caption_clips.len(), 1);
+    assert!(st.selected_overlay_is_text());
+    assert_eq!(st.text_inspector_tab, 0);
+    assert_eq!(st.text_inspector_subtab, 0);
+    let c1 = st.selected_text_clip().unwrap();
+    assert_eq!(c1.text, "Default text");
+    assert_eq!(c1.lane_index, 0);
+    assert!((c1.duration_secs() - DEFAULT_TEXT_DURATION_SECS).abs() < 1e-6);
+    assert!(
+        (c1.effective_style(&st.caption_style).font_size - DEFAULT_TEXT_FONT_SIZE).abs() < 1e-6
+    );
+    assert_eq!(c1.effective_style(&st.caption_style).font_family, "System");
+
+    // Overlapping second Default text promotes cleanly to lane 1; non-overlapping reuses lane 0.
+    let t2 = st.add_default_text_clip(1.0, 2.0).unwrap();
+    assert_eq!(
+        st.caption_clips.iter().find(|c| c.id == t2).unwrap().lane_index,
+        1
+    );
+    let t3 = st.add_default_text_clip(5.0, 2.0).unwrap();
+    assert_eq!(
+        st.caption_clips.iter().find(|c| c.id == t3).unwrap().lane_index,
+        0
+    );
+
+    // Player transform on a Text clip stays isolated from shared `caption_style` (`apply_to_all` true).
+    st.caption_style.apply_to_all = true;
+    assert!(st.apply_caption_player_transform(t1, Some([0.1, -0.2]), Some(1.4), Some(Some(0.6)), Some(12.0)));
+    assert_eq!(st.caption_style.pos_offset_norm, [0.0, 0.0]);
+    assert!((st.caption_style.scale - 1.0).abs() < 1e-6);
+    let c1_after = st.caption_clips.iter().find(|c| c.id == t1).unwrap();
+    assert_eq!(c1_after.effective_pos_offset(&st.caption_style), [0.1, -0.2]);
+    assert!((c1_after.effective_scale(&st.caption_style) - 1.4).abs() < 1e-5);
+
+    // Subtitle exporters skip `TextOverlayKind::Text` clips.
+    assert!(format_captions_as_srt(&st.caption_clips).is_empty());
+    assert!(format_captions_as_txt(&st.caption_clips).is_empty());
+
+    // Saving preset captures the active text clip's style.
+    st.select_single_caption_clip(t1);
+    let preset_name = st.save_selected_text_preset().unwrap();
+    assert_eq!(preset_name, "Preset 1");
+    assert_eq!(st.text_presets.len(), 1);
+    assert!((st.text_presets[0].style.font_size - DEFAULT_TEXT_FONT_SIZE).abs() < 1e-6);
+
+    // Undo / redo reverses and restores inserted Default text clips cleanly.
+    assert!(st.undo_timeline());
+    assert_eq!(st.caption_clips.len(), 2);
+    assert!(st.redo_timeline());
+    assert_eq!(st.caption_clips.len(), 3);
+}

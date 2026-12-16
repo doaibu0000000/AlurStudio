@@ -7,7 +7,7 @@ use capcut_core::editor::{
     VideoInspectorTab,
 };
 
-use crate::clip::{CaptionClip, CaptionStyle, TimelineClip};
+use crate::clip::{SavedTextPreset, TextOverlayKind, CaptionClip, CaptionStyle, TimelineClip};
 use crate::track::{
     audio_track_index, is_overlay_track_index, AudioTrackHeaderState, MainTrackHeaderState,
     OverlayTrackHeaderState, TimelineToolState,
@@ -43,10 +43,16 @@ pub struct EditorWorkspaceState {
     pub caption_track_hidden: bool,
     pub caption_track_locked: bool,
     pub caption_style: CaptionStyle,
-    /// Active top tab in CapCut 10.0 Caption/Text Inspector (`0=Captions`, `1=Text` [default], `2=Animation`, `3=Text to speech`, `4=AI`).
+    /// Active top tab in CapCut 10.0 Caption Inspector (`0=Captions`, `1=Text` [default], `2=Animation`, `3=Text to speech`, `4=AI`).
     pub caption_inspector_tab: usize,
-    /// Active sub-tab in Caption/Text Inspector `Text` tab (`0=Basic`, `1=Templates`, `2=Bubble`, `3=Effects`).
+    /// Active sub-tab in Caption Inspector `Text` tab (`0=Basic`, `1=Templates`, `2=Bubble`, `3=Effects`).
     pub caption_text_subtab: usize,
+    /// Active top tab in CapCut 10.0 Text Inspector (`0=Text` [default], `1=Animation`, `2=Tracking`, `3=Text to speech`, `4=AI avatar`).
+    pub text_inspector_tab: usize,
+    /// Active sub-tab in Text Inspector `Text` tab (`0=Basic`, `1=Bubble`, `2=Effects`).
+    pub text_inspector_subtab: usize,
+    /// Presets saved via `Save as preset` in Text/Caption Inspector.
+    pub text_presets: Vec<SavedTextPreset>,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -222,6 +228,9 @@ impl EditorWorkspaceState {
             caption_style: CaptionStyle::default(),
             caption_inspector_tab: 1,
             caption_text_subtab: 0,
+            text_inspector_tab: 0,
+            text_inspector_subtab: 0,
+            text_presets: Vec::new(),
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -1134,7 +1143,7 @@ impl EditorWorkspaceState {
         valid
     }
 
-    /// Fast check for whether at least one valid caption clip is currently selected.
+    /// Fast check for whether at least one valid caption/text overlay clip is currently selected.
     #[must_use]
     pub fn has_selected_caption_clips(&self) -> bool {
         if self.caption_clips.is_empty()
@@ -1152,6 +1161,119 @@ impl EditorWorkspaceState {
         }
         let selected: HashSet<u64> = self.selected_caption_clip_ids.iter().copied().collect();
         self.caption_clips.iter().any(|c| selected.contains(&c.id))
+    }
+
+    /// Returns `true` when the active selected overlay clip is a freeform `Text` clip (`Default text`)
+    /// rather than a timed `Caption` subtitle clip.
+    #[must_use]
+    pub fn selected_overlay_is_text(&self) -> bool {
+        let primary_id = self
+            .selected_caption_clip_id
+            .or_else(|| self.selected_caption_clip_ids.first().copied());
+        if let Some(id) = primary_id
+            && let Some(clip) = self.caption_clips.iter().find(|c| c.id == id)
+        {
+            return clip.is_text_overlay();
+        }
+        let selected = self.selected_caption_clip_id_set();
+        !selected.is_empty()
+            && self
+                .caption_clips
+                .iter()
+                .filter(|c| selected.contains(&c.id))
+                .all(CaptionClip::is_text_overlay)
+    }
+
+    /// Returns the primary selected `TextOverlayKind::Text` clip if active.
+    #[must_use]
+    pub fn selected_text_clip(&self) -> Option<&CaptionClip> {
+        let id = self
+            .selected_caption_clip_id
+            .or_else(|| self.selected_caption_clip_ids.first().copied())?;
+        self.caption_clips
+            .iter()
+            .find(|c| c.id == id && c.is_text_overlay())
+    }
+
+    /// Mutable access to the primary selected `TextOverlayKind::Text` clip (when track is unlocked).
+    pub fn selected_text_clip_mut(&mut self) -> Option<&mut CaptionClip> {
+        if self.caption_track_locked {
+            return None;
+        }
+        let id = self
+            .selected_caption_clip_id
+            .or_else(|| self.selected_caption_clip_ids.first().copied())?;
+        self.caption_clips
+            .iter_mut()
+            .find(|c| c.id == id && c.is_text_overlay())
+    }
+
+    /// Inserts a new CapCut 10.0 `Default text` clip at `start_secs` on the lowest non-overlapping
+    /// upper text/caption lane, records an undo snapshot, selects it exclusively, and focuses the
+    /// `Text > Basic` inspector (`Font size = 15`).
+    pub fn add_default_text_clip(&mut self, start_secs: f64, duration_secs: f64) -> Option<u64> {
+        if self.caption_track_locked {
+            return None;
+        }
+        let start = start_secs.max(0.0);
+        let end = start + duration_secs.max(0.15);
+        let mut lane_index = 0usize;
+        loop {
+            let overlaps = self.caption_clips.iter().any(|c| {
+                c.lane_index == lane_index && start < c.end_secs - 1e-3 && end > c.start_secs + 1e-3
+            });
+            if !overlaps {
+                break;
+            }
+            lane_index += 1;
+        }
+
+        let prev_captions = self.caption_clips.clone();
+        self.push_caption_undo_snapshot(prev_captions);
+
+        let id = self.next_caption_clip_id;
+        self.next_caption_clip_id += 1;
+        self.caption_clips.push(CaptionClip {
+            id,
+            kind: TextOverlayKind::Text,
+            text_style: Some(CaptionClip::default_text_style()),
+            lane_index,
+            start_secs: start,
+            end_secs: end,
+            text: "Default text".to_owned(),
+            ..CaptionClip::default()
+        });
+        self.caption_clips.sort_by(|a, b| {
+            a.lane_index
+                .cmp(&b.lane_index)
+                .then_with(|| a.start_secs.total_cmp(&b.start_secs))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        self.select_single_caption_clip(id);
+        self.text_inspector_tab = 0;
+        self.text_inspector_subtab = 0;
+        Some(id)
+    }
+
+    /// Saves the currently inspected text or caption style as a named preset in `text_presets`.
+    pub fn save_selected_text_preset(&mut self) -> Option<String> {
+        let style = self
+            .selected_text_clip()
+            .map(|c| c.effective_style(&self.caption_style).clone())
+            .unwrap_or_else(|| self.caption_style.clone());
+        let mut idx = self.text_presets.len() + 1;
+        let name = loop {
+            let candidate = format!("Preset {idx}");
+            if !self.text_presets.iter().any(|p| p.name == candidate) {
+                break candidate;
+            }
+            idx += 1;
+        };
+        self.text_presets.push(SavedTextPreset {
+            name: name.clone(),
+            style,
+        });
+        Some(name)
     }
 
     /// Returns whether the given caption clip ID is currently selected.
@@ -1514,33 +1636,64 @@ impl EditorWorkspaceState {
             opt.map(|w| w.clamp(CAPTION_FIXED_WIDTH_MIN_NORM, CAPTION_FIXED_WIDTH_MAX_NORM))
         });
 
-        if self.caption_style.apply_to_all {
+        let is_text_clip = self
+            .caption_clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .is_some_and(CaptionClip::is_text_overlay);
+
+        if !is_text_clip && self.caption_style.apply_to_all {
             if let Some(p) = pos_offset_norm {
                 self.caption_style.pos_offset_norm = p;
                 for c in &mut self.caption_clips {
-                    c.pos_offset_norm = None;
+                    if !c.is_text_overlay() {
+                        c.pos_offset_norm = None;
+                    }
                 }
             }
             if let Some(s) = clamped_scale {
                 self.caption_style.scale = s;
                 for c in &mut self.caption_clips {
-                    c.scale = None;
+                    if !c.is_text_overlay() {
+                        c.scale = None;
+                    }
                 }
             }
             if let Some(fw) = clamped_fw {
                 self.caption_style.fixed_width_norm = fw;
                 for c in &mut self.caption_clips {
-                    c.fixed_width_norm = None;
+                    if !c.is_text_overlay() {
+                        c.fixed_width_norm = None;
+                    }
                 }
             }
             if let Some(r) = rotation_deg {
                 self.caption_style.rotation_deg = r;
                 for c in &mut self.caption_clips {
-                    c.rotation_deg = None;
+                    if !c.is_text_overlay() {
+                        c.rotation_deg = None;
+                    }
                 }
             }
             true
         } else if let Some(clip) = self.caption_clips.iter_mut().find(|c| c.id == clip_id) {
+            if clip.is_text_overlay() {
+                let ts = clip
+                    .text_style
+                    .get_or_insert_with(CaptionClip::default_text_style);
+                if let Some(p) = pos_offset_norm {
+                    ts.pos_offset_norm = p;
+                }
+                if let Some(s) = clamped_scale {
+                    ts.scale = s;
+                }
+                if let Some(fw) = clamped_fw {
+                    ts.fixed_width_norm = fw;
+                }
+                if let Some(r) = rotation_deg {
+                    ts.rotation_deg = r;
+                }
+            }
             if let Some(p) = pos_offset_norm {
                 clip.pos_offset_norm = Some(p);
             }
