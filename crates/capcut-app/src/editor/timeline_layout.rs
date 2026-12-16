@@ -106,10 +106,15 @@ pub(super) fn compute_timeline_canvas_layout_ex(
     }
 }
 
+/// Minimum supported Timeline pixels-per-second floor (`0.0005 px/s`), allowing multi-hour clips
+/// (`07:40:08:08` -> `~0.0065 px/s`, `10:00:00` / `20:00:00` ruler) with exact scrubbing & trimming.
+pub(super) const MIN_TIMELINE_PX_PER_SEC: f32 = 0.0005;
+
 /// Timeline horizontal scale: exactly `16 px/s` at CapCut's default zoom (`zoom_level = 0.35`,
-/// `00:10` major ticks every `160px`), doubling / halving per `0.1` zoom step.
+/// `00:10` major ticks every `160px`), doubling / halving per `0.1` zoom step across
+/// `[TimelineToolState::MIN_LONG_ZOOM_LEVEL, 1.0]`.
 pub(super) fn timeline_px_per_sec(zoom_level: f32) -> f32 {
-    16.0 * 2.0_f32.powf((zoom_level.clamp(0.0, 1.0) - 0.35) * 10.0)
+    16.0 * 2.0_f32.powf((zoom_level.clamp(TimelineToolState::MIN_LONG_ZOOM_LEVEL, 1.0) - 0.35) * 10.0)
 }
 
 /// CapCut 9.9 REA (`VECreator.dll` `MainTimeLineCanvasModelImpl::setPixelSize` `0x182706f6f`,
@@ -133,7 +138,7 @@ pub(super) fn compute_timeline_scroll_bounds(
         return (vp, 0.0);
     }
     let min_canvas_w = (vp - left_margin).max(0.0);
-    let candidate_w = (duration_secs.max(0.0) as f32) * px_per_sec.max(0.01)
+    let candidate_w = (duration_secs.max(0.0) as f32) * px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)
         + vp * TIMELINE_TRAILING_SLACK_RATIO;
     let canvas_w = candidate_w.max(min_canvas_w);
     let flicker_content_w = left_margin + canvas_w;
@@ -154,9 +159,9 @@ pub(super) fn compute_playhead_anchored_scroll_x(
     viewport_w: f32,
     time_left_margin: f32,
 ) -> f32 {
-    let old_cursor_x = (playhead_secs.max(0.0) as f32) * old_pps.max(0.01);
+    let old_cursor_x = (playhead_secs.max(0.0) as f32) * old_pps.max(MIN_TIMELINE_PX_PER_SEC);
     let old_screen_offset = old_cursor_x - old_scroll_x;
-    let new_cursor_x = (playhead_secs.max(0.0) as f32) * new_pps.max(0.01);
+    let new_cursor_x = (playhead_secs.max(0.0) as f32) * new_pps.max(MIN_TIMELINE_PX_PER_SEC);
     let (_, new_max_scroll_x) =
         compute_timeline_scroll_bounds(duration_secs, new_pps, viewport_w, time_left_margin, true);
     (new_cursor_x - old_screen_offset).clamp(0.0, new_max_scroll_x)
@@ -191,7 +196,7 @@ pub(super) fn compute_playback_playhead_follow_scroll(
     }
     let vp = viewport_w.max(60.0);
     let cursor_flicker_x =
-        time_left_margin.max(0.0) + (playhead_secs.max(0.0) as f32) * px_per_sec.max(0.01);
+        time_left_margin.max(0.0) + (playhead_secs.max(0.0) as f32) * px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
     if cursor_flicker_x >= clamped_scroll && cursor_flicker_x <= clamped_scroll + vp {
         (clamped_scroll, false)
     } else if !follow_suppressed {
@@ -715,7 +720,7 @@ pub(super) fn snap_playhead_secs(
     if !state.timeline.auto_snapping || state.timeline_clips.is_empty() {
         return None;
     }
-    let pps = f64::from(px_per_sec.max(0.01));
+    let pps = f64::from(px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
     let max_px = f64::from(TIMELINE_ADSORB_RADIUS_PX) + 1e-4;
     let mut best: Option<(f64, bool, f64)> = None;
     let mut consider = |cand: f64, is_start: bool| {
@@ -755,7 +760,7 @@ pub(super) fn snap_drag_start_secs(
     ignore_clip_id: Option<u64>,
     state: &EditorWorkspaceState,
 ) -> (f64, Option<f32>) {
-    let pps = px_per_sec.max(0.01);
+    let pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
     let raw_t = f64::from((pointer_x - origin_x) / pps).max(0.0);
     if !state.timeline.auto_snapping {
         return (raw_t, None);
@@ -816,7 +821,7 @@ pub(super) fn snap_group_drag_delta_secs(
     if !state.timeline.auto_snapping || clip_ids.is_empty() {
         return (None, None);
     }
-    let pps = px_per_sec.max(0.01);
+    let pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
     let thresh_secs = (f64::from(TIMELINE_ADSORB_RADIUS_PX) + 1e-4) / f64::from(pps);
     let mut candidates =
         Vec::with_capacity(2 + state.timeline_clips.len() * 2 + state.timeline_markers.len());
@@ -1125,7 +1130,7 @@ pub(super) fn compute_clip_group_drag_target_and_float(
     stack: &TimelineTrackStackLayout,
     state: &EditorWorkspaceState,
 ) -> (Rect, f32, f32, f64, TimelineDragTarget) {
-    let pps = px_per_sec.max(0.01);
+    let pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
     let movable: Vec<&TimelineClip> = state
         .timeline_clips
         .iter()
@@ -2114,7 +2119,7 @@ pub(super) fn scrub_timeline_playhead(
     ctx: &egui::Context,
 ) {
     let total = state.timeline_duration_secs();
-    let raw_t = (f64::from((x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
+    let raw_t = (f64::from((x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC))).clamp(0.0, total);
     let snapped_opt = snap_playhead_secs(raw_t, px_per_sec, state);
     ui_state.playhead_adsorbed = snapped_opt.is_some();
     let t = if let Some(snapped) = snapped_opt {

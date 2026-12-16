@@ -9917,3 +9917,282 @@ fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
         "Video Inspector behind the open context menu must NOT scroll"
     );
 }
+
+#[test]
+fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity() {
+    use super::auto_captions_engine::{
+        clip_exceeds_two_hour_limit, collect_timeline_audio_sources,
+        pack_audio_sources_by_max_duration, validate_auto_caption_sources,
+        validate_transcript_sources, CaptionAudioSource, AUTO_CAPTION_MAX_CLIP_DURATION_SECS,
+        TOAST_ADD_OR_UNMUTE_AUDIO, TOAST_CLIP_OVER_2H, TOAST_TRANSCRIPT_OVER_2H,
+    };
+    use super::captions_panel_ui::{
+        apply_caption_template_preset, render_captions_panel_content, CAPTION_TEMPLATE_PRESETS,
+    };
+    use super::timeline_context_workers::launch_transcript_for_selected_clips;
+
+    // 1. Exact CapCut 10.0 `VECreator.dll @ 0x185eab4c3` boundary (`<= 7200.0s` OK, `> 7200.0s` rejected).
+    assert!(!clip_exceeds_two_hour_limit(0.0));
+    assert!(!clip_exceeds_two_hour_limit(7200.0));
+    assert!(clip_exceeds_two_hour_limit(7200.002));
+    assert!(clip_exceeds_two_hour_limit(27_608.27));
+
+    assert_eq!(validate_auto_caption_sources(&[]), Err(TOAST_ADD_OR_UNMUTE_AUDIO));
+    assert_eq!(validate_transcript_sources(&[]), Err(TOAST_ADD_OR_UNMUTE_AUDIO));
+
+    let tmp_media = std::env::temp_dir().join(format!(
+        "alurstudio_test_7h40m_{}.mp4",
+        std::process::id()
+    ));
+    let _ = std::fs::write(&tmp_media, b"dummy");
+
+    let mk_src = |start: f64, dur: f64| CaptionAudioSource {
+        path: tmp_media.clone(),
+        timeline_start_secs: start,
+        trim_in_secs: 0.0,
+        duration_secs: dur,
+        linear_gain: 1.0,
+    };
+    assert_eq!(validate_auto_caption_sources(&[mk_src(0.0, 7200.0)]), Ok(()));
+    assert_eq!(
+        validate_auto_caption_sources(&[mk_src(0.0, 27_608.27)]),
+        Err(TOAST_CLIP_OVER_2H)
+    );
+    assert_eq!(
+        validate_transcript_sources(&[mk_src(0.0, 27_608.27)]),
+        Err(TOAST_TRANSCRIPT_OVER_2H)
+    );
+
+    // 2. CapCut 10.0 `0x185ea7650` batch packer groups split `<= 2h` clips into bounded <= 2h batches.
+    let split_4 = vec![
+        mk_src(0.0, 6900.0),
+        mk_src(6900.0, 6900.0),
+        mk_src(13_800.0, 6900.0),
+        mk_src(20_700.0, 6908.27),
+    ];
+    assert_eq!(validate_auto_caption_sources(&split_4), Ok(()));
+    let batches = pack_audio_sources_by_max_duration(&split_4, AUTO_CAPTION_MAX_CLIP_DURATION_SECS);
+    assert_eq!(batches.len(), 4, "four ~1h55m clips must pack into 4 bounded <=2h batches");
+
+    let two_short = vec![mk_src(0.0, 1200.0), mk_src(1200.0, 1800.0)];
+    let packed_short = pack_audio_sources_by_max_duration(&two_short, AUTO_CAPTION_MAX_CLIP_DURATION_SECS);
+    assert_eq!(packed_short.len(), 1, "two short contiguous clips pack into a single batch");
+
+    // 3. Multi-hour Timeline (`07:40:08:08`) Player timecode + auto-zoom + `00:00 | 10:00:00 | 20:00:00` ruler.
+    let dur_7h40m = 7.0 * 3600.0 + 40.0 * 60.0 + 8.0 + 8.0 / 30.0;
+    assert_eq!(
+        ImportedMediaAsset::format_timecode(dur_7h40m, 30.0),
+        "07:40:08:08"
+    );
+    let mut st = EditorWorkspaceState::new_project("PythonOOP", "C:/Drafts");
+    let mid = st.add_imported_media(
+        tmp_media.to_string_lossy().into_owned(),
+        "Belajar Python OOP (Tutorial Lengkap).mp4".to_owned(),
+        MediaAssetKind::Video,
+        dur_7h40m,
+        1920,
+        1080,
+        30.0,
+        "19:30:00".to_owned(),
+    );
+    let cid = st.add_media_to_timeline(mid, 0.0, 1.0, "19:30:00".to_owned()).unwrap();
+    st.zoom_for_first_clip_in_empty_timeline(650.0, 50.0);
+    let pps = timeline_px_per_sec(st.timeline.zoom_level);
+    let acc = select_ruler_accuracy(pps, 30.0);
+    assert_eq!(acc.major_secs, 36_000.0, "7h40m timeline ruler must use 10:00:00 intervals");
+    assert_eq!(format_ruler_label(0.0, acc.major_secs, 30.0), "00:00");
+    assert_eq!(format_ruler_label(36_000.0, acc.major_secs, 30.0), "10:00:00");
+    assert_eq!(format_ruler_label(72_000.0, acc.major_secs, 30.0), "20:00:00");
+
+    // 4. Headless UI click on `Generate` with 7h40m clip -> immediate white `VEToast` over Timeline
+    //    (`"Clip is more than 2 hours. Split and recognize again"`) & zero loading modal spawned!
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut ui_st = EditorUiState::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let cap_rect = Rect::from_min_size(Pos2::new(120.0, 80.0), Vec2::new(358.0, 283.0));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let panel_bg = rgb(EditorPalette::PANEL_BG);
+
+    // Click center of the `Generate` button (`right - 12 - 38`, `bottom - 19`).
+    let gen_pt = Pos2::new(cap_rect.max.x - 12.0 - 38.0, cap_rect.max.y - 19.0);
+    let mut click_gen = |st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState| {
+        for evs in [
+            vec![egui::Event::PointerMoved(gen_pt)],
+            vec![
+                egui::Event::PointerMoved(gen_pt),
+                egui::Event::PointerButton {
+                    pos: gen_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![
+                egui::Event::PointerMoved(gen_pt),
+                egui::Event::PointerButton {
+                    pos: gen_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(win),
+                    events: evs,
+                    time: Some(5.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    render_captions_panel_content(
+                        ui,
+                        cap_rect,
+                        st,
+                        ui_st,
+                        &icons,
+                        &mut ct,
+                        panel_bg,
+                        uv,
+                        5.0,
+                    );
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+    };
+
+    // 4a. 7h40m clip on Timeline -> exact CapCut 2-hour toast, NO job spawned!
+    click_gen(&mut st, &mut ui_st);
+    assert!(ui_st.auto_caption_job.is_none(), ">2h clip must NOT spawn recognition worker");
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(TOAST_CLIP_OVER_2H),
+        "must show exact CapCut white VEToast for >2h clip"
+    );
+
+    // 4b. Right-click `Transcript` on >2h clip -> exact CapCut `pc_text_cut_no_support_draft_2h` toast!
+    ui_st.timeline_toast = None;
+    assert!(!launch_transcript_for_selected_clips(
+        &mut st,
+        &mut ui_st,
+        &[cid],
+        ctx.clone(),
+        6.0
+    ));
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(TOAST_TRANSCRIPT_OVER_2H)
+    );
+
+    // 4c. Muted track -> `collect_timeline_audio_sources` empty -> exact `pc_reidentify_after_add_audio` toast!
+    st.toggle_track_muted(0);
+    assert!(collect_timeline_audio_sources(&st).is_empty());
+    ui_st.timeline_toast = None;
+    click_gen(&mut st, &mut ui_st);
+    assert_eq!(
+        ui_st.timeline_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some(TOAST_ADD_OR_UNMUTE_AUDIO)
+    );
+    st.toggle_track_muted(0);
+
+    // 5. Open `Spoken language` dropdown popup consumes mouse-wheel scroll without scrolling panels behind it!
+    let combo_pt = Pos2::new(cap_rect.min.x + 120.0, cap_rect.min.y + 50.0);
+    for evs in [
+        vec![egui::Event::PointerMoved(combo_pt)],
+        vec![
+            egui::Event::PointerMoved(combo_pt),
+            egui::Event::PointerButton {
+                pos: combo_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        vec![
+            egui::Event::PointerMoved(combo_pt),
+            egui::Event::PointerButton {
+                pos: combo_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(win),
+                events: evs,
+                time: Some(7.0),
+                ..Default::default()
+            },
+            |ui| {
+                render_captions_panel_content(
+                    ui, cap_rect, &mut st, &mut ui_st, &icons, &mut ct, panel_bg, uv, 7.0,
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    let pop_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_open_pop_rect")))
+        .unwrap_or(Rect::NOTHING);
+    assert!(pop_rect.is_positive(), "Spoken language dropdown popup must be open");
+    ui_st.video_inspector_scroll_y = 0.0;
+    let wheel_pt = pop_rect.center();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            events: vec![
+                egui::Event::PointerMoved(wheel_pt),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -90.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+            time: Some(7.1),
+            ..Default::default()
+        },
+        |ui| {
+            consume_foreground_context_menu_scroll(ui.ctx(), win, &mut ui_st);
+            let _ = video_inspector::show_video_inspector_panel(
+                ui,
+                pop_rect.expand(40.0),
+                &mut st,
+                &mut ui_st.video_inspector_scroll_y,
+                &mut ui_st.video_inspector_tab_scroll_x,
+                &[],
+                &icons,
+                &mut ct,
+            );
+            render_captions_panel_content(
+                ui, cap_rect, &mut st, &mut ui_st, &icons, &mut ct, panel_bg, uv, 7.1,
+            );
+        },
+    )
+    .textures_delta
+    .clear();
+    let lang_scroll = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_lang_scroll", 1usize))))
+        .unwrap_or(0.0);
+    assert!(lang_scroll > 10.0, "dropdown list must scroll (got {lang_scroll})");
+    assert_eq!(
+        ui_st.video_inspector_scroll_y, 0.0,
+        "panel behind open Spoken language dropdown must NOT scroll"
+    );
+
+    // 6. `Captions > Templates` real preset application updates `state.caption_style` cleanly!
+    apply_caption_template_preset(&mut st, &CAPTION_TEMPLATE_PRESETS[0]);
+    assert_eq!(st.caption_style.font_family, "Impact");
+    assert!(st.caption_style.bold);
+    assert_eq!(st.caption_style.case_mode, ::timeline::CaptionCaseMode::Upper);
+
+    let _ = std::fs::remove_file(&tmp_media);
+}

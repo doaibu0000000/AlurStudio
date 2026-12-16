@@ -773,7 +773,7 @@ pub(super) fn launch_transcript_for_selected_clips(
     now: f64,
 ) -> bool {
     if ui_state.auto_caption_job.is_some() {
-        ui_state.show_toast("Transcription is already running...", now);
+        ui_state.show_timeline_toast("Transcription is already running...", now);
         return false;
     }
     let mut sources = Vec::new();
@@ -781,7 +781,11 @@ pub(super) fn launch_transcript_for_selected_clips(
         let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid) else {
             continue;
         };
-        if clip.disabled {
+        if clip.disabled || state.is_track_muted(clip.track_index) {
+            continue;
+        }
+        let gain = clip.volume_linear_gain();
+        if gain <= 1e-4 {
             continue;
         }
         let Some(asset) = state.media_by_id(clip.media_id) else {
@@ -799,11 +803,11 @@ pub(super) fn launch_transcript_for_selected_clips(
             timeline_start_secs: clip.start_secs,
             trim_in_secs: clip.trim_in_secs,
             duration_secs: clip.duration_secs(),
-            linear_gain: clip.volume_linear_gain(),
+            linear_gain: gain,
         });
     }
-    if sources.is_empty() {
-        ui_state.show_toast("No audible media in selected clip for Transcript", now);
+    if let Err(toast_msg) = super::auto_captions_engine::validate_transcript_sources(&sources) {
+        ui_state.show_timeline_toast(toast_msg, now);
         return false;
     }
     state.caption_inspector_tab = 0; // Panel 2 `Captions` transcript view

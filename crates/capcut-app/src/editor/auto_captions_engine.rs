@@ -51,6 +51,20 @@ const WHISPER_VAD_MODEL_URL: &str =
 const ASR_LEAD_PAD_MS: u64 = 300;
 const ASR_LEAD_PAD_SECS: f64 = 0.300;
 
+/// Exact CapCut 10.0 single-clip maximum duration for Auto captions / Auto lyrics / Transcript
+/// (`VECreator.dll` `0x185eab4c3` + `0x185ea7650`: `0x6ddd00` = `7_200_000 ms` = `7200.0 s` = 2 hours).
+pub(super) const AUTO_CAPTION_MAX_CLIP_DURATION_MS: u64 = 7_200_000;
+pub(super) const AUTO_CAPTION_MAX_CLIP_DURATION_SECS: f64 = 7200.0;
+/// Exact CapCut 10.0 `Resources/po/en.po` toasts (`VECreator.dll` `0x185ea9542..0x185ea9832`):
+pub(super) const TOAST_CLIP_OVER_2H: &str =
+    "Clip is more than 2 hours. Split and recognize again";
+pub(super) const TOAST_ADD_OR_UNMUTE_AUDIO: &str =
+    "Turn on volume or add audio to recognize speech";
+pub(super) const TOAST_TRANSCRIPT_OVER_2H: &str =
+    "Can’t transcribe clips longer than 2 hours";
+pub(super) const TOAST_NO_SPEECH_RECOGNIZED: &str = "No speech recognized";
+pub(super) const TOAST_LYRICS_FAILED: &str = "Couldn't recognize lyrics";
+
 use capcut_core::editor::MediaAssetKind;
 use eframe::egui;
 use timeline::{CaptionClip, EditorWorkspaceState};
@@ -221,6 +235,96 @@ pub(super) fn collect_timeline_audio_sources(state: &EditorWorkspaceState) -> Ve
     sources
 }
 
+/// Returns `true` if a clip's active timeline duration exceeds CapCut 10.0's exact 2-hour limit
+/// (`VECreator.dll` `0x185eab4be..0x185eab4c9`: `cvttsd2si rax, (dur_us * 0.001); cmp rax, 0x6ddd00`).
+#[must_use]
+pub(super) fn clip_exceeds_two_hour_limit(duration_secs: f64) -> bool {
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return false;
+    }
+    let dur_ms = (duration_secs * 1000.0).trunc() as u64;
+    dur_ms > AUTO_CAPTION_MAX_CLIP_DURATION_MS || duration_secs > AUTO_CAPTION_MAX_CLIP_DURATION_SECS
+}
+
+/// CapCut 10.0 pre-flight validator for `Auto captions` & `Auto lyrics` (`VECreator.dll`
+/// `0x185eab4c3`, `0x185ea9542..0x185ea975f`):
+/// - Error 8 (`pc_reidentify_after_add_audio`): empty timeline or all audio muted/disabled.
+/// - Error 9 (`pc_over_2h_reidentify_after_split`): any single active clip strictly `> 2 hours`.
+pub(super) fn validate_auto_caption_sources(
+    sources: &[CaptionAudioSource],
+) -> Result<(), &'static str> {
+    if sources.is_empty() {
+        return Err(TOAST_ADD_OR_UNMUTE_AUDIO);
+    }
+    if sources.iter().any(|s| clip_exceeds_two_hour_limit(s.duration_secs)) {
+        return Err(TOAST_CLIP_OVER_2H);
+    }
+    Ok(())
+}
+
+/// CapCut 10.0 pre-flight validator for right-click `Transcript ◆` (`en.po`:
+/// `pc_text_cut_no_support_draft_2h` / `pc_reidentify_after_add_audio`).
+pub(super) fn validate_transcript_sources(
+    sources: &[CaptionAudioSource],
+) -> Result<(), &'static str> {
+    if sources.is_empty() {
+        return Err(TOAST_ADD_OR_UNMUTE_AUDIO);
+    }
+    if sources.iter().any(|s| clip_exceeds_two_hour_limit(s.duration_secs)) {
+        return Err(TOAST_TRANSCRIPT_OVER_2H);
+    }
+    Ok(())
+}
+
+/// CapCut 10.0 `0x185ea7650` batch packer: packs timeline-sorted audio clips (each `<= max_batch_secs`)
+/// into sequential batches whose cumulative duration AND local timeline span each stay within
+/// `max_batch_secs` (`7200.0 s` = 2 hours), so splitting a 7h40m clip into `<= 2h` segments
+/// recognizes cleanly in bounded memory/time without inserting multi-hour silence gaps.
+#[must_use]
+pub(super) fn pack_audio_sources_by_max_duration(
+    sources: &[CaptionAudioSource],
+    max_batch_secs: f64,
+) -> Vec<Vec<CaptionAudioSource>> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let limit = max_batch_secs.max(1.0);
+    let mut sorted = sources.to_vec();
+    sorted.sort_by(|a, b| a.timeline_start_secs.total_cmp(&b.timeline_start_secs));
+
+    let mut batches: Vec<Vec<CaptionAudioSource>> = Vec::new();
+    let mut cur: Vec<CaptionAudioSource> = Vec::new();
+    let mut cur_origin = 0.0_f64;
+    let mut cur_sum = 0.0_f64;
+
+    for src in sorted {
+        let s_start = src.timeline_start_secs.max(0.0);
+        let s_dur = src.duration_secs.max(0.0);
+        let s_end = s_start + s_dur;
+        if cur.is_empty() {
+            cur_origin = s_start;
+            cur_sum = s_dur;
+            cur.push(src);
+        } else {
+            let next_sum = cur_sum + s_dur;
+            let next_span = (s_end - cur_origin).max(0.0);
+            if next_sum <= limit + 1e-6 && next_span <= limit + 1e-6 {
+                cur_sum = next_sum;
+                cur.push(src);
+            } else {
+                batches.push(std::mem::take(&mut cur));
+                cur_origin = s_start;
+                cur_sum = s_dur;
+                cur.push(src);
+            }
+        }
+    }
+    if !cur.is_empty() {
+        batches.push(cur);
+    }
+    batches
+}
+
 /// Spawns a non-blocking background auto-caption worker thread and returns its handle.
 pub(super) fn spawn_auto_captions_job(
     req: AutoCaptionRequest,
@@ -331,10 +435,8 @@ fn run_auto_captions_pipeline(
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
 ) -> AutoCaptionOutcome {
-    if req.sources.is_empty() {
-        return AutoCaptionOutcome::Failed(
-            "Couldn’t add captions. No speech in your video.".to_owned(),
-        );
+    if let Err(msg) = validate_auto_caption_sources(&req.sources) {
+        return AutoCaptionOutcome::Failed(msg.to_owned());
     }
     if cancel_flag.load(Ordering::Relaxed) {
         return AutoCaptionOutcome::Cancelled;
@@ -363,136 +465,186 @@ fn run_auto_captions_pipeline(
             .collect()
     };
     if valid_sources.is_empty() {
-        return AutoCaptionOutcome::Failed(
-            "Couldn’t add captions. No speech in your video.".to_owned(),
-        );
+        return AutoCaptionOutcome::Failed(TOAST_ADD_OR_UNMUTE_AUDIO.to_owned());
     }
 
-    let wav_path = make_temp_wav_path();
-    let extract_ok = extract_timeline_mix_wav(
-        &valid_sources,
-        &wav_path,
-        progress,
-        (budget.extract.0, budget.extract.1.saturating_sub(15)),
-        cancel_flag,
-        ctx,
-    );
-    if cancel_flag.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&wav_path);
-        return AutoCaptionOutcome::Cancelled;
-    }
-    if !extract_ok {
-        let _ = std::fs::remove_file(&wav_path);
-        return AutoCaptionOutcome::Failed(
-            "Couldn’t add captions. No speech in your video.".to_owned(),
-        );
-    }
+    // CapCut 10.0 `VECreator.dll @ 0x185ea7650`: pack clips into <= 2-hour batches so splitting a
+    // >2-hour clip and re-recognizing processes every segment cleanly without huge silent gaps.
+    let batches = pack_audio_sources_by_max_duration(&valid_sources, AUTO_CAPTION_MAX_CLIP_DURATION_SECS);
+    let total_batches = batches.len().max(1);
+    let recognition_span = (budget.extract.0, budget.asr.1);
+    let mut clips: Vec<CaptionClip> = Vec::new();
+    let mut any_extracted = false;
 
-    set_progress(progress, ctx, budget.extract.1.saturating_sub(10));
-    let samples = match read_wav_pcm16_mono(&wav_path) {
-        Some(s) if !s.is_empty() => s,
-        _ => {
-            let _ = std::fs::remove_file(&wav_path);
-            return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
+    for (batch_idx, batch) in batches.iter().enumerate() {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return AutoCaptionOutcome::Cancelled;
         }
-    };
+        let batch_lo = map_range_permille(recognition_span, batch_idx as f64 / total_batches as f64);
+        let batch_hi = map_range_permille(recognition_span, (batch_idx + 1) as f64 / total_batches as f64);
+        let (batch_extract_range, batch_asr_range) = if total_batches == 1 {
+            (
+                (budget.extract.0, budget.extract.1.saturating_sub(15)),
+                budget.asr,
+            )
+        } else {
+            let split_pt = map_range_permille((batch_lo, batch_hi), 0.12);
+            ((batch_lo, split_pt), (split_pt, batch_hi))
+        };
 
-    let vad_regions: Vec<(f64, f64)> = detect_speech_segments_pcm16(&samples, 16_000)
-        .into_iter()
-        .map(|(s, e)| {
-            let s0 = (s - ASR_LEAD_PAD_SECS).max(0.0);
-            let e0 = (e - ASR_LEAD_PAD_SECS).max(s0 + 0.25);
-            (s0, e0)
-        })
-        .collect();
-    if cancel_flag.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&wav_path);
-        return AutoCaptionOutcome::Cancelled;
-    }
-    if vad_regions.is_empty() {
-        let _ = std::fs::remove_file(&wav_path);
-        return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
-    }
+        // Rebase timeline offsets relative to this batch's earliest clip so a clip at e.g. 05:00:00
+        // extracts immediately from 0.0s instead of padding 5 hours of leading silence.
+        let batch_origin = batch
+            .iter()
+            .map(|s| s.timeline_start_secs.max(0.0))
+            .fold(f64::INFINITY, f64::min);
+        let batch_origin = if batch_origin.is_finite() { batch_origin } else { 0.0 };
+        let local_batch: Vec<CaptionAudioSource> = batch
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.timeline_start_secs = (s.timeline_start_secs - batch_origin).max(0.0);
+                s
+            })
+            .collect();
 
-    let total_wav_secs = samples.len() as f64 / 16_000.0;
-    let asr_cache_key = compute_pcm16_asr_cache_key(
-        &samples,
-        spoken_language_to_whisper_code(&req.spoken_language),
-        req.is_lyrics,
-    );
-
-    set_progress(progress, ctx, budget.asr.0);
-
-    // 0. Instant in-memory ASR cache hit when re-generating on identical timeline audio + language
-    //    (e.g. toggling `Identify filler words`, changing `Bilingual captions`, or undo/regenerate).
-    let mut stt_phrases = lookup_asr_cache(asr_cache_key).unwrap_or_default();
-
-    // 1. Primary native local `whisper.cpp` OpenBLAS multilingual ASR (`ggml-large-v3-turbo-q5_0.bin`
-    //    + `ggml-silero-v5.1.2.bin` VAD + 0.3s `tiny` auto-detect + greedy decode + proportional `-ac`).
-    if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        stt_phrases = run_whisper_cpp_stt(
+        let wav_path = make_temp_wav_path();
+        let extract_ok = extract_timeline_mix_wav(
+            &local_batch,
             &wav_path,
-            total_wav_secs,
-            &req.spoken_language,
-            req.is_lyrics,
             progress,
-            budget.asr,
+            batch_extract_range,
             cancel_flag,
             ctx,
         );
-    }
-    // 2. Secondary fallback: user-installed Python `whisper` CLI on PATH.
-    if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        set_progress(progress, ctx, map_range_permille(budget.asr, 0.55));
-        stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
-    }
-    // 3. Tertiary fallback: Windows built-in `System.Speech` offline Dictation STT.
-    if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        set_progress(progress, ctx, map_range_permille(budget.asr, 0.78));
-        stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
-    }
-    let _ = std::fs::remove_file(&wav_path);
-    if cancel_flag.load(Ordering::Relaxed) {
-        return AutoCaptionOutcome::Cancelled;
-    }
-    if !stt_phrases.is_empty() {
-        store_asr_cache(asr_cache_key, &stt_phrases);
-    }
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&wav_path);
+            return AutoCaptionOutcome::Cancelled;
+        }
+        if !extract_ok {
+            let _ = std::fs::remove_file(&wav_path);
+            continue;
+        }
+        any_extracted = true;
 
-    set_progress(progress, ctx, budget.asr.1);
+        set_progress(progress, ctx, batch_extract_range.1);
+        let samples = match read_wav_pcm16_mono(&wav_path) {
+            Some(s) if !s.is_empty() => s,
+            _ => {
+                let _ = std::fs::remove_file(&wav_path);
+                continue;
+            }
+        };
 
-    let used_stt = !stt_phrases.is_empty();
-    let mut clips: Vec<CaptionClip> = if used_stt {
-        chunk_stt_phrases_to_captions(&stt_phrases, &req.spoken_language)
-    } else {
-        vad_regions
-            .iter()
-            .enumerate()
-            .map(|(idx, &(start, end))| {
-                let text = if req.is_lyrics {
-                    format!("♪ Lyric line {} ♪", idx + 1)
-                } else {
-                    format!("Caption {}", idx + 1)
-                };
-                CaptionClip {
-                    id: 0,
-                    lane_index: 0,
-                    start_secs: start,
-                    end_secs: end,
-                    text,
-                    bilingual_text: None,
-                    filler_words: Vec::new(),
-                    filler_word_indices: Vec::new(),
-                    spoken_language: req.spoken_language.clone(),
-                    hidden: false,
-                    ..CaptionClip::default()
-                }
+        let vad_regions: Vec<(f64, f64)> = detect_speech_segments_pcm16(&samples, 16_000)
+            .into_iter()
+            .map(|(s, e)| {
+                let s0 = (s - ASR_LEAD_PAD_SECS).max(0.0);
+                let e0 = (e - ASR_LEAD_PAD_SECS).max(s0 + 0.25);
+                (s0, e0)
             })
-            .collect()
-    };
+            .collect();
+        if cancel_flag.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&wav_path);
+            return AutoCaptionOutcome::Cancelled;
+        }
+        if vad_regions.is_empty() {
+            let _ = std::fs::remove_file(&wav_path);
+            continue;
+        }
 
+        let total_wav_secs = samples.len() as f64 / 16_000.0;
+        let asr_cache_key = compute_pcm16_asr_cache_key(
+            &samples,
+            spoken_language_to_whisper_code(&req.spoken_language),
+            req.is_lyrics,
+        );
+
+        set_progress(progress, ctx, batch_asr_range.0);
+
+        // 0. Instant in-memory ASR cache hit when re-generating on identical audio + language.
+        let mut stt_phrases = lookup_asr_cache(asr_cache_key).unwrap_or_default();
+
+        // 1. Primary native local `whisper.cpp` OpenBLAS multilingual ASR (`ggml-large-v3-turbo-q5_0.bin`
+        //    + `ggml-silero-v5.1.2.bin` VAD + 0.3s `tiny` auto-detect + greedy decode + proportional `-ac`).
+        if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+            stt_phrases = run_whisper_cpp_stt(
+                &wav_path,
+                total_wav_secs,
+                &req.spoken_language,
+                req.is_lyrics,
+                progress,
+                batch_asr_range,
+                cancel_flag,
+                ctx,
+            );
+        }
+        // 2. Secondary fallback: user-installed Python `whisper` CLI on PATH.
+        if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+            set_progress(progress, ctx, map_range_permille(batch_asr_range, 0.55));
+            stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
+        }
+        // 3. Tertiary fallback: Windows built-in `System.Speech` offline Dictation STT.
+        if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+            set_progress(progress, ctx, map_range_permille(batch_asr_range, 0.78));
+            stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
+        }
+        let _ = std::fs::remove_file(&wav_path);
+        if cancel_flag.load(Ordering::Relaxed) {
+            return AutoCaptionOutcome::Cancelled;
+        }
+        if !stt_phrases.is_empty() {
+            store_asr_cache(asr_cache_key, &stt_phrases);
+        }
+
+        set_progress(progress, ctx, batch_asr_range.1);
+
+        let batch_clips: Vec<CaptionClip> = if !stt_phrases.is_empty() {
+            let shifted: Vec<(f64, f64, String)> = stt_phrases
+                .into_iter()
+                .map(|(s, e, txt)| (s + batch_origin, e + batch_origin, txt))
+                .collect();
+            chunk_stt_phrases_to_captions(&shifted, &req.spoken_language)
+        } else {
+            let base_idx = clips.len();
+            vad_regions
+                .iter()
+                .enumerate()
+                .map(|(idx, &(start, end))| {
+                    let text = if req.is_lyrics {
+                        format!("♪ Lyric line {} ♪", base_idx + idx + 1)
+                    } else {
+                        format!("Caption {}", base_idx + idx + 1)
+                    };
+                    CaptionClip {
+                        id: 0,
+                        lane_index: 0,
+                        start_secs: start + batch_origin,
+                        end_secs: end + batch_origin,
+                        text,
+                        bilingual_text: None,
+                        filler_words: Vec::new(),
+                        filler_word_indices: Vec::new(),
+                        spoken_language: req.spoken_language.clone(),
+                        hidden: false,
+                        ..CaptionClip::default()
+                    }
+                })
+                .collect()
+        };
+        clips.extend(batch_clips);
+    }
+
+    if !any_extracted {
+        return AutoCaptionOutcome::Failed(TOAST_ADD_OR_UNMUTE_AUDIO.to_owned());
+    }
     if clips.is_empty() {
-        return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
+        let msg = if req.is_lyrics {
+            TOAST_LYRICS_FAILED
+        } else {
+            TOAST_NO_SPEECH_RECOGNIZED
+        };
+        return AutoCaptionOutcome::Failed(msg.to_owned());
     }
 
     // Optional Bilingual captions (`pc_caption_menu_translate` + `pc_captions_translating`):
@@ -671,10 +823,11 @@ fn extract_timeline_mix_wav(
     });
 
     let start = std::time::Instant::now();
+    let ffmpeg_timeout_secs = ((expected_total_secs * 1.5).ceil() as u64).clamp(120, 3600);
     let ok = loop {
         let frac = out_us_arc.load(Ordering::Relaxed) as f64 / 1000.0;
         set_progress(progress, ctx, map_range_permille(range, frac));
-        if cancel_flag.load(Ordering::Relaxed) || start.elapsed().as_secs() > 90 {
+        if cancel_flag.load(Ordering::Relaxed) || start.elapsed().as_secs() > ffmpeg_timeout_secs {
             let _ = child.kill();
             let _ = child.wait();
             break false;
@@ -2154,6 +2307,7 @@ fn run_whisper_cpp_stt(
     let mut live_est_encode_secs: Option<f64> = None;
     let mut last_recal_pct: u32 = 0;
 
+    let whisper_timeout_secs = ((total_wav_secs * 6.0).ceil() as u64).clamp(240, 7200);
     let completed_ok = loop {
         let phase = phase_arc.load(Ordering::Relaxed);
         let pct = whisper_pct_arc.load(Ordering::Relaxed);
@@ -2191,7 +2345,9 @@ fn run_whisper_cpp_stt(
             set_progress(progress, ctx, model_loading_pm);
         }
 
-        if cancel_flag.load(Ordering::Relaxed) || start_instant.elapsed().as_secs() > 240 {
+        if cancel_flag.load(Ordering::Relaxed)
+            || start_instant.elapsed().as_secs() > whisper_timeout_secs
+        {
             let _ = child.kill();
             let _ = child.wait();
             break false;

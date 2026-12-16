@@ -984,11 +984,17 @@ impl EditorWorkspaceState {
     /// Inserts generated or imported [`CaptionClip`] entries onto the Timeline caption track.
     /// When `delete_current` is `true` (`Delete current captions`), clears all existing caption
     /// clips first; otherwise preserves existing captions and stacks overlapping ones on a fresh lane.
+    /// Records a synchronized Undo snapshot so a single `Ctrl+Z` / `Ctrl+Shift+Z` atomically
+    /// undoes or redoes generated/imported captions (including any cleared existing captions).
     pub fn apply_generated_captions(
         &mut self,
         incoming: Vec<CaptionClip>,
         delete_current: bool,
     ) -> usize {
+        if !incoming.is_empty() || (delete_current && !self.caption_clips.is_empty()) {
+            let prev_captions = self.caption_clips.clone();
+            self.push_caption_undo_snapshot(prev_captions);
+        }
         if delete_current {
             self.caption_clips.clear();
             self.selected_caption_clip_id = None;
