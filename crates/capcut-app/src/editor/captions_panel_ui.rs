@@ -18,6 +18,7 @@ use timeline::{parse_subtitle_file_content, EditorWorkspaceState};
 
 use super::auto_captions_engine::{
     collect_timeline_audio_sources, spawn_auto_captions_job, AutoCaptionOutcome, AutoCaptionRequest,
+    AutoCaptionStage,
 };
 use super::EditorUiState;
 use crate::app::rgb;
@@ -968,7 +969,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
                 delete_current_captions: delete_cur,
                 is_lyrics,
             };
-            ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ui.ctx().clone()));
+            ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ui.ctx().clone(), now));
             ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
         }
     }
@@ -1296,19 +1297,46 @@ pub(super) fn poll_and_show_auto_caption_overlays(
         }
     }
 
-    // 2. Render exact CapCut 10.0 `"Generating captions... 45%"` centered loading card (`frame_030.png`):
-    //    `320×184` `#2E2E30` card, large white AlurStudio brand logo at top, centered
-    //    `"Generating captions... {pct}%"` label, and centered `118×24` `#4A4A4E` `Cancel` pill button.
-    if let Some(job) = &ui_state.auto_caption_job {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
-        let frac = job.progress_fraction();
-        let pct = (frac * 100.0).round() as u32;
-        let label_txt = if job.is_identifying_fillers() {
-            "Identifying filler words...".to_owned()
-        } else if job.is_lyrics {
-            format!("Generating lyrics... {pct}%")
-        } else {
-            format!("Generating captions... {pct}%")
+    // 2. Render exact CapCut 10.0 `LVLoadingDialog.qml` (`FusionUI.dll` + `media_1797380456773_c400baff.png`):
+    //    `320×184` `#303030` (`LVColor.Fill_Background_Level4`) card with `1px #363636` border,
+    //    `64×64` AlurStudio brand logo animated with CapCut's exact `1620 ms` / `50 fps` chasing-gap
+    //    trim-path ribbon motion, `16px` `#999999` (`LVColor.Text_Tertiary`, `LVFont.H5Headline16`)
+    //    `"Generating captions... 45%"` label, and centered `120×22` `#4F4F4F` `Cancel` button.
+    let mut cancelled_lyrics: Option<bool> = None;
+    if let Some(job) = ui_state.auto_caption_job.as_mut() {
+        // Exact CapCut 10.0 `20 ms` (`50.0 fps`) frame cadence matching `new_color_table_globalLoading_en.webp`.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(20));
+        let pct = job.advance_display_progress(now);
+        let stage = job.stage();
+        let is_lyrics = job.is_lyrics;
+        let elapsed = (now - job.started_at).max(0.0);
+        let frame_idx = crate::icons::loading_logo_frame_index(elapsed);
+
+        if ui_state.loading_logo_frame != Some(frame_idx) || ui_state.loading_logo_tex.is_none() {
+            let img = crate::icons::alur_loading_logo_frame_image(frame_idx);
+            match ui_state.loading_logo_tex.as_mut() {
+                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                None => {
+                    ui_state.loading_logo_tex = Some(ui.ctx().load_texture(
+                        "alur_loading_logo_anim",
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            ui_state.loading_logo_frame = Some(frame_idx);
+        }
+
+        let label_txt = match stage {
+            AutoCaptionStage::IdentifyingFillers => "Identifying filler words...".to_owned(),
+            AutoCaptionStage::Translating => format!("Translating... {pct}%"),
+            AutoCaptionStage::Generating => {
+                if is_lyrics {
+                    format!("Generating lyrics... {pct}%")
+                } else {
+                    format!("Generating captions... {pct}%")
+                }
+            }
         };
         let mut cancel_clicked = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
@@ -1317,16 +1345,20 @@ pub(super) fn poll_and_show_auto_caption_overlays(
             .fixed_pos(window_rect.min)
             .show(ui.ctx(), |ui| {
                 let (bg_r, _) = ui.allocate_exact_size(window_rect.size(), Sense::click());
-                ui.painter().rect_filled(bg_r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, 128));
+                ui.painter().rect_filled(
+                    bg_r,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 145),
+                );
 
                 let card = Rect::from_center_size(window_rect.center().round(), Vec2::new(320.0, 184.0));
-                let card_bg = Color32::from_rgb(0x2E, 0x2E, 0x30);
+                let card_bg = Color32::from_rgb(0x30, 0x30, 0x30);
                 ui.painter().add(
                     egui::Shadow {
                         offset: [0, 10],
                         blur: 30,
                         spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 170),
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 175),
                     }
                     .as_shape(card, CornerRadius::same(8)),
                 );
@@ -1334,58 +1366,80 @@ pub(super) fn poll_and_show_auto_caption_overlays(
                     card,
                     CornerRadius::same(8),
                     card_bg,
-                    Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x46)),
+                    Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x36)),
                     StrokeKind::Inside,
                 );
 
-                // Centered animated white AlurStudio brand mark (`56×52`).
-                let pulse = (0.78 + 0.22 * (now * 4.2).sin() as f32).clamp(0.7, 1.0);
-                let logo_tint = Color32::from_rgba_unmultiplied(255, 255, 255, (pulse * 255.0).round() as u8);
+                // Centered `64×64` AlurStudio animated brand mark (`LVLoadingDialog.qml:37-50`).
                 let logo_rect = Rect::from_center_size(
                     Pos2::new(card.center().x.round(), (card.min.y + 56.0).round()),
-                    Vec2::new(56.0, 52.0),
+                    Vec2::splat(64.0),
                 );
-                if let Some(tex) = brand_mark {
-                    ui.painter().image(tex.id(), logo_rect, uv, logo_tint);
+                if let Some(tex) = &ui_state.loading_logo_tex {
+                    ui.painter().image(tex.id(), logo_rect, uv, Color32::WHITE);
+                } else if let Some(tex) = brand_mark {
+                    ui.painter().image(tex.id(), logo_rect, uv, Color32::WHITE);
                 } else {
-                    crate::icons::draw_fallback_brand_mark(ui.painter(), logo_rect, logo_tint);
+                    crate::icons::draw_fallback_brand_mark(ui.painter(), logo_rect, Color32::WHITE);
                 }
 
-                // Centered `"Generating captions... 45%"` (`13.5px` Medium `#D6D6DC`).
+                // Centered `"Generating captions... 45%"` (`LVFont.H5Headline16` `16px` Medium,
+                // `LVColor.Text_Tertiary` `#999999`, `rel_y = 114`).
                 cleartype_text.paint_center_w(
                     ui,
-                    Pos2::new(card.center().x.round(), (card.min.y + 112.0).round()),
+                    Pos2::new(card.center().x.round(), (card.min.y + 114.0).round()),
                     &label_txt,
-                    13.5,
+                    16.0,
                     CtWeight::Medium,
-                    Color32::from_rgb(0xD6, 0xD6, 0xDC),
+                    Color32::from_rgb(0x99, 0x99, 0x99),
                     card_bg,
                 );
 
-                // Centered `"Cancel"` pill button (`118×24`, `radius: 4`, `#4A4A4E` idle / `#5C5C62` hover).
+                // Centered `"Cancel"` button (`LVButton`, `120×22`, `radius: 4`, `#4F4F4F` idle /
+                // `#5C5C5C` hover / `#424242` active, `11.5px` Medium `#FFFFFF`, `rel_y = 149`).
                 let c_btn = Rect::from_center_size(
-                    Pos2::new(card.center().x.round(), (card.min.y + 148.0).round()),
-                    Vec2::new(118.0, 24.0),
+                    Pos2::new(card.center().x.round(), (card.min.y + 149.0).round()),
+                    Vec2::new(120.0, 22.0),
                 );
                 let cr = ui.interact(c_btn, egui::Id::NULL.with("ed_cap_prog_cancel"), Sense::click());
-                let cbg = if cr.hovered() {
+                let cbg = if cr.is_pointer_button_down_on() {
+                    Color32::from_rgb(0x42, 0x42, 0x42)
+                } else if cr.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    Color32::from_rgb(0x5C, 0x5C, 0x62)
+                    Color32::from_rgb(0x5C, 0x5C, 0x5C)
                 } else {
-                    Color32::from_rgb(0x4A, 0x4A, 0x4E)
+                    Color32::from_rgb(0x4F, 0x4F, 0x4F)
                 };
                 ui.painter().rect_filled(c_btn, CornerRadius::same(4), cbg);
-                cleartype_text.paint_center_w(ui, c_btn.center().round(), "Cancel", 11.5, CtWeight::Medium, Color32::WHITE, cbg);
+                cleartype_text.paint_center_w(
+                    ui,
+                    c_btn.center().round(),
+                    "Cancel",
+                    11.5,
+                    CtWeight::Medium,
+                    Color32::WHITE,
+                    cbg,
+                );
                 if cr.clicked() {
                     cancel_clicked = true;
                 }
             });
 
         if cancel_clicked {
-            if let Some(job) = &ui_state.auto_caption_job {
-                job.cancel();
-            }
+            // Exact `LVLoadingDialog.qml:75-77`: `modalDialog.close(); modalDialog.abort();` —
+            // dismiss modal immediately while signaling the background worker to kill child tools.
+            job.cancel();
+            cancelled_lyrics = Some(is_lyrics);
         }
+    }
+    if let Some(was_lyrics) = cancelled_lyrics {
+        ui_state.auto_caption_job = None;
+        let msg = if was_lyrics {
+            "Stopped generating lyrics"
+        } else {
+            "Stopped generating captions"
+        };
+        ui_state.show_timeline_toast(msg, now);
     }
 
     // 3. Inline Caption Clip Text Editor Modal (opened via double-click on a Timeline caption clip).

@@ -1,5 +1,7 @@
+use std::sync::OnceLock;
+
 use eframe::egui::epaint::{Mesh, Vertex};
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, TextureId};
+use eframe::egui::{Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, TextureId};
 
 type CubicSeg = ((f32, f32), (f32, f32), (f32, f32), (f32, f32));
 
@@ -146,6 +148,220 @@ pub fn draw_fallback_brand_mark(painter: &Painter, rect: Rect, color: Color32) {
     paint_filled_polygon(painter, swoosh, color);
 }
 
+/// Exact CapCut 10.0 `new_color_table_globalLoading_en.webp` (`FusionUI.dll @ 0x1b6fca`)
+/// loop cadence: `81` frames × `20 ms` = `1620 ms` (`50.0 fps`).
+pub const LOADING_LOGO_CYCLE_SECS: f64 = 1.62;
+pub const LOADING_LOGO_FRAME_COUNT: u32 = 81;
+
+const LOADING_LOGO_TEX_SIZE: usize = 128;
+
+struct LoadingLogoField {
+    /// 4×4 MSAA coverage (`0.0..=1.0`) for `ALUR_UPPER_ARCH`.
+    arch_alpha: Vec<f32>,
+    /// Normalized arc-length coordinate along `ALUR_UPPER_ARCH` (`0.0..=0.62`).
+    arch_s: Vec<f32>,
+    /// 4×4 MSAA coverage (`0.0..=1.0`) for `ALUR_LOWER_SWOOSH`.
+    swoosh_alpha: Vec<f32>,
+    /// Normalized arc-length coordinate along `ALUR_LOWER_SWOOSH` (`0.62..=1.00`).
+    swoosh_s: Vec<f32>,
+}
+
+fn point_in_poly_f32(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    let mut j = n.saturating_sub(1);
+    for i in 0..n {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-6) + xi) {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn sample_closed_grid(segs: &[CubicSeg], steps: usize) -> Vec<(f32, f32)> {
+    let mut pts = Vec::with_capacity(segs.len() * steps);
+    for &(p0, p1, p2, p3) in segs {
+        for s in 0..steps {
+            let t = s as f32 / steps as f32;
+            pts.push(cubic_bezier(p0, p1, p2, p3, t));
+        }
+    }
+    pts
+}
+
+fn sample_spine_arclen(segs: &[CubicSeg], samples: usize) -> Vec<(f32, f32, f32)> {
+    let mut raw = Vec::with_capacity(segs.len() * 32 + 1);
+    for &(p0, p1, p2, p3) in segs {
+        for s in 0..32 {
+            raw.push(cubic_bezier(p0, p1, p2, p3, s as f32 / 32.0));
+        }
+    }
+    if let Some(last) = segs.last() {
+        raw.push(last.3);
+    }
+    let mut lens = Vec::with_capacity(raw.len());
+    lens.push(0.0_f32);
+    for i in 1..raw.len() {
+        let dx = raw[i].0 - raw[i - 1].0;
+        let dy = raw[i].1 - raw[i - 1].1;
+        lens.push(lens[i - 1] + dx.hypot(dy));
+    }
+    let total = lens.last().copied().unwrap_or(1.0).max(1e-5);
+    let mut out = Vec::with_capacity(samples + 1);
+    let mut j = 0usize;
+    for k in 0..=samples {
+        let target = total * (k as f32 / samples as f32);
+        while j + 1 < lens.len().saturating_sub(1) && lens[j + 1] < target {
+            j += 1;
+        }
+        let d = (lens[j + 1] - lens[j]).max(1e-6);
+        let a = ((target - lens[j]) / d).clamp(0.0, 1.0);
+        let x = raw[j].0 + (raw[j + 1].0 - raw[j].0) * a;
+        let y = raw[j].1 + (raw[j + 1].1 - raw[j].1) * a;
+        out.push((x, y, k as f32 / samples as f32));
+    }
+    out
+}
+
+fn closest_spine_s(x: f32, y: f32, spine: &[(f32, f32, f32)]) -> f32 {
+    let mut best_d = f32::INFINITY;
+    let mut best_s = 0.0_f32;
+    for &(sx, sy, s) in spine {
+        let dx = x - sx;
+        let dy = y - sy;
+        let d = dx * dx + dy * dy;
+        if d < best_d {
+            best_d = d;
+            best_s = s;
+        }
+    }
+    best_s
+}
+
+fn loading_logo_field() -> &'static LoadingLogoField {
+    static FIELD: OnceLock<LoadingLogoField> = OnceLock::new();
+    FIELD.get_or_init(|| {
+        let poly_arch = sample_closed_grid(ALUR_UPPER_ARCH, 10);
+        let poly_swoosh = sample_closed_grid(ALUR_LOWER_SWOOSH, 10);
+
+        // Smooth centerlines extended slightly past rounded tips so the chasing gap enters
+        // and exits past the outermost pixels with zero lingering edge shadow.
+        const SPINE_ARCH: &[CubicSeg] = &[
+            ((6.5, 83.0), (20.5, 61.5), (34.5, 38.5), (47.0, 26.5)),
+            ((47.0, 26.5), (56.5, 21.5), (68.0, 32.0), (83.5, 47.0)),
+        ];
+        const SPINE_SWOOSH: &[CubicSeg] = &[
+            ((40.0, 60.5), (57.5, 50.5), (74.5, 57.5), (94.0, 77.5)),
+        ];
+        let sp1 = sample_spine_arclen(SPINE_ARCH, 96);
+        let sp2 = sample_spine_arclen(SPINE_SWOOSH, 72);
+
+        let n = LOADING_LOGO_TEX_SIZE * LOADING_LOGO_TEX_SIZE;
+        let mut arch_alpha = vec![0.0_f32; n];
+        let mut arch_s = vec![0.0_f32; n];
+        let mut swoosh_alpha = vec![0.0_f32; n];
+        let mut swoosh_s = vec![0.0_f32; n];
+
+        let scale = 100.0 / LOADING_LOGO_TEX_SIZE as f32;
+        const SUB: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+        for y in 0..LOADING_LOGO_TEX_SIZE {
+            for x in 0..LOADING_LOGO_TEX_SIZE {
+                let mut c1 = 0u8;
+                let mut c2 = 0u8;
+                for &oy in &SUB {
+                    let gy = (y as f32 + oy) * scale;
+                    for &ox in &SUB {
+                        let gx = (x as f32 + ox) * scale;
+                        if point_in_poly_f32(gx, gy, &poly_arch) {
+                            c1 += 1;
+                        }
+                        if point_in_poly_f32(gx, gy, &poly_swoosh) {
+                            c2 += 1;
+                        }
+                    }
+                }
+                let idx = y * LOADING_LOGO_TEX_SIZE + x;
+                let gx = (x as f32 + 0.5) * scale;
+                let gy = (y as f32 + 0.5) * scale;
+                if c1 > 0 {
+                    arch_alpha[idx] = f32::from(c1) / 16.0;
+                    arch_s[idx] = closest_spine_s(gx, gy, &sp1) * 0.62;
+                }
+                if c2 > 0 {
+                    swoosh_alpha[idx] = f32::from(c2) / 16.0;
+                    swoosh_s[idx] = 0.62 + closest_spine_s(gx, gy, &sp2) * 0.38;
+                }
+            }
+        }
+        LoadingLogoField {
+            arch_alpha,
+            arch_s,
+            swoosh_alpha,
+            swoosh_s,
+        }
+    })
+}
+
+#[inline]
+fn chasing_gap_visibility(s: f32, g0: f32, g1: f32) -> f32 {
+    const FEATHER: f32 = 0.008;
+    let inside = (s - g0).min(g1 - s);
+    if inside <= -FEATHER {
+        1.0
+    } else if inside >= FEATHER {
+        0.0
+    } else {
+        let t = (inside + FEATHER) / (2.0 * FEATHER);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Maps elapsed seconds onto CapCut 10.0's exact 50 fps (`20 ms`/frame, `81`-frame `1.62 s` cycle)
+/// loading animation frame index `0..81`.
+#[must_use]
+pub fn loading_logo_frame_index(elapsed_secs: f64) -> u32 {
+    let phase = elapsed_secs.rem_euclid(LOADING_LOGO_CYCLE_SECS) / LOADING_LOGO_CYCLE_SECS;
+    ((phase * f64::from(LOADING_LOGO_FRAME_COUNT)).floor() as u32) % LOADING_LOGO_FRAME_COUNT
+}
+
+/// Renders one `128×128` 2× HiDPI crisp anti-aliased frame of AlurStudio's brand mark executing
+/// CapCut 10.0's exact `1620 ms` continuous chasing-gap trim-path ribbon animation (`#FFFFFF` on
+/// transparent background, zero alpha pulsing, razor-sharp perpendicular cut traveling from the
+/// lower-left foot over the upper arch and sweeping through the lower crescent swoosh).
+#[must_use]
+pub fn alur_loading_logo_frame_image(frame_index: u32) -> ColorImage {
+    let field = loading_logo_field();
+    let fi = frame_index % LOADING_LOGO_FRAME_COUNT;
+    let u = fi as f32 / (LOADING_LOGO_FRAME_COUNT - 1) as f32;
+    let ease = u * u * (3.0 - 2.0 * u);
+    const GAP_W: f32 = 0.22;
+    let center = -GAP_W * 0.65 + ease * (1.0 + GAP_W * 1.30);
+    let g0 = center - GAP_W * 0.5;
+    let g1 = center + GAP_W * 0.5;
+
+    let n = LOADING_LOGO_TEX_SIZE * LOADING_LOGO_TEX_SIZE;
+    let mut pixels = vec![Color32::TRANSPARENT; n];
+    for i in 0..n {
+        let mut a = 0.0_f32;
+        let a1 = field.arch_alpha[i];
+        if a1 > 0.0 {
+            a += a1 * chasing_gap_visibility(field.arch_s[i], g0, g1);
+        }
+        let a2 = field.swoosh_alpha[i];
+        if a2 > 0.0 {
+            a += a2 * chasing_gap_visibility(field.swoosh_s[i], g0, g1);
+        }
+        if a > 0.004 {
+            let alpha_u8 = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[i] = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
+        }
+    }
+    ColorImage::new([LOADING_LOGO_TEX_SIZE, LOADING_LOGO_TEX_SIZE], pixels)
+}
+
 /// Draws a circular dark-slate monogram fallback when no avatar texture is loaded.
 pub fn draw_fallback_avatar(painter: &Painter, center: Pos2, radius: f32) {
     painter.circle_filled(center, radius, Color32::from_rgb(42, 62, 68));
@@ -255,5 +471,36 @@ mod tests {
             })
             .collect();
         assert_eq!(sizes, vec![16, 20, 24, 32, 40, 48, 64, 128, 256]);
+    }
+
+    #[test]
+    fn alur_loading_logo_animation_matches_capcut_1620ms_50fps_chasing_gap_profile() {
+        assert!((LOADING_LOGO_CYCLE_SECS - 1.62).abs() < 1e-9);
+        assert_eq!(LOADING_LOGO_FRAME_COUNT, 81);
+        assert_eq!(loading_logo_frame_index(0.0), 0);
+        assert_eq!(loading_logo_frame_index(0.81), 40);
+        assert_eq!(loading_logo_frame_index(1.62), 0);
+
+        let count_opaque = |img: &ColorImage| -> usize {
+            img.pixels().iter().filter(|p| p.a() > 128).count()
+        };
+        let f0 = alur_loading_logo_frame_image(0);
+        let f24 = alur_loading_logo_frame_image(24);
+        let f40 = alur_loading_logo_frame_image(40);
+        let f80 = alur_loading_logo_frame_image(80);
+        assert_eq!(f0.resolution(), [128, 128]);
+
+        let c0 = count_opaque(&f0);
+        let c24 = count_opaque(&f24);
+        let c40 = count_opaque(&f40);
+        let c80 = count_opaque(&f80);
+        // Frame 0 and frame 80 form the complete AlurStudio logo (`> 3500` opaque white pixels);
+        // mid-cycle frames smoothly carve the traveling gap while keeping most of the silhouette visible.
+        assert!(c0 > 3_500, "frame 0 should show full logo, got {c0}");
+        assert_eq!(c0, c80, "loop endpoints must reconnect seamlessly");
+        assert!(c24 < c0 - 400 && c24 > c0 / 2, "frame 24 chasing gap mismatch: c0={c0}, c24={c24}");
+        assert!(c40 < c0 - 400 && c40 > c0 / 2, "frame 40 chasing gap mismatch: c0={c0}, c40={c40}");
+        // Every non-transparent pixel stays pure premultiplied `#FFFFFF` (`r == g == b == a`, zero gray wash).
+        assert!(f40.pixels().iter().filter(|p| p.a() > 0).all(|p| p.r() == p.a() && p.g() == p.a() && p.b() == p.a()));
     }
 }
