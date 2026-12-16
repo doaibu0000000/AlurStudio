@@ -396,6 +396,23 @@ impl ClearTypeTextCache {
         fg: Color32,
         bg: Color32,
     ) {
+        self.paint_center_w_alpha(ui, center, text, pixel_size, weight, fg, bg, 255);
+    }
+
+    /// Paints a smooth centered label at `center` with explicit `weight` and uniform fade `alpha`
+    /// (`0..=255`), reusing one cached subpixel texture across fade animations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_center_w_alpha(
+        &mut self,
+        ui: &egui::Ui,
+        center: Pos2,
+        text: &str,
+        pixel_size: f32,
+        weight: CtWeight,
+        fg: Color32,
+        bg: Color32,
+        alpha: u8,
+    ) {
         #[cfg(target_os = "windows")]
         {
             if let Some(entry) =
@@ -407,8 +424,12 @@ impl ClearTypeTextCache {
                 let top = (baseline_y + entry.offset_from_baseline.y).round();
                 let rect = Rect::from_min_size(Pos2::new(left, top), entry.logical_size);
                 let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                ui.painter()
-                    .image(entry.texture.id(), rect, uv, Color32::WHITE);
+                ui.painter().image(
+                    entry.texture.id(),
+                    rect,
+                    uv,
+                    Color32::from_white_alpha(alpha),
+                );
                 return;
             }
         }
@@ -419,12 +440,18 @@ impl ClearTypeTextCache {
             CtWeight::Medium => crate::app::MEDIUM_FONT_FAMILY,
             CtWeight::SemiBold | CtWeight::Bold => crate::app::HERO_FONT_FAMILY,
         };
+        let tinted_fg = Color32::from_rgba_unmultiplied(
+            fg.r(),
+            fg.g(),
+            fg.b(),
+            ((u16::from(fg.a()) * u16::from(alpha)) / 255) as u8,
+        );
         ui.painter().text(
             center,
             egui::Align2::CENTER_CENTER,
             text,
             egui::FontId::new(pixel_size, egui::FontFamily::Name(family.into())),
-            fg,
+            tinted_fg,
         );
     }
 
