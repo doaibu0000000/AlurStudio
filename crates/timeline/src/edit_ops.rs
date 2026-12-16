@@ -703,8 +703,10 @@ impl EditorWorkspaceState {
         if removable.is_empty() {
             return self.delete_selected_caption_clip();
         }
-        // Also delete any simultaneously selected unlocked caption clips (mixed marquee selection!).
-        let _ = self.delete_selected_caption_clip();
+        // Snapshot captions BEFORE deleting simultaneously selected unlocked captions so a single
+        // `Ctrl+Z` atomically restores BOTH video/audio clips and captions (mixed selection!).
+        let prev_captions = self.caption_clips.clone();
+        let removed_captions = self.delete_selected_caption_clips_inner();
         let link_overlays = self.timeline.linkage && self.timeline.linkage_settings.overlay;
         let main_before: Vec<(u64, f64, f64)> = self
             .timeline_clips
@@ -747,8 +749,14 @@ impl EditorWorkspaceState {
                 removed_main = true;
             }
         }
+        let undo_idx = self.timeline_undo_stack.len();
+        self.caption_undo_stack.retain(|(i, _)| *i < undo_idx);
         self.timeline_undo_stack.push(self.timeline_clips.clone());
+        if removed_captions {
+            self.caption_undo_stack.push((undo_idx, prev_captions));
+        }
         self.timeline_redo_stack.clear();
+        self.caption_redo_stack.clear();
         self.timeline_clips.retain(|c| !removable.contains(&c.id));
         if removed_main && self.timeline.main_track_magnet {
             self.compact_main_track();
@@ -2827,15 +2835,62 @@ impl EditorWorkspaceState {
         }
     }
 
-    /// Undoes the last Timeline edit (`Ctrl+Z`).
+    /// Undoes the last Timeline edit (`Ctrl+Z`), including synchronized caption delete/move/trim steps.
     pub fn undo_timeline(&mut self) -> bool {
         let Some(prev) = self.timeline_undo_stack.pop() else {
             return false;
         };
+        let undo_idx = self.timeline_undo_stack.len();
+        let redo_idx = self.timeline_redo_stack.len();
+        self.caption_redo_stack.retain(|(i, _)| *i < redo_idx);
+        let clips_changed = self.timeline_clips != prev;
         self.timeline_redo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = prev;
+
+        let mut captions_changed = false;
+        let mut restored_caption_ids: Vec<u64> = Vec::new();
+        while self
+            .caption_undo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx > undo_idx)
+        {
+            self.caption_undo_stack.pop();
+        }
+        if self
+            .caption_undo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx == undo_idx)
+        {
+            if let Some((_, prev_caps)) = self.caption_undo_stack.pop() {
+                if self.caption_clips != prev_caps {
+                    captions_changed = true;
+                    restored_caption_ids = prev_caps
+                        .iter()
+                        .filter(|c| !self.caption_clips.iter().any(|cur| cur.id == c.id))
+                        .map(|c| c.id)
+                        .collect();
+                }
+                self.caption_redo_stack
+                    .push((redo_idx, self.caption_clips.clone()));
+                self.caption_clips = prev_caps;
+            }
+        }
+
         self.sync_overlay_tracks();
-        if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
+        if !clips_changed && captions_changed {
+            self.selected_timeline_clip_id = None;
+            self.selected_timeline_clip_ids.clear();
+            if !restored_caption_ids.is_empty() {
+                self.set_caption_clip_selection(restored_caption_ids);
+            } else {
+                let valid: Vec<u64> = self
+                    .selected_caption_clip_ids_effective()
+                    .into_iter()
+                    .filter(|id| self.caption_clips.iter().any(|c| c.id == *id))
+                    .collect();
+                self.set_caption_clip_selection(valid);
+            }
+        } else if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
             self.select_single_timeline_clip(last_id);
         } else {
             self.clear_timeline_selection();
@@ -2846,15 +2901,48 @@ impl EditorWorkspaceState {
         true
     }
 
-    /// Redoes the last undone Timeline edit (`Ctrl+Shift+Z`).
+    /// Redoes the last undone Timeline edit (`Ctrl+Shift+Z`), including synchronized caption steps.
     pub fn redo_timeline(&mut self) -> bool {
         let Some(next) = self.timeline_redo_stack.pop() else {
             return false;
         };
+        let redo_idx = self.timeline_redo_stack.len();
+        let undo_idx = self.timeline_undo_stack.len();
+        self.caption_undo_stack.retain(|(i, _)| *i < undo_idx);
+        let clips_changed = self.timeline_clips != next;
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_clips = next;
+
+        let mut captions_changed = false;
+        while self
+            .caption_redo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx > redo_idx)
+        {
+            self.caption_redo_stack.pop();
+        }
+        if self
+            .caption_redo_stack
+            .last()
+            .is_some_and(|(idx, _)| *idx == redo_idx)
+        {
+            if let Some((_, next_caps)) = self.caption_redo_stack.pop() {
+                captions_changed = self.caption_clips != next_caps;
+                self.caption_undo_stack
+                    .push((undo_idx, self.caption_clips.clone()));
+                self.caption_clips = next_caps;
+            }
+        }
+
         self.sync_overlay_tracks();
-        if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
+        if !clips_changed && captions_changed {
+            let valid: Vec<u64> = self
+                .selected_caption_clip_ids_effective()
+                .into_iter()
+                .filter(|id| self.caption_clips.iter().any(|c| c.id == *id))
+                .collect();
+            self.set_caption_clip_selection(valid);
+        } else if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
             self.select_single_timeline_clip(last_id);
         } else {
             self.clear_timeline_selection();

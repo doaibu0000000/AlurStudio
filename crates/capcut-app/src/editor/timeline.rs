@@ -451,6 +451,8 @@ pub(super) fn show_timeline_panel(
             TimelineLeftItem::Delete => {
                 if state.delete_selected_timeline_clip() {
                     cache_dirty = true;
+                    ui_state.player_caption_edit_drag = None;
+                    ui_state.editing_caption_clip = None;
                 } else {
                     ui_state.show_toast("Select a clip to delete", now);
                 }
@@ -3719,7 +3721,7 @@ pub(super) fn show_main_track_content(
     } = clip_pass_out;
 
     // --- Z-Pass 5: CapCut 10.0 Caption / Subtitle Track (`LVColor.Track_Brown` `#9C4937`, `r=4`) ---
-    let mut selected_caption_borders: Vec<Rect> = Vec::new();
+    let mut selected_caption_borders: Vec<(Rect, bool)> = Vec::new();
     let mut caption_trim_delta: Option<(u64, bool, f64, bool, bool)> = None;
     let mut started_caption_drag: Option<TimelineCaptionDragState> = None;
     if !state.caption_clips.is_empty() {
@@ -3780,6 +3782,8 @@ pub(super) fn show_main_track_content(
                 ui_state.stop_playback();
                 ui_state.scrub_cache.set_playback_active(false);
             }
+            let prev_caps = state.caption_clips.clone();
+            state.push_caption_undo_snapshot(prev_caps);
             if !state.is_caption_clip_selected(cid) {
                 state.select_single_caption_clip(cid);
             }
@@ -3813,6 +3817,16 @@ pub(super) fn show_main_track_content(
             })
         };
         if stopped {
+            if state
+                .caption_undo_stack
+                .last()
+                .is_some_and(|(idx, prev)| {
+                    *idx + 1 == state.timeline_undo_stack.len() && *prev == state.caption_clips
+                })
+            {
+                state.caption_undo_stack.pop();
+                state.timeline_undo_stack.pop();
+            }
             ui_state.trimming_caption = None;
             ui_state.caption_trim_snap_line_x = None;
             ui.ctx().request_repaint();
@@ -4028,6 +4042,14 @@ pub(super) fn show_main_track_content(
     });
     let vsb_hit_rect = vsb_track_rect.map(|r| r.expand2(Vec2::new(2.0, 0.0)));
 
+    // Surrender any lingering Inspector `TextEdit` focus when the user clicks in the Timeline
+    // canvas so single-key shortcuts (`D`, `C`, `Q`, `W`, `Space`) fire immediately.
+    if primary_pressed && pointer.is_some_and(|p| canvas_clip.contains(p)) {
+        if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(focused));
+        }
+    }
+
     if !ui_state.playhead_scrubbing {
         if directional_mode
             && primary_pressed
@@ -4232,18 +4254,33 @@ pub(super) fn show_main_track_content(
             }
         });
     }
+    // CapCut 10.0 `MainTimeLine.qml:1309` (`SelectBoxDrawItem`) + `MainTimeLineSegment.qml:44`
+    // (`needShowOriBorder`):
+    // - During marquee drag OR non-hovered multi-selection (`selected_count > 1`), draw ONLY a
+    //   crisp `1.25px` `#FFFFFF` rounded outline (`CornerRadius::same(4)`, `StrokeKind::Inside`)
+    //   so adjacent narrow caption pills never collide with `3px` outer trim slabs.
+    // - On a single selected caption OR the single hovered/actively-trimmed caption in a
+    //   multi-selection (`media_1797387796145_b6c47cd0.png`), paint full `3px` white trim handles
+    //   ON TOP in Pass 2.
     if !selected_caption_borders.is_empty() {
+        let sel_count = state
+            .selected_caption_clip_ids_effective()
+            .len()
+            .max(selected_caption_borders.len());
         ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
             ui.set_clip_rect(canvas_clip);
-            for cap_r in selected_caption_borders {
-                if marquee_active {
+            for &(cap_r, is_hovered_or_trimmed) in &selected_caption_borders {
+                if !caption_selection_uses_trim_handles(sel_count, is_hovered_or_trimmed, marquee_active) {
                     ui.painter().rect_stroke(
                         cap_r,
                         CornerRadius::same(4),
-                        Stroke::new(1.5, Color32::WHITE),
+                        Stroke::new(1.25, Color32::WHITE),
                         StrokeKind::Inside,
                     );
-                } else {
+                }
+            }
+            for &(cap_r, is_hovered_or_trimmed) in &selected_caption_borders {
+                if caption_selection_uses_trim_handles(sel_count, is_hovered_or_trimmed, marquee_active) {
                     paint_timeline_selection_border(ui, cap_r);
                 }
             }
@@ -4334,7 +4371,7 @@ pub(super) fn show_main_track_content(
             }
 
             let track_brown = Color32::from_rgb(0x9C, 0x49, 0x37);
-            let mut float_borders: Vec<Rect> = Vec::with_capacity(dragged_caps.len());
+            let mut float_borders: Vec<(Rect, bool)> = Vec::with_capacity(dragged_caps.len());
             for c in &dragged_caps {
                 let base_r = compute_caption_clip_rect(
                     origin_x,
@@ -4348,11 +4385,24 @@ pub(super) fn show_main_track_content(
                 let float_r = base_r.translate(Vec2::new(cdrag.float_dx_px.round(), cdrag.float_dy_px.round()));
                 if float_r.intersect(canvas_clip).is_positive() {
                     paint_caption_clip_bar(ui, float_r, c, track_brown, canvas_clip, cleartype_text);
-                    float_borders.push(float_r);
+                    float_borders.push((float_r, c.id == cdrag.clip_id));
                 }
             }
-            for fr in float_borders {
-                paint_timeline_selection_border(ui, fr);
+            let float_count = float_borders.len();
+            for &(fr, is_anchor) in &float_borders {
+                if !caption_selection_uses_trim_handles(float_count, is_anchor, false) {
+                    ui.painter().rect_stroke(
+                        fr,
+                        CornerRadius::same(4),
+                        Stroke::new(1.25, Color32::WHITE),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+            for &(fr, is_anchor) in &float_borders {
+                if caption_selection_uses_trim_handles(float_count, is_anchor, false) {
+                    paint_timeline_selection_border(ui, fr);
+                }
             }
         });
     }
@@ -5867,6 +5917,25 @@ fn paint_caption_clip_bar(
     }
 }
 
+/// CapCut 10.0 `MainTimeLineSegment.qml:44` (`needShowOriBorder`) + `MainTimeLine.qml:1309`
+/// (`SelectBoxDrawItem`): returns `true` when a selected caption pill should render thick `3px`
+/// outer white trim handles (`paint_timeline_selection_border`) instead of a crisp `1.25px`
+/// rounded white outline.
+#[must_use]
+pub(super) const fn caption_selection_uses_trim_handles(
+    selected_count: usize,
+    is_hovered_or_trimmed: bool,
+    marquee_active: bool,
+) -> bool {
+    if marquee_active {
+        false
+    } else if selected_count <= 1 {
+        true
+    } else {
+        is_hovered_or_trimmed
+    }
+}
+
 /// CapCut 10.0 `LVColor.Track_Brown` (`FusionUI.dll` `0x18002252b`: `#9C4937`) caption/subtitle
 /// track lanes rendered directly above the highest video track (`frame_032.png`, `frame_038.png`),
 /// with full 2D drag-to-move / multi-lane stacking (`media_1797385984829_6ce7008e.png`) and
@@ -5893,7 +5962,7 @@ fn render_timeline_caption_tracks(
     marquee_active: bool,
     released_caption_click: Option<u64>,
     just_finished_caption_drag: bool,
-    selected_caption_borders: &mut Vec<Rect>,
+    selected_caption_borders: &mut Vec<(Rect, bool)>,
 ) -> CaptionTrackPassOutput {
     let max_lane = state
         .caption_clips
@@ -6046,18 +6115,22 @@ fn render_timeline_caption_tracks(
 
                 // Left / right caption edge trim hot-zones (`MainTimeLineSegment.qml` +
                 // `media_1797386031896_5e1c1611.png`): active whenever unlocked & not in Split/marquee.
+                // In multi-select (`selected_caption_count > 1`), avoid expanding outer `3px` edge
+                // hit boxes on every pill so adjacent narrow captions never steal hover from each other.
+                let multi_cap_sel = state.selected_caption_clip_ids_effective().len() > 1;
+                let single_sel_trim = (is_sel && !multi_cap_sel) || trimming_this_cap;
                 let mut edge_hovered = false;
                 if !split_mode
                     && !state.caption_track_locked
                     && !marquee_active
-                    && (is_sel || bar_r.width() >= 14.0 || trimming_this_cap)
+                    && (single_sel_trim || bar_r.width() >= 14.0)
                     && !ui_state.dragging_timeline_caption.as_ref().is_some_and(|d| d.active)
                     && !ui_state.dragging_timeline_clip.as_ref().is_some_and(|d| d.active)
                 {
                     for is_left in [true, false] {
                         let trimming_this_edge = ui_state.trimming_caption == Some((clip.id, is_left));
                         let inner_trim = (bar_r.width() * 0.22).clamp(1.0, 4.0);
-                        let edge_rect = if is_sel {
+                        let edge_rect = if single_sel_trim {
                             if is_left {
                                 Rect::from_min_size(
                                     Pos2::new(bar_r.min.x - TIMELINE_RANGE_SLIDER_W - 1.0, bar_r.min.y),
@@ -6198,7 +6271,10 @@ fn render_timeline_caption_tracks(
                 };
                 paint_caption_clip_bar(ui, bar_r, clip, fill, canvas_clip, cleartype_text);
                 if is_sel {
-                    selected_caption_borders.push(bar_r);
+                    let is_hovered_or_trimmed = !state.caption_track_locked
+                        && !marquee_active
+                        && (resp.hovered() || edge_hovered || trimming_this_cap);
+                    selected_caption_borders.push((bar_r, is_hovered_or_trimmed));
                 }
             }
         });

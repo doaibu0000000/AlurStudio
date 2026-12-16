@@ -155,6 +155,11 @@ pub struct EditorWorkspaceState {
     pub mask_track_dir_idx: usize,
     pub timeline_undo_stack: Vec<Vec<TimelineClip>>,
     pub timeline_redo_stack: Vec<Vec<TimelineClip>>,
+    /// Synchronized caption snapshots paired by `timeline_undo_stack` index so caption delete,
+    /// move, and trim participate seamlessly in `Ctrl+Z` / `Ctrl+Shift+Z`.
+    pub caption_undo_stack: Vec<(usize, Vec<CaptionClip>)>,
+    /// Synchronized caption redo snapshots paired by `timeline_redo_stack` index.
+    pub caption_redo_stack: Vec<(usize, Vec<CaptionClip>)>,
     /// Timeline ruler markers `(time_secs, color_idx)` placed via `M` / `Alt+M`.
     pub timeline_markers: Vec<(f64, u8)>,
     /// Rotating marker color palette index (`0..6`) advanced by `Alt+M` (`Add marker with new color`).
@@ -311,6 +316,8 @@ impl EditorWorkspaceState {
             mask_track_dir_idx: 0,
             timeline_undo_stack: Vec::new(),
             timeline_redo_stack: Vec::new(),
+            caption_undo_stack: Vec::new(),
+            caption_redo_stack: Vec::new(),
             timeline_markers: Vec::new(),
             next_marker_color_idx: 0,
             auto_saved_time: None,
@@ -1008,8 +1015,10 @@ impl EditorWorkspaceState {
                 .then_with(|| a.id.cmp(&b.id))
         });
         if let Some(&first_id) = created_ids.first() {
-            // Match CapCut 10.0 (`frame_032.png`): select all newly generated caption clips and open
+            // Match CapCut 10.0 (`frame_032.png`): select all newly generated caption clips,
+            // clear any stale Media bin selection so `D` targets Timeline captions, and open
             // the `Text > Basic` Caption Inspector immediately.
+            self.clear_media_selection();
             self.selected_timeline_clip_id = None;
             self.selected_timeline_clip_ids.clear();
             self.selected_caption_clip_id = Some(first_id);
@@ -1057,6 +1066,9 @@ impl EditorWorkspaceState {
             }
         }
         self.selected_caption_clip_id = self.selected_caption_clip_ids.first().copied();
+        if !self.selected_caption_clip_ids.is_empty() {
+            self.clear_media_selection();
+        }
     }
 
     /// Clears only caption clip selection (e.g. when locking the Caption track).
@@ -1065,8 +1077,9 @@ impl EditorWorkspaceState {
         self.selected_caption_clip_ids.clear();
     }
 
-    /// Selects a single caption clip exclusively (clearing video/audio selection).
+    /// Selects a single caption clip exclusively (clearing video/audio and Media bin selection).
     pub fn select_single_caption_clip(&mut self, clip_id: u64) {
+        self.clear_media_selection();
         self.selected_timeline_clip_id = None;
         self.selected_timeline_clip_ids.clear();
         self.selected_caption_clip_id = Some(clip_id);
@@ -1284,7 +1297,12 @@ impl EditorWorkspaceState {
         }
 
         self.compact_caption_lanes();
-        self.caption_clips != before
+        if self.caption_clips != before {
+            self.push_caption_undo_snapshot(before);
+            true
+        } else {
+            false
+        }
     }
 
     /// Trims or extends the left (`is_left == true`) or right (`is_left == false`) edge of a
@@ -1423,8 +1441,20 @@ impl EditorWorkspaceState {
             .collect()
     }
 
-    /// Deletes all currently selected caption clips (unless caption track is locked).
-    pub fn delete_selected_caption_clip(&mut self) -> bool {
+    /// Records a synchronized undo snapshot containing current `timeline_clips` and `prev_captions`,
+    /// clearing both redo stacks so `Ctrl+Z` / `Ctrl+Shift+Z` restore caption edits accurately.
+    pub fn push_caption_undo_snapshot(&mut self, prev_captions: Vec<CaptionClip>) {
+        let undo_idx = self.timeline_undo_stack.len();
+        self.caption_undo_stack.retain(|(i, _)| *i < undo_idx);
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.caption_undo_stack.push((undo_idx, prev_captions));
+        self.timeline_redo_stack.clear();
+        self.caption_redo_stack.clear();
+    }
+
+    /// Deletes all currently selected caption clips without pushing a separate undo entry
+    /// (used internally by `delete_selected_timeline_clip` for atomic mixed video+caption deletion).
+    pub(crate) fn delete_selected_caption_clips_inner(&mut self) -> bool {
         if self.caption_track_locked {
             return false;
         }
@@ -1443,6 +1473,25 @@ impl EditorWorkspaceState {
             self.selected_caption_clip_id = None;
             self.selected_caption_clip_ids.clear();
             self.compact_caption_lanes();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes all currently selected caption clips (unless caption track is locked) as an undoable edit.
+    pub fn delete_selected_caption_clip(&mut self) -> bool {
+        if self.caption_track_locked {
+            return false;
+        }
+        let prev_captions = self.caption_clips.clone();
+        if self.delete_selected_caption_clips_inner() {
+            self.push_caption_undo_snapshot(prev_captions);
+            self.is_playing = false;
+            let max_t = self.timeline_duration_secs();
+            if self.timeline_playhead_secs > max_t {
+                self.timeline_playhead_secs = max_t;
+            }
             true
         } else {
             false

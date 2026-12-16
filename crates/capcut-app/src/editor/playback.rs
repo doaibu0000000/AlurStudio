@@ -1041,7 +1041,7 @@ pub(super) fn dispatch_editor_shortcuts(
     let fps = f64::from(active_timeline_fps(state)).max(1.0);
     let total = state.timeline_duration_secs();
     let mut jump_to: Option<f64> = None;
-    if !state.timeline_clips.is_empty() {
+    if !state.timeline_clips.is_empty() || !state.caption_clips.is_empty() {
         if pressed("tl_prev_frame") {
             jump_to = Some((state.timeline_playhead_secs - 1.0 / fps).max(0.0));
         } else if pressed("tl_next_frame") {
@@ -1254,6 +1254,7 @@ pub(super) fn dispatch_editor_shortcuts(
         // is visible and 1+ Media cards are selected, `D` / `Del` / `Backspace` exclusively deletes
         // ALL selected Media items (immediately if unused on the Timeline, or via CapCut's
         // `"Delete selected material?"` modal if any are currently used on the Timeline).
+        // Otherwise it deletes ALL selected unlocked Timeline clips AND Caption clips immediately.
         let media_targets = if state.active_media_tab == MediaMainTab::Media
             && state.selected_tree_child == MediaTreeChild::Media
             && !ui_state.media_marquee.as_ref().is_some_and(|m| m.active)
@@ -1262,13 +1263,17 @@ pub(super) fn dispatch_editor_shortcuts(
         } else {
             Vec::new()
         };
+        let has_timeline_sel = !state.selected_timeline_clip_ids_effective().is_empty()
+            || !state.selected_caption_clip_ids_effective().is_empty();
         if !media_targets.is_empty() {
             if request_delete_media_items(state, ui_state, media_targets) {
                 ui_state.shuttle_speed = 0.0;
                 ui.ctx().request_repaint();
             }
-        } else if !state.selected_timeline_clip_ids_effective().is_empty() {
-            edited |= state.delete_selected_timeline_clip();
+        } else if has_timeline_sel && state.delete_selected_timeline_clip() {
+            edited = true;
+            ui_state.player_caption_edit_drag = None;
+            ui_state.editing_caption_clip = None;
         }
     }
 

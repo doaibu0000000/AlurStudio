@@ -2282,6 +2282,9 @@ fn update_player_caption_edit_interaction(
 
     // Priority 5: click/drag inside any active caption text box.
     if let Some(hit) = body_hit {
+        if let Some(focused) = ui.ctx().memory(|m| m.focused()) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(focused));
+        }
         let cid = hit.clip_id;
         let center = hit.geom.center;
         state.select_single_caption_clip(cid);

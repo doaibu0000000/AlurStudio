@@ -9155,3 +9155,160 @@ fn capcut_10_caption_multitrack_layout_drag_target_and_player_wrap_width_reflow(
     let single = wrap_caption_to_fixed_width(text, 320.0, measure);
     assert_eq!(single, vec!["dan follow gua buat ngerjain tentang AI"]);
 }
+
+#[test]
+fn shortcut_d_deletes_selected_captions_and_supports_undo_redo() {
+    let mut state = EditorWorkspaceState::new_project("1216", "C:/Drafts");
+    let mut ui_state = EditorUiState::default();
+    let media_id = state.add_imported_media(
+        "C:/Videos/SahamSummary_video_no_watermark.mp4".to_owned(),
+        "SahamSummary_video_no_watermark.mp4".to_owned(),
+        MediaAssetKind::Video,
+        28.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let clip_id = state
+        .add_media_to_timeline(media_id, 0.0, 1.0, "12:00:01".to_owned())
+        .unwrap();
+    // Simulate a previously selected Media card in Import -> Media before Auto Captions generate.
+    state.select_single_media(media_id);
+    assert_eq!(state.selected_media_id, Some(media_id));
+
+    state.apply_generated_captions(
+        vec![
+            ::timeline::CaptionClip {
+                start_secs: 0.2,
+                end_secs: 1.5,
+                text: "Pertama".to_owned(),
+                ..Default::default()
+            },
+            ::timeline::CaptionClip {
+                start_secs: 1.6,
+                end_secs: 3.0,
+                text: "Kedua".to_owned(),
+                ..Default::default()
+            },
+            ::timeline::CaptionClip {
+                start_secs: 3.1,
+                end_secs: 4.5,
+                text: "Ketiga".to_owned(),
+                ..Default::default()
+            },
+        ],
+        false,
+    );
+    // Generating captions selects all 3 captions and clears stale Media selection so `D` targets Timeline!
+    assert_eq!(state.selected_caption_clip_ids_effective().len(), 3);
+    assert_eq!(state.selected_media_id, None);
+    assert!(state.selected_timeline_clip_ids_effective().is_empty());
+
+    let ctx = egui::Context::default();
+    let press_key = |key: egui::Key, modifiers: egui::Modifiers| egui::RawInput {
+        events: vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+        ],
+        ..Default::default()
+    };
+
+    // 1. Pressing `D` (`ba_delete`) deletes ALL 3 multi-selected auto-captions immediately!
+    let mut out = ctx.run_ui(press_key(egui::Key::D, egui::Modifiers::NONE), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    out.textures_delta.clear();
+    assert!(state.caption_clips.is_empty(), "Pressing D must delete all selected captions");
+    assert_eq!(state.timeline_clips.len(), 1, "Video clip must remain untouched");
+    assert!(!ui_state.media_delete_confirm.open, "Media delete modal must NOT steal D");
+
+    // 2. Pressing `Ctrl+Z` (`ba_undo`) restores all 3 deleted captions and re-selects them!
+    let mut out = ctx.run_ui(press_key(egui::Key::Z, egui::Modifiers::CTRL), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.caption_clips.len(), 3, "Ctrl+Z must restore deleted captions");
+    assert_eq!(state.selected_caption_clip_ids_effective().len(), 3);
+
+    // 3. Pressing `Ctrl+Shift+Z` (`ba_reset`) redoes deletion cleanly.
+    let mut out = ctx.run_ui(
+        press_key(egui::Key::Z, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+        |ui| {
+            dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+        },
+    );
+    out.textures_delta.clear();
+    assert!(state.caption_clips.is_empty());
+
+    // Undo again so captions are back, then test single caption deletion via `Delete` & `Backspace`
+    // and verify locked caption track prevents `D` deletion.
+    assert!(state.undo_timeline());
+    let c1 = state.caption_clips[0].id;
+    let c2 = state.caption_clips[1].id;
+    state.select_single_caption_clip(c1);
+    let mut out = ctx.run_ui(press_key(egui::Key::Delete, egui::Modifiers::NONE), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.caption_clips.len(), 2);
+    assert!(!state.caption_clips.iter().any(|c| c.id == c1));
+
+    state.select_single_caption_clip(c2);
+    state.caption_track_locked = true;
+    let mut out = ctx.run_ui(press_key(egui::Key::D, egui::Modifiers::NONE), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.caption_clips.len(), 2, "Locked caption track must block D deletion");
+
+    state.caption_track_locked = false;
+    let mut out = ctx.run_ui(press_key(egui::Key::Backspace, egui::Modifiers::NONE), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.caption_clips.len(), 1);
+
+    // 4. Mixed selection (video clip + remaining caption) deletes BOTH atomically with `D`
+    // and restores BOTH with a single `Ctrl+Z`.
+    let c3 = state.caption_clips[0].id;
+    state.set_timeline_clip_selection(vec![clip_id]);
+    state.set_caption_clip_selection(vec![c3]);
+    let mut out = ctx.run_ui(press_key(egui::Key::D, egui::Modifiers::NONE), |ui| {
+        dispatch_editor_shortcuts(ui, &mut state, &mut ui_state);
+    });
+    out.textures_delta.clear();
+    assert!(state.timeline_clips.is_empty());
+    assert!(state.caption_clips.is_empty());
+
+    assert!(state.undo_timeline());
+    assert_eq!(state.timeline_clips.len(), 1);
+    assert_eq!(state.caption_clips.len(), 1);
+}
+
+#[test]
+fn caption_multiselect_border_rule_matches_capcut_10_rea() {
+    // Single selected caption shows full `3px` trim handles unless marquee-dragging.
+    assert!(caption_selection_uses_trim_handles(1, false, false));
+    assert!(caption_selection_uses_trim_handles(1, true, false));
+    assert!(!caption_selection_uses_trim_handles(1, true, true));
+
+    // Multi-selected captions (`MainTimeLineSegment.qml:44` + `SelectBoxDrawItem` `MainTimeLine.qml:1309`
+    // + `media_1797387796145_b6c47cd0.png`): non-hovered pills use crisp `1.25px` white outline ONLY;
+    // ONLY the hovered or actively-trimmed pill renders `3px` white trim handles on top.
+    assert!(!caption_selection_uses_trim_handles(20, false, false));
+    assert!(caption_selection_uses_trim_handles(20, true, false));
+    assert!(!caption_selection_uses_trim_handles(20, true, true));
+}
