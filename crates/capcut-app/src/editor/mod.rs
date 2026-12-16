@@ -1587,6 +1587,10 @@ pub fn show_editor_workspace(
         || ui_state.editing_caption_clip.is_some()
         || pointer_over_voiceover;
 
+    // Capture mouse-wheel scroll for open foreground context menus BEFORE docked panels render
+    // so Inspector/Timeline/Media behind the menu never scroll along with it.
+    consume_foreground_context_menu_scroll(ui.ctx(), full, ui_state);
+
     let mut command: Option<EditorCommand> = None;
 
     // 1. Custom 36px Editor Title Bar (`MainWindowStyleTitleBar.qml`).

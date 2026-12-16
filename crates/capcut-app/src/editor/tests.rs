@@ -9868,4 +9868,52 @@ fn timeline_clip_context_menu_scrollbar_and_overflow_cues_work() {
         "dragging scrollbar must advance scroll_y (got {})",
         ui_st.tl_clip_ctx_menu.scroll_y
     );
+
+    // 4. Wheel scrolling over an open context menu scrolls ONLY the menu, NEVER the Inspector behind it!
+    ui_st.tl_clip_ctx_menu.scroll_y = 0.0;
+    ui_st.video_inspector_scroll_y = 0.0;
+    let insp_rect = Rect::from_min_size(Pos2::new(260.0, 40.0), Vec2::new(360.0, 420.0));
+    let overlap_pt = menu_r.intersect(insp_rect).center();
+    let wheel_events = vec![
+        egui::Event::PointerMoved(overlap_pt),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -90.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ];
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            events: wheel_events,
+            ..Default::default()
+        },
+        |ui| {
+            consume_foreground_context_menu_scroll(ui.ctx(), win, &mut ui_st);
+            let _ = video_inspector::show_video_inspector_panel(
+                ui,
+                insp_rect,
+                &mut st,
+                &mut ui_st.video_inspector_scroll_y,
+                &mut ui_st.video_inspector_tab_scroll_x,
+                &[],
+                &icons,
+                &mut ct,
+            );
+            show_timeline_clip_context_menu(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+        },
+    )
+    .textures_delta
+    .clear();
+    assert!(
+        ui_st.tl_clip_ctx_menu.scroll_y > 10.0,
+        "context menu must scroll on wheel (got {})",
+        ui_st.tl_clip_ctx_menu.scroll_y
+    );
+    assert_eq!(
+        ui_st.video_inspector_scroll_y, 0.0,
+        "Video Inspector behind the open context menu must NOT scroll"
+    );
 }
