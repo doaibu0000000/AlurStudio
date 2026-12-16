@@ -20,11 +20,6 @@ pub(super) fn show_timeline_panel(
     let tb_h = EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT;
     let tb_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), tb_h));
     ui.painter().rect_filled(
-        tb_rect,
-        CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
-        panel_bg,
-    );
-    ui.painter().rect_filled(
         Rect::from_min_size(
             Pos2::new(tb_rect.min.x, (tb_rect.max.y - 1.0).round()),
             Vec2::new(tb_rect.width(), 1.0),

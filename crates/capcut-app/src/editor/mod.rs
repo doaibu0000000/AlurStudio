@@ -2088,20 +2088,48 @@ fn handle_panel_splitters(
     }
 }
 
-/// Paints a panel container with 8px rounded corners and a 42px `#303030` rounded top header bar.
+/// Returns exact CapCut 10.0 `8px` bottom corner rounding for docked panel footers
+/// (`CaptionRecognitionPanelView.qml:243` `rightBottomRadius: 8`,
+/// `ProjectConfigView.qml:298-299` `leftBottomRadius: 8, rightBottomRadius: 8`,
+/// `DraftInspectorConatiner.qml:58-59`).
+#[must_use]
+pub(crate) const fn panel_footer_corner_radius(round_left: bool, round_right: bool) -> CornerRadius {
+    let r = EditorLayoutMetrics::PANEL_RADIUS;
+    CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: if round_left { r } else { 0 },
+        se: if round_right { r } else { 0 },
+    }
+}
+
+/// Paints a docked panel container matching CapCut 10.0 `DraftInspectorConatiner.qml:32-60`:
+/// single-pass `42px` `#303030` header (`nw: 8, ne: 8`) + `#262626` body (`sw: 8, se: 8`)
+/// without double-feathering the top rounded corners.
 fn paint_panel_shell(
     painter: &egui::Painter,
     rect: Rect,
     header_height: f32,
 ) -> (Rect, Rect) {
     let r = EditorLayoutMetrics::PANEL_RADIUS;
-    painter.rect_filled(rect, CornerRadius::same(r), rgb(EditorPalette::PANEL_BG));
-    let header_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_height));
+    let clamped_header_h = header_height.min(rect.height()).max(0.0);
+    let header_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), clamped_header_h));
+    let body_rect = Rect::from_min_max(
+        Pos2::new(rect.min.x, header_rect.max.y),
+        rect.max,
+    );
     painter.rect_filled(
         header_rect,
         CornerRadius { nw: r, ne: r, sw: 0, se: 0 },
         rgb(EditorPalette::PANEL_HEADER_BG),
     );
+    if body_rect.is_positive() {
+        painter.rect_filled(
+            body_rect,
+            CornerRadius { nw: 0, ne: 0, sw: r, se: r },
+            rgb(EditorPalette::PANEL_BG),
+        );
+    }
     painter.rect_filled(
         Rect::from_min_size(
             Pos2::new(rect.min.x, (header_rect.max.y - 1.0).round()),
@@ -2109,10 +2137,6 @@ fn paint_panel_shell(
         ),
         CornerRadius::ZERO,
         rgb(EditorPalette::HAIRLINE_DARK),
-    );
-    let body_rect = Rect::from_min_max(
-        Pos2::new(rect.min.x, header_rect.max.y),
-        rect.max,
     );
     (header_rect, body_rect)
 }

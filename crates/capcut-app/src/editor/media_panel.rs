@@ -4389,7 +4389,7 @@ pub(super) fn show_media_panel(
         );
 
         // Top 2px `#1C1C1C` divider (`1px` `aicutSeperator` + `1px` `AIClipperStatusBar` border)
-        // + `#303030` bar fill (`radius: 0`).
+        // + `#303030` bar fill clipped to CapCut 10.0 `MaterialPanel.qml:11` (`rightBottomRadius: 8`).
         ui.painter().rect_filled(
             clipper_layout.top_divider_rect,
             CornerRadius::ZERO,
@@ -4397,7 +4397,7 @@ pub(super) fn show_media_panel(
         );
         ui.painter().rect_filled(
             clipper_layout.fill_rect,
-            CornerRadius::ZERO,
+            panel_footer_corner_radius(false, true),
             AI_CLIPPER_BG,
         );
 
