@@ -8980,6 +8980,7 @@ fn timeline_caption_marquee_and_mixed_video_caption_selection_match_capcut_10() 
             filler_word_indices: Vec::new(),
             spoken_language: "Indonesian".to_owned(),
             hidden: false,
+            ..::timeline::CaptionClip::default()
         },
         ::timeline::CaptionClip {
             id: 102,
@@ -8992,6 +8993,7 @@ fn timeline_caption_marquee_and_mixed_video_caption_selection_match_capcut_10() 
             filler_word_indices: Vec::new(),
             spoken_language: "Indonesian".to_owned(),
             hidden: false,
+            ..::timeline::CaptionClip::default()
         },
         ::timeline::CaptionClip {
             id: 103,
@@ -9004,6 +9006,7 @@ fn timeline_caption_marquee_and_mixed_video_caption_selection_match_capcut_10() 
             filler_word_indices: Vec::new(),
             spoken_language: "Indonesian".to_owned(),
             hidden: false,
+            ..::timeline::CaptionClip::default()
         },
     ];
     let vis_caps = collect_visible_caption_clip_rects(&clips, origin_x, pps, video_top_y, canvas_clip);
@@ -9063,4 +9066,92 @@ fn player_caption_overlay_metrics_and_font_family_match_capcut_10_rea() {
     );
     assert_eq!(resolve_caption_font_family("Segoe UI", false), egui::FontFamily::Proportional);
     assert_eq!(resolve_caption_font_family("Consolas", false), egui::FontFamily::Monospace);
+}
+
+#[test]
+fn capcut_10_caption_multitrack_layout_drag_target_and_player_wrap_width_reflow() {
+    use super::player::wrap_caption_to_fixed_width;
+    use super::timeline::{compute_caption_drag_target, compute_caption_lane_y};
+    use super::timeline_layout::{
+        compute_timeline_canvas_layout, compute_timeline_track_stack_with_heights_and_captions,
+    };
+
+    // 1. Multi-track caption stack (`media_1797386001344_a43a2a03.png`): 3 stacked caption lanes
+    // above main video track reserve clean vertical clearance under the ruler without clipping.
+    let panel = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 300.0));
+    let tb = Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 38.0));
+    let canvas = compute_timeline_canvas_layout(panel, tb, 0.0, false);
+    let vp_top = canvas.header_divider.min.y;
+    let stack3 = compute_timeline_track_stack_with_heights_and_captions(
+        panel,
+        &canvas,
+        76.0,
+        &[],
+        &[],
+        3,
+        0.0,
+        0.0,
+    );
+    let (top_lane_top, _, _, _) = compute_caption_lane_y(stack3.main.lane.min.y, 2);
+    assert!(
+        top_lane_top >= vp_top + 20.0,
+        "lane 2 top ({top_lane_top}) must sit cleanly below ruler ({vp_top}) with room to insert lane 3"
+    );
+
+    // 2. Dragging a caption upward above lane 0 targets `InsertLane { insert_lane: 1 }` and
+    // snaps horizontally to `0.0s` (`media_1797385984829_6ce7008e.png`).
+    let mut state = EditorWorkspaceState::new_project("1216", "C:/Drafts");
+    state.apply_generated_captions(
+        vec![::timeline::CaptionClip {
+            start_secs: 2.0,
+            end_secs: 4.0,
+            text: "halo".to_owned(),
+            ..::timeline::CaptionClip::default()
+        }],
+        true,
+    );
+    let cid = state.caption_clips[0].id;
+    let origin_x = 180.0_f32;
+    let pps = 20.0_f32;
+    let video_top_y = stack3.main.lane.min.y;
+    let (_, _, bar_top, bar_h) = compute_caption_lane_y(video_top_y, 0);
+    let press = Pos2::new(origin_x + 2.0 * pps + 10.0, bar_top + bar_h * 0.5);
+    // Move left by ~2.0s (to ~0.0s within 6px snap) and upward by 24px above lane 0.
+    let drag_ptr = Pos2::new(press.x - 38.0, press.y - 24.0);
+    let (_, _, commit_dt, target) = compute_caption_drag_target(
+        drag_ptr,
+        press,
+        0,
+        2.0,
+        &[cid],
+        origin_x,
+        pps,
+        video_top_y,
+        1,
+        &state,
+    );
+    assert!((commit_dt - (-2.0)).abs() < 1e-4, "should snap cleanly to 0.0s, got {commit_dt}");
+    match target {
+        TimelineCaptionDragTarget::InsertLane {
+            insert_lane,
+            snap_line_x,
+            ..
+        } => {
+            assert_eq!(insert_lane, 1);
+            assert!(snap_line_x.is_some());
+        }
+        other => panic!("expected InsertLane {{ insert_lane: 1 }}, got {other:?}"),
+    }
+
+    // 3. Player wrap-width side pill reflow (`media_1797386098957_7a25df0d.png` ->
+    // `media_1797386132439_0bd4fa73.png`): widening box width greedily reflows words onto line 1
+    // (`"dan follow gua buat ngerjain"` / `"tentang AI"`) and then single line when wider.
+    let text = "dan follow gua buat ngerjain tentang AI";
+    let measure = |s: &str| (s.chars().count() as f32) * 7.5;
+    let narrow = wrap_caption_to_fixed_width(text, 160.0, measure);
+    assert_eq!(narrow, vec!["dan follow gua buat", "ngerjain tentang AI"]);
+    let wider = wrap_caption_to_fixed_width(text, 225.0, measure);
+    assert_eq!(wider, vec!["dan follow gua buat ngerjain", "tentang AI"]);
+    let single = wrap_caption_to_fixed_width(text, 320.0, measure);
+    assert_eq!(single, vec!["dan follow gua buat ngerjain tentang AI"]);
 }

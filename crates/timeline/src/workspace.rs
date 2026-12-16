@@ -1128,6 +1128,289 @@ impl EditorWorkspaceState {
         changed
     }
 
+    /// Number of occupied stacked caption tracks (`0` when no caption clips exist).
+    #[must_use]
+    pub fn caption_lane_count(&self) -> usize {
+        self.caption_clips
+            .iter()
+            .map(|c| c.lane_index + 1)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Collapses completely empty caption lanes so stacked caption tracks remain contiguous
+    /// (`0, 1, ..., N-1`) after drags or deletions, matching CapCut 10.0 multi-track behavior.
+    pub fn compact_caption_lanes(&mut self) {
+        if self.caption_clips.is_empty() {
+            return;
+        }
+        let mut lanes: Vec<usize> = self.caption_clips.iter().map(|c| c.lane_index).collect();
+        lanes.sort_unstable();
+        lanes.dedup();
+        for clip in &mut self.caption_clips {
+            if let Some(mapped) = lanes.iter().position(|&l| l == clip.lane_index) {
+                clip.lane_index = mapped;
+            }
+        }
+        self.caption_clips.sort_by(|a, b| {
+            a.lane_index
+                .cmp(&b.lane_index)
+                .then_with(|| a.start_secs.total_cmp(&b.start_secs))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    /// Returns `true` if `[start_secs, end_secs]` overlaps any non-excluded caption clip on `lane`.
+    #[must_use]
+    pub fn has_caption_overlap_on_lane_excluding(
+        &self,
+        lane: usize,
+        start_secs: f64,
+        end_secs: f64,
+        excluded_ids: &[u64],
+    ) -> bool {
+        self.caption_clips.iter().any(|c| {
+            c.lane_index == lane
+                && !excluded_ids.contains(&c.id)
+                && c.start_secs < end_secs - 1e-4
+                && c.end_secs > start_secs + 1e-4
+        })
+    }
+
+    /// Moves one or more selected caption clips in 2D (time `delta_secs` and stacked caption track
+    /// `target_lane`), optionally inserting a brand-new caption track at `target_lane` (pushing
+    /// unselected tracks `>= target_lane` upward by `+1`, matching CapCut 10.0 multi-track drag).
+    /// Resolves same-lane overlap automatically by promoting to the lowest collision-free lane.
+    pub fn move_caption_clips_group(
+        &mut self,
+        clip_ids: &[u64],
+        anchor_id: u64,
+        target_lane: usize,
+        delta_secs: f64,
+        insert_new_lane: bool,
+    ) -> bool {
+        if self.caption_track_locked || clip_ids.is_empty() {
+            return false;
+        }
+        let Some(anchor_orig_lane) = self
+            .caption_clips
+            .iter()
+            .find(|c| c.id == anchor_id)
+            .map(|c| c.lane_index)
+        else {
+            return false;
+        };
+        let movable_ids: Vec<u64> = self
+            .caption_clips
+            .iter()
+            .filter(|c| clip_ids.contains(&c.id))
+            .map(|c| c.id)
+            .collect();
+        if movable_ids.is_empty() {
+            return false;
+        }
+        let min_start = self
+            .caption_clips
+            .iter()
+            .filter(|c| movable_ids.contains(&c.id))
+            .map(|c| c.start_secs)
+            .fold(f64::INFINITY, f64::min);
+        if !min_start.is_finite() {
+            return false;
+        }
+        let clamped_delta = if min_start + delta_secs < 0.0 {
+            -min_start
+        } else {
+            delta_secs
+        };
+
+        let before = self.caption_clips.clone();
+        let all_same_src = self
+            .caption_clips
+            .iter()
+            .filter(|c| movable_ids.contains(&c.id))
+            .all(|c| c.lane_index == anchor_orig_lane);
+
+        if insert_new_lane {
+            for c in &mut self.caption_clips {
+                if !movable_ids.contains(&c.id) && c.lane_index >= target_lane {
+                    c.lane_index += 1;
+                }
+            }
+        }
+
+        let lane_delta = target_lane as isize - anchor_orig_lane as isize;
+        let mut placements: Vec<(u64, usize, f64, f64)> = Vec::with_capacity(movable_ids.len());
+        for c in &self.caption_clips {
+            if !movable_ids.contains(&c.id) {
+                continue;
+            }
+            let dur = c.duration_secs();
+            let new_start = (c.start_secs + clamped_delta).max(0.0);
+            let new_end = new_start + dur;
+            let base_lane = if all_same_src {
+                target_lane
+            } else {
+                (c.lane_index as isize + lane_delta).max(0) as usize
+            };
+            placements.push((c.id, base_lane, new_start, new_end));
+        }
+
+        // If dropping onto an existing lane where any moved clip overlaps an unselected clip,
+        // bump the whole moved block upward to the lowest collision-free lane offset.
+        if !insert_new_lane {
+            let mut bump = 0usize;
+            while placements.iter().any(|&(_, lane, s, e)| {
+                self.has_caption_overlap_on_lane_excluding(lane + bump, s, e, &movable_ids)
+            }) {
+                bump += 1;
+                if bump > 64 {
+                    break;
+                }
+            }
+            if bump > 0 {
+                for p in &mut placements {
+                    p.1 += bump;
+                }
+            }
+        }
+
+        for (cid, dst_lane, new_start, new_end) in placements {
+            if let Some(c) = self.caption_clips.iter_mut().find(|c| c.id == cid) {
+                c.lane_index = dst_lane;
+                c.start_secs = new_start;
+                c.end_secs = new_end;
+            }
+        }
+
+        self.compact_caption_lanes();
+        self.caption_clips != before
+    }
+
+    /// Trims or extends the left (`is_left == true`) or right (`is_left == false`) edge of a
+    /// caption clip on its lane. Like CapCut 10.0 (`media_1797386031896_5e1c1611.png`), captions
+    /// shrink down to `0.1s`, stop cleanly against adjacent captions on the same lane, and extend
+    /// freely past the end of video clips up to `10_800.0s` (3 hours).
+    pub fn trim_caption_clip(&mut self, clip_id: u64, is_left: bool, delta_secs: f64) -> bool {
+        use crate::edit_ops::{PHOTO_MAX_DURATION_SECS, TIMELINE_MIN_CLIP_DURATION_SECS};
+
+        if self.caption_track_locked || !delta_secs.is_finite() || delta_secs.abs() < 1e-6 {
+            return false;
+        }
+        let Some(idx) = self.caption_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        let lane = self.caption_clips[idx].lane_index;
+        let cur_start = self.caption_clips[idx].start_secs;
+        let cur_end = self.caption_clips[idx].end_secs;
+
+        let mut prev_end = 0.0_f64;
+        let mut next_start = f64::INFINITY;
+        for c in &self.caption_clips {
+            if c.id == clip_id || c.lane_index != lane {
+                continue;
+            }
+            if c.end_secs <= cur_start + 1e-3 {
+                prev_end = prev_end.max(c.end_secs);
+            } else if c.start_secs >= cur_end - 1e-3 {
+                next_start = next_start.min(c.start_secs);
+            }
+        }
+
+        let (new_start, new_end) = if is_left {
+            let min_s = prev_end.max(0.0).max(cur_end - PHOTO_MAX_DURATION_SECS);
+            let max_s = (cur_end - TIMELINE_MIN_CLIP_DURATION_SECS).max(min_s);
+            ((cur_start + delta_secs).clamp(min_s, max_s), cur_end)
+        } else {
+            let min_e = cur_start + TIMELINE_MIN_CLIP_DURATION_SECS;
+            let max_e = next_start
+                .min(cur_start + PHOTO_MAX_DURATION_SECS)
+                .max(min_e);
+            (cur_start, (cur_end + delta_secs).clamp(min_e, max_e))
+        };
+
+        if (new_start - cur_start).abs() < 1e-6 && (new_end - cur_end).abs() < 1e-6 {
+            return false;
+        }
+        self.caption_clips[idx].start_secs = new_start;
+        self.caption_clips[idx].end_secs = new_end;
+        self.caption_clips.sort_by(|a, b| {
+            a.lane_index
+                .cmp(&b.lane_index)
+                .then_with(|| a.start_secs.total_cmp(&b.start_secs))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        true
+    }
+
+    /// Applies interactive Player transform changes (position, corner scale, wrap fixed-width,
+    /// rotation) to either all captions (`caption_style.apply_to_all == true`) or solely `clip_id`.
+    pub fn apply_caption_player_transform(
+        &mut self,
+        clip_id: u64,
+        pos_offset_norm: Option<[f32; 2]>,
+        scale: Option<f32>,
+        fixed_width_norm: Option<Option<f32>>,
+        rotation_deg: Option<f32>,
+    ) -> bool {
+        use crate::clip::{
+            CAPTION_FIXED_WIDTH_MAX_NORM, CAPTION_FIXED_WIDTH_MIN_NORM, CAPTION_SCALE_MAX,
+            CAPTION_SCALE_MIN,
+        };
+
+        if self.caption_track_locked {
+            return false;
+        }
+        let clamped_scale = scale.map(|s| s.clamp(CAPTION_SCALE_MIN, CAPTION_SCALE_MAX));
+        let clamped_fw = fixed_width_norm.map(|opt| {
+            opt.map(|w| w.clamp(CAPTION_FIXED_WIDTH_MIN_NORM, CAPTION_FIXED_WIDTH_MAX_NORM))
+        });
+
+        if self.caption_style.apply_to_all {
+            if let Some(p) = pos_offset_norm {
+                self.caption_style.pos_offset_norm = p;
+                for c in &mut self.caption_clips {
+                    c.pos_offset_norm = None;
+                }
+            }
+            if let Some(s) = clamped_scale {
+                self.caption_style.scale = s;
+                for c in &mut self.caption_clips {
+                    c.scale = None;
+                }
+            }
+            if let Some(fw) = clamped_fw {
+                self.caption_style.fixed_width_norm = fw;
+                for c in &mut self.caption_clips {
+                    c.fixed_width_norm = None;
+                }
+            }
+            if let Some(r) = rotation_deg {
+                self.caption_style.rotation_deg = r;
+                for c in &mut self.caption_clips {
+                    c.rotation_deg = None;
+                }
+            }
+            true
+        } else if let Some(clip) = self.caption_clips.iter_mut().find(|c| c.id == clip_id) {
+            if let Some(p) = pos_offset_norm {
+                clip.pos_offset_norm = Some(p);
+            }
+            if let Some(s) = clamped_scale {
+                clip.scale = Some(s);
+            }
+            if let Some(fw) = clamped_fw {
+                clip.fixed_width_norm = fw;
+            }
+            if let Some(r) = rotation_deg {
+                clip.rotation_deg = Some(r);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     /// Returns all visible caption clips active at `timeline_secs` ordered by lane index.
     #[must_use]
     pub fn active_captions_at(&self, timeline_secs: f64) -> Vec<&CaptionClip> {
@@ -1159,6 +1442,7 @@ impl EditorWorkspaceState {
         if self.caption_clips.len() != before {
             self.selected_caption_clip_id = None;
             self.selected_caption_clip_ids.clear();
+            self.compact_caption_lanes();
             true
         } else {
             false

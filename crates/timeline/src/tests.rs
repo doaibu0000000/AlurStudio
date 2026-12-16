@@ -1279,6 +1279,7 @@ fn caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work() {
         filler_word_indices: vec![],
         spoken_language: "English".to_owned(),
         hidden: false,
+        ..CaptionClip::default()
     }];
     assert_eq!(state.apply_generated_captions(first, false), 1);
     assert_eq!(state.active_captions_at(1.0).len(), 1);
@@ -1297,6 +1298,7 @@ fn caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work() {
         filler_word_indices: vec![],
         spoken_language: "Auto detect".to_owned(),
         hidden: false,
+        ..CaptionClip::default()
     }];
     assert_eq!(state.apply_generated_captions(second.clone(), false), 1);
     assert_eq!(state.caption_clips.len(), 2);
@@ -2237,6 +2239,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             },
             CaptionClip {
                 id: 0,
@@ -2249,6 +2252,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             },
         ],
         false,
@@ -2307,6 +2311,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             },
             CaptionClip {
                 id: 0,
@@ -2319,6 +2324,7 @@ fn caption_selection_style_case_modes_and_inspector_defaults_match_capcut_10_rec
                 filler_word_indices: Vec::new(),
                 spoken_language: "Indonesian".to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             },
         ],
         false,
@@ -2373,6 +2379,7 @@ fn caption_filler_word_toggle_and_one_click_removal_match_capcut_10() {
                 filler_word_indices: vec![0, 2],
                 spoken_language: "Auto detect".to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             },
             CaptionClip {
                 id: 0,
@@ -2385,6 +2392,7 @@ fn caption_filler_word_toggle_and_one_click_removal_match_capcut_10() {
                 filler_word_indices: vec![0, 1],
                 spoken_language: "Auto detect".to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             },
         ],
         true,
@@ -2416,4 +2424,107 @@ fn caption_filler_word_toggle_and_one_click_removal_match_capcut_10() {
     assert_eq!(st.total_marked_filler_words(), 0);
     // Selection automatically falls back to surviving clip so Panel 2 stays open.
     assert_eq!(st.selected_caption_clip_id, Some(id1));
+}
+
+#[test]
+fn caption_multitrack_move_insert_compact_trim_past_video_and_player_transform_match_capcut_10() {
+    use crate::CaptionClip;
+
+    let mut st = EditorWorkspaceState::new_project("1216", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/short.mp4".to_owned(),
+        "short.mp4".to_owned(),
+        MediaAssetKind::Video,
+        28.0,
+        1080,
+        1920,
+        30.0,
+        "08:50:00".to_owned(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 1.0, "08:50:01".to_owned()).unwrap();
+    st.apply_generated_captions(
+        vec![
+            CaptionClip {
+                start_secs: 0.5,
+                end_secs: 3.0,
+                text: "kalimat pertama".to_owned(),
+                ..CaptionClip::default()
+            },
+            CaptionClip {
+                start_secs: 3.5,
+                end_secs: 7.0,
+                text: "kalimat kedua".to_owned(),
+                ..CaptionClip::default()
+            },
+            CaptionClip {
+                start_secs: 25.0,
+                end_secs: 28.0,
+                text: "dan follow gua buat ngerjain tentang AI".to_owned(),
+                ..CaptionClip::default()
+            },
+        ],
+        true,
+    );
+    assert_eq!(st.caption_lane_count(), 1);
+    let c1 = st.caption_clips[0].id;
+    let c2 = st.caption_clips[1].id;
+    let c3 = st.caption_clips[2].id;
+
+    // 1. Drag c1 upward above lane 0 -> inserts lane 1 (`media_1797385984829_6ce7008e.png`).
+    assert!(st.move_caption_clips_group(&[c1], c1, 1, -0.5, true));
+    assert_eq!(st.caption_lane_count(), 2);
+    let mc1 = st.caption_clips.iter().find(|c| c.id == c1).unwrap();
+    assert_eq!(mc1.lane_index, 1);
+    assert!((mc1.start_secs - 0.0).abs() < 1e-6);
+
+    // 2. Drag c2 upward above lane 1 -> inserts lane 2 (`media_1797386001344_a43a2a03.png`, 3 lanes).
+    assert!(st.move_caption_clips_group(&[c2], c2, 2, 2.5, true));
+    assert_eq!(st.caption_lane_count(), 3);
+    let mc2 = st.caption_clips.iter().find(|c| c.id == c2).unwrap();
+    assert_eq!(mc2.lane_index, 2);
+    assert!((mc2.start_secs - 6.0).abs() < 1e-6);
+
+    // 3. Extend c3 rightward past the 28s video clip end (`media_1797386031896_5e1c1611.png`).
+    assert!(st.trim_caption_clip(c3, false, 30.0));
+    let mc3 = st.caption_clips.iter().find(|c| c.id == c3).unwrap();
+    assert!((mc3.end_secs - 58.0).abs() < 1e-6);
+    assert!((st.timeline_duration_secs() - 58.0).abs() < 1e-6);
+
+    // 4. Shrinking caption clamps cleanly at `0.1s` minimum duration.
+    assert!(st.trim_caption_clip(c3, false, -100.0));
+    let mc3 = st.caption_clips.iter().find(|c| c.id == c3).unwrap();
+    assert!((mc3.duration_secs() - 0.1).abs() < 1e-6);
+
+    // 5. Moving c2 back down to lane 0 collapses the now-empty lane 2 cleanly (`compact_caption_lanes`).
+    assert!(st.move_caption_clips_group(&[c2], c2, 0, -2.0, false));
+    assert_eq!(st.caption_lane_count(), 2);
+
+    // 6. Player transform (`Apply to all = true` updates shared style; `false` updates only target clip).
+    st.caption_style.apply_to_all = true;
+    assert!(st.apply_caption_player_transform(
+        c3,
+        Some([-0.15, -0.08]),
+        Some(1.35),
+        Some(Some(0.72)),
+        Some(15.0),
+    ));
+    assert!((st.caption_style.pos_offset_norm[0] - (-0.15)).abs() < 1e-5);
+    assert!((st.caption_style.scale - 1.35).abs() < 1e-5);
+    assert!((st.caption_style.fixed_width_norm.unwrap() - 0.72).abs() < 1e-5);
+    assert!((st.caption_style.rotation_deg - 15.0).abs() < 1e-5);
+
+    st.caption_style.apply_to_all = false;
+    assert!(st.apply_caption_player_transform(
+        c1,
+        Some([0.20, -0.25]),
+        Some(0.85),
+        Some(Some(0.45)),
+        Some(-10.0),
+    ));
+    let fc1 = st.caption_clips.iter().find(|c| c.id == c1).unwrap();
+    let fc3 = st.caption_clips.iter().find(|c| c.id == c3).unwrap();
+    assert!((fc1.effective_scale(&st.caption_style) - 0.85).abs() < 1e-5);
+    assert!((fc3.effective_scale(&st.caption_style) - 1.35).abs() < 1e-5);
+    assert!((fc1.effective_fixed_width_norm(&st.caption_style).unwrap() - 0.45).abs() < 1e-5);
+    assert!((fc3.effective_fixed_width_norm(&st.caption_style).unwrap() - 0.72).abs() < 1e-5);
 }
