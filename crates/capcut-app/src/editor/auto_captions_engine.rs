@@ -57,16 +57,18 @@ pub(super) enum AutoCaptionOutcome {
         filler_count: usize,
         delete_current: bool,
         is_lyrics: bool,
+        identify_filler_words: bool,
     },
     Failed(String),
     Cancelled,
 }
 
 /// Live background job handle owned by `EditorUiState` for the CapCut 10.0
-/// `"Generating captions..."` progress dialog.
+/// `"Generating captions..."` / `"Identifying filler words..."` progress dialog.
 pub(super) struct AutoCaptionJob {
     pub progress_permille: Arc<AtomicU32>,
     pub cancel_flag: Arc<AtomicBool>,
+    pub identifying_fillers: Arc<AtomicBool>,
     pub rx: mpsc::Receiver<AutoCaptionOutcome>,
     pub is_lyrics: bool,
 }
@@ -74,6 +76,10 @@ pub(super) struct AutoCaptionJob {
 impl AutoCaptionJob {
     pub(super) fn progress_fraction(&self) -> f32 {
         (self.progress_permille.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0)
+    }
+
+    pub(super) fn is_identifying_fillers(&self) -> bool {
+        self.identifying_fillers.load(Ordering::Relaxed)
     }
 
     pub(super) fn cancel(&self) {
@@ -125,14 +131,16 @@ pub(super) fn spawn_auto_captions_job(
 ) -> AutoCaptionJob {
     let progress_permille = Arc::new(AtomicU32::new(20));
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let identifying_fillers = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
 
     let p_bg = Arc::clone(&progress_permille);
     let c_bg = Arc::clone(&cancel_flag);
+    let f_bg = Arc::clone(&identifying_fillers);
     let is_lyrics = req.is_lyrics;
 
     thread::spawn(move || {
-        let outcome = run_auto_captions_pipeline(req, &p_bg, &c_bg, &ctx);
+        let outcome = run_auto_captions_pipeline(req, &p_bg, &c_bg, &f_bg, &ctx);
         let _ = tx.send(outcome);
         ctx.request_repaint();
     });
@@ -140,6 +148,7 @@ pub(super) fn spawn_auto_captions_job(
     AutoCaptionJob {
         progress_permille,
         cancel_flag,
+        identifying_fillers,
         rx,
         is_lyrics,
     }
@@ -165,6 +174,7 @@ fn run_auto_captions_pipeline(
     req: AutoCaptionRequest,
     progress: &AtomicU32,
     cancel_flag: &AtomicBool,
+    identifying_fillers: &AtomicBool,
     ctx: &egui::Context,
 ) -> AutoCaptionOutcome {
     if req.sources.is_empty() {
@@ -273,6 +283,7 @@ fn run_auto_captions_pipeline(
                     text,
                     bilingual_text: None,
                     filler_words: Vec::new(),
+                    filler_word_indices: Vec::new(),
                     spoken_language: req.spoken_language.clone(),
                     hidden: false,
                 }
@@ -305,15 +316,14 @@ fn run_auto_captions_pipeline(
         }
     }
 
-    // Optional CapCut 10.0 `Identify filler words` (`pc_caption_menu_invalid_mark`).
+    // Optional CapCut 10.0 `Identify filler words` (`pc_caption_menu_invalid_mark`,
+    // `pc_caption_identifying_filler_words`).
+    let run_filler_scan = req.identify_filler_words && !req.is_lyrics;
     let mut filler_count = 0usize;
-    if req.identify_filler_words && !req.is_lyrics {
+    if run_filler_scan {
+        identifying_fillers.store(true, Ordering::Relaxed);
         set_progress(progress, ctx, 950);
-        for clip in &mut clips {
-            let found = detect_filler_words(&clip.text);
-            filler_count += found.len();
-            clip.filler_words = found;
-        }
+        filler_count = scan_captions_for_filler_words(&mut clips);
     }
 
     set_progress(progress, ctx, 1000);
@@ -322,6 +332,7 @@ fn run_auto_captions_pipeline(
         filler_count,
         delete_current: req.delete_current_captions,
         is_lyrics: req.is_lyrics,
+        identify_filler_words: run_filler_scan,
     }
 }
 
@@ -1047,6 +1058,7 @@ pub(super) fn chunk_stt_phrases_to_captions(
                 text: chunk,
                 bilingual_text: None,
                 filler_words: Vec::new(),
+                filler_word_indices: Vec::new(),
                 spoken_language: spoken_language.to_owned(),
                 hidden: false,
             });
@@ -1056,46 +1068,96 @@ pub(super) fn chunk_stt_phrases_to_captions(
     out
 }
 
-/// CapCut 10.0 `Identify filler words` (`pc_caption_menu_invalid_mark`, `qml_0x98ec658.qml:678-685`):
-/// identifies English/Chinese filler tokens and immediate word repetitions inside a caption line.
+/// CapCut 10.0 `Identify filler words` (`pc_caption_menu_invalid_mark`, `qml_0x98ec658.qml:678-685`,
+/// `FilterWordsView.qml`): identifies English, Chinese, and hesitation filler tokens plus immediate
+/// word repetitions inside a caption line, returning `(sorted_word_indices, human_labels)`.
+#[must_use]
+pub(super) fn detect_filler_word_indices(text: &str) -> (Vec<usize>, Vec<String>) {
+    const SINGLE_FILLERS: [&str; 24] = [
+        "um", "umm", "uh", "uhh", "er", "erm", "ah", "ahh", "hmm", "hm",
+        "eh", "em", "emm", "anu", "eee", "aaa",
+        "like", "basically", "actually", "literally", "well", "嗯", "啊", "呃",
+    ];
+    const MULTI_FILLERS: [(&str, &str); 5] = [
+        ("you", "know"),
+        ("i", "mean"),
+        ("sort", "of"),
+        ("kind", "of"),
+        ("apa", "ya"),
+    ];
+    const CJK_FILLERS: [&str; 6] = ["那个", "就是", "然后", "呃", "嗯", "啊"];
+
+    let raw_tokens: Vec<&str> = text.split_whitespace().collect();
+    if raw_tokens.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let clean_tokens: Vec<String> = raw_tokens
+        .iter()
+        .map(|raw| {
+            raw.trim_matches(|c: char| !c.is_alphanumeric() && !c.is_ascii_alphabetic())
+                .to_lowercase()
+        })
+        .collect();
+
+    let mut indices: Vec<usize> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+
+    for i in 0..raw_tokens.len() {
+        // 1. Multi-word English/hesitation filler pairs (marks both tokens).
+        if i + 1 < clean_tokens.len() {
+            let a = clean_tokens[i].as_str();
+            let b = clean_tokens[i + 1].as_str();
+            if MULTI_FILLERS.iter().any(|&(m1, m2)| a == m1 && b == m2) {
+                indices.push(i);
+                indices.push(i + 1);
+                labels.push(format!("{a} {b}"));
+            }
+        }
+        // 2. Single-token fillers (English, hesitation, CJK).
+        let clean = clean_tokens[i].as_str();
+        if !clean.is_empty() && SINGLE_FILLERS.contains(&clean) {
+            indices.push(i);
+            labels.push(clean.to_owned());
+        } else {
+            // 3. CJK filler substrings inside unspaced CJK phrases.
+            for &cjk in &CJK_FILLERS {
+                if raw_tokens[i].contains(cjk) {
+                    indices.push(i);
+                    labels.push(cjk.to_owned());
+                    break;
+                }
+            }
+        }
+        // 4. Immediate duplicate/repeated word (`the the`, `bisa bisa`) — marks the repeated copy.
+        if i > 0 && !clean.is_empty() && clean_tokens[i - 1] == clean {
+            indices.push(i);
+            labels.push(format!("{clean} {clean}"));
+        }
+    }
+
+    indices.sort_unstable();
+    indices.dedup();
+    (indices, labels)
+}
+
+/// Scans all timeline caption clips for CapCut 10.0 filler words & repetitions, populating each
+/// clip's `filler_word_indices` and `filler_words`. Returns total marked word count across clips.
+pub(super) fn scan_captions_for_filler_words(clips: &mut [CaptionClip]) -> usize {
+    let mut total = 0usize;
+    for clip in clips {
+        let (indices, labels) = detect_filler_word_indices(&clip.text);
+        total += indices.len();
+        clip.filler_word_indices = indices;
+        clip.filler_words = labels;
+    }
+    total
+}
+
+/// Returns human-readable filler/repetition labels detected in `text`.
+#[cfg(test)]
 #[must_use]
 pub(super) fn detect_filler_words(text: &str) -> Vec<String> {
-    const SINGLE_FILLERS: [&str; 17] = [
-        "um", "umm", "uh", "uhh", "er", "erm", "ah", "ahh", "hmm", "hm",
-        "like", "basically", "actually", "literally", "well", "嗯", "啊",
-    ];
-    const MULTI_FILLERS: [&str; 4] = ["you know", "i mean", "sort of", "kind of"];
-    const CJK_FILLERS: [&str; 4] = ["那个", "就是", "然后", "呃"];
-
-    let lower = text.to_lowercase();
-    let mut found = Vec::new();
-    for phrase in MULTI_FILLERS {
-        if lower.contains(phrase) {
-            found.push(phrase.to_owned());
-        }
-    }
-    for cjk in CJK_FILLERS {
-        if text.contains(cjk) {
-            found.push(cjk.to_owned());
-        }
-    }
-
-    let mut prev_clean: Option<String> = None;
-    for raw in text.split_whitespace() {
-        let clean: String = raw
-            .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_ascii_alphabetic())
-            .to_lowercase();
-        if clean.is_empty() {
-            continue;
-        }
-        if SINGLE_FILLERS.contains(&clean.as_str()) {
-            found.push(clean.clone());
-        } else if prev_clean.as_deref() == Some(clean.as_str()) {
-            found.push(format!("{clean} {clean}"));
-        }
-        prev_clean = Some(clean);
-    }
-    found
+    detect_filler_word_indices(text).1
 }
 
 /// Maps all 23 CapCut 10.0 `Bilingual captions` target languages to BCP-47 translation codes.
@@ -1492,5 +1554,18 @@ mod tests {
             parse_google_translate_json(sample_json),
             Some("Now you can make animations like this\nFollow me to learn AI".to_owned())
         );
+
+        // Word-indexed filler & repetition detection (`FilterWordsView.qml` + `en.po`).
+        let (en_idx, en_lbl) = detect_filler_word_indices("Um, I actually like, you know, went the the store");
+        assert_eq!(en_idx, vec![0, 2, 3, 4, 5, 8]);
+        assert!(en_lbl.contains(&"um".to_owned()));
+        assert!(en_lbl.contains(&"you know".to_owned()));
+        assert!(en_lbl.contains(&"the the".to_owned()));
+
+        let (id_idx, _) = detect_filler_word_indices("Eh anu sekarang lu bisa bisa bikin animasi kayak gini");
+        assert_eq!(id_idx, vec![0, 1, 5]); // "Eh", "anu", repeated "bisa" — NOT "kayak"!
+
+        let (zh_idx, _) = detect_filler_word_indices("嗯 那个 我们开始吧");
+        assert_eq!(zh_idx, vec![0, 1]);
     }
 }

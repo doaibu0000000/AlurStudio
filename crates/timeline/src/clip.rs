@@ -284,6 +284,9 @@ pub struct CaptionClip {
     pub bilingual_text: Option<String>,
     /// Filler words detected in `text` when `Identify filler words` is enabled.
     pub filler_words: Vec<String>,
+    /// 0-based whitespace-token indices in `text` currently marked for one-click deletion
+    /// in CapCut 10.0 `FilterWordsView` (`Remove filler words`).
+    pub filler_word_indices: Vec<usize>,
     /// Spoken language label used during recognition or import (e.g., `"Auto detect"`, `"English"`).
     pub spoken_language: String,
     pub hidden: bool,
@@ -415,6 +418,7 @@ fn parse_srt_captions(content: &str) -> Vec<CaptionClip> {
             text: primary,
             bilingual_text: bilingual,
             filler_words: Vec::new(),
+            filler_word_indices: Vec::new(),
             spoken_language: "Imported".to_owned(),
             hidden: false,
         });
@@ -456,6 +460,7 @@ fn parse_lrc_captions(content: &str) -> Vec<CaptionClip> {
             text: text.clone(),
             bilingual_text: None,
             filler_words: Vec::new(),
+            filler_word_indices: Vec::new(),
             spoken_language: "Imported".to_owned(),
             hidden: false,
         });
@@ -503,6 +508,7 @@ fn parse_ass_captions(content: &str) -> Vec<CaptionClip> {
             text: primary.to_owned(),
             bilingual_text: if rest.is_empty() { None } else { Some(rest.join(" ")) },
             filler_words: Vec::new(),
+            filler_word_indices: Vec::new(),
             spoken_language: "Imported".to_owned(),
             hidden: false,
         });

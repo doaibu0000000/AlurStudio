@@ -45,6 +45,8 @@ pub struct EditorWorkspaceState {
     pub caption_inspector_tab: usize,
     /// Active sub-tab in Caption/Text Inspector `Text` tab (`0=Basic`, `1=Templates`, `2=Bubble`, `3=Effects`).
     pub caption_text_subtab: usize,
+    /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
+    pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
     pub main_track: MainTrackHeaderState,
     /// Header toggle states for overlay video tracks (`index 0` = `track_index 1`, stacked upward).
@@ -202,6 +204,7 @@ impl EditorWorkspaceState {
             caption_style: CaptionStyle::default(),
             caption_inspector_tab: 1,
             caption_text_subtab: 0,
+            caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
             overlay_tracks: Vec::new(),
@@ -1013,6 +1016,7 @@ impl EditorWorkspaceState {
             self.selected_caption_clip_ids = created_ids;
             self.caption_inspector_tab = 1;
             self.caption_text_subtab = 0;
+            self.caption_filter_words_mode = false;
         }
         added
     }
@@ -1172,12 +1176,115 @@ impl EditorWorkspaceState {
             return false;
         }
         if let Some(clip) = self.caption_clips.iter_mut().find(|c| c.id == id) {
+            let word_count = text.split_whitespace().count();
             clip.text = text;
             clip.bilingual_text = bilingual_text.filter(|s| !s.trim().is_empty());
+            clip.filler_word_indices.retain(|&idx| idx < word_count);
+            if clip.filler_word_indices.is_empty() {
+                clip.filler_words.clear();
+            }
             true
         } else {
             false
         }
+    }
+
+    /// Toggles a single 0-based word index in a caption clip's marked-for-removal filler list
+    /// (matching CapCut 10.0 `FilterWordsView.qml:103` click-to-toggle word chips).
+    pub fn toggle_caption_filler_word(&mut self, clip_id: u64, word_idx: usize) -> bool {
+        if self.caption_track_locked {
+            return false;
+        }
+        let Some(clip) = self.caption_clips.iter_mut().find(|c| c.id == clip_id) else {
+            return false;
+        };
+        let words: Vec<&str> = clip.text.split_whitespace().collect();
+        if word_idx >= words.len() {
+            return false;
+        }
+        if let Some(pos) = clip.filler_word_indices.iter().position(|&idx| idx == word_idx) {
+            clip.filler_word_indices.remove(pos);
+        } else {
+            clip.filler_word_indices.push(word_idx);
+            clip.filler_word_indices.sort_unstable();
+            clip.filler_word_indices.dedup();
+        }
+        clip.filler_words = clip
+            .filler_word_indices
+            .iter()
+            .filter_map(|&idx| words.get(idx).map(|w| (*w).to_owned()))
+            .collect();
+        true
+    }
+
+    /// Returns the total count of currently marked filler/repeated words across all caption clips
+    /// (matching CapCut 10.0 `FilterWordsView.qml:385` `baseViewModel.selectedWordsCount`).
+    #[must_use]
+    pub fn total_marked_filler_words(&self) -> usize {
+        self.caption_clips
+            .iter()
+            .map(|clip| {
+                let word_count = clip.text.split_whitespace().count();
+                clip.filler_word_indices
+                    .iter()
+                    .filter(|&&idx| idx < word_count)
+                    .count()
+            })
+            .sum()
+    }
+
+    /// Removes all currently marked filler/repeated words from every caption clip in one click
+    /// (matching CapCut 10.0 `FilterWordsView.qml:387` `baseViewModel.deleteFilterWords()`).
+    /// Clips whose words were all removed are deleted from the timeline; returns total removed words.
+    pub fn remove_marked_caption_filler_words(&mut self) -> usize {
+        if self.caption_track_locked {
+            return 0;
+        }
+        let mut removed_total = 0usize;
+        for clip in &mut self.caption_clips {
+            if clip.filler_word_indices.is_empty() {
+                continue;
+            }
+            let words: Vec<&str> = clip.text.split_whitespace().collect();
+            let mut kept: Vec<&str> = Vec::with_capacity(words.len());
+            for (idx, word) in words.iter().enumerate() {
+                if clip.filler_word_indices.contains(&idx) {
+                    removed_total += 1;
+                } else {
+                    kept.push(*word);
+                }
+            }
+            let cleaned = kept
+                .join(" ")
+                .trim_matches(|c: char| matches!(c, ',' | ';' | '，'))
+                .trim()
+                .to_owned();
+            clip.text = cleaned;
+            clip.filler_word_indices.clear();
+            clip.filler_words.clear();
+        }
+        if removed_total == 0 {
+            return 0;
+        }
+        self.caption_clips.retain(|c| !c.text.trim().is_empty());
+        let surviving: Vec<u64> = self.caption_clips.iter().map(|c| c.id).collect();
+        self.selected_caption_clip_ids.retain(|id| surviving.contains(id));
+        if self
+            .selected_caption_clip_id
+            .is_some_and(|id| !surviving.contains(&id))
+        {
+            self.selected_caption_clip_id = self
+                .selected_caption_clip_ids
+                .first()
+                .copied()
+                .or_else(|| surviving.first().copied());
+            if let Some(id) = self.selected_caption_clip_id {
+                if !self.selected_caption_clip_ids.contains(&id) {
+                    self.selected_caption_clip_ids.push(id);
+                }
+            }
+        }
+        removed_total
     }
 }
 
