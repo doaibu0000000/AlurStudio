@@ -163,6 +163,26 @@ const COMBO_POPUP_MAX_VISIBLE_ITEMS: usize = 6;
 const COMBO_POPUP_CHECK_CENTER_X: f32 = 22.0; // `popupItemLeftMargin(8) + hook_28x28(28)/2`
 const COMBO_POPUP_TEXT_LEFT_X: f32 = 36.0; // `popupItemLeftMargin(8) + hook_28x28(28)`
 
+/// Exact CapCut 10.0 `CaptionRecognitionPanelView.qml` (`qml_0x98ec658.qml:235-303`) +
+/// `VETextButton.qml` bottom bar metrics verified pixel-for-pixel against `media_1797391822905_1d85c431.png`:
+/// `height = 38px`, `LVColor.Fill_Background_Level4` (`#303030`), `12×12` checkbox (`#505057` unchecked),
+/// `6px` gap + `11px` label, `76×22` primary cyan `Generate` button (`topMargin = bottomMargin = 8`),
+/// and flush top-right `31×12` solid `#1C1C1C` `◆ Pro` badge (`topMargin = -6`, `right = startBtn.right`).
+const CAPTION_FOOTER_HEIGHT: f32 = 38.0;
+const CAPTION_FOOTER_LEFT_MARGIN: f32 = 1.0;
+const CAPTION_FOOTER_BG: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
+const CAPTION_FOOTER_CHECKBOX_SIZE: f32 = 12.0;
+const CAPTION_FOOTER_CHECKBOX_GAP: f32 = 6.0;
+const CAPTION_FOOTER_CHECKBOX_UNCHECKED_BG: Color32 = Color32::from_rgb(0x50, 0x50, 0x57);
+const CAPTION_GENERATE_MIN_WIDTH: f32 = 76.0;
+const CAPTION_GENERATE_HEIGHT: f32 = 22.0;
+const CAPTION_GENERATE_V_MARGIN: f32 = 8.0;
+const CAPTION_PRO_BADGE_MIN_WIDTH: f32 = 31.0;
+const CAPTION_PRO_BADGE_HEIGHT: f32 = 12.0;
+const CAPTION_PRO_BADGE_TOP_OFFSET: f32 = -6.0;
+const CAPTION_PRO_BADGE_BG: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+const CAPTION_PRO_BADGE_BORDER: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+
 /// Computes exact CapCut 10.0 `VEComboBox.qml:195-198` `preparePopupHeight()` for `item_count` rows.
 #[must_use]
 fn compute_combo_popup_height(item_count: usize) -> f32 {
@@ -563,7 +583,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     now: f64,
     is_lyrics: bool,
 ) {
-    let left_x = (content_rect.min.x + 12.0).round();
+    let left_x = (content_rect.min.x + CAPTION_FOOTER_LEFT_MARGIN + 12.0).round();
     let right_x = (content_rect.max.x - 12.0).round();
     let inner_w = (right_x - left_x).max(160.0);
 
@@ -611,14 +631,13 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         ui.ctx().data_mut(|d| d.insert_temp(bilingual_id, 0usize));
     }
 
-    let (lang_label, lang_opts, lang_idx, lang_state_id, chk_lbl, gen_lbl, gen_w): (
+    let (lang_label, lang_opts, lang_idx, lang_state_id, chk_lbl, gen_lbl): (
         &str,
         &[&str],
         usize,
         egui::Id,
         &str,
         &str,
-        f32,
     ) = if is_lyrics {
         (
             "Lyrics language",
@@ -627,7 +646,6 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             lyrics_id,
             "Delete current lyrics",
             "Generate lyrics",
-            114.0,
         )
     } else {
         (
@@ -637,17 +655,21 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             spoken_id,
             "Delete current captions",
             "Generate",
-            86.0,
         )
     };
 
-    // Exact `CaptionRecognitionPanelView.qml:235-246`: bottom bar height `42..44`, `LVColor.Fill_Background_Level4` (`#303030`).
-    let footer_h = 44.0;
+    // Exact `CaptionRecognitionPanelView.qml:235-246`: bottom bar height `38`, `leftMargin: 1`
+    // (preserves the 1px `#070709` vertical tree divider), `LVColor.Fill_Background_Level4` (`#303030`),
+    // keeping sharp bottom-right corner (`CornerRadius::ZERO`).
+    let footer_h = CAPTION_FOOTER_HEIGHT;
     let body_rect = Rect::from_min_max(
         content_rect.min,
         Pos2::new(content_rect.max.x, (content_rect.max.y - footer_h).max(content_rect.min.y)),
     );
-    let footer_rect = Rect::from_min_max(Pos2::new(content_rect.min.x, body_rect.max.y), content_rect.max);
+    let footer_rect = Rect::from_min_max(
+        Pos2::new((content_rect.min.x + CAPTION_FOOTER_LEFT_MARGIN).min(content_rect.max.x), body_rect.max.y),
+        content_rect.max,
+    );
 
     let mut spoken_rect = Rect::NOTHING;
     let mut bilingual_rect = Rect::NOTHING;
@@ -877,19 +899,24 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         }
     });
 
-    // 4. Fixed bottom bar (`CaptionRecognitionPanelView.qml:235-318`, `LVColor.Fill_Background_Level4` `#303030`).
-    let footer_bg = Color32::from_rgb(0x22, 0x22, 0x24);
+    // 4. Fixed bottom bar (`CaptionRecognitionPanelView.qml:235-318`):
+    //    `height: 38`, `color: LVColor.Fill_Background_Level4` (`#303030`), no top hairline,
+    //    sharp bottom-right corner preserved (`CornerRadius::ZERO`).
+    let footer_bg = CAPTION_FOOTER_BG;
     ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, footer_bg);
-    ui.painter().rect_filled(
-        Rect::from_min_size(footer_rect.min, Vec2::new(footer_rect.width(), 1.0)),
-        CornerRadius::ZERO,
-        Color32::from_rgb(0x2D, 0x2D, 0x31),
-    );
-    let fy = (footer_rect.center().y + 1.0).round();
+    let fy = footer_rect.center().y.round();
 
-    let chk_r = Rect::from_min_size(Pos2::new(left_x, (fy - 6.0).round()), Vec2::splat(12.0));
-    let chk_w = cleartype_text.measure_width(ui, chk_lbl, 11.5, CtWeight::Regular, Color32::from_rgb(0xD8, 0xD8, 0xE0), footer_bg);
-    let chk_hit = Rect::from_min_size(Pos2::new(left_x, (fy - 10.0).round()), Vec2::new(20.0 + chk_w, 20.0));
+    let chk_size = CAPTION_FOOTER_CHECKBOX_SIZE;
+    let chk_r = Rect::from_min_size(
+        Pos2::new(left_x, (footer_rect.min.y + (footer_h - chk_size) * 0.5).round()),
+        Vec2::splat(chk_size),
+    );
+    let chk_fg = Color32::WHITE;
+    let chk_w = cleartype_text.measure_width(ui, chk_lbl, 11.0, CtWeight::Regular, chk_fg, footer_bg);
+    let chk_hit = Rect::from_min_size(
+        Pos2::new(left_x, (footer_rect.min.y + 8.0).round()),
+        Vec2::new(chk_size + CAPTION_FOOTER_CHECKBOX_GAP + chk_w, 22.0),
+    );
     let chk_resp = ui.interact(
         chk_hit,
         egui::Id::NULL.with(("ed_cap_del_chk", is_lyrics)),
@@ -908,21 +935,33 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         ui.painter().line_segment([Pos2::new(c.x - 2.6, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.2)], Stroke::new(1.4, Color32::WHITE));
         ui.painter().line_segment([Pos2::new(c.x - 0.6, c.y + 2.2), Pos2::new(c.x + 3.0, c.y - 1.6)], Stroke::new(1.4, Color32::WHITE));
     } else {
-        ui.painter().rect_filled(chk_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 60));
+        ui.painter().rect_filled(chk_r, CornerRadius::same(3), CAPTION_FOOTER_CHECKBOX_UNCHECKED_BG);
     }
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new((chk_r.max.x + 8.0).round(), fy),
+        Pos2::new((chk_r.max.x + CAPTION_FOOTER_CHECKBOX_GAP).round(), fy),
         chk_lbl,
-        11.5,
+        11.0,
         CtWeight::Regular,
-        Color32::from_rgb(0xD8, 0xD8, 0xE0),
+        chk_fg,
         footer_bg,
     );
 
-    let gen_h = 26.0;
+    // Exact `CaptionRecognitionPanelView.qml:267-290` + `VETextButton.qml`:
+    // `width: Math.max(76, titleText.implicitWidth + 12)`, `height: 22`, `topMargin: 8`,
+    // `bottomMargin: 8`, `rightMargin: 12`, `radius: 4`, `LVFont.ButtonSemibold11`.
+    let gen_tw = cleartype_text.measure_width(
+        ui,
+        gen_lbl,
+        11.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        rgb(EditorPalette::BRAND_CYAN),
+    );
+    let gen_w = (gen_tw + 12.0).max(CAPTION_GENERATE_MIN_WIDTH).round();
+    let gen_h = CAPTION_GENERATE_HEIGHT;
     let gen_r = Rect::from_min_size(
-        Pos2::new((right_x - gen_w).round(), (fy - gen_h * 0.5 + 1.0).round()),
+        Pos2::new((right_x - gen_w).round(), (footer_rect.min.y + CAPTION_GENERATE_V_MARGIN).round()),
         Vec2::new(gen_w, gen_h),
     );
     let busy = ui_state.auto_caption_job.is_some();
@@ -946,7 +985,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         ui,
         gen_r.center().round(),
         gen_lbl,
-        12.0,
+        11.0,
         CtWeight::SemiBold,
         Color32::WHITE,
         gen_bg,
@@ -974,23 +1013,37 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
         }
     }
 
-    // Floating dark `◆ Pro` pill overlapping top-right corner of Generate button (`topMargin: -6`).
-    let pro_r = Rect::from_min_size(Pos2::new((gen_r.max.x - 42.0).round(), (gen_r.min.y - 6.0).round()), Vec2::new(40.0, 15.0));
-    let pro_bg = Color32::from_rgb(0x20, 0x20, 0x24);
-    ui.painter().rect(pro_r, CornerRadius::same(4), pro_bg, Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)), StrokeKind::Inside);
+    // Exact `CaptionRecognitionPanelView.qml:292-303` (`VipFeatureIcon` `UseScene_button`):
+    // flush `right: startBtn.right`, `top: startBtn.top`, `topMargin: -6`, compact `31×12`
+    // solid `#1C1C1C` pill (`radius: 3`, no outer gray border) with `9×9` purple diamond + `Pro`.
+    let pro_bg = CAPTION_PRO_BADGE_BG;
+    let pro_fg = Color32::from_rgb(0xEC, 0xEC, 0xF0);
+    let pro_tw = cleartype_text.measure_width(ui, "Pro", 8.5, CtWeight::SemiBold, pro_fg, pro_bg);
+    let pro_w = (3.0 + 9.0 + 2.0 + pro_tw + 3.0).max(CAPTION_PRO_BADGE_MIN_WIDTH).round();
+    let pro_r = Rect::from_min_size(
+        Pos2::new((gen_r.max.x - pro_w).round(), (gen_r.min.y + CAPTION_PRO_BADGE_TOP_OFFSET).round()),
+        Vec2::new(pro_w, CAPTION_PRO_BADGE_HEIGHT),
+    );
+    ui.painter().rect(
+        pro_r,
+        CornerRadius::same(3),
+        pro_bg,
+        Stroke::new(1.0, CAPTION_PRO_BADGE_BORDER),
+        StrokeKind::Inside,
+    );
     ui.painter().image(
         editor_icons.proj_vip_diamond.id(),
-        Rect::from_min_size(Pos2::new(pro_r.min.x + 4.0, (pro_r.center().y - 5.0).round()), Vec2::splat(10.0)),
+        Rect::from_min_size(Pos2::new(pro_r.min.x + 3.0, (pro_r.center().y - 4.5).round()), Vec2::splat(9.0)),
         uv,
         Color32::WHITE,
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(pro_r.min.x + 16.0, pro_r.center().y.round()),
+        Pos2::new((pro_r.min.x + 13.0).round(), pro_r.center().y.round()),
         "Pro",
-        9.0,
+        8.5,
         CtWeight::SemiBold,
-        Color32::from_rgb(0xEC, 0xEC, 0xF0),
+        pro_fg,
         pro_bg,
     );
 
@@ -1645,5 +1698,21 @@ mod tests {
         assert_eq!(bi_id.len(), 23);
         assert_eq!(bi_id[0], (0, "None"));
         assert!(bi_id.iter().all(|&(_, s)| s != "Indonesian"));
+
+        // Exact CapCut 10.0 `CaptionRecognitionPanelView.qml:235-303` + `VETextButton.qml` footer metrics:
+        assert_eq!(CAPTION_FOOTER_HEIGHT, 38.0);
+        assert_eq!(CAPTION_FOOTER_LEFT_MARGIN, 1.0);
+        assert_eq!(CAPTION_FOOTER_BG, Color32::from_rgb(0x30, 0x30, 0x30));
+        assert_eq!(CAPTION_FOOTER_CHECKBOX_SIZE, 12.0);
+        assert_eq!(CAPTION_FOOTER_CHECKBOX_GAP, 6.0);
+        assert_eq!(CAPTION_FOOTER_CHECKBOX_UNCHECKED_BG, Color32::from_rgb(0x50, 0x50, 0x57));
+        assert_eq!(CAPTION_GENERATE_MIN_WIDTH, 76.0);
+        assert_eq!(CAPTION_GENERATE_HEIGHT, 22.0);
+        assert_eq!(CAPTION_GENERATE_V_MARGIN, 8.0);
+        assert_eq!(CAPTION_PRO_BADGE_MIN_WIDTH, 31.0);
+        assert_eq!(CAPTION_PRO_BADGE_HEIGHT, 12.0);
+        assert_eq!(CAPTION_PRO_BADGE_TOP_OFFSET, -6.0);
+        assert_eq!(CAPTION_PRO_BADGE_BG, Color32::from_rgb(0x1C, 0x1C, 0x1C));
+        assert_eq!(CAPTION_PRO_BADGE_BORDER, Color32::from_rgb(0x24, 0x24, 0x24));
     }
 }
