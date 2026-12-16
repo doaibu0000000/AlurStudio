@@ -2427,6 +2427,113 @@ fn caption_filler_word_toggle_and_one_click_removal_match_capcut_10() {
 }
 
 #[test]
+fn caption_remove_filler_words_cuts_video_ripples_and_undoes_match_capcut_10() {
+    use crate::{caption_word_time_span, CaptionClip};
+
+    let mut st = EditorWorkspaceState::new_project("1216", "C:/Drafts");
+    let mid = st.add_imported_media(
+        "C:/Videos/talk.mp4".to_owned(),
+        "talk.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    st.add_media_to_timeline(mid, 0.0, 1.0, "10:00:01".to_owned()).unwrap();
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!((st.timeline_duration_secs() - 10.0).abs() < 1e-4);
+
+    st.apply_generated_captions(
+        vec![
+            CaptionClip {
+                start_secs: 0.0,
+                end_secs: 4.0,
+                text: "Um hello umm world".to_owned(),
+                filler_words: vec!["um".to_owned(), "umm".to_owned()],
+                filler_word_indices: vec![0, 2],
+                spoken_language: "Auto detect".to_owned(),
+                ..CaptionClip::default()
+            },
+            CaptionClip {
+                start_secs: 4.0,
+                end_secs: 6.0,
+                text: "uh er".to_owned(),
+                filler_words: vec!["uh".to_owned(), "er".to_owned()],
+                filler_word_indices: vec![0, 1],
+                spoken_language: "Auto detect".to_owned(),
+                ..CaptionClip::default()
+            },
+            CaptionClip {
+                start_secs: 6.0,
+                end_secs: 10.0,
+                text: "keep this ending".to_owned(),
+                spoken_language: "Auto detect".to_owned(),
+                ..CaptionClip::default()
+            },
+        ],
+        true,
+    );
+
+    // Proportional word timing helper covers the full clip seamlessly.
+    let (w0s, w0e) = caption_word_time_span(&st.caption_clips[0], 0).unwrap();
+    let (w2s, w2e) = caption_word_time_span(&st.caption_clips[0], 2).unwrap();
+    assert!((w0s - 0.0).abs() < 1e-6);
+    assert!(w0e > 0.2 && w2s > w0e && w2e < 4.0);
+    let expected_removed_secs = (w0e - w0s) + (w2e - w2s) + 2.0; // Clip 1 fillers + entire Clip 2 (4..6)
+
+    // One-click `Remove` executes CapCut 10.0 `deleteWordsVideos` / `cutTrackFragment`:
+    // splits & ripple-deletes matching video segments, closes gaps, syncs captions, and pushes Undo.
+    let removed = st.remove_marked_caption_filler_words();
+    assert_eq!(removed, 4);
+    assert_eq!(st.caption_clips.len(), 2);
+    assert_eq!(st.caption_clips[0].text, "hello world");
+    assert_eq!(st.caption_clips[1].text, "keep this ending");
+    // Main-track video was split around the 3 removed filler intervals (0..w0e, w2s..w2e, 4..6)
+    // leaving 3 contiguous surviving video pieces with zero gaps!
+    assert_eq!(st.timeline_clips.len(), 3);
+    assert!((st.timeline_clips[0].start_secs - 0.0).abs() < 1e-4);
+    assert!((st.timeline_clips[0].trim_in_secs - w0e).abs() < 1e-3);
+    assert!((st.timeline_clips[1].start_secs - st.timeline_clips[0].end_secs()).abs() < 1e-4);
+    assert!((st.timeline_clips[1].trim_in_secs - w2e).abs() < 1e-3);
+    assert!((st.timeline_clips[2].start_secs - st.timeline_clips[1].end_secs()).abs() < 1e-4);
+    assert!((st.timeline_clips[2].trim_in_secs - 6.0).abs() < 1e-3);
+    let expected_total = 10.0 - expected_removed_secs;
+    assert!((st.timeline_duration_secs() - expected_total).abs() < 1e-2);
+    // Surviving last caption rippled left by exact removed duration to stay lip-synced with video!
+    assert!((st.caption_clips[1].start_secs - (6.0 - expected_removed_secs)).abs() < 1e-2);
+    assert!((st.caption_clips[1].end_secs - expected_total).abs() < 1e-2);
+
+    // Single `Ctrl+Z` restores BOTH the uncut 10s video clip AND all 3 original captions atomically!
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!((st.timeline_duration_secs() - 10.0).abs() < 1e-4);
+    assert_eq!(st.caption_clips.len(), 3);
+    assert_eq!(st.caption_clips[0].text, "Um hello umm world");
+    assert_eq!(st.caption_clips[0].filler_word_indices, vec![0, 2]);
+    assert_eq!(st.caption_clips[1].text, "uh er");
+    assert_eq!(st.total_marked_filler_words(), 4);
+
+    // Single `Ctrl+Shift+Z` re-applies BOTH the video cuts and caption removal!
+    assert!(st.redo_timeline());
+    assert_eq!(st.timeline_clips.len(), 3);
+    assert_eq!(st.caption_clips.len(), 2);
+    assert_eq!(st.caption_clips[0].text, "hello world");
+
+    // Locked main video track: strips caption filler words WITHOUT altering locked video or drifting captions!
+    assert!(st.undo_timeline());
+    st.main_track.locked = true;
+    let removed_locked = st.remove_marked_caption_filler_words();
+    assert_eq!(removed_locked, 4);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!((st.timeline_duration_secs() - 10.0).abs() < 1e-4);
+    assert_eq!(st.caption_clips.len(), 2);
+    assert_eq!(st.caption_clips[0].text, "hello world");
+    assert!((st.caption_clips[1].start_secs - 6.0).abs() < 1e-4);
+}
+
+#[test]
 fn caption_multitrack_move_insert_compact_trim_past_video_and_player_transform_match_capcut_10() {
     use crate::CaptionClip;
 

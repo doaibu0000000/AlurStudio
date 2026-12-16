@@ -1566,40 +1566,199 @@ impl EditorWorkspaceState {
             .sum()
     }
 
-    /// Removes all currently marked filler/repeated words from every caption clip in one click
-    /// (matching CapCut 10.0 `FilterWordsView.qml:387` `baseViewModel.deleteFilterWords()`).
-    /// Clips whose words were all removed are deleted from the timeline; returns total removed words.
+    /// Removes all currently marked filler/repeated words from every caption clip in one click,
+    /// matching CapCut 10.0 `FilterWordsViewModel::deleteFilterWords` (`VECreator.dll`
+    /// `0x183a5cd80`: `CommonService::deleteWordsVideos` + `cutTrackFragment` + atomic Undo):
+    /// - Records a synchronized `timeline_undo_stack` + `caption_undo_stack` snapshot so a single
+    ///   `Ctrl+Z` restores both the removed caption words and the cut video/audio segments.
+    /// - Computes proportional `[start, end]` time spans for every marked filler word, merges
+    ///   adjacent/overlapping spans, splits & ripple-deletes matching fragments from unlocked
+    ///   Timeline video/audio clips (closing gaps seamlessly), and ripple-shifts surviving
+    ///   captions so text stays lip-synced with the cut media.
+    /// - Clips whose words were all removed are deleted from the timeline; returns total removed words.
     pub fn remove_marked_caption_filler_words(&mut self) -> usize {
-        if self.caption_track_locked {
+        if self.caption_track_locked || self.total_marked_filler_words() == 0 {
             return 0;
         }
-        let mut removed_total = 0usize;
-        for clip in &mut self.caption_clips {
+        let prev_captions = self.caption_clips.clone();
+        self.push_caption_undo_snapshot(prev_captions);
+
+        // 1. Collect cut spans for all marked filler words BEFORE mutating caption text.
+        let mut raw_spans: Vec<(f64, f64)> = Vec::new();
+        for clip in &self.caption_clips {
             if clip.filler_word_indices.is_empty() {
                 continue;
             }
-            let words: Vec<&str> = clip.text.split_whitespace().collect();
-            let mut kept: Vec<&str> = Vec::with_capacity(words.len());
-            for (idx, word) in words.iter().enumerate() {
-                if clip.filler_word_indices.contains(&idx) {
-                    removed_total += 1;
-                } else {
-                    kept.push(*word);
+            let word_count = clip.text.split_whitespace().count();
+            if word_count == 0 {
+                continue;
+            }
+            let valid_marked = clip
+                .filler_word_indices
+                .iter()
+                .filter(|&&idx| idx < word_count)
+                .count();
+            if valid_marked == 0 {
+                continue;
+            }
+            if valid_marked == word_count {
+                if clip.end_secs > clip.start_secs + 1e-4 {
+                    raw_spans.push((clip.start_secs, clip.end_secs));
+                }
+            } else {
+                for &idx in &clip.filler_word_indices {
+                    if let Some((ws, we)) = caption_word_time_span(clip, idx) {
+                        if we > ws + 1e-4 {
+                            raw_spans.push((ws, we));
+                        }
+                    }
                 }
             }
-            let cleaned = kept
-                .join(" ")
-                .trim_matches(|c: char| matches!(c, ',' | ';' | '，'))
-                .trim()
-                .to_owned();
-            clip.text = cleaned;
-            clip.filler_word_indices.clear();
-            clip.filler_words.clear();
+        }
+        let cut_spans = merge_cut_time_spans(raw_spans);
+
+        // 2. Execute CapCut 10.0 `deleteWordsVideos` / `cutTrackFragment` on unlocked timeline clips.
+        let had_timeline_clips = !self.timeline_clips.is_empty();
+        let mut timeline_cut_applied = false;
+        if !cut_spans.is_empty() && had_timeline_clips {
+            let prev_clips = std::mem::take(&mut self.timeline_clips);
+            let mut next_clips: Vec<TimelineClip> = Vec::with_capacity(prev_clips.len() + cut_spans.len());
+            let mut any_main_cut = false;
+            for clip in prev_clips {
+                if self.is_track_locked(clip.track_index) {
+                    next_clips.push(clip);
+                    continue;
+                }
+                let c_start = clip.start_secs;
+                let c_end = clip.end_secs();
+                let mut pieces: Vec<(f64, f64)> = vec![(c_start, c_end)];
+                let mut touched = false;
+                for &(cs, ce) in &cut_spans {
+                    if ce <= c_start + 1e-4 || cs >= c_end - 1e-4 {
+                        continue;
+                    }
+                    touched = true;
+                    let mut split_pieces = Vec::with_capacity(pieces.len() + 1);
+                    for (ps, pe) in pieces {
+                        if ce <= ps + 1e-4 || cs >= pe - 1e-4 {
+                            split_pieces.push((ps, pe));
+                        } else {
+                            if cs > ps + 0.02 {
+                                split_pieces.push((ps, cs));
+                            }
+                            if pe > ce + 0.02 {
+                                split_pieces.push((ce, pe));
+                            }
+                        }
+                    }
+                    pieces = split_pieces;
+                }
+                let shifted_start = (c_start - removed_duration_before(&cut_spans, c_start)).max(0.0);
+                if !touched {
+                    let mut moved = clip;
+                    if (shifted_start - moved.start_secs).abs() > 1e-5 {
+                        moved.start_secs = shifted_start;
+                        timeline_cut_applied = true;
+                    }
+                    next_clips.push(moved);
+                    continue;
+                }
+                timeline_cut_applied = true;
+                if clip.track_index == 0 {
+                    any_main_cut = true;
+                }
+                for (piece_idx, (ps, pe)) in pieces.into_iter().enumerate() {
+                    let offset_in = (ps - c_start).max(0.0);
+                    let offset_out = (pe - c_start).max(offset_in + 0.02);
+                    let piece_trim_in = clip.trim_in_secs + offset_in;
+                    let piece_trim_out = (clip.trim_in_secs + offset_out).min(clip.trim_out_secs);
+                    if piece_trim_out <= piece_trim_in + 0.015 {
+                        continue;
+                    }
+                    let (_, after_in) = clip.transform_keyframes.slice_for_split(offset_in);
+                    let (piece_kf, _) =
+                        after_in.slice_for_split((piece_trim_out - piece_trim_in).max(0.0));
+                    let piece_id = if piece_idx == 0 {
+                        clip.id
+                    } else {
+                        let id = self.next_timeline_clip_id;
+                        self.next_timeline_clip_id += 1;
+                        id
+                    };
+                    let mut piece_tools = clip.quick_tools;
+                    if piece_idx > 0 {
+                        piece_tools.extracted_audio_clip_id = None;
+                    }
+                    next_clips.push(TimelineClip {
+                        id: piece_id,
+                        media_id: clip.media_id,
+                        track_index: clip.track_index,
+                        start_secs: (ps - removed_duration_before(&cut_spans, ps)).max(0.0),
+                        trim_in_secs: piece_trim_in,
+                        trim_out_secs: piece_trim_out,
+                        transform: clip.transform,
+                        transform_keyframes: piece_kf,
+                        blend: clip.blend,
+                        volume_db: clip.volume_db,
+                        disabled: clip.disabled,
+                        quick_tools: piece_tools,
+                    });
+                }
+            }
+            self.timeline_clips = next_clips;
+            if any_main_cut && self.timeline.main_track_magnet && !self.is_track_locked(0) {
+                self.compact_main_track();
+            }
+            self.compact_empty_overlay_tracks();
+            // Prune any timeline clip selection whose ID was completely deleted by a filler cut.
+            let surviving_tl: Vec<u64> = self.timeline_clips.iter().map(|c| c.id).collect();
+            self.selected_timeline_clip_ids.retain(|id| surviving_tl.contains(id));
+            if self
+                .selected_timeline_clip_id
+                .is_some_and(|id| !surviving_tl.contains(&id))
+            {
+                self.selected_timeline_clip_id = self.selected_timeline_clip_ids.first().copied();
+            }
+        }
+
+        // 3. Strip marked filler words from captions and ripple-sync caption timing with cut media.
+        //    Only shift caption timestamps if the timeline was cut (or no video/audio clips exist),
+        //    so captions never drift out of sync when the video track is locked.
+        let ripple_captions = timeline_cut_applied || !had_timeline_clips;
+        let mut removed_total = 0usize;
+        for clip in &mut self.caption_clips {
+            if !clip.filler_word_indices.is_empty() {
+                let words: Vec<&str> = clip.text.split_whitespace().collect();
+                let mut kept: Vec<&str> = Vec::with_capacity(words.len());
+                for (idx, word) in words.iter().enumerate() {
+                    if clip.filler_word_indices.contains(&idx) {
+                        removed_total += 1;
+                    } else {
+                        kept.push(*word);
+                    }
+                }
+                let cleaned = kept
+                    .join(" ")
+                    .trim_matches(|c: char| matches!(c, ',' | ';' | '，'))
+                    .trim()
+                    .to_owned();
+                clip.text = cleaned;
+                clip.filler_word_indices.clear();
+                clip.filler_words.clear();
+            }
+            if ripple_captions && !cut_spans.is_empty() && !clip.text.trim().is_empty() {
+                let new_start = (clip.start_secs - removed_duration_before(&cut_spans, clip.start_secs)).max(0.0);
+                let new_end = (clip.end_secs - removed_duration_before(&cut_spans, clip.end_secs))
+                    .max(new_start + 0.10);
+                clip.start_secs = new_start;
+                clip.end_secs = new_end;
+            }
         }
         if removed_total == 0 {
             return 0;
         }
         self.caption_clips.retain(|c| !c.text.trim().is_empty());
+        self.compact_caption_lanes();
         let surviving: Vec<u64> = self.caption_clips.iter().map(|c| c.id).collect();
         self.selected_caption_clip_ids.retain(|id| surviving.contains(id));
         if self
@@ -1617,8 +1776,61 @@ impl EditorWorkspaceState {
                 }
             }
         }
+        self.is_playing = false;
+        let max_t = self.timeline_duration_secs();
+        if self.timeline_playhead_secs > max_t {
+            self.timeline_playhead_secs = max_t;
+        }
         removed_total
     }
+}
+
+/// Computes the proportional `(start_secs, end_secs)` time span of a 0-based whitespace-delimited
+/// word inside `clip`, weighted by alphanumeric character count so adjacent marked filler words
+/// merge cleanly into a contiguous audio/video cut span (`cutTrackFragment`).
+#[must_use]
+pub fn caption_word_time_span(clip: &CaptionClip, word_idx: usize) -> Option<(f64, f64)> {
+    let words: Vec<&str> = clip.text.split_whitespace().collect();
+    if word_idx >= words.len() {
+        return None;
+    }
+    let weights: Vec<f64> = words
+        .iter()
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).count().max(1) as f64)
+        .collect();
+    let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
+    let dur = (clip.end_secs - clip.start_secs).max(0.0);
+    let before_w: f64 = weights[..word_idx].iter().sum();
+    let w_start = clip.start_secs + dur * (before_w / total_w);
+    let w_end = clip.start_secs + dur * ((before_w + weights[word_idx]) / total_w);
+    Some((w_start, w_end))
+}
+
+fn merge_cut_time_spans(mut spans: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    spans.retain(|&(s, e)| e > s + 1e-4);
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for (s, e) in spans {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 + 1e-3 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
+fn removed_duration_before(merged_spans: &[(f64, f64)], t: f64) -> f64 {
+    let mut acc = 0.0;
+    for &(s, e) in merged_spans {
+        if t <= s {
+            break;
+        }
+        acc += t.min(e) - s;
+    }
+    acc
 }
 
 /// Splits a media filename into `(stem, dot_extension)` so CapCut's Rename dialog edits only the
