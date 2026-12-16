@@ -1469,8 +1469,10 @@ where
     lines
 }
 
-/// Paints a single horizontally centered caption line with CapCut 10.0's smooth feathered radial
-/// dark drop-shadow (legible over bright white shirts and dark footage alike) + crisp white fill.
+/// Paints a single horizontally centered caption line matching CapCut 10.0 default Auto Captions
+/// (`media_1797381214517_ff9a700b.jpg` + `videoeditor.dll` `border_width = 0.0`):
+/// zero hard black stroke/outline, only a soft feathered diffuse shadow behind crisp single-pass
+/// `#FFFFFF` geometric Medium glyphs (switching to SemiBold font when `Bold` is toggled on).
 #[allow(clippy::too_many_arguments)]
 fn paint_centered_caption_line(
     painter: &egui::Painter,
@@ -1479,69 +1481,89 @@ fn paint_centered_caption_line(
     center_x: f32,
     y: f32,
     fill: Color32,
-    bold: bool,
     underline: bool,
 ) -> Vec2 {
     let fg_galley = painter.layout_no_wrap(line.to_owned(), font_id.clone(), fill);
     let sz = fg_galley.size();
     let pos = Pos2::new((center_x - sz.x * 0.5).round(), y.round());
 
-    // 1. Wide soft outer halo (`r ≈ 2.2px`, alpha 38) for smooth feathered contrast on white shirts.
-    let outer_shadow = painter.layout_no_wrap(
+    // 1. Wide ultra-soft ambient feather (`alpha = 18`) — subtle contrast lift on bright shirts
+    //    without forming any visible dark stroke/outline around glyphs (`border_width = 0.0`).
+    let ambient = painter.layout_no_wrap(
         line.to_owned(),
         font_id.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 18),
     );
-    for (dx, dy) in [
-        (-2.2, 0.0),
-        (2.2, 0.0),
-        (0.0, -2.0),
-        (0.0, 2.4),
-        (-1.6, -1.5),
-        (1.6, -1.5),
-        (-1.6, 1.8),
-        (1.6, 1.8),
-    ] {
-        painter.galley(pos + Vec2::new(dx, dy), outer_shadow.clone(), Color32::TRANSPARENT);
+    for (dx, dy) in [(-1.4, -0.6), (1.4, -0.6), (-1.4, 1.4), (1.4, 1.4)] {
+        painter.galley(pos + Vec2::new(dx, dy), ambient.clone(), Color32::TRANSPARENT);
     }
 
-    // 2. Inner soft shadow ring (`r ≈ 1.1px`, alpha 78) + downward drop shadow (`+1.6px`, alpha 110).
-    let inner_shadow = painter.layout_no_wrap(
+    // 2. Soft downward drop shadow (`+1.1px` alpha 44, `+2.2px` alpha 22) matching CapCut's gentle
+    //    diffuse caption shadow (`media_1797381214517_ff9a700b.jpg`).
+    let drop_near = painter.layout_no_wrap(
         line.to_owned(),
         font_id.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 78),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 44),
     );
-    for (dx, dy) in [
-        (-1.1, 0.0),
-        (1.1, 0.0),
-        (0.0, -1.0),
-        (0.0, 1.3),
-        (-0.85, 0.9),
-        (0.85, 0.9),
-    ] {
-        painter.galley(pos + Vec2::new(dx, dy), inner_shadow.clone(), Color32::TRANSPARENT);
-    }
-    let drop_shadow = painter.layout_no_wrap(
+    painter.galley(pos + Vec2::new(0.0, 1.1), drop_near, Color32::TRANSPARENT);
+    let drop_far = painter.layout_no_wrap(
         line.to_owned(),
         font_id.clone(),
-        Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 22),
     );
-    painter.galley(pos + Vec2::new(0.0, 1.6), drop_shadow, Color32::TRANSPARENT);
+    painter.galley(pos + Vec2::new(0.0, 2.2), drop_far, Color32::TRANSPARENT);
 
-    // 3. Crisp white foreground text with CapCut medium stroke weight (+ extra weight when Bold).
-    painter.galley(pos, fg_galley.clone(), Color32::TRANSPARENT);
-    painter.galley(pos + Vec2::new(0.35, 0.0), fg_galley.clone(), Color32::TRANSPARENT);
-    if bold {
-        painter.galley(pos + Vec2::new(0.75, 0.0), fg_galley, Color32::TRANSPARENT);
-    }
+    // 3. Single crisp foreground pass (no artificial double-stamp faux-bold).
+    painter.galley(pos, fg_galley, Color32::TRANSPARENT);
     if underline {
-        let uy = (pos.y + sz.y - 1.0).round();
+        let uy = (pos.y + sz.y - 1.5).round();
         painter.line_segment(
             [Pos2::new(pos.x, uy), Pos2::new(pos.x + sz.x, uy)],
-            Stroke::new(1.3, fill),
+            Stroke::new(1.2, fill),
         );
     }
     sz
+}
+
+/// Resolves CapCut 10.0's Caption Inspector `Font` family (`System` -> geometric Medium sans
+/// matching CapCut `Resources/Font/SystemFont/en.ttf` `Metropolis Medium`, upgraded to SemiBold
+/// when `Bold` is enabled).
+#[must_use]
+pub(super) fn resolve_caption_font_family(font_family: &str, bold: bool) -> egui::FontFamily {
+    match font_family {
+        "Segoe UI" => {
+            if bold {
+                egui::FontFamily::Name(crate::app::BRAND_FONT_FAMILY.into())
+            } else {
+                egui::FontFamily::Proportional
+            }
+        }
+        "Consolas" => egui::FontFamily::Monospace,
+        _ => {
+            if bold {
+                egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
+            } else {
+                egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+            }
+        }
+    }
+}
+
+/// Computes CapCut 10.0's exact pixel font size, tight line pitch, and default vertical center
+/// fraction (`media_1797381214517_ff9a700b.jpg`: `cap_h ≈ 10-11px`, `line_pitch = 16px` = `3.21%`
+/// of `498px` portrait height, 2-line center at `y = 0.768`).
+#[must_use]
+pub(super) fn caption_overlay_metrics(frame_rect: Rect, style_font_size: f32) -> (f32, f32, f32) {
+    let is_portrait = frame_rect.width() < frame_rect.height();
+    let clamped_size = style_font_size.clamp(4.0, 36.0);
+    let base_px = if is_portrait {
+        (frame_rect.height() * 0.00295 * clamped_size).clamp(10.0, 40.0)
+    } else {
+        (frame_rect.height() * 0.0040 * clamped_size).clamp(11.0, 44.0)
+    };
+    let line_pitch = (base_px * 1.10).round().max(10.0);
+    let default_y_frac = if is_portrait { 0.768 } else { 0.845 };
+    (base_px, line_pitch, default_y_frac)
 }
 
 /// Renders active Timeline caption clips directly over the Video Player frame matching CapCut 10.0:
@@ -1573,19 +1595,16 @@ fn paint_player_caption_overlay(
     }
     let style = state.caption_style.clone();
     let is_portrait = frame_rect.width() < frame_rect.height();
-    let base_px = if is_portrait {
-        (frame_rect.height() * 0.00345 * style.font_size.clamp(4.0, 36.0)).clamp(11.0, 42.0)
-    } else {
-        (frame_rect.height() * 0.0046 * style.font_size.clamp(4.0, 36.0)).clamp(12.0, 46.0)
-    };
+    let (base_px, line_pitch, default_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
     let bi_px = (base_px * 0.84).clamp(9.5, 34.0);
-    let max_wrap_w = (frame_rect.width() * if is_portrait { 0.86 } else { 0.84 }).max(80.0);
-    let font_id = egui::FontId::proportional(base_px);
-    let bi_font_id = egui::FontId::proportional(bi_px);
+    let bi_pitch = (bi_px * 1.12).round().max(9.0);
+    let max_wrap_w = (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 }).max(80.0);
+    let family = resolve_caption_font_family(&style.font_family, style.bold);
+    let font_id = egui::FontId::new(base_px, family.clone());
+    let bi_font_id = egui::FontId::new(bi_px, family);
 
     let offset_x = style.pos_offset_norm[0] * frame_rect.width();
     let offset_y = style.pos_offset_norm[1] * frame_rect.height();
-    let default_y_frac = if is_portrait { 0.745 } else { 0.84 };
     let mut center_y = (frame_rect.min.y + frame_rect.height() * default_y_frac + offset_y)
         .clamp(frame_rect.min.y + 24.0, frame_rect.max.y - 24.0);
     let center_x = (frame_rect.center().x + offset_x)
@@ -1636,23 +1655,30 @@ fn paint_player_caption_overlay(
             })
             .collect();
 
-        let line_spacing = (base_px * 0.14).round().max(1.0);
         let p_w = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-        let p_h: f32 = primary_metrics.iter().map(|s| s.y).sum::<f32>()
-            + line_spacing * primary_metrics.len().saturating_sub(1) as f32;
+        let p_first_h = primary_metrics.first().map_or(base_px, |s| s.y);
+        let p_h = if primary_metrics.is_empty() {
+            0.0
+        } else {
+            p_first_h + line_pitch * primary_metrics.len().saturating_sub(1) as f32
+        };
         let b_w = bi_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-        let b_h: f32 = bi_metrics.iter().map(|s| s.y).sum::<f32>()
-            + line_spacing * bi_metrics.len().saturating_sub(1) as f32;
-        let bi_gap = if bi_lines.is_empty() { 0.0 } else { 4.0 };
+        let b_first_h = bi_metrics.first().map_or(bi_px, |s| s.y);
+        let b_h = if bi_metrics.is_empty() {
+            0.0
+        } else {
+            b_first_h + bi_pitch * bi_metrics.len().saturating_sub(1) as f32
+        };
+        let bi_gap = if bi_lines.is_empty() { 0.0 } else { 3.0 };
         let content_w = p_w.max(b_w).max(24.0);
         let content_h = p_h + bi_gap + b_h;
         let box_rect = Rect::from_center_size(
             Pos2::new(center_x.round(), center_y.round()),
-            Vec2::new(content_w + 16.0, content_h + 10.0),
+            Vec2::new(content_w + 14.0, content_h + 8.0),
         );
 
         let is_selected = !marquee_dragging && state.is_caption_clip_selected(clip.id);
-        let mut cursor_y = (box_rect.min.y + 5.0).round();
+        let mut cursor_y = (box_rect.min.y + 4.0).round();
         for (idx, line) in primary_lines.iter().enumerate() {
             let sz = paint_centered_caption_line(
                 painter,
@@ -1661,12 +1687,12 @@ fn paint_player_caption_overlay(
                 center_x,
                 cursor_y,
                 Color32::WHITE,
-                style.bold,
                 style.underline,
             );
-            cursor_y += sz.y;
             if idx + 1 < primary_lines.len() {
-                cursor_y += line_spacing;
+                cursor_y += line_pitch;
+            } else {
+                cursor_y += sz.y;
             }
         }
         if !bi_lines.is_empty() {
@@ -1679,12 +1705,12 @@ fn paint_player_caption_overlay(
                     center_x,
                     cursor_y,
                     Color32::from_rgb(0xEC, 0xF0, 0xF5),
-                    style.bold,
                     false,
                 );
-                cursor_y += sz.y;
                 if idx + 1 < bi_lines.len() {
-                    cursor_y += line_spacing;
+                    cursor_y += bi_pitch;
+                } else {
+                    cursor_y += sz.y;
                 }
             }
         }

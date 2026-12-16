@@ -9038,3 +9038,29 @@ fn timeline_caption_marquee_and_mixed_video_caption_selection_match_capcut_10() 
         vec![1]
     );
 }
+
+#[test]
+fn player_caption_overlay_metrics_and_font_family_match_capcut_10_rea() {
+    use super::player::{caption_overlay_metrics, resolve_caption_font_family};
+
+    // CapCut 10.0 `media_1797381214517_ff9a700b.jpg` (`275×498` portrait, `font_size = 10`):
+    // `font ≈ 14.7px`, tight `line_pitch = 16.0px` (`3.21%` of `498px`), 2-line center `y = 0.768`.
+    let portrait = Rect::from_min_size(Pos2::ZERO, Vec2::new(275.0, 498.0));
+    let (base_px, pitch, y_frac) = caption_overlay_metrics(portrait, 10.0);
+    assert!((base_px - 14.691).abs() < 0.2, "expected ~14.7px, got {base_px}");
+    assert!((pitch - 16.0).abs() <= 1.0, "expected ~16px CapCut line pitch, got {pitch}");
+    assert!((y_frac - 0.768).abs() < 1e-4);
+
+    // Default `System` maps to bundled geometric Medium sans (`Inter-Medium`, matching CapCut's
+    // `Metropolis Medium` `en.ttf`), upgrading cleanly to SemiBold when Bold is enabled.
+    assert_eq!(
+        resolve_caption_font_family("System", false),
+        egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+    );
+    assert_eq!(
+        resolve_caption_font_family("System", true),
+        egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
+    );
+    assert_eq!(resolve_caption_font_family("Segoe UI", false), egui::FontFamily::Proportional);
+    assert_eq!(resolve_caption_font_family("Consolas", false), egui::FontFamily::Monospace);
+}

@@ -23,6 +23,10 @@ const WHISPER_CPP_ZIP_URL: &str =
 const WHISPER_MODEL_FILE: &str = "ggml-small-q5_1.bin";
 const WHISPER_MODEL_URL: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
+/// Leading silence prepended to mixed WAV (`300 ms`) so Whisper never clips opening speech words
+/// starting right at `t = 0.00s` (subtracted cleanly from returned timestamps).
+const ASR_LEAD_PAD_MS: u64 = 300;
+const ASR_LEAD_PAD_SECS: f64 = 0.300;
 
 use capcut_core::editor::MediaAssetKind;
 use eframe::egui;
@@ -283,7 +287,14 @@ fn run_auto_captions_pipeline(
         }
     };
 
-    let vad_regions = detect_speech_segments_pcm16(&samples, 16_000);
+    let vad_regions: Vec<(f64, f64)> = detect_speech_segments_pcm16(&samples, 16_000)
+        .into_iter()
+        .map(|(s, e)| {
+            let s0 = (s - ASR_LEAD_PAD_SECS).max(0.0);
+            let e0 = (e - ASR_LEAD_PAD_SECS).max(s0 + 0.25);
+            (s0, e0)
+        })
+        .collect();
     if cancel_flag.load(Ordering::Relaxed) {
         let _ = std::fs::remove_file(&wav_path);
         return AutoCaptionOutcome::Cancelled;
@@ -451,7 +462,7 @@ fn extract_timeline_mix_wav(
     let mut filters = Vec::with_capacity(sources.len() + 1);
     let mut mix_labels = Vec::with_capacity(sources.len());
     for (idx, src) in sources.iter().enumerate() {
-        let delay_ms = (src.timeline_start_secs.max(0.0) * 1000.0).round() as u64;
+        let delay_ms = ASR_LEAD_PAD_MS + (src.timeline_start_secs.max(0.0) * 1000.0).round() as u64;
         let lbl = format!("a{idx}");
         filters.push(format!(
             "[{idx}:a:0]aformat=sample_rates=16000:channel_layouts=mono,highpass=f=60,volume={:.4},adelay={delay_ms}|{delay_ms}[{lbl}]",
@@ -812,6 +823,11 @@ fn run_whisper_cpp_stt(
             .map_or(0, |d| d.as_millis())
     ));
     let lang_code = spoken_language_to_whisper_code(spoken_language);
+    let max_cue_len = if matches!(spoken_language, "Chinese" | "Cantonese" | "Japanese" | "Korean") {
+        "28"
+    } else {
+        "48"
+    };
     let threads = thread::available_parallelism()
         .map(|n| n.get().clamp(4, 8))
         .unwrap_or(6);
@@ -820,11 +836,26 @@ fn run_whisper_cpp_stt(
     if let Some(parent) = cli_path.parent() {
         cmd.current_dir(parent);
     }
+    // `-bs 5` (beam search 5) + `-ml 48 -sow` (word-level split on CapCut 2-line budget) gives
+    // accurate opening-word capture and true word-level timestamps without linear-interpolation drift.
     cmd.args(["-m"])
         .arg(&model_path)
         .args(["-f"])
         .arg(wav_path)
-        .args(["-l", lang_code, "-t", &threads.to_string(), "-pp", "-osrt", "-of"])
+        .args([
+            "-l",
+            lang_code,
+            "-t",
+            &threads.to_string(),
+            "-bs",
+            "5",
+            "-ml",
+            max_cue_len,
+            "-sow",
+            "-pp",
+            "-osrt",
+            "-of",
+        ])
         .arg(&out_prefix)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -891,7 +922,11 @@ fn run_whisper_cpp_stt(
     parsed
         .into_iter()
         .filter(|c| !is_whisper_nonspeech_artifact(&c.text, is_lyrics))
-        .map(|c| (c.start_secs, c.end_secs.max(c.start_secs + 0.35), c.text))
+        .map(|c| {
+            let start = (c.start_secs - ASR_LEAD_PAD_SECS).max(0.0);
+            let end = (c.end_secs - ASR_LEAD_PAD_SECS).max(start + 0.30);
+            (start, end, c.text)
+        })
         .collect()
 }
 
@@ -943,7 +978,11 @@ fn run_local_whisper_cli(
     let _ = std::fs::remove_dir_all(&out_dir);
     parsed
         .into_iter()
-        .map(|c| (c.start_secs, c.end_secs, c.text))
+        .map(|c| {
+            let start = (c.start_secs - ASR_LEAD_PAD_SECS).max(0.0);
+            let end = (c.end_secs - ASR_LEAD_PAD_SECS).max(start + 0.30);
+            (start, end, c.text)
+        })
         .collect()
 }
 
@@ -1029,7 +1068,7 @@ $engine.Dispose()
         };
         let clean = txt.trim();
         if !clean.is_empty() {
-            let start = (start_ms / 1000.0).max(0.0);
+            let start = (start_ms / 1000.0 - ASR_LEAD_PAD_SECS).max(0.0);
             let end = start + (dur_ms / 1000.0).max(0.35);
             phrases.push((start, end, clean.to_owned()));
         }
@@ -1047,18 +1086,23 @@ fn run_windows_sapi_stt(
 }
 
 /// Normalizes a recognized subtitle chunk to CapCut 10.0 social-caption polish:
-/// collapses whitespace and trims trailing sentence periods/commas while keeping `?`/`!`.
+/// collapses whitespace, removes redundant mid-clause & trailing periods/commas while keeping
+/// `?`/`!` and numeric decimals (`3.5`), matching CapCut Desktop Auto Captions (`media_1797381214517_ff9a700b.jpg`).
 #[must_use]
 pub(super) fn clean_caption_cue_text(raw: &str) -> String {
-    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed
-        .trim()
-        .trim_end_matches([',', '.', ';', '。', '，'])
-        .trim()
-        .to_owned()
+    let cleaned_words: Vec<String> = raw
+        .split_whitespace()
+        .map(|w| {
+            w.trim_end_matches([',', '.', ';', '。', '，'])
+                .trim_start_matches([',', ';', '，'])
+                .to_owned()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    cleaned_words.join(" ")
 }
 
-/// Splits long recognized phrases into readable CapCut-paced caption clips (`<= 46` Latin chars
+/// Splits long recognized phrases into readable CapCut-paced caption clips (`<= 48` Latin chars
 /// or `<= 28` CJK chars each — displayed as 1–2 balanced centered lines on 9:16 and 16:9).
 #[must_use]
 pub(super) fn chunk_stt_phrases_to_captions(
@@ -1068,36 +1112,46 @@ pub(super) fn chunk_stt_phrases_to_captions(
     let max_chars = if matches!(spoken_language, "Chinese" | "Cantonese" | "Japanese" | "Korean") {
         28usize
     } else {
-        46usize
+        48usize
     };
     let mut out: Vec<CaptionClip> = Vec::new();
     for (start, end, text) in phrases {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if words.is_empty() {
+        let trimmed_clean = clean_caption_cue_text(text);
+        if trimmed_clean.is_empty() {
             continue;
         }
-        let mut chunks: Vec<String> = Vec::new();
-        let mut cur = String::new();
-        for w in words {
-            let cur_len = cur.chars().count();
-            let w_len = w.chars().count();
-            let ends_clause = cur.ends_with(['.', '?', '!', '。', '？', '！'])
-                || (cur_len >= (max_chars * 2) / 3 && cur.ends_with([',', ';', '，']));
-            if !cur.is_empty() && (cur_len + 1 + w_len > max_chars || ends_clause) {
-                let cleaned = clean_caption_cue_text(&std::mem::take(&mut cur));
-                if !cleaned.is_empty() {
-                    chunks.push(cleaned);
+        // Preserve already CapCut-sized cues (`whisper-cli -ml 48 -sow`) intact with their true
+        // word-level timestamps so short opening sentences (`"Lihat ini deh. Sekarang..."`) stay
+        // unified without artificial splits.
+        let chunks: Vec<String> = if trimmed_clean.chars().count() <= max_chars {
+            vec![trimmed_clean]
+        } else {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let mut built: Vec<String> = Vec::new();
+            let mut cur = String::new();
+            for w in words {
+                let cur_len = cur.chars().count();
+                let w_len = w.chars().count();
+                let ends_clause = cur_len >= max_chars / 2
+                    && (cur.ends_with(['.', '?', '!', '。', '？', '！'])
+                        || (cur_len >= (max_chars * 2) / 3 && cur.ends_with([',', ';', '，'])));
+                if !cur.is_empty() && (cur_len + 1 + w_len > max_chars || ends_clause) {
+                    let cleaned = clean_caption_cue_text(&std::mem::take(&mut cur));
+                    if !cleaned.is_empty() {
+                        built.push(cleaned);
+                    }
                 }
+                if !cur.is_empty() {
+                    cur.push(' ');
+                }
+                cur.push_str(w);
             }
-            if !cur.is_empty() {
-                cur.push(' ');
+            let tail = clean_caption_cue_text(&cur);
+            if !tail.is_empty() {
+                built.push(tail);
             }
-            cur.push_str(w);
-        }
-        let tail = clean_caption_cue_text(&cur);
-        if !tail.is_empty() {
-            chunks.push(tail);
-        }
+            built
+        };
         if chunks.is_empty() {
             continue;
         }
@@ -1559,7 +1613,7 @@ mod tests {
         )];
         let chunks = chunk_stt_phrases_to_captions(&phrases, "English");
         assert!(chunks.len() >= 2);
-        assert!(chunks.iter().all(|c| c.text.chars().count() <= 46));
+        assert!(chunks.iter().all(|c| c.text.chars().count() <= 48));
         assert!((chunks.first().unwrap().start_secs - 1.0).abs() < 1e-6);
         assert!((chunks.last().unwrap().end_secs - 5.0).abs() < 1e-6);
         for pair in chunks.windows(2) {
@@ -1591,7 +1645,9 @@ mod tests {
         assert_eq!(parse_whisper_progress_percent("auto-detected language: id"), None);
 
         assert_eq!(clean_caption_cue_text("  Sekarang lu bisa bikin animasi. "), "Sekarang lu bisa bikin animasi");
+        assert_eq!(clean_caption_cue_text("Lihat ini deh. Sekarang, lo bisa bikin animasi"), "Lihat ini deh Sekarang lo bisa bikin animasi");
         assert_eq!(clean_caption_cue_text("Apa kabar?"), "Apa kabar?");
+        assert_eq!(clean_caption_cue_text("Versi 3.5 sudah rilis."), "Versi 3.5 sudah rilis");
         assert!(is_whisper_nonspeech_artifact("[Musik]", false));
         assert!(is_whisper_nonspeech_artifact("(Music)", false));
         assert!(!is_whisper_nonspeech_artifact("dan follow gua buat ngerjain tentang AI", false));
