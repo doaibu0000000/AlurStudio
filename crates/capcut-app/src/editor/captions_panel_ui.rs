@@ -1413,55 +1413,36 @@ pub(super) fn poll_and_show_auto_caption_overlays(
     let now = ui.input(|i| i.time);
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
-    // 1. Poll background Auto Captions worker.
-    let mut finished_outcome: Option<AutoCaptionOutcome> = None;
-    if let Some(job) = &ui_state.auto_caption_job {
-        if let Ok(outcome) = job.rx.try_recv() {
-            finished_outcome = Some(outcome);
-        }
-    }
-    if let Some(outcome) = finished_outcome {
-        ui_state.auto_caption_job = None;
-        match outcome {
-            AutoCaptionOutcome::Completed {
-                clips,
-                filler_count,
-                delete_current,
-                is_lyrics,
-                identify_filler_words,
-            } => {
-                let _count = state.apply_generated_captions(clips, delete_current);
-                if identify_filler_words && !is_lyrics {
-                    // Exact CapCut 10.0 `Identify filler words` completion (`FilterWordsView.qml` +
-                    // `en.po`: `not_yet_mood_partical_discover`): jump Panel 2 directly to
-                    // `Captions > Remove filler words` so identified filler words are highlighted
-                    // with cyan strikethrough and ready for one-click `Remove`.
-                    state.caption_inspector_tab = 0;
-                    state.caption_filter_words_mode = true;
-                    let toast_msg = match filler_count {
-                        0 => "No filler words identified".to_owned(),
-                        1 => "1 filler word identified".to_owned(),
-                        n => format!("{n} filler words identified"),
-                    };
-                    ui_state.show_timeline_toast(toast_msg, now);
-                } else {
-                    // Match CapCut 10.0 (`frame_032.png` / `en.po`: `pc_succeed_to_identify`):
-                    // centered rounded pill toast `"Speech recognized"` over Timeline ruler.
-                    state.caption_filter_words_mode = false;
-                    let toast_msg = if is_lyrics {
-                        "Lyrics recognized".to_owned()
-                    } else {
-                        "Speech recognized".to_owned()
-                    };
-                    ui_state.show_timeline_toast(toast_msg, now);
+    // 1. Poll background Auto Captions worker:
+    //    - `Failed` / `Cancelled` close immediately.
+    //    - `Completed` latches into `job.pending_completed` and advances to `100%` so the dialog
+    //      NEVER vanishes prematurely at 27% or 50% before visibly reaching `100%`!
+    let mut immediate_outcome: Option<AutoCaptionOutcome> = None;
+    if let Some(job) = ui_state.auto_caption_job.as_mut() {
+        if job.pending_completed.is_none() {
+            if let Ok(outcome) = job.rx.try_recv() {
+                match outcome {
+                    AutoCaptionOutcome::Completed { .. } => {
+                        job.progress_permille.store(1000, std::sync::atomic::Ordering::Relaxed);
+                        job.pending_completed = Some(outcome);
+                    }
+                    other => {
+                        immediate_outcome = Some(other);
+                    }
                 }
             }
+        }
+    }
+    if let Some(outcome) = immediate_outcome {
+        ui_state.auto_caption_job = None;
+        match outcome {
             AutoCaptionOutcome::Failed(err) => {
                 ui_state.show_timeline_toast(err, now);
             }
             AutoCaptionOutcome::Cancelled => {
                 ui_state.show_timeline_toast("Stopped generating captions", now);
             }
+            AutoCaptionOutcome::Completed { .. } => {}
         }
     }
 
@@ -1471,10 +1452,12 @@ pub(super) fn poll_and_show_auto_caption_overlays(
     //    trim-path ribbon motion, `16px` `#999999` (`LVColor.Text_Tertiary`, `LVFont.H5Headline16`)
     //    `"Generating captions... 45%"` label, and centered `120×22` `#4F4F4F` `Cancel` button.
     let mut cancelled_lyrics: Option<bool> = None;
+    let mut commit_completed: Option<AutoCaptionOutcome> = None;
     if let Some(job) = ui_state.auto_caption_job.as_mut() {
         // Exact CapCut 10.0 `20 ms` (`50.0 fps`) frame cadence matching `new_color_table_globalLoading_en.webp`.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(20));
         let pct = job.advance_display_progress(now);
+        let is_finishing = job.pending_completed.is_some();
         let stage = job.stage();
         let is_lyrics = job.is_lyrics;
         let elapsed = (now - job.started_at).max(0.0);
@@ -1496,7 +1479,7 @@ pub(super) fn poll_and_show_auto_caption_overlays(
         }
 
         let label_txt = match stage {
-            AutoCaptionStage::IdentifyingFillers => "Identifying filler words...".to_owned(),
+            AutoCaptionStage::IdentifyingFillers => format!("Identifying filler words... {pct}%"),
             AutoCaptionStage::Translating => format!("Translating... {pct}%"),
             AutoCaptionStage::Generating => {
                 if is_lyrics {
@@ -1506,7 +1489,7 @@ pub(super) fn poll_and_show_auto_caption_overlays(
                 }
             }
         };
-        let mut cancel_clicked = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut cancel_clicked = !is_finishing && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         egui::Area::new(egui::Id::NULL.with("ed_cap_progress_modal"))
             .order(egui::Order::Foreground)
@@ -1569,10 +1552,14 @@ pub(super) fn poll_and_show_auto_caption_overlays(
                     Pos2::new(card.center().x.round(), (card.min.y + 149.0).round()),
                     Vec2::new(120.0, 22.0),
                 );
-                let cr = ui.interact(c_btn, egui::Id::NULL.with("ed_cap_prog_cancel"), Sense::click());
-                let cbg = if cr.is_pointer_button_down_on() {
+                let cr = ui.interact(
+                    c_btn,
+                    egui::Id::NULL.with("ed_cap_prog_cancel"),
+                    if is_finishing { Sense::hover() } else { Sense::click() },
+                );
+                let cbg = if !is_finishing && cr.is_pointer_button_down_on() {
                     Color32::from_rgb(0x42, 0x42, 0x42)
-                } else if cr.hovered() {
+                } else if !is_finishing && cr.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     Color32::from_rgb(0x5C, 0x5C, 0x5C)
                 } else {
@@ -1588,7 +1575,7 @@ pub(super) fn poll_and_show_auto_caption_overlays(
                     Color32::WHITE,
                     cbg,
                 );
-                if cr.clicked() {
+                if !is_finishing && cr.clicked() {
                     cancel_clicked = true;
                 }
             });
@@ -1598,6 +1585,45 @@ pub(super) fn poll_and_show_auto_caption_overlays(
             // dismiss modal immediately while signaling the background worker to kill child tools.
             job.cancel();
             cancelled_lyrics = Some(is_lyrics);
+        } else if job.ready_to_commit_completed(now) {
+            commit_completed = job.pending_completed.take();
+        }
+    }
+    if let Some(outcome) = commit_completed {
+        ui_state.auto_caption_job = None;
+        if let AutoCaptionOutcome::Completed {
+            clips,
+            filler_count,
+            delete_current,
+            is_lyrics,
+            identify_filler_words,
+        } = outcome
+        {
+            let _count = state.apply_generated_captions(clips, delete_current);
+            if identify_filler_words && !is_lyrics {
+                // Exact CapCut 10.0 `Identify filler words` completion (`FilterWordsView.qml` +
+                // `en.po`: `not_yet_mood_partical_discover`): jump Panel 2 directly to
+                // `Captions > Remove filler words` so identified filler words are highlighted
+                // with cyan strikethrough and ready for one-click `Remove`.
+                state.caption_inspector_tab = 0;
+                state.caption_filter_words_mode = true;
+                let toast_msg = match filler_count {
+                    0 => "No filler words identified".to_owned(),
+                    1 => "1 filler word identified".to_owned(),
+                    n => format!("{n} filler words identified"),
+                };
+                ui_state.show_timeline_toast(toast_msg, now);
+            } else {
+                // Match CapCut 10.0 (`frame_032.png` / `en.po`: `pc_succeed_to_identify`):
+                // centered rounded pill toast `"Speech recognized"` over Timeline ruler.
+                state.caption_filter_words_mode = false;
+                let toast_msg = if is_lyrics {
+                    "Lyrics recognized".to_owned()
+                } else {
+                    "Speech recognized".to_owned()
+                };
+                ui_state.show_timeline_toast(toast_msg, now);
+            }
         }
     }
     if let Some(was_lyrics) = cancelled_lyrics {

@@ -99,10 +99,11 @@ pub(super) enum AutoCaptionStage {
 }
 
 /// Live background job handle owned by `EditorUiState` for the CapCut 10.0
-/// `LVLoadingDialog` (`"Generating captions... 45%"` / `"Translating..."` / `"Identifying filler words..."`).
+/// `LVLoadingDialog` (`"Generating captions... 45%"` / `"Translating... 86%"` /
+/// `"Identifying filler words... 96%"`), driven strictly by real-time worker progress (`0..=1000`)
+/// and guaranteed to reach and display `100%` before closing on completion.
 pub(super) struct AutoCaptionJob {
     pub progress_permille: Arc<AtomicU32>,
-    pub stage_ceil_permille: Arc<AtomicU32>,
     pub stage: Arc<AtomicU8>,
     pub cancel_flag: Arc<AtomicBool>,
     pub rx: mpsc::Receiver<AutoCaptionOutcome>,
@@ -110,7 +111,13 @@ pub(super) struct AutoCaptionJob {
     pub started_at: f64,
     pub last_tick_at: f64,
     pub displayed_permille: f32,
+    pub pending_completed: Option<AutoCaptionOutcome>,
+    pub reached_100_at: Option<f64>,
 }
+
+/// Brief confirmation hold (`140 ms`) once displayed progress hits `100%` so the user clearly
+/// sees `"Generating captions... 100%"` complete before the modal closes and captions appear.
+const COMPLETION_HOLD_SECS: f64 = 0.14;
 
 impl AutoCaptionJob {
     pub(super) fn stage(&self) -> AutoCaptionStage {
@@ -121,38 +128,55 @@ impl AutoCaptionJob {
         }
     }
 
-    /// Advances smooth, strictly monotonic displayed percentage (`0..=99`) matching CapCut 10.0's
-    /// `LVLoadingDialog`: glides gently within the active stage ceiling so progress never stalls
-    /// or jumps backward, and accelerates smoothly whenever the worker pushes a higher milestone.
+    /// Tracks real-time worker progress (`0..=1000` permille) monotonically with zero fake creep:
+    /// - While running (`real < 1000`), stays strictly within `0..=real` (`0%..=99%`) and follows
+    ///   real pipeline updates crisply with minimal smoothing lag.
+    /// - Once the worker finishes (`real == 1000` / `pending_completed.is_some()`), glides cleanly
+    ///   to `1000.0` (`100%`) so the dialog NEVER abruptly closes at 27% or 50%.
     pub(super) fn advance_display_progress(&mut self, now: f64) -> u32 {
         let dt = ((now - self.last_tick_at).clamp(0.0, 0.25)) as f32;
         self.last_tick_at = now;
 
-        let real = self.progress_permille.load(Ordering::Relaxed).min(990) as f32;
-        let ceil = self
-            .stage_ceil_permille
-            .load(Ordering::Relaxed)
-            .clamp(real as u32, 990) as f32;
+        let finishing = self.pending_completed.is_some();
+        let real = if finishing {
+            1000.0
+        } else {
+            self.progress_permille.load(Ordering::Relaxed).min(990) as f32
+        };
 
-        // Smooth ease toward real worker milestone OR gentle asymptotic creep up to `stage_ceil`.
         let next = if self.displayed_permille < real {
             let diff = real - self.displayed_permille;
-            let step = (diff * (dt * 6.0).clamp(0.08, 0.55)).max(diff.min(18.0 * dt + 2.0));
-            (self.displayed_permille + step).min(real)
-        } else if self.displayed_permille < ceil {
-            let rem = ceil - self.displayed_permille;
-            let creep_rate = if self.displayed_permille < 200.0 {
-                0.28
+            let step = if finishing {
+                // Brisk sweep to 100% (~0.10–0.28s even from an instant ASR cache hit).
+                (diff * (dt * 16.0).clamp(0.22, 0.85)).max(diff.min(1800.0 * dt + 12.0))
             } else {
-                0.085
+                // Responsive real-time tracking (closes delta within ~120ms, zero stale lag).
+                (diff * (dt * 18.0).clamp(0.25, 0.90)).max(diff.min(260.0 * dt + 4.0))
             };
-            (self.displayed_permille + rem * creep_rate * dt).min(ceil)
+            (self.displayed_permille + step).min(real)
         } else {
             self.displayed_permille
         };
 
-        self.displayed_permille = next.max(self.displayed_permille).clamp(0.0, 990.0);
-        ((self.displayed_permille / 10.0).floor() as u32).min(99)
+        self.displayed_permille = next.max(self.displayed_permille).clamp(0.0, 1000.0);
+        if finishing && self.displayed_permille >= 999.5 {
+            self.displayed_permille = 1000.0;
+            self.reached_100_at.get_or_insert(now);
+            100
+        } else {
+            ((self.displayed_permille / 10.0).floor() as u32).min(99)
+        }
+    }
+
+    /// Returns `true` when the worker completed AND the modal has visibly displayed `100%`
+    /// for at least `COMPLETION_HOLD_SECS`.
+    #[must_use]
+    pub(super) fn ready_to_commit_completed(&self, now: f64) -> bool {
+        self.pending_completed.is_some()
+            && self.displayed_permille >= 999.5
+            && self
+                .reached_100_at
+                .is_some_and(|t100| (now - t100) >= COMPLETION_HOLD_SECS)
     }
 
     pub(super) fn cancel(&self) {
@@ -203,27 +227,24 @@ pub(super) fn spawn_auto_captions_job(
     ctx: egui::Context,
     started_at: f64,
 ) -> AutoCaptionJob {
-    let progress_permille = Arc::new(AtomicU32::new(10));
-    let stage_ceil_permille = Arc::new(AtomicU32::new(180));
+    let progress_permille = Arc::new(AtomicU32::new(0));
     let stage = Arc::new(AtomicU8::new(AutoCaptionStage::Generating as u8));
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
 
     let p_bg = Arc::clone(&progress_permille);
-    let ceil_bg = Arc::clone(&stage_ceil_permille);
     let st_bg = Arc::clone(&stage);
     let c_bg = Arc::clone(&cancel_flag);
     let is_lyrics = req.is_lyrics;
 
     thread::spawn(move || {
-        let outcome = run_auto_captions_pipeline(req, &p_bg, &ceil_bg, &st_bg, &c_bg, &ctx);
+        let outcome = run_auto_captions_pipeline(req, &p_bg, &st_bg, &c_bg, &ctx);
         let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 
     AutoCaptionJob {
         progress_permille,
-        stage_ceil_permille,
         stage,
         cancel_flag,
         rx,
@@ -231,17 +252,65 @@ pub(super) fn spawn_auto_captions_job(
         started_at,
         last_tick_at: started_at,
         displayed_permille: 0.0,
+        pending_completed: None,
+        reached_100_at: None,
     }
 }
 
 /// Monotonically advances worker progress (`0..=1000`) so displayed progress never jumps backwards.
 fn set_progress(progress: &AtomicU32, ctx: &egui::Context, permille: u32) {
-    progress.fetch_max(permille.min(1000), Ordering::Relaxed);
-    ctx.request_repaint();
+    let clamped = permille.min(1000);
+    let prev = progress.fetch_max(clamped, Ordering::Relaxed);
+    if clamped > prev {
+        ctx.request_repaint();
+    }
 }
 
-fn set_stage_ceil(stage_ceil: &AtomicU32, ceil_permille: u32) {
-    stage_ceil.fetch_max(ceil_permille.min(990), Ordering::Relaxed);
+/// Exact permille (`0..=1000`) budget allocated across enabled pipeline stages so real-time
+/// progress spans `0% -> 100%` cleanly regardless of optional bilingual/filler stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StageBudget {
+    extract: (u32, u32),
+    asr: (u32, u32),
+    translate: (u32, u32),
+    filler: (u32, u32),
+}
+
+impl StageBudget {
+    const fn for_options(has_bilingual: bool, has_filler: bool) -> Self {
+        match (has_bilingual, has_filler) {
+            (false, false) => Self {
+                extract: (10, 100),
+                asr: (100, 970),
+                translate: (970, 970),
+                filler: (970, 970),
+            },
+            (true, false) => Self {
+                extract: (10, 100),
+                asr: (100, 800),
+                translate: (800, 990),
+                filler: (990, 990),
+            },
+            (false, true) => Self {
+                extract: (10, 100),
+                asr: (100, 920),
+                translate: (920, 920),
+                filler: (920, 995),
+            },
+            (true, true) => Self {
+                extract: (10, 100),
+                asr: (100, 780),
+                translate: (780, 940),
+                filler: (940, 995),
+            },
+        }
+    }
+}
+
+fn map_range_permille(range: (u32, u32), frac: f64) -> u32 {
+    let f = frac.clamp(0.0, 1.0);
+    let span = range.1.saturating_sub(range.0) as f64;
+    range.0 + (span * f).round() as u32
 }
 
 fn hidden_cmd(program: &str) -> Command {
@@ -258,7 +327,6 @@ fn hidden_cmd(program: &str) -> Command {
 fn run_auto_captions_pipeline(
     req: AutoCaptionRequest,
     progress: &AtomicU32,
-    stage_ceil: &AtomicU32,
     stage: &AtomicU8,
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
@@ -272,8 +340,11 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Cancelled;
     }
 
-    set_progress(progress, ctx, 60);
-    set_stage_ceil(stage_ceil, 180);
+    let has_bilingual = req.bilingual_language.is_some();
+    let run_filler_scan = req.identify_filler_words && !req.is_lyrics;
+    let budget = StageBudget::for_options(has_bilingual, run_filler_scan);
+
+    set_progress(progress, ctx, budget.extract.0);
 
     // Filter to clips whose files exist and actually have an audio stream.
     // On single-clip timelines (the 95% common case), skip spawning a separate `ffprobe.exe`
@@ -298,7 +369,14 @@ fn run_auto_captions_pipeline(
     }
 
     let wav_path = make_temp_wav_path();
-    let extract_ok = extract_timeline_mix_wav(&valid_sources, &wav_path, cancel_flag);
+    let extract_ok = extract_timeline_mix_wav(
+        &valid_sources,
+        &wav_path,
+        progress,
+        (budget.extract.0, budget.extract.1.saturating_sub(15)),
+        cancel_flag,
+        ctx,
+    );
     if cancel_flag.load(Ordering::Relaxed) {
         let _ = std::fs::remove_file(&wav_path);
         return AutoCaptionOutcome::Cancelled;
@@ -310,7 +388,7 @@ fn run_auto_captions_pipeline(
         );
     }
 
-    set_progress(progress, ctx, 180);
+    set_progress(progress, ctx, budget.extract.1.saturating_sub(10));
     let samples = match read_wav_pcm16_mono(&wav_path) {
         Some(s) if !s.is_empty() => s,
         _ => {
@@ -343,8 +421,7 @@ fn run_auto_captions_pipeline(
         req.is_lyrics,
     );
 
-    set_progress(progress, ctx, 220);
-    set_stage_ceil(stage_ceil, 860);
+    set_progress(progress, ctx, budget.asr.0);
 
     // 0. Instant in-memory ASR cache hit when re-generating on identical timeline audio + language
     //    (e.g. toggling `Identify filler words`, changing `Bilingual captions`, or undo/regenerate).
@@ -359,18 +436,19 @@ fn run_auto_captions_pipeline(
             &req.spoken_language,
             req.is_lyrics,
             progress,
+            budget.asr,
             cancel_flag,
             ctx,
         );
     }
     // 2. Secondary fallback: user-installed Python `whisper` CLI on PATH.
     if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        set_progress(progress, ctx, 580);
+        set_progress(progress, ctx, map_range_permille(budget.asr, 0.55));
         stt_phrases = run_local_whisper_cli(&wav_path, &req.spoken_language, cancel_flag);
     }
     // 3. Tertiary fallback: Windows built-in `System.Speech` offline Dictation STT.
     if stt_phrases.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        set_progress(progress, ctx, 720);
+        set_progress(progress, ctx, map_range_permille(budget.asr, 0.78));
         stt_phrases = run_windows_sapi_stt(&wav_path, &req.spoken_language, cancel_flag);
     }
     let _ = std::fs::remove_file(&wav_path);
@@ -381,7 +459,7 @@ fn run_auto_captions_pipeline(
         store_asr_cache(asr_cache_key, &stt_phrases);
     }
 
-    set_progress(progress, ctx, 880);
+    set_progress(progress, ctx, budget.asr.1);
 
     let used_stt = !stt_phrases.is_empty();
     let mut clips: Vec<CaptionClip> = if used_stt {
@@ -418,17 +496,19 @@ fn run_auto_captions_pipeline(
     }
 
     // Optional Bilingual captions (`pc_caption_menu_translate` + `pc_captions_translating`):
-    // real translation for all 23 CapCut bilingual target languages with clean offline fallback.
+    // real translation for all 23 CapCut bilingual target languages with live per-batch progress.
     if let Some(target_lang) = req.bilingual_language.as_deref() {
         stage.store(AutoCaptionStage::Translating as u8, Ordering::Relaxed);
-        set_progress(progress, ctx, 900);
-        set_stage_ceil(stage_ceil, 960);
+        set_progress(progress, ctx, budget.translate.0);
         let source_texts: Vec<String> = clips.iter().map(|c| c.text.clone()).collect();
         let translated = translate_captions_batch(
             &source_texts,
             &req.spoken_language,
             target_lang,
+            progress,
+            budget.translate,
             cancel_flag,
+            ctx,
         );
         if cancel_flag.load(Ordering::Relaxed) {
             return AutoCaptionOutcome::Cancelled;
@@ -438,17 +518,24 @@ fn run_auto_captions_pipeline(
                 clip.bilingual_text = Some(bi);
             }
         }
+        set_progress(progress, ctx, budget.translate.1);
     }
 
     // Optional CapCut 10.0 `Identify filler words` (`pc_caption_menu_invalid_mark`,
-    // `pc_caption_identifying_filler_words`).
-    let run_filler_scan = req.identify_filler_words && !req.is_lyrics;
+    // `pc_caption_identifying_filler_words`) with per-clip live progress updates.
     let mut filler_count = 0usize;
     if run_filler_scan {
         stage.store(AutoCaptionStage::IdentifyingFillers as u8, Ordering::Relaxed);
-        set_progress(progress, ctx, 950);
-        set_stage_ceil(stage_ceil, 990);
-        filler_count = scan_captions_for_filler_words(&mut clips);
+        set_progress(progress, ctx, budget.filler.0);
+        let total_clips = clips.len().max(1);
+        for (idx, clip) in clips.iter_mut().enumerate() {
+            let (indices, labels) = detect_filler_word_indices(&clip.text);
+            filler_count += indices.len();
+            clip.filler_word_indices = indices;
+            clip.filler_words = labels;
+            let frac = (idx + 1) as f64 / total_clips as f64;
+            set_progress(progress, ctx, map_range_permille(budget.filler, frac));
+        }
     }
 
     set_progress(progress, ctx, 1000);
@@ -490,14 +577,33 @@ fn probe_has_audio_stream(path: &Path) -> bool {
     out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
 }
 
-/// Mixes all active timeline audio segments at their exact timeline offsets into a 16 kHz mono WAV.
+/// Parses an `ffmpeg -progress pipe:1` line (`out_time_us=12500000`) into microseconds.
+pub(super) fn parse_ffmpeg_out_time_us(line: &str) -> Option<u64> {
+    let trimmed = line.trim();
+    let val = trimmed.strip_prefix("out_time_us=")?;
+    val.trim().parse::<u64>().ok()
+}
+
+/// Mixes all active timeline audio segments at their exact timeline offsets into a 16 kHz mono WAV,
+/// streaming real-time extraction progress via `ffmpeg -progress pipe:1`.
 fn extract_timeline_mix_wav(
     sources: &[CaptionAudioSource],
     out_wav: &Path,
+    progress: &AtomicU32,
+    range: (u32, u32),
     cancel_flag: &AtomicBool,
+    ctx: &egui::Context,
 ) -> bool {
+    let expected_total_secs = sources
+        .iter()
+        .map(|s| s.timeline_start_secs.max(0.0) + s.duration_secs.max(0.0))
+        .fold(0.0_f64, f64::max)
+        + ASR_LEAD_PAD_SECS
+        + 0.5;
+    let expected_total_us = (expected_total_secs.max(0.5) * 1_000_000.0) as u64;
+
     let mut cmd = hidden_cmd("ffmpeg");
-    cmd.args(["-y", "-v", "error"]);
+    cmd.args(["-y", "-v", "error", "-nostats", "-progress", "pipe:1"]);
     for src in sources {
         cmd.args([
             "-ss",
@@ -536,9 +642,58 @@ fn extract_timeline_mix_wav(
 
     cmd.args(["-filter_complex", &filters.join(";")])
         .args(["-map", "[aout]", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
-        .arg(out_wav);
+        .arg(out_wav)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
 
-    run_cancellable_command(cmd, cancel_flag, 90) && out_wav.is_file()
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+
+    let out_us_arc = Arc::new(AtomicU32::new(0));
+    let reader_arc = Arc::clone(&out_us_arc);
+    let ctx_reader = ctx.clone();
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(us) = parse_ffmpeg_out_time_us(&line) {
+                    let frac_permille = ((us as f64 / expected_total_us as f64).clamp(0.0, 1.0) * 1000.0)
+                        .round() as u32;
+                    reader_arc.fetch_max(frac_permille.min(1000), Ordering::Relaxed);
+                    ctx_reader.request_repaint();
+                } else if line.trim() == "progress=end" {
+                    reader_arc.store(1000, Ordering::Relaxed);
+                    ctx_reader.request_repaint();
+                }
+            }
+        })
+    });
+
+    let start = std::time::Instant::now();
+    let ok = loop {
+        let frac = out_us_arc.load(Ordering::Relaxed) as f64 / 1000.0;
+        set_progress(progress, ctx, map_range_permille(range, frac));
+        if cancel_flag.load(Ordering::Relaxed) || start.elapsed().as_secs() > 90 {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(35)),
+            Err(_) => break false,
+        }
+    };
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if ok && out_wav.is_file() {
+        set_progress(progress, ctx, range.1);
+        true
+    } else {
+        false
+    }
 }
 
 /// Reads signed 16-bit PCM mono samples from a standard RIFF WAV file.
@@ -759,6 +914,47 @@ fn run_cancellable_command(mut cmd: Command, cancel_flag: &AtomicBool, timeout_s
     }
 }
 
+/// Runs a cancellable download (`curl.exe`) while reporting real byte-level download progress.
+#[allow(clippy::too_many_arguments)]
+fn run_cancellable_download(
+    mut cmd: Command,
+    part_path: &Path,
+    expected_bytes: u64,
+    progress: &AtomicU32,
+    range: (u32, u32),
+    cancel_flag: &AtomicBool,
+    timeout_secs: u64,
+    ctx: &egui::Context,
+) -> bool {
+    let Ok(mut child) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let start = std::time::Instant::now();
+    loop {
+        if expected_bytes > 0 {
+            if let Ok(meta) = std::fs::metadata(part_path) {
+                let frac = (meta.len() as f64 / expected_bytes as f64).clamp(0.0, 0.99);
+                set_progress(progress, ctx, map_range_permille(range, frac));
+            }
+        }
+        if cancel_flag.load(Ordering::Relaxed) || start.elapsed().as_secs() > timeout_secs {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    set_progress(progress, ctx, range.1);
+                }
+                return status.success();
+            }
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(60)),
+            Err(_) => return false,
+        }
+    }
+}
+
 /// Ensures local OpenBLAS `whisper-cli.exe`, `ggml-large-v3-turbo-q5_0.bin` (~547 MB, with
 /// offline fallback to any cached model), optional `ggml-silero-v5.1.2.bin` VAD model, and
 /// optional `ggml-tiny-q5_1.bin` (`32 MB`, for 0.3s language pre-detection when `want_fast_detect`)
@@ -766,6 +962,7 @@ fn run_cancellable_command(mut cmd: Command, cancel_flag: &AtomicBool, timeout_s
 fn ensure_whisper_cpp_runtime(
     want_fast_detect: bool,
     progress: &AtomicU32,
+    download_range: (u32, u32),
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
 ) -> Option<(PathBuf, PathBuf, Option<PathBuf>, Option<PathBuf>)> {
@@ -788,12 +985,20 @@ fn ensure_whisper_cpp_runtime(
     let needs_cli_download = !cli_path.is_file()
         || (cfg!(target_os = "windows") && !blas_dll.is_file());
     if needs_cli_download && cfg!(target_os = "windows") && !cancel_flag.load(Ordering::Relaxed) {
-        set_progress(progress, ctx, 230);
         let zip_path = dir.join("whisper-blas-bin-x64.zip");
         let mut dl = hidden_cmd("curl.exe");
         dl.args(["-fL", "--retry", "2", WHISPER_CPP_ZIP_URL, "-o"])
             .arg(&zip_path);
-        if run_cancellable_command(dl, cancel_flag, 120) {
+        if run_cancellable_download(
+            dl,
+            &zip_path,
+            24_000_000,
+            progress,
+            (download_range.0, map_range_permille(download_range, 0.12)),
+            cancel_flag,
+            120,
+            ctx,
+        ) {
             let mut ex = hidden_cmd("powershell.exe");
             ex.args([
                 "-NoProfile",
@@ -816,8 +1021,19 @@ fn ensure_whisper_cpp_runtime(
         let mut dl = hidden_cmd(curl_bin);
         dl.args(["-fL", "--retry", "2", WHISPER_VAD_MODEL_URL, "-o"])
             .arg(&tmp_vad);
-        if run_cancellable_command(dl, cancel_flag, 45)
-            && std::fs::metadata(&tmp_vad).is_ok_and(|m| m.len() > 100_000)
+        if run_cancellable_download(
+            dl,
+            &tmp_vad,
+            900_000,
+            progress,
+            (
+                map_range_permille(download_range, 0.12),
+                map_range_permille(download_range, 0.16),
+            ),
+            cancel_flag,
+            45,
+            ctx,
+        ) && std::fs::metadata(&tmp_vad).is_ok_and(|m| m.len() > 100_000)
         {
             let _ = std::fs::rename(&tmp_vad, &vad_path);
         } else {
@@ -830,8 +1046,19 @@ fn ensure_whisper_cpp_runtime(
         let mut dl = hidden_cmd(curl_bin);
         dl.args(["-fL", "--retry", "2", WHISPER_FAST_DETECT_MODEL_URL, "-o"])
             .arg(&tmp_tiny);
-        if run_cancellable_command(dl, cancel_flag, 60)
-            && std::fs::metadata(&tmp_tiny).is_ok_and(|m| m.len() > 20_000_000)
+        if run_cancellable_download(
+            dl,
+            &tmp_tiny,
+            32_200_000,
+            progress,
+            (
+                map_range_permille(download_range, 0.16),
+                map_range_permille(download_range, 0.24),
+            ),
+            cancel_flag,
+            60,
+            ctx,
+        ) && std::fs::metadata(&tmp_tiny).is_ok_and(|m| m.len() > 20_000_000)
         {
             let _ = std::fs::rename(&tmp_tiny, &fast_detect_path);
         } else {
@@ -843,13 +1070,20 @@ fn ensure_whisper_cpp_runtime(
         if cancel_flag.load(Ordering::Relaxed) {
             return None;
         }
-        set_progress(progress, ctx, 240);
         let tmp_model = dir.join(format!("{WHISPER_MODEL_FILE}.part"));
         let mut dl = hidden_cmd(curl_bin);
         dl.args(["-fL", "--retry", "2", WHISPER_MODEL_URL, "-o"])
             .arg(&tmp_model);
-        let ok = run_cancellable_command(dl, cancel_flag, 480)
-            && std::fs::metadata(&tmp_model).is_ok_and(|m| m.len() > 450_000_000)
+        let ok = run_cancellable_download(
+            dl,
+            &tmp_model,
+            574_041_195,
+            progress,
+            (map_range_permille(download_range, 0.24), download_range.1),
+            cancel_flag,
+            480,
+            ctx,
+        ) && std::fs::metadata(&tmp_model).is_ok_and(|m| m.len() > 450_000_000)
             && std::fs::rename(&tmp_model, &model_path).is_ok();
         if !ok {
             let _ = std::fs::remove_file(&tmp_model);
@@ -880,6 +1114,230 @@ pub(super) fn parse_whisper_progress_percent(line: &str) -> Option<u32> {
     let eq = after.find('=')?;
     let digits = after[eq + 1..].trim().trim_end_matches('%').trim();
     digits.parse::<u32>().ok().map(|p| p.min(100))
+}
+
+/// Real-time lifecycle milestone emitted on `whisper-cli.exe` stderr.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum WhisperStderrEvent {
+    LoadingModel,
+    ModelLoaded,
+    VadDone { speech_secs: f64 },
+    ProcessingStarted,
+    ProgressPercent(u32),
+    SavingOutput,
+}
+
+/// Parses live `whisper-cli.exe` stderr status lines into structured real-time progress events.
+#[must_use]
+pub(super) fn parse_whisper_stderr_event(line: &str) -> Option<WhisperStderrEvent> {
+    if let Some(pct) = parse_whisper_progress_percent(line) {
+        return Some(WhisperStderrEvent::ProgressPercent(pct));
+    }
+    if line.contains("output_json: saving output") {
+        return Some(WhisperStderrEvent::SavingOutput);
+    }
+    if let Some(idx) = line.find("total duration of speech segments:") {
+        let tail = line[idx + "total duration of speech segments:".len()..].trim();
+        if let Some(secs) = tail
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+        {
+            return Some(WhisperStderrEvent::VadDone { speech_secs: secs });
+        }
+    }
+    if let Some(idx) = line.find("Reduced audio from ") {
+        let tail = &line[idx + "Reduced audio from ".len()..];
+        if let Some(to_idx) = tail.find(" to ") {
+            let after_to = &tail[to_idx + " to ".len()..];
+            if let Some(samples) = after_to
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|s| s.is_finite() && *s > 0.0)
+            {
+                return Some(WhisperStderrEvent::VadDone {
+                    speech_secs: samples / 16_000.0,
+                });
+            }
+        }
+    }
+    if line.contains("whisper_model_load: model size") {
+        return Some(WhisperStderrEvent::ModelLoaded);
+    }
+    if line.contains("whisper_model_load: loading model") {
+        return Some(WhisperStderrEvent::LoadingModel);
+    }
+    if line.contains("main: processing '") {
+        return Some(WhisperStderrEvent::ProcessingStarted);
+    }
+    None
+}
+
+/// Parses a live `whisper-cli.exe` stdout segment timestamp line
+/// (`[00:00:04.720 --> 00:00:11.920]   Today we are...`) into its end timestamp in seconds.
+#[must_use]
+pub(super) fn parse_whisper_stdout_end_secs(line: &str) -> Option<f64> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let arrow = trimmed.find("-->")?;
+    let close = trimmed[arrow..].find(']')? + arrow;
+    let end_ts = trimmed[arrow + 3..close].trim();
+    let mut parts = end_ts.split(':');
+    let h: f64 = parts.next()?.trim().parse().ok()?;
+    let m: f64 = parts.next()?.trim().parse().ok()?;
+    let s: f64 = parts.next()?.trim().replace(',', ".").parse().ok()?;
+    let total = h * 3600.0 + m * 60.0 + s;
+    (total.is_finite() && total >= 0.0).then_some(total)
+}
+
+/// Computes normalized Whisper encoder work units (`1.0` = one full 30s `-ac 1500` window)
+/// so intra-window progress scales accurately with both speech length and proportional `-ac`.
+#[must_use]
+pub(super) fn compute_whisper_work_units(speech_secs: f64, audio_ctx: Option<u32>) -> f64 {
+    let windows = (speech_secs.max(0.5) / 30.0).ceil().max(1.0);
+    let ctx_scale = (f64::from(audio_ctx.unwrap_or(1500)) / 1500.0).powf(1.30);
+    (windows * ctx_scale).max(0.15)
+}
+
+/// Maps normalized elapsed encode ratio `u = elapsed / est_encode_secs` into `0.0..=0.97`:
+/// 1:1 linear with actual work up to `0.88`, then a gentle asymptotic tail capped strictly at
+/// `0.97` so it never falsely claims `100%` before `whisper-cli` finishes.
+#[must_use]
+pub(super) fn calibrated_encode_progress_curve(u: f64) -> f64 {
+    if !u.is_finite() || u <= 0.0 {
+        return 0.0;
+    }
+    if u <= 0.88 {
+        u
+    } else {
+        (0.88 + 0.09 * (1.0 - (-(u - 0.88) / 0.40).exp())).min(0.97)
+    }
+}
+
+/// Cold-start default milliseconds per full 30s Whisper Large-v3-Turbo OpenBLAS window scaled
+/// by CPU thread count before the first real run calibrates exact host hardware speed.
+#[must_use]
+fn default_asr_ms_per_window(threads: usize) -> u32 {
+    match threads {
+        0..=2 => 24_000,
+        3..=4 => 14_500,
+        5..=6 => 9_500,
+        7..=10 => 7_000,
+        _ => 5_500,
+    }
+}
+
+fn auto_caption_ini_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("AlurStudio")
+            .join("User Data")
+            .join("Config")
+            .join("auto_caption.ini")
+    })
+}
+
+fn load_calibrated_asr_ms_from_ini(path: &Path) -> Option<u32> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let mut in_general = true;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_general = trimmed[1..trimmed.len() - 1].trim().eq_ignore_ascii_case("General");
+            continue;
+        }
+        if !in_general {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("asrMsPerWindow") {
+                if let Ok(ms) = v.trim().parse::<u32>() {
+                    return Some(ms.clamp(1_200, 120_000));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn save_calibrated_asr_ms_to_ini(path: &Path, ms: u32) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(ToOwned::to_owned).collect();
+    let mut in_general = false;
+    let mut has_general = false;
+    let mut general_insert_idx: Option<usize> = None;
+    let mut updated = false;
+
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_general && general_insert_idx.is_none() {
+                general_insert_idx = Some(idx);
+            }
+            in_general = trimmed[1..trimmed.len() - 1].trim().eq_ignore_ascii_case("General");
+            if in_general {
+                has_general = true;
+            }
+            continue;
+        }
+        if in_general {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("asrMsPerWindow") {
+                    *line = format!("asrMsPerWindow={ms}");
+                    updated = true;
+                    break;
+                }
+            }
+        }
+    }
+    if !updated {
+        if has_general {
+            let pos = general_insert_idx.unwrap_or(lines.len());
+            lines.insert(pos, format!("asrMsPerWindow={ms}"));
+        } else {
+            if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[General]".to_owned());
+            lines.push(format!("asrMsPerWindow={ms}"));
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    let _ = std::fs::write(path, out);
+}
+
+fn calibrated_asr_ms_cell(threads: usize) -> &'static AtomicU32 {
+    static MS: OnceLock<AtomicU32> = OnceLock::new();
+    MS.get_or_init(|| {
+        let initial = auto_caption_ini_path()
+            .as_deref()
+            .and_then(load_calibrated_asr_ms_from_ini)
+            .unwrap_or_else(|| default_asr_ms_per_window(threads));
+        AtomicU32::new(initial)
+    })
+}
+
+fn record_calibrated_asr_ms(threads: usize, measured_ms: f64) {
+    let clamped = measured_ms.clamp(1_200.0, 120_000.0);
+    let cell = calibrated_asr_ms_cell(threads);
+    let prev = f64::from(cell.load(Ordering::Relaxed));
+    let blended = (0.65 * clamped + 0.35 * prev).round() as u32;
+    let final_ms = blended.clamp(1_200, 120_000);
+    cell.store(final_ms, Ordering::Relaxed);
+    if let Some(path) = auto_caption_ini_path() {
+        save_calibrated_asr_ms_to_ini(&path, final_ms);
+    }
 }
 
 /// Filters non-speech Whisper bracket/music artifacts (e.g. `[Musik]`, `(Music)`, `[BLANK_AUDIO]`).
@@ -1527,21 +1985,28 @@ fn detect_spoken_language_fast(
 
 /// Runs native OpenBLAS `whisper-cli.exe` (`ggml-large-v3-turbo-q5_0.bin` ~547 MB +
 /// `ggml-silero-v5.1.2.bin` VAD) with 0.3s fast language pre-detection, greedy decoding (`-bs 1 -bo 1`),
-/// proportional `-ac` on short clips, `-ojf` per-word timestamps, and live progress streaming across
-/// all 50 CapCut languages (including Indonesian & `Auto detect`).
+/// proportional `-ac` on short clips, `-ojf` per-word timestamps, and hardware-calibrated live
+/// stderr/stdout real-time progress streaming across `range` (`asr_start..=asr_end`).
+#[allow(clippy::too_many_arguments)]
 fn run_whisper_cpp_stt(
     wav_path: &Path,
     total_wav_secs: f64,
     spoken_language: &str,
     is_lyrics: bool,
     progress: &AtomicU32,
+    range: (u32, u32),
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
 ) -> Vec<(f64, f64, String)> {
     let requested_lang = spoken_language_to_whisper_code(spoken_language);
-    let Some((cli_path, model_path, vad_path, fast_detect_model)) =
-        ensure_whisper_cpp_runtime(requested_lang == "auto", progress, cancel_flag, ctx)
-    else {
+    let download_end = map_range_permille(range, 0.25);
+    let Some((cli_path, model_path, vad_path, fast_detect_model)) = ensure_whisper_cpp_runtime(
+        requested_lang == "auto",
+        progress,
+        (range.0, download_end),
+        cancel_flag,
+        ctx,
+    ) else {
         return Vec::new();
     };
     if cancel_flag.load(Ordering::Relaxed) {
@@ -1555,10 +2020,13 @@ fn run_whisper_cpp_stt(
     // Eliminate the wasted full 30s `large-v3-turbo` auto-detect encoder pass (~12s desktop /
     // ~30-50s slow laptop) by pre-detecting language in 0.3s via `ggml-tiny-q5_1.bin -dl`.
     let resolved_lang: String = if requested_lang == "auto" {
-        fast_detect_model
+        set_progress(progress, ctx, map_range_permille(range, 0.02));
+        let detected = fast_detect_model
             .as_deref()
             .and_then(|tiny| detect_spoken_language_fast(&cli_path, tiny, wav_path, threads, cancel_flag))
-            .unwrap_or_else(|| "auto".to_owned())
+            .unwrap_or_else(|| "auto".to_owned());
+        set_progress(progress, ctx, map_range_permille(range, 0.06));
+        detected
     } else {
         requested_lang.to_owned()
     };
@@ -1574,6 +2042,7 @@ fn run_whisper_cpp_stt(
             .map_or(0, |d| d.as_millis())
     ));
 
+    let audio_ctx = compute_optimal_whisper_audio_ctx(total_wav_secs);
     let mut cmd = hidden_cmd(cli_path.to_string_lossy().as_ref());
     if let Some(parent) = cli_path.parent() {
         cmd.current_dir(parent);
@@ -1593,8 +2062,8 @@ fn run_whisper_cpp_stt(
             "-bo",
             "1",
         ]);
-    if let Some(audio_ctx) = compute_optimal_whisper_audio_ctx(total_wav_secs) {
-        cmd.args(["-ac", &audio_ctx.to_string()]);
+    if let Some(ac) = audio_ctx {
+        cmd.args(["-ac", &ac.to_string()]);
     }
     if let Some(vad) = &vad_path {
         cmd.args(["--vad", "-vm"])
@@ -1603,63 +2072,163 @@ fn run_whisper_cpp_stt(
     }
     cmd.args(["-pp", "-ojf", "-of"])
         .arg(&out_prefix)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let Ok(mut child) = cmd.spawn() else {
         return Vec::new();
     };
 
-    // Stream live `progress = XX%` from stderr without blocking cancellation polling.
-    let progress_arc = Arc::new(AtomicU32::new(0));
-    let p_reader = Arc::clone(&progress_arc);
-    let ctx_reader = ctx.clone();
+    // Shared real-time telemetry from `whisper-cli.exe` stderr + stdout without blocking cancel.
+    // `phase_arc`: 0 = spawned, 1 = loading model, 2 = model loaded, 3 = VAD done / encoding, 4 = saving JSON.
+    let phase_arc = Arc::new(AtomicU8::new(0));
+    let whisper_pct_arc = Arc::new(AtomicU32::new(0));
+    let vad_speech_ms_arc = Arc::new(AtomicU32::new(0));
+    let stdout_end_ms_arc = Arc::new(AtomicU32::new(0));
+
+    let err_phase = Arc::clone(&phase_arc);
+    let err_pct = Arc::clone(&whisper_pct_arc);
+    let err_vad_ms = Arc::clone(&vad_speech_ms_arc);
+    let ctx_err = ctx.clone();
     let stderr_handle = child.stderr.take().map(|stderr| {
         thread::spawn(move || {
             let reader = BufReader::new(stderr);
             for line in reader.lines().map_while(Result::ok) {
-                if let Some(pct) = parse_whisper_progress_percent(&line) {
-                    p_reader.store(pct, Ordering::Relaxed);
-                    ctx_reader.request_repaint();
+                if let Some(ev) = parse_whisper_stderr_event(&line) {
+                    match ev {
+                        WhisperStderrEvent::LoadingModel => {
+                            err_phase.fetch_max(1, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::ModelLoaded => {
+                            err_phase.fetch_max(2, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::VadDone { speech_secs } => {
+                            let ms = (speech_secs * 1000.0).round().clamp(1.0, 86_400_000.0) as u32;
+                            err_vad_ms.store(ms, Ordering::Relaxed);
+                            err_phase.fetch_max(3, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::ProcessingStarted => {
+                            // If VAD is disabled, processing begins immediately after `main: processing`.
+                            if err_vad_ms.load(Ordering::Relaxed) == 0 && vad_path.is_none() {
+                                err_phase.fetch_max(3, Ordering::Relaxed);
+                            }
+                        }
+                        WhisperStderrEvent::ProgressPercent(pct) => {
+                            err_pct.fetch_max(pct.min(100), Ordering::Relaxed);
+                            err_phase.fetch_max(3, Ordering::Relaxed);
+                        }
+                        WhisperStderrEvent::SavingOutput => {
+                            err_pct.store(100, Ordering::Relaxed);
+                            err_phase.fetch_max(4, Ordering::Relaxed);
+                        }
+                    }
+                    ctx_err.request_repaint();
                 }
             }
         })
     });
 
+    let out_ms = Arc::clone(&stdout_end_ms_arc);
+    let ctx_out = ctx.clone();
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(end_secs) = parse_whisper_stdout_end_secs(&line) {
+                    let ms = (end_secs * 1000.0).round().clamp(0.0, 86_400_000.0) as u32;
+                    out_ms.fetch_max(ms, Ordering::Relaxed);
+                    ctx_out.request_repaint();
+                }
+            }
+        })
+    });
+
+    let model_loading_pm = map_range_permille(range, 0.08);
+    let model_loaded_pm = map_range_permille(range, 0.14);
+    let encode_start_pm = map_range_permille(range, 0.18);
+    let encode_range = (encode_start_pm, range.1);
+    let calibrated_ms_per_window = f64::from(calibrated_asr_ms_cell(threads).load(Ordering::Relaxed));
+
     let start_instant = std::time::Instant::now();
-    loop {
-        let pct = progress_arc.load(Ordering::Relaxed);
-        let mapped = 220 + (pct.min(100) * 650) / 100;
-        let prev = progress.fetch_max(mapped, Ordering::Relaxed);
-        if mapped > prev {
-            ctx.request_repaint();
+    let mut encode_started_at: Option<std::time::Instant> = None;
+    let mut live_est_encode_secs: Option<f64> = None;
+    let mut last_recal_pct: u32 = 0;
+
+    let completed_ok = loop {
+        let phase = phase_arc.load(Ordering::Relaxed);
+        let pct = whisper_pct_arc.load(Ordering::Relaxed);
+        let vad_ms = vad_speech_ms_arc.load(Ordering::Relaxed);
+        let speech_secs = if vad_ms > 0 {
+            f64::from(vad_ms) / 1000.0
+        } else {
+            total_wav_secs.max(0.5)
+        };
+
+        if phase >= 4 || pct >= 100 {
+            set_progress(progress, ctx, range.1);
+        } else if phase >= 3 {
+            let enc_t0 = *encode_started_at.get_or_insert_with(std::time::Instant::now);
+            let enc_elapsed = enc_t0.elapsed().as_secs_f64();
+            let work_units = compute_whisper_work_units(speech_secs, audio_ctx);
+            let base_est = (work_units * calibrated_ms_per_window / 1000.0).max(0.6);
+
+            // Live multi-window recalibration whenever Whisper reports an intermediate percentage.
+            if pct > last_recal_pct && pct < 100 && enc_elapsed > 0.25 {
+                last_recal_pct = pct;
+                let measured_total = enc_elapsed / (f64::from(pct) / 100.0);
+                live_est_encode_secs = Some(measured_total.clamp(0.5, 600.0));
+            }
+            let est_secs = live_est_encode_secs.unwrap_or(base_est);
+            let decoded_secs = f64::from(stdout_end_ms_arc.load(Ordering::Relaxed)) / 1000.0;
+            let stdout_frac = (decoded_secs / total_wav_secs.max(0.5)).clamp(0.0, 0.96);
+            let real_frac = (f64::from(pct) / 100.0).max(stdout_frac);
+            let est_frac = calibrated_encode_progress_curve(enc_elapsed / est_secs.max(0.25));
+            let combined = real_frac.max(est_frac).min(0.97);
+            set_progress(progress, ctx, map_range_permille(encode_range, combined));
+        } else if phase >= 2 {
+            set_progress(progress, ctx, model_loaded_pm);
+        } else if phase >= 1 {
+            set_progress(progress, ctx, model_loading_pm);
         }
+
         if cancel_flag.load(Ordering::Relaxed) || start_instant.elapsed().as_secs() > 240 {
             let _ = child.kill();
             let _ = child.wait();
-            if let Some(h) = stderr_handle {
-                let _ = h.join();
-            }
-            let _ = std::fs::remove_file(out_prefix.with_extension("json"));
-            let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
-            return Vec::new();
+            break false;
         }
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => {
-                if let Some(h) = stderr_handle {
-                    let _ = h.join();
-                }
-                let _ = std::fs::remove_file(out_prefix.with_extension("json"));
-                let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
-                return Vec::new();
-            }
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(35)),
+            Err(_) => break false,
         }
-    }
+    };
     if let Some(h) = stderr_handle {
         let _ = h.join();
     }
+    if let Some(h) = stdout_handle {
+        let _ = h.join();
+    }
+    if !completed_ok {
+        let _ = std::fs::remove_file(out_prefix.with_extension("json"));
+        let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
+        return Vec::new();
+    }
+
+    // Calibrate host CPU encode speed from actual measured encode wall time for future runs.
+    if let Some(enc_t0) = encode_started_at {
+        let actual_ms = enc_t0.elapsed().as_secs_f64() * 1000.0;
+        let vad_ms = vad_speech_ms_arc.load(Ordering::Relaxed);
+        let speech_secs = if vad_ms > 0 {
+            f64::from(vad_ms) / 1000.0
+        } else {
+            total_wav_secs.max(0.5)
+        };
+        let work_units = compute_whisper_work_units(speech_secs, audio_ctx);
+        if actual_ms >= 250.0 {
+            record_calibrated_asr_ms(threads, actual_ms / work_units);
+        }
+    }
+    set_progress(progress, ctx, range.1);
 
     let json_path = out_prefix.with_extension("json");
     let srt_path = out_prefix.with_extension("srt");
@@ -2186,12 +2755,16 @@ pub(super) fn parse_google_translate_json(raw: &str) -> Option<String> {
 }
 
 /// Translates a batch of caption strings into `target_language` via `curl.exe` with cancellation
-/// support and automatic per-line fallback to `translate_caption_offline` when offline.
+/// support, real-time per-batch/per-line progress reporting, and automatic offline fallback.
+#[allow(clippy::too_many_arguments)]
 fn translate_captions_batch(
     texts: &[String],
     source_language: &str,
     target_language: &str,
+    progress: &AtomicU32,
+    range: (u32, u32),
     cancel_flag: &AtomicBool,
+    ctx: &egui::Context,
 ) -> Vec<String> {
     if texts.is_empty() {
         return Vec::new();
@@ -2199,6 +2772,7 @@ fn translate_captions_batch(
     let sl = spoken_language_to_whisper_code(source_language);
     let tl = bilingual_language_to_translate_code(target_language);
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let total = texts.len() as f64;
 
     let mut out = Vec::with_capacity(texts.len());
     for chunk in texts.chunks(10) {
@@ -2242,6 +2816,7 @@ fn translate_captions_batch(
                 .collect();
             if lines.len() == chunk.len() {
                 out.extend(lines);
+                set_progress(progress, ctx, map_range_permille(range, out.len() as f64 / total));
                 continue;
             }
         }
@@ -2277,6 +2852,7 @@ fn translate_captions_batch(
                 .map(|s| clean_caption_cue_text(&s))
                 .filter(|s| !s.is_empty());
             out.push(single.unwrap_or_else(|| translate_caption_offline(item, target_language)));
+            set_progress(progress, ctx, map_range_permille(range, out.len() as f64 / total));
         }
     }
     out
@@ -2520,15 +3096,13 @@ mod tests {
     }
 
     #[test]
-    fn loading_dialog_progress_controller_is_strictly_monotonic_and_respects_stage_ceilings() {
+    fn loading_dialog_progress_controller_is_realtime_monotonic_and_reaches_100_on_completion() {
         let (_tx, rx) = mpsc::channel();
         let progress = Arc::new(AtomicU32::new(60));
-        let stage_ceil = Arc::new(AtomicU32::new(180));
         let stage = Arc::new(AtomicU8::new(AutoCaptionStage::Generating as u8));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let mut job = AutoCaptionJob {
             progress_permille: Arc::clone(&progress),
-            stage_ceil_permille: Arc::clone(&stage_ceil),
             stage: Arc::clone(&stage),
             cancel_flag: Arc::clone(&cancel_flag),
             rx,
@@ -2536,30 +3110,63 @@ mod tests {
             started_at: 10.0,
             last_tick_at: 10.0,
             displayed_permille: 0.0,
+            pending_completed: None,
+            reached_100_at: None,
         };
 
+        // 1. Strictly tracks real worker progress (ZERO fake creep past `6%` while worker is at `60` permille).
         assert_eq!(job.stage(), AutoCaptionStage::Generating);
         let mut prev = 0u32;
-        for step in 1..=200 {
+        for step in 1..=100 {
             let t = 10.0 + step as f64 * 0.02;
             let pct = job.advance_display_progress(t);
             assert!(pct >= prev, "progress must never move backwards ({prev} -> {pct})");
-            assert!(pct <= 18, "must not exceed active stage ceiling 18%, got {pct}%");
+            assert!(pct <= 6, "must never fake-creep past real worker progress 6%, got {pct}%");
             prev = pct;
         }
-        assert!(prev >= 6, "progress must advance smoothly through initial stage, got {prev}%");
+        assert_eq!(prev, 6, "must reach exact real worker progress 6% promptly");
 
-        // Advance worker milestone to whisper stage (45% -> ceiling 86%), then check Translating & Fillers stages.
+        // 2. Real worker updates (45% -> 92%) are tracked crisply without sluggish lag, capped at 99% until done.
         progress.fetch_max(450, Ordering::Relaxed);
-        stage_ceil.fetch_max(860, Ordering::Relaxed);
-        for step in 201..=350 {
+        for step in 101..=140 {
             let t = 10.0 + step as f64 * 0.02;
             let pct = job.advance_display_progress(t);
-            assert!(pct >= prev);
-            assert!(pct <= 86);
+            assert!(pct >= prev && pct <= 45);
             prev = pct;
         }
-        assert!(prev >= 45, "display must reach 45% milestone cleanly, got {prev}%");
+        assert_eq!(prev, 45);
+
+        progress.fetch_max(1000, Ordering::Relaxed);
+        let pct_before_done = job.advance_display_progress(13.0);
+        assert!(pct_before_done <= 99, "must not display 100% before Completed outcome arrives");
+        assert!(!job.ready_to_commit_completed(13.0));
+
+        // 3. When Completed arrives (even if display was still catching up from 50%), glides cleanly to 100%
+        //    and holds 100% for COMPLETION_HOLD_SECS before ready_to_commit_completed() becomes true!
+        job.displayed_permille = 500.0;
+        job.pending_completed = Some(AutoCaptionOutcome::Completed {
+            clips: Vec::new(),
+            filler_count: 0,
+            delete_current: false,
+            is_lyrics: false,
+            identify_filler_words: false,
+        });
+        let mut t = 13.02;
+        let mut hit_100 = false;
+        let mut committed = false;
+        for _ in 0..80 {
+            let pct = job.advance_display_progress(t);
+            if pct == 100 {
+                hit_100 = true;
+            }
+            if job.ready_to_commit_completed(t) {
+                assert!(hit_100, "must visibly display 100% before committing completion");
+                committed = true;
+                break;
+            }
+            t += 0.02;
+        }
+        assert!(hit_100 && committed, "must smoothly reach 100% and commit cleanly");
 
         stage.store(AutoCaptionStage::Translating as u8, Ordering::Relaxed);
         assert_eq!(job.stage(), AutoCaptionStage::Translating);
@@ -2567,5 +3174,82 @@ mod tests {
         assert_eq!(job.stage(), AutoCaptionStage::IdentifyingFillers);
         job.cancel();
         assert!(cancel_flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn realtime_progress_parsers_and_calibration_math_work() {
+        // `ffmpeg -progress pipe:1` `out_time_us=` parser.
+        assert_eq!(parse_ffmpeg_out_time_us("out_time_us=12500000"), Some(12_500_000));
+        assert_eq!(parse_ffmpeg_out_time_us("out_time_us=N/A"), None);
+        assert_eq!(parse_ffmpeg_out_time_us("progress=continue"), None);
+
+        // `whisper-cli.exe` stderr milestone parser.
+        assert_eq!(
+            parse_whisper_stderr_event("whisper_model_load: loading model"),
+            Some(WhisperStderrEvent::LoadingModel)
+        );
+        assert_eq!(
+            parse_whisper_stderr_event("whisper_model_load: model size    =  573.40 MB"),
+            Some(WhisperStderrEvent::ModelLoaded)
+        );
+        assert_eq!(
+            parse_whisper_stderr_event("whisper_vad: total duration of speech segments: 17.38 seconds"),
+            Some(WhisperStderrEvent::VadDone { speech_secs: 17.38 })
+        );
+        match parse_whisper_stderr_event(
+            "whisper_vad: Reduced audio from 304095 to 282880 samples (7.0% reduction)",
+        ) {
+            Some(WhisperStderrEvent::VadDone { speech_secs }) => {
+                assert!((speech_secs - 17.68).abs() < 0.01);
+            }
+            other => panic!("expected VadDone, got {other:?}"),
+        }
+        assert_eq!(
+            parse_whisper_stderr_event("whisper_print_progress_callback: progress =  50%"),
+            Some(WhisperStderrEvent::ProgressPercent(50))
+        );
+        assert_eq!(
+            parse_whisper_stderr_event("output_json: saving output to 'foo.json'"),
+            Some(WhisperStderrEvent::SavingOutput)
+        );
+
+        // `whisper-cli.exe` live stdout segment timestamp parser.
+        assert_eq!(
+            parse_whisper_stdout_end_secs("[00:00:04.720 --> 00:00:11.920]   Today we are testing"),
+            Some(11.92)
+        );
+        assert_eq!(parse_whisper_stdout_end_secs("non timestamp line"), None);
+
+        // Calibrated curve is 1:1 linear up to 0.88 and strictly bounded below 1.0 (<= 0.97).
+        assert!((calibrated_encode_progress_curve(0.5) - 0.5).abs() < 1e-6);
+        assert!((calibrated_encode_progress_curve(0.88) - 0.88).abs() < 1e-6);
+        assert!(calibrated_encode_progress_curve(5.0) <= 0.97);
+        assert!(calibrated_encode_progress_curve(5.0) > 0.96);
+
+        // Dynamic stage budgets always cover 1%..~100% with monotonically non-overlapping spans.
+        for (bi, fw) in [(false, false), (true, false), (false, true), (true, true)] {
+            let b = StageBudget::for_options(bi, fw);
+            assert!(b.extract.0 < b.extract.1);
+            assert_eq!(b.extract.1, b.asr.0);
+            assert!(b.asr.0 < b.asr.1);
+            assert_eq!(b.asr.1, b.translate.0);
+            assert_eq!(b.translate.1, b.filler.0);
+            assert!(b.filler.1 <= 995);
+        }
+
+        // Calibration INI persistence round-trip preserves unrelated keys (`filterWords`).
+        let dir = std::env::temp_dir().join(format!(
+            "alurstudio_asr_cal_test_{}",
+            std::process::id()
+        ));
+        let ini = dir.join("auto_caption.ini");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(&ini, "[General]\nfilterWords=true\n").unwrap();
+        save_calibrated_asr_ms_to_ini(&ini, 6450);
+        assert_eq!(load_calibrated_asr_ms_from_ini(&ini), Some(6450));
+        let txt = std::fs::read_to_string(&ini).unwrap();
+        assert!(txt.contains("filterWords=true"));
+        assert!(txt.contains("asrMsPerWindow=6450"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
