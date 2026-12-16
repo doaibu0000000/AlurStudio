@@ -3014,3 +3014,96 @@ fn video_basic_inspector_all_18_sections_domain_undo_cv_and_relight_keyframes() 
     assert_eq!(detect_local_ai_remix_style("black and white film"), Some("bw"));
     assert_eq!(detect_local_ai_remix_style("replace background dog with dragon"), None);
 }
+
+#[test]
+fn apply_generated_captions_delete_current_and_multi_hour_zoom_work_end_to_end() {
+    let mut st = EditorWorkspaceState::new_project("AutoCap7h", "C:/Drafts");
+
+    // 1. `apply_generated_captions` supports atomic `Ctrl+Z` / `Ctrl+Shift+Z` for both
+    //    additive stacking (`delete_current = false`) and replacing (`delete_current = true`).
+    let pass1 = vec![CaptionClip {
+        id: 0,
+        lane_index: 0,
+        start_secs: 0.0,
+        end_secs: 2.0,
+        text: "First caption".to_owned(),
+        ..CaptionClip::default()
+    }];
+    assert_eq!(st.apply_generated_captions(pass1, false), 1);
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(st.caption_clips[0].text, "First caption");
+
+    let pass2 = vec![CaptionClip {
+        id: 0,
+        lane_index: 0,
+        start_secs: 0.5,
+        end_secs: 2.5,
+        text: "Replaced caption".to_owned(),
+        ..CaptionClip::default()
+    }];
+    assert_eq!(st.apply_generated_captions(pass2, true), 1);
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(st.caption_clips[0].text, "Replaced caption");
+
+    // Undo restores the deleted first caption atomically!
+    assert!(st.undo_timeline());
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(st.caption_clips[0].text, "First caption");
+
+    // Redo re-applies the replacement atomically!
+    assert!(st.redo_timeline());
+    assert_eq!(st.caption_clips.len(), 1);
+    assert_eq!(st.caption_clips[0].text, "Replaced caption");
+
+    // Undo twice returns cleanly to 0 captions.
+    assert!(st.undo_timeline());
+    assert!(st.undo_timeline());
+    assert!(st.caption_clips.is_empty());
+
+    // 2. Multi-hour 7h40m08s (`27_608.27s`) clip scales cleanly to ~33% of viewport width!
+    let dur_7h40m = 7.0 * 3600.0 + 40.0 * 60.0 + 8.0 + 8.0 / 30.0;
+    let mid = st.add_imported_media(
+        "C:/Videos/Belajar Python OOP (Tutorial Lengkap).mp4".to_owned(),
+        "Belajar Python OOP (Tutorial Lengkap).mp4".to_owned(),
+        MediaAssetKind::Video,
+        dur_7h40m,
+        1920,
+        1080,
+        30.0,
+        "19:20:00".to_owned(),
+    );
+    let cid = st.add_media_to_timeline(mid, 0.0, 1.0, "19:20:00".to_owned()).unwrap();
+    st.zoom_for_first_clip_in_empty_timeline(650.0, 50.0);
+    let pps = 16.0 * 2.0_f32.powf((st.timeline.zoom_level - 0.35) * 10.0);
+    let clip_w_px = pps * (dur_7h40m as f32);
+    assert!(
+        (clip_w_px - 198.0).abs() < 3.0,
+        "7h40m clip must span ~33% of 600px canvas (~198px), got {clip_w_px}"
+    );
+    assert!(pps <= 0.008, "7h40m auto-zoom must enter CapCut 10:00:00 ruler tier (pps={pps})");
+
+    let min_z = TimelineToolState::min_zoom_for_duration(dur_7h40m, 650.0, 50.0);
+    assert!(min_z < 0.0, "multi-hour timeline must unlock extended negative zoom floor");
+    st.timeline.zoom_out_with_floor(min_z);
+    assert!(st.timeline.zoom_level >= min_z - 1e-5);
+
+    // 3. Splitting the 7h40m clip into 4 segments produces 4 pieces each strictly <= 2 hours!
+    let split_pts = [6900.0, 13800.0, 20700.0];
+    for &t in &split_pts {
+        st.timeline_playhead_secs = t;
+        // Select the clip spanning `t`.
+        let target_id = st
+            .timeline_clips
+            .iter()
+            .find(|c| c.start_secs < t && c.end_secs() > t)
+            .map(|c| c.id)
+            .unwrap_or(cid);
+        st.select_single_timeline_clip(target_id);
+        assert!(st.split_timeline_at_playhead(), "split at {t}s must succeed");
+    }
+    assert_eq!(st.timeline_clips.len(), 4);
+    assert!(
+        st.timeline_clips.iter().all(|c| c.duration_secs() <= 7200.0),
+        "all 4 split clips must be <= 2 hours (7200s)"
+    );
+}

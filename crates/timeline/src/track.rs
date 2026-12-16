@@ -68,6 +68,11 @@ impl Default for TimelineToolState {
 }
 
 impl TimelineToolState {
+    /// Minimum extended zoom level for multi-hour timelines (`16 * 2^((-1.1 - 0.35) * 10) ≈ 0.00069 px/s`,
+    /// covering CapCut 10.0's `10:00:00` / `20:00:00` / `30h` ruler scales while preserving `0.0..=1.0`
+    /// for standard short/medium timelines).
+    pub const MIN_LONG_ZOOM_LEVEL: f32 = -1.1;
+
     pub fn zoom_in(&mut self) {
         self.zoom_level = (self.zoom_level + 0.1).clamp(0.0, 1.0);
     }
@@ -76,12 +81,41 @@ impl TimelineToolState {
         self.zoom_level = (self.zoom_level - 0.1).clamp(0.0, 1.0);
     }
 
+    pub fn zoom_in_with_floor(&mut self, min_zoom: f32) {
+        let lo = min_zoom.clamp(Self::MIN_LONG_ZOOM_LEVEL, 0.0);
+        self.zoom_level = (self.zoom_level + 0.1).clamp(lo, 1.0);
+    }
+
+    pub fn zoom_out_with_floor(&mut self, min_zoom: f32) {
+        let lo = min_zoom.clamp(Self::MIN_LONG_ZOOM_LEVEL, 0.0);
+        self.zoom_level = (self.zoom_level - 0.1).clamp(lo, 1.0);
+    }
+
     pub fn zoom_fit(&mut self) {
         self.zoom_level = 0.35;
     }
 
-    /// Computes CapCut 10.0 `quicklyAdjustZoomFit` (`Shift+Z`) zoom level (`0.0..=1.0`) so the
-    /// full timeline duration fits cleanly inside the visible timeline viewport width.
+    /// Returns the dynamic zoom-out floor (`<= 0.0`) needed so timelines of any length (including
+    /// multi-hour clips like `07:40:08:08`) can zoom out cleanly to fit `00:00 | 10:00:00 | 20:00:00`.
+    #[must_use]
+    pub fn min_zoom_for_duration(
+        duration_secs: f64,
+        viewport_w: f32,
+        time_left_margin: f32,
+    ) -> f32 {
+        if duration_secs <= 1e-4 {
+            return 0.0;
+        }
+        let empty_z = Self::compute_empty_project_zoom_level(duration_secs, viewport_w, time_left_margin);
+        if empty_z >= 0.0 {
+            0.0
+        } else {
+            (empty_z - 0.1).clamp(Self::MIN_LONG_ZOOM_LEVEL, 0.0)
+        }
+    }
+
+    /// Computes CapCut 10.0 `quicklyAdjustZoomFit` (`Shift+Z`) zoom level so the full timeline
+    /// duration fits cleanly inside the visible timeline viewport width (including >2h clips).
     #[must_use]
     pub fn compute_zoom_fit_level(
         duration_secs: f64,
@@ -94,14 +128,13 @@ impl TimelineToolState {
         // Leave `24px` trailing right margin so the end edge of the last clip stays clearly visible.
         let avail_w = (viewport_w - time_left_margin.max(0.0) - 24.0).max(40.0);
         let target_pps = avail_w / (duration_secs as f32).max(0.1);
-        (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(0.0, 1.0)
+        (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(Self::MIN_LONG_ZOOM_LEVEL, 1.0)
     }
 
     /// CapCut 10.0 `VECConstKeys::kWidthRatioForEmptyProject` (`VECreator.dll` `0x1811ddd10` = `0.33`):
-    /// computes the initial zoom level (`0.0..=1.0`) when dragging over or placing the first clip(s)
-    /// into an empty Timeline so the clip spans `33%` of the scrollable canvas width (`~224px` at
-    /// `1268×650`, automatically scaling 5s Photos to `00:00 | 00:05 | 00:10` and 54s Video/Audio
-    /// to `00:00 | 01:00 | 02:00`).
+    /// computes the initial zoom level when dragging over or placing the first clip(s) into an empty
+    /// Timeline so the clip spans `33%` of the scrollable canvas width (scaling 5s Photos to `00:05`,
+    /// 54s Video/Audio to `01:00`, and 7h40m videos to `00:00 | 10:00:00 | 20:00:00`).
     #[must_use]
     pub fn compute_empty_project_zoom_level(
         duration_secs: f64,
@@ -115,7 +148,7 @@ impl TimelineToolState {
         let canvas_w = (viewport_w - time_left_margin.max(0.0)).max(60.0);
         let target_w = (canvas_w * EMPTY_PROJECT_WIDTH_RATIO).max(48.0);
         let target_pps = target_w / (duration_secs as f32).max(0.1);
-        (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(0.0, 1.0)
+        (0.35 + (target_pps / 16.0).log2() / 10.0).clamp(Self::MIN_LONG_ZOOM_LEVEL, 1.0)
     }
 }
 

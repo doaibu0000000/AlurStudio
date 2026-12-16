@@ -1421,9 +1421,12 @@ pub(super) fn paint_timeline_zoom_slider(
     ui: &mut egui::Ui,
     rect: Rect,
     zoom_level: &mut f32,
+    min_zoom: f32,
     enabled: bool,
     thumb_tex: &egui::TextureHandle,
 ) {
+    let lo = min_zoom.clamp(TimelineToolState::MIN_LONG_ZOOM_LEVEL, 0.0);
+    let span = (1.0 - lo).max(0.1);
     let resp = ui.interact(
         rect,
         egui::Id::NULL.with("tl_zoom_slider"),
@@ -1435,7 +1438,7 @@ pub(super) fn paint_timeline_zoom_slider(
     if enabled && (resp.clicked() || resp.dragged()) && rect.width() > 8.0 {
         if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
             let t = ((pos.x - (rect.min.x + 4.0)) / (rect.width() - 8.0)).clamp(0.0, 1.0);
-            *zoom_level = t;
+            *zoom_level = (lo + t * span).clamp(lo, 1.0);
         }
     }
 
@@ -1451,7 +1454,7 @@ pub(super) fn paint_timeline_zoom_slider(
         Color32::from_rgba_unmultiplied(255, 255, 255, track_alpha),
     );
 
-    let frac = zoom_level.clamp(0.0, 1.0);
+    let frac = ((*zoom_level - lo) / span).clamp(0.0, 1.0);
     let knob_x = (rect.min.x + 4.0 + frac * (rect.width() - 8.0)).round();
     if knob_x > rect.min.x {
         let fill_col = if enabled {
@@ -1499,7 +1502,7 @@ pub(super) fn handle_split_mode_clip_click(
         ui_state.show_timeline_toast("Video is being played. Couldn't click to split video.", now);
         return false;
     }
-    let split_t = f64::from((click_x - origin_x) / px_per_sec.max(0.01)).max(0.0);
+    let split_t = f64::from((click_x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)).max(0.0);
     if state.split_timeline_clip_at_time(clip_id, split_t) {
         ui_state.reset_player_cache();
         true
@@ -1581,7 +1584,7 @@ pub(super) fn snap_trim_edge_secs(
     if !state.timeline.auto_snapping {
         return (raw_edge_secs, None);
     }
-    let pps = px_per_sec.max(0.01);
+    let pps = px_per_sec.max(MIN_TIMELINE_PX_PER_SEC);
     let thresh_secs = (f64::from(TIMELINE_ADSORB_RADIUS_PX) + 1e-4) / f64::from(pps);
     let mut best_dist = thresh_secs;
     let mut snapped = raw_edge_secs;
@@ -1783,14 +1786,24 @@ pub(super) fn show_timeline_white_toast(
     .clamp(0.0, 1.0);
     let alpha_u8 = (alpha_f * 255.0).round() as u8;
     let bg = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
-    let fg = Color32::from_rgba_unmultiplied(0, 0, 0, alpha_u8);
-    let tw = cleartype_text.measure_width(ui, msg, 11.0, CtWeight::Regular, Color32::BLACK, Color32::WHITE);
+    let fg = Color32::from_rgba_unmultiplied(0x14, 0x14, 0x14, alpha_u8);
+    let tw = cleartype_text.measure_width(
+        ui,
+        msg,
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x14, 0x14, 0x14),
+        Color32::WHITE,
+    );
     let pill_w = (tw + 32.0).round().max(120.0);
     let pill_h = 28.0;
     let toast_min_x = (timeline_rect.center().x - pill_w * 0.5)
-        .clamp(timeline_rect.min.x + 8.0, (timeline_rect.max.x - pill_w - 8.0).max(timeline_rect.min.x + 8.0))
+        .clamp(
+            timeline_rect.min.x + 8.0,
+            (timeline_rect.max.x - pill_w - 8.0).max(timeline_rect.min.x + 8.0),
+        )
         .round();
-    let toast_min_y = (ruler_top_y + 41.0).round();
+    let toast_min_y = (ruler_top_y + 40.0).round();
     let rect = Rect::from_min_size(Pos2::new(toast_min_x, toast_min_y), Vec2::new(pill_w, pill_h));
     let corner = CornerRadius::same(14);
     egui::Area::new(egui::Id::NULL.with("ed_tl_ve_white_toast"))

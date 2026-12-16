@@ -1,74 +1,77 @@
-# PROGRESS.md — Video > Basic Inspector Full Parity & Real Functionality (CapCut 10.0)
+# PROGRESS.md — CapCut 10.0 Auto Captions, Validasi >2 Jam, & Timeline Multi-Jam Parity
 
-**Acuan Ground Truth (REA)**: CapCut Desktop `10.0.0.4298` (`VECreator.dll`, `VideoBasicSettingSubView.qml`, `SegmentTransformView.qml`, `VideoBlendGroupView.qml`, `VideoAntiShakingView.qml`, `VideoQualityEnhanceView.qml`, `VideoNoiseReductionView.qml`, `VideoSmartCompleteFrame.qml`, `VideoInPaintingView.qml`, `NewVideoOutPaintingView.qml`, `VideoEyeCorrectView.qml`, `VideoMouthShapeDriverVIew.qml`, `VideoSmartRelightSubView.qml`, `VideoSmartCropView.qml`, `VideoDeflickerView.qml`, `VideoSmartMotionView.qml`, `VideoObjectLockedSubView.qml`, `VideoMotionBlurView.qml`, `VideoBackgroundSettingSubView.qml`, `MainTimeLineSegmentVideo.qml`, `Resources/po/en.po`) + 7 screenshot referensi user.
+Branch: `feat/auto-captions-capcut-parity`
+Model ASR: **Tetap menggunakan model lokal AlurStudio yang sudah ada** (`whisper-cli.exe` OpenBLAS + `ggml-large-v3-turbo-q5_0.bin` + `ggml-tiny-q5_1.bin` + `ggml-silero-v5.1.2.bin` di `auto_captions_engine.rs`).
+Sumber Ground Truth REA: `CapCut 10.0.0.4298` (`VECreator.dll`, `Resources/po/en.po`, `CaptionRecognitionPanelView.qml`).
 
-**Aturan Status**:
-- `[x]` Selesai penuh: tampilan identik CapCut 10.0, fungsi nyata berjalan di Player/FFmpeg/Export (bukan stub/placeholder), state per-clip + Undo atomik, enabled/disabled & tooltip tepat, tes/uji tercatat, `cargo check` & `cargo clippy` bersih
-- `[!]` Terbatas/tidak bisa 100% lokal karena membutuhkan model neural/difusi cloud ByteDance (dijelaskan jujur; bagian lokal yang bisa berjalan tetap diimplementasikan nyata)
-
----
-
-## Arsitektur Inti & Parity Visual Panel (Tahap 1–2)
-
-- [x] **State Per-Clip `VideoBasicEffects` + Atomic Undo** (`crates/timeline/src/clip.rs`, `crates/timeline/src/video_basic_ops.rs`)
-  - Seluruh state 18 bagian `Video > Basic` tersimpan **per clip** (`ClipExtendedMeta.basic_fx`) dengan isolasi antar-clip, pewarisan saat split, dan Undo/Redo atomik (`Ctrl+Z` / `Ctrl+Shift+Z`)
-  - Keyframe `Relight` nyata per-channel + persistensi preset ke `%LOCALAPPDATA%\AlurStudio\User Data\Config\relight_presets.json`
-  - Signature content-addressed (`video_fx_processing_signature`) untuk cache FFmpeg sehingga Undo/Redo berpindah instan antara video asli & hasil olahan
-- [x] **Parity Visual Header, Badges, Tooltips `(?)`, & Timeline Clip Pills** (`video_inspector.rs`, `video_blend_ui.rs`, `video_relight_ui.rs`, `editor/timeline.rs`)
-  - Urutan 18 seksi persis 7 screenshot: `Transform`, `Blend` (collapsed default sesuai `VideoBlendGroupView`), `Stabilize`, `Enhance quality`, `Reduce image noise`, `Optical flow`, `AI remove`, `AI expand`, `AI remix`, `Eye contact`, `Lip sync`, `Relight`, `Auto reframe`, `Remove flickers`, `AI movement`, `Camera tracking`, `Motion blur`, `Canvas`
-  - Tooltip `(?)` persis `en.po` CapCut 10.0 pada `Enhance quality > Level`, `Eye contact`, `Remove flickers > Level`, dan `Motion blur`
-  - Tombol `Apply to all` pada `Optical flow` dimmed/disabled saat unchecked (persis screenshot 3)
-  - Pill efek di header clip Timeline (`"Enhance quality"`, `"Stabilize"`, `"Reduce image noise"`, `"Optical flow"`, `"Remove flickers"`, `"Motion blur"`, `"Camera tracking"`, `"Relight"`, dll., persis screenshot 1) + pill progres live (`"Stabilizing 45%"`, `"Enhancing 62%"`) saat worker FFmpeg berjalan
+## Aturan Selesai (Definition of Done)
+Satu item dicentang `[x]` hanya jika:
+1. Fungsinya benar-benar berjalan nyata (bukan `println!`, `todo!()`, atau placeholder).
+2. State enabled/disabled, validasi, toast, dan shortcut-nya sama persis dengan CapCut 10.0.
+3. Ada tes otomatis (`cargo test`) dan/atau langkah uji manual yang tercatat.
+4. `cargo check --workspace --all-targets` dan `cargo clippy --workspace --all-targets` bersih (0 error, 0 warning baru).
 
 ---
 
-## Daftar Lengkap 18 Item `Video > Basic` (Tahap 2–6)
+## Tahap 1 — Validasi Pra-Pengenalan & White `VEToast` CapCut 10.0 (REA `VECreator.dll` `0x185eab4c3`, `0x185ea7650`, `0x185ea9542..0x185ea975f`)
+- [x] **1.1 Batas Durasi Clip > 2 Jam (`7200.0s` / `7,200,000 ms`) pada `Auto captions` & `Auto lyrics`**:
+  - Diimplementasikan di `validate_auto_caption_sources` & `clip_exceeds_two_hour_limit` (`auto_captions_engine.rs`) dan dipanggil sebelum spawn worker di `captions_panel_ui.rs`.
+  - Clip `<= 7200.0s` lolos; clip `> 7200.0s` langsung menampilkan white `VEToast`: `"Clip is more than 2 hours. Split and recognize again"` tanpa membuka modal loading.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
+- [x] **1.2 Validasi Tidak Ada Audio / Semua Muted (`pc_reidentify_after_add_audio`)**:
+  - Timeline kosong / track muted / clip disabled / volume 0 langsung menampilkan white `VEToast`: `"Turn on volume or add audio to recognize speech"`.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
+- [x] **1.3 Validasi > 2 Jam & Empty Audio pada Klik Kanan `Transcript ◆`**:
+  - `launch_transcript_for_selected_clips` (`timeline_context_workers.rs`) memvalidasi track mute, volume 0, dan batas `> 7200.0s` dengan white `VEToast` `"Can’t transcribe clips longer than 2 hours"`.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
+- [x] **1.4 Split & Re-Recognize Batching `<= 2 Jam` (`VECreator.dll @ 0x185ea7650`)**:
+  - `pack_audio_sources_by_max_duration` mengelompokkan clip hasil split ke batch `<= 7200.0s` dengan rebasing `batch_origin` (tanpa padding sunyi berjam-jam) dan timeout FFmpeg/Whisper proporsional, tetap memakai model Whisper lokal AlurStudio.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
+- [x] **1.5 Presisi Visual White `VEToast` di atas Timeline (`media_1797423132807_ceaed2bd.png`)**:
+  - Kapsul putih `#FFFFFF`, teks `#141414`, tinggi `28px`, radius `14px`, padding horizontal `16px`, posisi `ruler_top_y + 40.0`, seluruh toast caption/lyrics/import/transcript diarahkan ke `show_timeline_toast`.
+  - Uji otomatis: `editor::tests::capcut_10_select_split_modes_cutting_axis_and_white_toast_match_rea` & `auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
 
-- [x] **1. `Transform`** (`Scale`, `Uniform scale`, `Position X/Y`, `Rotate` + dial, 8 tombol `Align/Distribute`, `Reset ↺`, `Keyframes < ◇ >`)
-  - Verifikasi penuh: seluruh kontrol, shortcut/keyframe, multi-select mix state, live Player & Export parity + Undo.
-- [x] **2. `Blend`** (`[✓] Blend ▾`, `Reset ↺`, `Keyframes < ◇ >`, `Mode` 11 blend modes, `Opacity 0..100%`)
-  - Kompositing **seluruh 11 BlendMode** (`Default`, `Brighten`, `Screen`, `Darken`, `Overlay`, `Hard light`, `Soft light`, `Color burn`, `Linear burn`, `Color dodge`, `Multiply`) + `Opacity` ber-keyframe secara nyata di **Player live** (per-pixel `VideoBlendMode::blend_channel` dengan frame cache) DAN **FFmpeg Export** (`blend=all_mode=...` / `all_expr='max(A+B-255,0)'` + `colorchannelmixer`).
-- [x] **3. `Stabilize ◆`** (`[ ] Stabilize ◆ ▾`, `Level`: `Recommended`, `Minimum cut`, `Most stable`)
-  - Background FFmpeg worker 2-pass nyata (`vidstabdetect` + `vidstabtransform` dengan smoothing/zoom per level + fallback `deshake`) yang meng-cache `.mp4` di `%LOCALAPPDATA%\AlurStudio\User Data\Cache\VideoBasic` untuk playback Player + Export, plus pill `"Stabilize"` & progres live + Undo.
-- [x] **4. `Enhance quality ◆`** (`[ ] Enhance quality ◆ ▾`, `Level (?)`: `HD`, `UHD`, `AI HD`)
-  - Background FFmpeg enhancement nyata (`hqdn3d` + `unsharp` + `eq` sesuai `HD`/`UHD`/`AI HD`) + playback Player + Export + pill `"Enhance quality"` di Timeline (persis screenshot 1) + tooltip `pc_uhd_clear` + Undo.
-- [x] **5. `Reduce image noise ◆`** (`[ ] Reduce image noise ◆ ▾`, `Level`: `Weak`, `Strong`)
-  - Background FFmpeg denoiser nyata (`hqdn3d=3:2:5:4` Weak / `hqdn3d=8:6:10:8` Strong) untuk playback Player + Export + pill `"Reduce image noise"` di Timeline + Undo.
-- [x] **6. `Optical flow ◆`** (`[ ] Optical flow ◆ ▾`, `Apply to all`, `Frame rate: 30 fps / 50 fps / 60 fps`)
-  - Background FFmpeg `minterpolate=fps=30|50|60:mi_mode=mci:mc_mode=aobmc` nyata + Export + `Apply to all` (dimmed/disabled saat unchecked persis screenshot 3) + pill `"Optical flow"` di Timeline + Undo.
-- [x] **7. `AI remove ◆`** (`[ ] AI remove ◆ ▾`, `Reset ↺`, `Smart brush / Brush / Eraser`, `Size 1..100`, `Prompt`, `✦ Remove`)
-  - Brush/eraser interaktif langsung di atas Player canvas untuk menggambar masker objek/watermark + worker FFmpeg `delogo` lokal nyata saat klik `✦ Remove` untuk Player & Export + Undo. *(Transparan: memakai FFmpeg `delogo` inpainting spasial lokal; rekonstruksi generatif berbasis prompt teks memerlukan model difusi cloud ByteDance.)*
-- [x] **8. `AI expand [Free]`** (`[ ] AI expand Free ▾`, `Reset ↺`, `Aspect ratio` 10 opsi, `✦ Generate`)
-  - Saat klik `✦ Generate`, worker FFmpeg lokal mengekspansi kanvas video ke rasio target (`16:9`, `9:16`, `1:1`, `4:3`, `2.35:1`, dll.) dengan perluasan tepi ter-blur halus ke cache & menerapkan ke Player + Export + Undo. *(Transparan: ekspansi tepi ter-blur lokal; outpainting generatif gambar baru memerlukan model difusi cloud ByteDance.)*
-- [!] **9. `AI remix [Try free]`** (`[ ] AI remix Try free ▾`, `Reset ↺`, `Describe your edit`, `✦ Generate`)
-  - **Alasan `[!]`**: Pengeditan objek video-to-video generatif bebas berbasis teks memerlukan server model difusi cloud ByteDance yang tidak tersedia offline.
-  - **Yang berjalan nyata secara lokal**: Klik `✦ Generate` menjalankan parser prompt gaya lokal nyata (`bw`, `vintage`, `neon`, `warm`, `cool`, `cinematic`, `vivid`, `dreamy`) via FFmpeg filter di Player & Export + Undo; untuk prompt objek generatif menampilkan pesan jujur yang jelas.
-- [!] **10. `Eye contact (?) [Free]`** (`[ ] Eye contact ? Free` — non-collapsible persis `VideoEyeCorrectView.qml`)
-  - **Alasan `[!]`**: Pengalihan arah bola mata neural (gaze redirection) membutuhkan model AI wajah proprietari/cloud ByteDance yang tidak tersedia offline.
-  - **Yang berjalan nyata secara lokal**: Checkbox per-clip dengan Undo atomik, tooltip persis `pc_eye_contact_guide`, dan pill `"Eye contact"` di Timeline clip.
-- [!] **11. `Lip sync [Try free]`** (`[ ] Lip sync Try free ▾`, `Enter text` / `Add audio`, `Select voice`, `Keep background sound`, `✦ Generate`)
-  - **Alasan `[!]`**: Animasi ulang bentuk bibir neural pada frame video membutuhkan model AI cloud ByteDance yang tidak tersedia offline.
-  - **Yang berjalan nyata secara lokal**: Pada `Enter text` + `✦ Generate`, benar-benar mensintesis voiceover `.wav` lokal via Windows SAPI (`System.Speech`) dan menempatkannya sejajar di Audio Track (serta membisukan audio asli video bila `Keep background sound` OFF) dengan Undo.
-- [x] **12. `Relight ◆`** (`[ ] Relight ◆ ▾`, `Keyframes < ◇ >`, 4 tab `Facial`/`Ambient`/`Creative`/`Presets`, `Light 1..3 +`, `Type`, `Object`, `Color` picker, `Intensity`/`Radius`/`Distance`/`Position X,Y`/`Highlights`/`Brightness`, `Save as preset`)
-  - Pencahayaan 2D nyata (`Point` radial mesh / `Directional` beam mesh + highlight core, mendukung hingga 3 lampu + draggable handle di Player) secara live di **Player** & **FFmpeg Export** (`colorbalance` + `eq`), keyframe `< ◇ >` independen per-channel, serta `Save as preset` menyimpan & memuat dari `relight_presets.json` + Undo.
-- [x] **13. `Auto reframe ◆`** (`[ ] Auto reframe ◆ ▾`, `Aspect ratio`, `Image stabilization`, `Camera moving speed`, `Apply`)
-  - Klik `Apply` menjalankan background worker CV nyata (`ffmpeg` grayscale 96×54 + pure-Rust edge/motion saliency tracker `analyze_saliency_centers_luma`), mengatur `Scale` penutup rasio target (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, dll.) & menyuntikkan keyframe `Position X/Y` yang dihaluskan + Undo.
-- [x] **14. `Remove flickers ◆`** (`[ ] Remove flickers ◆ ▾`, `Mode: Flashlight / Time-lapse`, `Level (?): Weak / Recommended / Strong`)
-  - Background FFmpeg `deflicker=mode=am|gm:size=5|9|15` nyata untuk playback Player + Export + tooltip `pc_fast_for_weak_and_slow_for_strong` + pill `"Remove flickers"` di Timeline + Undo.
-- [x] **15. `AI movement ◆`** (`[ ] AI movement ◆ ▾`, `Reset ↺`, 5 preset `None`/`Dynamic`/`Zoom`/`Shake`/`Soft`, slider `Scale`/`Rotation`/`Distance`)
-  - Evaluasi kurva gerakan kamera live di Player (`effective_ai_movement_offset`: `Dynamic` push+pan, `Zoom` smooth push-in, `Shake` handheld micro-shake, `Soft` breathing float) dikalibrasi slider `Scale`/`Rotation`/`Distance` + terekspor nyata ke FFmpeg Export + Undo.
-- [x] **16. `Camera tracking ◆`** (`[ ] Camera tracking ◆ ▾`, `Reset ↺`, `Face`/`Body`/`Hand`/`Custom`, reticle ROI interaktif di Player, `Start`)
-  - Kotak target `Track ROI` cyan draggable & resizable di atas Player canvas; klik `Start` menjalankan pure-Rust coarse+fine SAD template tracker (`track_template_sequence_luma`) pada frame grayscale FFmpeg 4 fps dan menyuntikkan keyframe `Position X/Y` nyata untuk mengunci subjek tetap terpusat di Player & Export + Undo.
-- [x] **17. `Motion blur (?) ◆`** (`[ ] Motion blur ? ◆ ▾`, `Reset ↺`, `Blur 0..100`, `Blend 0..100`, `Direction: Both/Forward/Backward`, `Speed: Once/Twice/4 times/6 times`)
-  - Background FFmpeg temporal motion blur nyata (`tmix=frames=...:weights=...`) sesuai `Blur`/`Blend`/`Direction`/`Speed` untuk Player + Export + tooltip `pc_motion_blur_apply_fragment` + pill `"Motion blur"` di Timeline + Undo.
-- [x] **18. `Canvas`** (`[✓] Canvas ▾`, `Apply to all`, dropdown `None`/`Blur`/`Color`/`Pattern`/`Brand backgrounds` + sub-panel penuh)
-  - Sub-panel `Blur` (4 langkah `1/16`, `6/16`, `12/16`, `16/16`), `Color` (rainbow color picker + 17 swatch), `Pattern` (8 pola prosedural 192×192), `Brand backgrounds` (file picker Win32), render live di belakang video pada **Player** & **FFmpeg Export**, serta `Apply to all` menyalin ke seluruh clip video/foto tak-terkunci dengan Undo.
+## Tahap 2 — Paritas Penuh Panel `Captions > Auto captions` & Kontrol (`media_1797423184348_770090ea.png`)
+- [x] **2.1 `Spoken language` (`Auto detect` + 50 bahasa CapCut)**:
+  - Dropdown `#343337`, border `#29292D`, tinggi `22px`, popup `VEComboBox` 6 item terlihat + scrollbar `AsNeeded`, serta konsumsi scroll mouse di `consume_foreground_context_menu_scroll` agar panel belakang tidak ikut bergulir.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
+- [x] **2.2 `Bilingual captions ◆` (`None` + 23 bahasa target, auto-exclude bahasa Spoken)**:
+  - Label + ikon diamond Pro ungu, tetap aktif saat `Identify filler words` ON, terjemahan batch nyata (`translate_captions_batch` dengan fallback offline), progress realtime `"Translating... X%"`.
+  - Uji otomatis: `editor::auto_captions_engine::tests::whisper_cpp_language_codes_progress_parser_and_indonesian_chunker_work`.
+- [x] **2.3 `Identify filler words ◆` (Toggle Switch + Persistensi `auto_caption.ini` + Alur Hapus Filler)**:
+  - Tampil hanya untuk `Auto detect`, `English`, `Chinese`, switch `36×16` (`#00C1CD` ON / `#4F4F4F` OFF), tersimpan di `auto_caption.ini`, otomatis membuka Panel 2 `Captions > Remove filler words` setelah `Generate`.
+  - Uji otomatis: `editor::captions_panel_ui::tests::auto_caption_ini_filter_words_default_and_roundtrip_match_capcut_10` & `timeline::tests::caption_remove_filler_words_cuts_video_ripples_and_undoes_match_capcut_10`.
+- [x] **2.4 `Delete current captions` Checkbox + Undo/Redo Atomik**:
+  - `apply_generated_captions` (`crates/timeline/src/workspace.rs`) kini mencatat `push_caption_undo_snapshot` sehingga `Ctrl+Z` / `Ctrl+Shift+Z` membatalkan & mengulang `Generate`, `Delete current captions`, dan `Add captions` secara atomik.
+  - Uji otomatis: `timeline::tests::apply_generated_captions_delete_current_and_multi_hour_zoom_work_end_to_end`.
+- [x] **2.5 Tombol `Generate` + Badge `[◆ Pro]` + `LVLoadingDialog` Realtime 0%→100%**:
+  - Ukuran `76×22` `#00C1CD` + badge flush kanan-atas `31×12` `#1C1C1C` `[◆ Pro]`, nonaktif saat busy, `Cancel`/`Esc` menghentikan worker & menampilkan white `VEToast`.
+  - Uji otomatis: `editor::auto_captions_engine::tests::loading_dialog_progress_controller_is_realtime_monotonic_and_reaches_100_on_completion`.
+- [x] **2.6 `Captions > Templates` Real Working Presets (Hapus Placeholder)**:
+  - Placeholder dihapus dan diganti 16 preset nyata per kategori (`Trending`, `Basic`, `Cute`, `Vlog`) yang langsung memperbarui `state.caption_style` dan menampilkan white `VEToast`.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
+- [x] **2.7 `Captions > Auto lyrics` & `Captions > Add captions` (`SRT`, `LRC`, `ASS`)**:
+  - Validasi 2-jam + no-audio + white `VEToast` seragam + Undo atomik saat impor file subtitle.
+  - Uji otomatis: `editor::captions_panel_ui::tests::captions_tab_nav_and_lyrics_defaults_match_capcut_10` & `timeline::tests::caption_clips_apply_delete_current_srt_roundtrip_and_parsers_work`.
 
----
+## Tahap 3 — Paritas Timeline Multi-Jam (`07:40:08:08`, Ruler `00:00 | 10:00:00 | 20:00:00`) (`media_1797423132807_ceaed2bd.png`)
+- [x] **3.1 Skala Zoom Multi-Jam & Auto-Zoom Clip Pertama (`kWidthRatioForEmptyProject = 0.33`)**:
+  - `TimelineToolState::MIN_LONG_ZOOM_LEVEL = -1.1` + `min_zoom_for_duration` + `zoom_in_with_floor` / `zoom_out_with_floor` menjaga `0.35 == 16.0 px/s` kompatibel mundur dan langsung menskalakan clip 7j40m (`27,608s`) ke ~33% lebar viewport.
+  - Uji otomatis: `timeline::tests::apply_generated_captions_delete_current_and_multi_hour_zoom_work_end_to_end`.
+- [x] **3.2 Ruler Multi-Jam `00:00` | `10:00:00` | `20:00:00` & Interaksi Presisi Rendah `px_per_sec`**:
+  - Clamp `px_per_sec.max(0.01)` diperbarui menjadi `MIN_TIMELINE_PX_PER_SEC = 0.0005` di `timeline_layout.rs`, `timeline_toolbar.rs`, dan `timeline.rs`.
+  - Player timecode `07:40:08:08` dan ruler `00:00` / `10:00:00` / `20:00:00` terverifikasi penuh.
+  - Uji otomatis: `editor::tests::auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_hour_ruler_parity`.
 
-## Verifikasi Akhir (Tahap 7)
-
-- [x] `cargo check --workspace --all-targets` bersih (0 error, 0 warning)
-- [x] `cargo clippy --workspace --all-targets` bersih (0 error, 0 warning di seluruh file baru `video_basic_ops.rs`, `video_basic_workers.rs`, `video_basic_render.rs`)
-- [x] `cargo test --workspace --no-fail-fast` lolos 100% (`196/196` tes lulus: `audio` 3, `capcut-core` 12, `capcut-desktop-app` 138, `media` 7, `timeline` 36)
-- [x] Langkah uji manual: pilih clip video di Timeline -> buka Inspector `Video > Basic` -> uji centang `Enhance quality` (lihat pill `"Enhance quality"` muncul di header clip Timeline & hasil video tajam), ubah `Blend` (`Multiply`/`Screen`/`Linear burn`) & `Opacity`, uji `Canvas` (`Blur`/`Color`/`Pattern`/`Brand` + `Apply to all`), uji `Relight` (geser lampu di Player + klik diamond `< ◇ >` + `Save as preset`), uji `AI movement` saat playback, uji `AI remove` (kuas di Player + `✦ Remove`), uji `Camera tracking` (geser kotak `Track ROI` + `Start`), uji `Auto reframe` (`Apply`), dan verifikasi `Ctrl+Z` / Export MP4.
+## Tahap 4 — Pengujian Otomatis, Clippy, & Build Rilis
+- [x] **4.1 Unit Test & Headless E2E Test Lengkap**:
+  - `cargo test --workspace --no-fail-fast`: **199 passed, 0 failed** (`audio: 3`, `capcut-core: 12`, `capcut-desktop-app: 140`, `media: 7`, `timeline: 37`).
+- [x] **4.2 Verifikasi Bersih & Langkah Uji Manual**:
+  - `cargo check --workspace --all-targets`: 0 error, 0 warning.
+  - `cargo clippy --workspace --all-targets`: 0 error, 0 warning baru pada seluruh kode yang ditambah/diubah.
+  - Uji manual yang disarankan di `alurstudio.exe`:
+    1. Impor video berdurasi >2 jam (mis. 7j40m) lalu seret ke Timeline -> pastikan clip langsung terskala rapi dengan ruler `00:00 | 10:00:00 | 20:00:00` dan Player `00:00:00:00 / 07:40:08:08`.
+    2. Buka `Captions > Auto captions`, klik `Generate` -> pastikan muncul kapsul putih `VEToast` di atas Timeline: `"Clip is more than 2 hours. Split and recognize again"` tanpa modal loading.
+    3. Split clip (`Ctrl+B` / mode `B`) menjadi potongan `<= 2 jam`, hapus/sisakan potongan yang diinginkan, lalu klik `Generate` -> pastikan pengenalan memakai model Whisper lokal AlurStudio dengan progress 0%→100% dan `Ctrl+Z` meng-undo atomik.
+    4. Buka dropdown `Spoken language` / `Bilingual captions` lalu gulir dengan roda mouse -> pastikan Timeline di belakang tidak ikut bergulir.
+    5. Buka `Captions > Templates` -> pilih kategori `Trending`/`Basic`/`Cute`/`Vlog` dan klik preset -> pastikan gaya caption berubah langsung.

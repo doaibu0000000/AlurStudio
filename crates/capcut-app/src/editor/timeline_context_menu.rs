@@ -853,15 +853,41 @@ pub(super) fn consume_foreground_context_menu_scroll(
     parent_rect: Rect,
     ui_state: &mut EditorUiState,
 ) {
-    if !ui_state.tl_clip_ctx_menu.open && !ui_state.media_ctx_menu.open {
-        return;
-    }
+    let cap_open_pop = ctx
+        .data(|d| d.get_temp::<usize>(egui::Id::NULL.with("ed_cap_open_pop")))
+        .unwrap_or(0);
+    let cap_pop_rect = if cap_open_pop != 0 {
+        ctx.data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_open_pop_rect")))
+            .unwrap_or(Rect::NOTHING)
+    } else {
+        Rect::NOTHING
+    };
     let (pointer_pos, dy) = ctx.input(|i| {
         (
             i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()),
             i.smooth_scroll_delta.y,
         )
     });
+    let over_cap_lang_popup =
+        cap_open_pop != 0 && cap_pop_rect.is_positive() && pointer_pos.is_some_and(|p| cap_pop_rect.contains(p));
+    if over_cap_lang_popup {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with("ed_cap_lang_pending_wheel_dy"), dy);
+        });
+        ctx.input_mut(|i| {
+            i.smooth_scroll_delta = Vec2::ZERO;
+            i.events
+                .retain(|ev| !matches!(ev, egui::Event::MouseWheel { .. }));
+        });
+        return;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_lang_pending_wheel_dy"), 0.0_f32);
+    });
+
+    if !ui_state.tl_clip_ctx_menu.open && !ui_state.media_ctx_menu.open {
+        return;
+    }
     if ui_state.tl_clip_ctx_menu.open {
         let (menu_rect, scrollable) =
             compute_timeline_clip_menu_rect(ui_state.tl_clip_ctx_menu.anchor, parent_rect);

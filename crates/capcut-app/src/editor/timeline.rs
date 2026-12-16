@@ -820,6 +820,12 @@ pub(super) fn show_timeline_panel(
     // All zoom controls are disabled (`opacity: 0.4`) when the Timeline is empty, matching CapCut 10.0.
     let has_timeline_clips = !state.timeline_clips.is_empty();
     let zoom_before_tb = state.timeline.zoom_level;
+    let (prev_vp_w, prev_left_m) = ui_state.last_timeline_viewport_metrics;
+    let min_zoom_level = TimelineToolState::min_zoom_for_duration(
+        state.timeline_duration_secs(),
+        prev_vp_w.max(300.0),
+        prev_left_m.max(50.0),
+    );
     let mut did_zoom_fit = false;
     if draw_right_btn(
         ui,
@@ -835,7 +841,7 @@ pub(super) fn show_timeline_panel(
         did_zoom_fit = true;
     }
 
-    let can_zoom_out = has_timeline_clips && state.timeline.zoom_level > 0.001;
+    let can_zoom_out = has_timeline_clips && state.timeline.zoom_level > min_zoom_level + 0.001;
     if draw_right_btn(
         ui,
         "tl_zoom_out",
@@ -847,7 +853,7 @@ pub(super) fn show_timeline_panel(
     )
     .clicked()
     {
-        state.timeline.zoom_out();
+        state.timeline.zoom_out_with_floor(min_zoom_level);
     }
 
     // 10. Optional `VESlider` (`96px` wide, `button.svg` `8×12` thumb, shown when Timeline width >= 944px).
@@ -856,6 +862,7 @@ pub(super) fn show_timeline_panel(
             ui,
             slider_rect,
             &mut state.timeline.zoom_level,
+            min_zoom_level,
             has_timeline_clips,
             &editor_icons.player_scale_slider,
         );
@@ -874,7 +881,7 @@ pub(super) fn show_timeline_panel(
     )
     .clicked()
     {
-        state.timeline.zoom_in();
+        state.timeline.zoom_in_with_floor(min_zoom_level);
     }
 
     // Keyboard zoom shortcuts (`tl_zoom_in`, `tl_zoom_out`, `tl_zoom_fit`) read live from `shortcuts_state`.
@@ -896,9 +903,9 @@ pub(super) fn show_timeline_panel(
         if kb_zoom_fit {
             did_zoom_fit = true;
         } else if kb_zoom_in {
-            state.timeline.zoom_in();
+            state.timeline.zoom_in_with_floor(min_zoom_level);
         } else if kb_zoom_out {
-            state.timeline.zoom_out();
+            state.timeline.zoom_out_with_floor(min_zoom_level);
         }
     }
 
@@ -1029,7 +1036,8 @@ pub(super) fn show_timeline_panel(
                 } else {
                     (scroll.y / 120.0).clamp(-1.5, 1.5) * 0.045
                 };
-                state.timeline.zoom_level = (state.timeline.zoom_level + dz).clamp(0.0, 1.0);
+                state.timeline.zoom_level =
+                    (state.timeline.zoom_level + dz).clamp(min_zoom_level, 1.0);
                 px_per_sec = timeline_px_per_sec(state.timeline.zoom_level);
                 ui_state.timeline_scroll_x = compute_playhead_anchored_scroll_x(
                     state.timeline_playhead_secs,
@@ -1624,7 +1632,7 @@ pub(super) fn show_timeline_panel(
     // white playhead to the yellow axis and starts playback (`PlayerControlModelImpl::playOrPauseClicked`).
     if let Some(hp) = preview_hover_pt {
         let total = total_tl_secs;
-        let raw_t = (f64::from((hp.x - origin_x) / px_per_sec.max(0.01))).clamp(0.0, total);
+        let raw_t = (f64::from((hp.x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC))).clamp(0.0, total);
         let hover_t = if px_per_sec > RULER_PIXEL_SIZE_1S {
             let fps = f64::from(timeline_fps.max(1.0));
             ((raw_t * fps).round() / fps).clamp(0.0, total)
@@ -2138,7 +2146,7 @@ pub(super) fn show_timeline_clips_pass(
                     ui.ctx().set_cursor_image(Some(cur.clone()));
                 }
                 if eresp.drag_started() || eresp.dragged() || eresp.drag_stopped() {
-                    let dx_secs = f64::from(eresp.drag_delta().x / px_per_sec.max(0.01));
+                    let dx_secs = f64::from(eresp.drag_delta().x / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
                     out.trim_delta = Some((
                         clip.id,
                         is_left,
@@ -2519,7 +2527,7 @@ pub(super) fn show_main_track_content(
                         .fold(f64::INFINITY, f64::min);
                     let group_min_start = if min_start.is_finite() { min_start } else { 0.0 };
                     let raw_dx_px = p.x - gdrag.press_pos.x;
-                    let raw_delta_secs = f64::from(raw_dx_px / px_per_sec.max(0.01));
+                    let raw_delta_secs = f64::from(raw_dx_px / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
                     let (snapped_delta, snap_x) = snap_group_drag_delta_secs(
                         raw_delta_secs,
                         &gdrag.clip_ids,
@@ -3939,7 +3947,7 @@ pub(super) fn show_main_track_content(
         if let Some(clip) = state.caption_clips.iter().find(|c| c.id == cid) {
             if let Some(p) = pointer {
                 let cur_edge = if is_left { clip.start_secs } else { clip.end_secs };
-                let raw_edge = f64::from((p.x - origin_x) / px_per_sec.max(0.01)).max(0.0);
+                let raw_edge = f64::from((p.x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)).max(0.0);
                 let (snapped_edge, sx) =
                     snap_caption_edge_secs(cid, raw_edge, origin_x, px_per_sec, state);
                 effective_dx = snapped_edge - cur_edge;
@@ -4099,7 +4107,7 @@ pub(super) fn show_main_track_content(
             if direct_edge_drag {
                 if let Some(p) = pointer {
                     let cur_edge = if is_left { clip.start_secs } else { clip.end_secs() };
-                    let raw_edge = f64::from((p.x - origin_x) / px_per_sec.max(0.01)).max(0.0);
+                    let raw_edge = f64::from((p.x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)).max(0.0);
                     let (snapped_edge, sx) =
                         snap_trim_edge_secs(cid, raw_edge, origin_x, px_per_sec, state);
                     effective_dx = snapped_edge - cur_edge;
@@ -4220,7 +4228,7 @@ pub(super) fn show_main_track_content(
                 let over_cover = cover_hit.is_positive() && cover_hit.contains(p);
                 let over_vscroll = vsb_hit_rect.is_some_and(|r| r.contains(p));
                 if !over_playhead_stem && !over_cover && !over_vscroll {
-                    let cursor_t = f64::from((p.x - origin_x) / px_per_sec.max(0.01)).max(0.0);
+                    let cursor_t = f64::from((p.x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)).max(0.0);
                     let selected_ids = if select_tool == TimelineSelectTool::SelectLeftward {
                         state.select_timeline_clips_leftward(cursor_t)
                     } else {
@@ -5369,7 +5377,7 @@ pub(super) fn paint_timeline_clip(
                 let mut k = ((vis_strip.min.x - strip_inner.min.x) / tile_w).floor().max(0.0);
                 while strip_inner.min.x + k * tile_w < vis_strip.max.x {
                     let x = (strip_inner.min.x + k * tile_w).round();
-                    let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(0.01));
+                    let t = clip.trim_in_secs + f64::from((k + 0.5) * tile_w / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
                     let frac = (t / dur_src).clamp(0.0, 0.999) as f32;
                     let idx = (frac * (tiles as f32)).floor() as usize;
                     let tile_uv = compute_timeline_tile_cover_uv(src_aspect, tile_w, strip_h, idx, tiles);
@@ -5440,8 +5448,8 @@ pub(super) fn paint_timeline_clip(
                 let dx_end = (vis_wave.max.x - wave.min.x).min(wave.width() - 1.0);
                 let mut wave_mesh = egui::Mesh::default();
                 while dx < dx_end {
-                    let t0 = clip.trim_in_secs + f64::from(dx / px_per_sec.max(0.01));
-                    let t1 = clip.trim_in_secs + f64::from((dx + 2.0) / px_per_sec.max(0.01));
+                    let t0 = clip.trim_in_secs + f64::from(dx / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
+                    let t1 = clip.trim_in_secs + f64::from((dx + 2.0) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
                     let f0 = (t0 / dur_src).clamp(0.0, 0.999999);
                     let f1 = (t1 / dur_src).clamp(f0, 1.0);
                     let pi0 = ((f0 * peaks.len() as f64).floor() as usize).min(peaks.len() - 1);
@@ -5995,7 +6003,7 @@ pub(super) fn compute_caption_drag_target(
 
     let raw_dx_px = pointer.x - press_pos.x;
     let raw_dy_px = pointer.y - press_pos.y;
-    let raw_delta_secs = f64::from(raw_dx_px / px_per_sec.max(0.01));
+    let raw_delta_secs = f64::from(raw_dx_px / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
     let (snapped_delta, snap_line_x) = snap_caption_drag_delta_secs(
         raw_delta_secs,
         dragged_ids,
@@ -6426,7 +6434,7 @@ fn render_timeline_caption_tracks(
                             ui.ctx().set_cursor_image(Some(cur.clone()));
                         }
                         if eresp.drag_started() || eresp.dragged() || eresp.drag_stopped() {
-                            let dx_secs = f64::from(eresp.drag_delta().x / px_per_sec.max(0.01));
+                            let dx_secs = f64::from(eresp.drag_delta().x / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
                             out.trim_delta = Some((
                                 clip.id,
                                 is_left,

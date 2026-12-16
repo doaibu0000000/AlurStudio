@@ -14,11 +14,11 @@ use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{parse_subtitle_file_content, EditorWorkspaceState};
+use timeline::{parse_subtitle_file_content, CaptionCaseMode, EditorWorkspaceState};
 
 use super::auto_captions_engine::{
-    collect_timeline_audio_sources, spawn_auto_captions_job, AutoCaptionOutcome, AutoCaptionRequest,
-    AutoCaptionStage,
+    collect_timeline_audio_sources, spawn_auto_captions_job, validate_auto_caption_sources,
+    AutoCaptionOutcome, AutoCaptionRequest, AutoCaptionStage,
 };
 use super::EditorUiState;
 use crate::app::rgb;
@@ -33,6 +33,250 @@ const CAPTION_NAV_ITEMS: [&str; 4] = [
 ];
 
 const CAPTION_TEMPLATE_CATEGORIES: [&str; 4] = ["Trending", "Basic", "Cute", "Vlog"];
+
+/// Real CapCut-style Caption Template preset that updates [`timeline::CaptionStyle`] immediately.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CaptionTemplatePreset {
+    pub(super) category_idx: usize,
+    pub(super) name: &'static str,
+    pub(super) sample: &'static str,
+    pub(super) font_family: &'static str,
+    pub(super) font_size: f32,
+    pub(super) bold: bool,
+    pub(super) italic: bool,
+    pub(super) underline: bool,
+    pub(super) case_mode: CaptionCaseMode,
+    pub(super) preview_fg: Color32,
+    pub(super) preview_bg: Color32,
+}
+
+pub(super) const CAPTION_TEMPLATE_PRESETS: [CaptionTemplatePreset; 16] = [
+    // 0: Trending
+    CaptionTemplatePreset {
+        category_idx: 0,
+        name: "Bold Pop",
+        sample: "TRENDING",
+        font_family: "Impact",
+        font_size: 14.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Upper,
+        preview_fg: Color32::from_rgb(0xFF, 0xE1, 0x35),
+        preview_bg: Color32::from_rgb(0x1E, 0x1E, 0x22),
+    },
+    CaptionTemplatePreset {
+        category_idx: 0,
+        name: "Cyan Viral",
+        sample: "Caption",
+        font_family: "CapCut Sans",
+        font_size: 13.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Title,
+        preview_fg: Color32::from_rgb(0x00, 0xE5, 0xF0),
+        preview_bg: Color32::from_rgb(0x1B, 0x24, 0x28),
+    },
+    CaptionTemplatePreset {
+        category_idx: 0,
+        name: "Highlight",
+        sample: "FOCUS",
+        font_family: "Segoe UI",
+        font_size: 13.0,
+        bold: true,
+        italic: false,
+        underline: true,
+        case_mode: CaptionCaseMode::Upper,
+        preview_fg: Color32::WHITE,
+        preview_bg: Color32::from_rgb(0x2A, 0x24, 0x36),
+    },
+    CaptionTemplatePreset {
+        category_idx: 0,
+        name: "Reel Hook",
+        sample: "Hook Line",
+        font_family: "Arial",
+        font_size: 15.0,
+        bold: true,
+        italic: true,
+        underline: false,
+        case_mode: CaptionCaseMode::Title,
+        preview_fg: Color32::from_rgb(0xFF, 0x7A, 0x59),
+        preview_bg: Color32::from_rgb(0x28, 0x1E, 0x1E),
+    },
+    // 1: Basic
+    CaptionTemplatePreset {
+        category_idx: 1,
+        name: "Default",
+        sample: "Subtitle",
+        font_family: "System",
+        font_size: 10.0,
+        bold: false,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Original,
+        preview_fg: Color32::WHITE,
+        preview_bg: Color32::from_rgb(0x20, 0x20, 0x23),
+    },
+    CaptionTemplatePreset {
+        category_idx: 1,
+        name: "Clean Bold",
+        sample: "Clean Sub",
+        font_family: "Segoe UI",
+        font_size: 11.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Original,
+        preview_fg: Color32::from_rgb(0xF2, 0xF2, 0xF6),
+        preview_bg: Color32::from_rgb(0x20, 0x20, 0x23),
+    },
+    CaptionTemplatePreset {
+        category_idx: 1,
+        name: "Cinema Caps",
+        sample: "CINEMA",
+        font_family: "Georgia",
+        font_size: 11.0,
+        bold: false,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Upper,
+        preview_fg: Color32::from_rgb(0xE8, 0xE2, 0xD2),
+        preview_bg: Color32::from_rgb(0x1C, 0x1C, 0x1E),
+    },
+    CaptionTemplatePreset {
+        category_idx: 1,
+        name: "Mono Lower",
+        sample: "minimal",
+        font_family: "Consolas",
+        font_size: 10.0,
+        bold: false,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Lower,
+        preview_fg: Color32::from_rgb(0xD8, 0xE6, 0xEE),
+        preview_bg: Color32::from_rgb(0x1D, 0x21, 0x25),
+    },
+    // 2: Cute
+    CaptionTemplatePreset {
+        category_idx: 2,
+        name: "Sweet Italic",
+        sample: "Sweet Day",
+        font_family: "Georgia",
+        font_size: 12.0,
+        bold: false,
+        italic: true,
+        underline: false,
+        case_mode: CaptionCaseMode::Title,
+        preview_fg: Color32::from_rgb(0xFF, 0xB3, 0xD9),
+        preview_bg: Color32::from_rgb(0x2C, 0x1F, 0x28),
+    },
+    CaptionTemplatePreset {
+        category_idx: 2,
+        name: "Pastel Soft",
+        sample: "soft note",
+        font_family: "CapCut Sans",
+        font_size: 11.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Lower,
+        preview_fg: Color32::from_rgb(0xB8, 0xF2, 0xE6),
+        preview_bg: Color32::from_rgb(0x1D, 0x2A, 0x2A),
+    },
+    CaptionTemplatePreset {
+        category_idx: 2,
+        name: "Diary Line",
+        sample: "My Story",
+        font_family: "Segoe UI",
+        font_size: 11.0,
+        bold: false,
+        italic: true,
+        underline: true,
+        case_mode: CaptionCaseMode::Title,
+        preview_fg: Color32::from_rgb(0xFF, 0xDF, 0x9E),
+        preview_bg: Color32::from_rgb(0x2A, 0x26, 0x1E),
+    },
+    CaptionTemplatePreset {
+        category_idx: 2,
+        name: "Bubble Pop",
+        sample: "CUTE!",
+        font_family: "Arial",
+        font_size: 13.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Upper,
+        preview_fg: Color32::from_rgb(0xD4, 0xB8, 0xFF),
+        preview_bg: Color32::from_rgb(0x25, 0x1E, 0x30),
+    },
+    // 3: Vlog
+    CaptionTemplatePreset {
+        category_idx: 3,
+        name: "Daily Vlog",
+        sample: "Daily Vlog",
+        font_family: "CapCut Sans",
+        font_size: 12.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Original,
+        preview_fg: Color32::WHITE,
+        preview_bg: Color32::from_rgb(0x22, 0x26, 0x2B),
+    },
+    CaptionTemplatePreset {
+        category_idx: 3,
+        name: "Travel Note",
+        sample: "JOURNEY",
+        font_family: "Georgia",
+        font_size: 12.0,
+        bold: true,
+        italic: true,
+        underline: false,
+        case_mode: CaptionCaseMode::Upper,
+        preview_fg: Color32::from_rgb(0x98, 0xE2, 0xC6),
+        preview_bg: Color32::from_rgb(0x1B, 0x26, 0x23),
+    },
+    CaptionTemplatePreset {
+        category_idx: 3,
+        name: "Creator Pro",
+        sample: "Tutorial",
+        font_family: "Segoe UI",
+        font_size: 13.0,
+        bold: true,
+        italic: false,
+        underline: false,
+        case_mode: CaptionCaseMode::Title,
+        preview_fg: Color32::from_rgb(0x7C, 0xD4, 0xFF),
+        preview_bg: Color32::from_rgb(0x1B, 0x23, 0x2D),
+    },
+    CaptionTemplatePreset {
+        category_idx: 3,
+        name: "Podcast",
+        sample: "speaker",
+        font_family: "Arial",
+        font_size: 11.0,
+        bold: false,
+        italic: false,
+        underline: true,
+        case_mode: CaptionCaseMode::Lower,
+        preview_fg: Color32::from_rgb(0xF6, 0xD2, 0x8B),
+        preview_bg: Color32::from_rgb(0x26, 0x23, 0x1D),
+    },
+];
+
+/// Applies a [`CaptionTemplatePreset`] directly to `state.caption_style`.
+pub(super) fn apply_caption_template_preset(
+    state: &mut EditorWorkspaceState,
+    preset: &CaptionTemplatePreset,
+) {
+    state.caption_style.font_family = preset.font_family.to_owned();
+    state.caption_style.font_size = preset.font_size;
+    state.caption_style.bold = preset.bold;
+    state.caption_style.italic = preset.italic;
+    state.caption_style.underline = preset.underline;
+    state.caption_style.case_mode = preset.case_mode;
+}
 
 /// Exact CapCut 10.0 `Auto captions` spoken language list (50 languages matching live capture
 /// `frame_006`..`frame_013` & `en.po`: `Auto detect`, `Arabic`, `Bengali`, `Burmese`, ..., `Telugu`).
@@ -487,23 +731,14 @@ pub(super) fn render_captions_panel_content(
     let active_nav = ui.ctx().data(|d| d.get_temp::<usize>(nav_id)).unwrap_or(0).min(3);
 
     if active_nav == 1 {
-        cleartype_text.paint_center_w(
+        render_caption_templates_panel(
             ui,
-            Pos2::new(content_rect.center().x.round(), (content_rect.center().y - 6.0).round()),
-            "Caption templates",
-            12.5,
-            CtWeight::SemiBold,
-            rgb(EditorPalette::TEXT_SECONDARY),
+            content_rect,
+            state,
+            ui_state,
+            cleartype_text,
             panel_bg,
-        );
-        cleartype_text.paint_center_w(
-            ui,
-            Pos2::new(content_rect.center().x.round(), (content_rect.center().y + 14.0).round()),
-            "Select a template preset to apply",
-            11.0,
-            CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
-            panel_bg,
+            now,
         );
         return;
     }
@@ -533,6 +768,156 @@ pub(super) fn render_captions_panel_content(
         now,
         active_nav == 2,
     );
+}
+
+/// Renders the real interactive `Captions > Templates` preset grid filtered by the active
+/// left-tree category (`Trending`, `Basic`, `Cute`, `Vlog`), applying `CaptionStyle` live.
+fn render_caption_templates_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    now: f64,
+) {
+    let tpl_sub_id = egui::Id::NULL.with("ed_cap_tpl_sub");
+    let active_cat = ui.ctx().data(|d| d.get_temp::<usize>(tpl_sub_id)).unwrap_or(0).min(3);
+    let scroll_id = egui::Id::NULL.with(("ed_cap_tpl_scroll", active_cat));
+    let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+
+    let presets: Vec<&CaptionTemplatePreset> = CAPTION_TEMPLATE_PRESETS
+        .iter()
+        .filter(|p| p.category_idx == active_cat)
+        .collect();
+
+    let pad_x = 12.0;
+    let gap = 8.0;
+    let cols = 2usize;
+    let inner_w = (content_rect.width() - pad_x * 2.0).max(120.0);
+    let card_w = ((inner_w - gap) * 0.5).floor().max(64.0);
+    let card_h = 66.0;
+    let label_h = 18.0;
+    let row_pitch = card_h + label_h + 10.0;
+    let rows = presets.len().div_ceil(cols);
+    let header_h = 26.0;
+    let total_h = header_h + (rows as f32) * row_pitch + 12.0;
+    let max_scroll = (total_h - content_rect.height()).max(0.0);
+
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| content_rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            scroll_y = (scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    } else {
+        scroll_y = scroll_y.clamp(0.0, max_scroll);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+        ui.set_clip_rect(content_rect);
+        let cat_title = CAPTION_TEMPLATE_CATEGORIES[active_cat];
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((content_rect.min.x + pad_x).round(), (content_rect.min.y + 14.0 - scroll_y).round()),
+            cat_title,
+            11.0,
+            CtWeight::SemiBold,
+            Color32::from_rgb(0xE8, 0xE8, 0xEC),
+            panel_bg,
+        );
+
+        for (i, preset) in presets.iter().enumerate() {
+            let col = i % cols;
+            let row = i / cols;
+            let x = (content_rect.min.x + pad_x + (col as f32) * (card_w + gap)).round();
+            let y = (content_rect.min.y + header_h + 4.0 + (row as f32) * row_pitch - scroll_y).round();
+            let card_r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h));
+            let hit = card_r.intersect(content_rect);
+            let resp = if hit.is_positive() {
+                ui.interact(
+                    hit,
+                    egui::Id::NULL.with(("ed_cap_tpl_card", active_cat, i)),
+                    Sense::click(),
+                )
+            } else {
+                ui.interact(
+                    Rect::NOTHING,
+                    egui::Id::NULL.with(("ed_cap_tpl_card", active_cat, i)),
+                    Sense::hover(),
+                )
+            };
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let is_active = state.caption_style.font_family == preset.font_family
+                && (state.caption_style.font_size - preset.font_size).abs() < 0.05
+                && state.caption_style.bold == preset.bold
+                && state.caption_style.italic == preset.italic
+                && state.caption_style.underline == preset.underline
+                && state.caption_style.case_mode == preset.case_mode;
+
+            let border_col = if is_active {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else if resp.hovered() {
+                Color32::from_rgb(0x64, 0x64, 0x6C)
+            } else {
+                Color32::from_rgb(0x36, 0x36, 0x3B)
+            };
+            ui.painter().rect(
+                card_r,
+                CornerRadius::same(6),
+                preset.preview_bg,
+                Stroke::new(if is_active { 1.5 } else { 1.0 }, border_col),
+                StrokeKind::Inside,
+            );
+            let weight = if preset.bold { CtWeight::SemiBold } else { CtWeight::Regular };
+            cleartype_text.paint_center_w(
+                ui,
+                card_r.center().round(),
+                preset.sample,
+                12.5,
+                weight,
+                preset.preview_fg,
+                preset.preview_bg,
+            );
+            if preset.underline {
+                let sw = cleartype_text.measure_width(
+                    ui,
+                    preset.sample,
+                    12.5,
+                    weight,
+                    preset.preview_fg,
+                    preset.preview_bg,
+                );
+                let uy = (card_r.center().y + 7.0).round();
+                ui.painter().line_segment(
+                    [
+                        Pos2::new((card_r.center().x - sw * 0.5).round(), uy),
+                        Pos2::new((card_r.center().x + sw * 0.5).round(), uy),
+                    ],
+                    Stroke::new(1.2, preset.preview_fg),
+                );
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(x + 2.0, (card_r.max.y + 10.0).round()),
+                preset.name,
+                10.5,
+                CtWeight::Regular,
+                if is_active {
+                    rgb(EditorPalette::BRAND_CYAN)
+                } else {
+                    Color32::from_rgb(0xC2, 0xC2, 0xC8)
+                },
+                panel_bg,
+            );
+            if resp.clicked() {
+                apply_caption_template_preset(state, preset);
+                ui_state.show_timeline_toast(format!("Applied template: {}", preset.name), now);
+            }
+        }
+    });
 }
 
 /// Shared CapCut 10.0 `Local captions` / `Captions > Add captions` panel: renders the dashed
@@ -586,7 +971,7 @@ fn import_caption_file_into_state(
         .map(str::to_ascii_lowercase)
         .unwrap_or_else(|| "srt".to_owned());
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        ui_state.show_toast(
+        ui_state.show_timeline_toast(
             "Couldn't import caption file. The format of current caption file couldn't be recognized. Check the caption file and try again.",
             now,
         );
@@ -594,7 +979,7 @@ fn import_caption_file_into_state(
     };
     let parsed = parse_subtitle_file_content(&ext, &raw);
     if parsed.is_empty() {
-        ui_state.show_toast(
+        ui_state.show_timeline_toast(
             "Couldn't import caption file. The format of current caption file couldn't be recognized. Check the caption file and try again.",
             now,
         );
@@ -602,7 +987,7 @@ fn import_caption_file_into_state(
     }
     let count = state.apply_generated_captions(parsed, false);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("captions");
-    ui_state.show_toast(format!("Imported {count} captions from {name}"), now);
+    ui_state.show_timeline_toast(format!("Imported {count} captions from {name}"), now);
 }
 
 /// Renders the `Text > Generate AI font` panel (`AIFontGeneratorView` in `NewTextInspector.qml`).
@@ -1107,24 +1492,29 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
     );
     if gen_resp.clicked() && !busy {
         let sources = collect_timeline_audio_sources(state);
-        if sources.is_empty() {
-            ui_state.show_toast("Couldn’t add captions. No speech in your video.", now);
-        } else {
-            let bilingual_language = if !is_lyrics && bilingual_idx > 0 {
-                Some(BILINGUAL_LANGUAGES[bilingual_idx].to_owned())
-            } else {
-                None
-            };
-            let req = AutoCaptionRequest {
-                sources,
-                spoken_language: lang_opts[lang_idx].to_owned(),
-                bilingual_language,
-                identify_filler_words: show_filler_row && filler_on,
-                delete_current_captions: delete_cur,
-                is_lyrics,
-            };
-            ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ui.ctx().clone(), now));
-            ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
+        match validate_auto_caption_sources(&sources) {
+            Err(toast_msg) => {
+                // Exact CapCut 10.0 `VECreator.dll` (`0x185eab4c3`, `0x185ea9591`, `0x185ea95c4`):
+                // white `VEToast` capsule centered over the Timeline with zero loading dialog flash.
+                ui_state.show_timeline_toast(toast_msg, now);
+            }
+            Ok(()) => {
+                let bilingual_language = if !is_lyrics && bilingual_idx > 0 {
+                    Some(BILINGUAL_LANGUAGES[bilingual_idx].to_owned())
+                } else {
+                    None
+                };
+                let req = AutoCaptionRequest {
+                    sources,
+                    spoken_language: lang_opts[lang_idx].to_owned(),
+                    bilingual_language,
+                    identify_filler_words: show_filler_row && filler_on,
+                    delete_current_captions: delete_cur,
+                    is_lyrics,
+                };
+                ui_state.auto_caption_job = Some(spawn_auto_captions_job(req, ui.ctx().clone(), now));
+                ui.ctx().data_mut(|d| d.insert_temp(open_pop_id, 0usize));
+            }
         }
     }
 
@@ -1269,8 +1659,16 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
             }
 
             let ptr_in_pop = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
+            let pending_dy = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_cap_lang_pending_wheel_dy")))
+                .unwrap_or(0.0);
             if ptr_in_pop {
-                let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                let dy = if pending_dy.abs() > 0.1 {
+                    pending_dy
+                } else {
+                    ui.input(|i| i.smooth_scroll_delta.y)
+                };
                 if dy.abs() > 0.1 {
                     l_scroll = (l_scroll - dy).clamp(0.0, l_max);
                     sb_wake = now;
@@ -1707,7 +2105,7 @@ pub(super) fn poll_and_show_auto_caption_overlays(
             let trimmed = primary.trim().to_owned();
             if !trimmed.is_empty() {
                 state.update_caption_clip_text(clip_id, trimmed, Some(bilingual.trim().to_owned()));
-                ui_state.show_toast("Caption updated", now);
+                ui_state.show_timeline_toast("Caption updated", now);
             }
         } else if keep_open {
             ui_state.editing_caption_clip = Some((clip_id, primary, bilingual));
