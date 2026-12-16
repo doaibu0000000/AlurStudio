@@ -164,6 +164,17 @@ pub struct EditorWorkspaceState {
     pub timeline_markers: Vec<(f64, u8)>,
     /// Rotating marker color palette index (`0..6`) advanced by `Alt+M` (`Add marker with new color`).
     pub next_marker_color_idx: u8,
+    /// Active Timeline In/Out range selection (`Range > In point (I) / Out point (O) / Select by clip (Shift+X)`).
+    pub timeline_range_in: Option<f64>,
+    pub timeline_range_out: Option<f64>,
+    /// Monotonic group ID allocator for `Group` (`Ctrl+G`).
+    pub next_clip_group_id: u64,
+    /// Monotonic naming index for `Create compound clip (subproject)` (`Alt+G`).
+    pub next_compound_idx: u64,
+    /// Monotonic naming index for `Create multi-camera clip`.
+    pub next_multicam_idx: u64,
+    /// Timeline intervals `(start_secs, end_secs)` that have completed background pre-rendering (`Render >`).
+    pub prerendered_ranges: Vec<(f64, f64)>,
     pub auto_saved_time: Option<String>,
     pub preview_time_secs: f64,
     pub next_media_id: u64,
@@ -320,6 +331,12 @@ impl EditorWorkspaceState {
             caption_redo_stack: Vec::new(),
             timeline_markers: Vec::new(),
             next_marker_color_idx: 0,
+            timeline_range_in: None,
+            timeline_range_out: None,
+            next_clip_group_id: 1,
+            next_compound_idx: 1,
+            next_multicam_idx: 1,
+            prerendered_ranges: Vec::new(),
             auto_saved_time: None,
             preview_time_secs: 0.0,
             next_media_id: 1,
@@ -882,6 +899,7 @@ impl EditorWorkspaceState {
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: crate::clip::ClipQuickTools::default(),
+                meta: crate::clip::ClipExtendedMeta::default(),
             });
             added += 1;
         }
@@ -941,6 +959,7 @@ impl EditorWorkspaceState {
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: crate::clip::ClipQuickTools::default(),
+                meta: crate::clip::ClipExtendedMeta::default(),
             });
             created_ids.push(clip_id);
         }
@@ -1702,6 +1721,11 @@ impl EditorWorkspaceState {
                         volume_db: clip.volume_db,
                         disabled: clip.disabled,
                         quick_tools: piece_tools,
+                        meta: if piece_idx == 0 {
+                            clip.meta.clone()
+                        } else {
+                            clip.meta.clone_for_split()
+                        },
                     });
                 }
             }

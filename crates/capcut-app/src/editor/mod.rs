@@ -46,6 +46,9 @@ mod media_panel;
 mod playback;
 mod player;
 mod timeline;
+mod timeline_context_menu;
+mod timeline_context_modals;
+mod timeline_context_workers;
 mod timeline_layout;
 mod timeline_toolbar;
 mod titlebar;
@@ -57,6 +60,9 @@ use media_panel::*;
 use playback::*;
 use player::*;
 use timeline::*;
+use timeline_context_menu::*;
+use timeline_context_modals::*;
+use timeline_context_workers::*;
 use timeline_layout::*;
 use timeline_toolbar::*;
 use titlebar::*;
@@ -749,6 +755,36 @@ pub struct EditorUiState {
     /// Active CapCut 10.0 `EditControl.qml` interactive Player caption drag (move / corner scale /
     /// left-right vertical pill wrap-width resize / rotate) with cyan alignment snap guides.
     player_caption_edit_drag: Option<PlayerCaptionEditDragState>,
+    /// CapCut 10.0 Timeline Clip right-click context menu (`306×955`, 33 items, 6 submenus).
+    pub tl_clip_ctx_menu: TimelineClipContextMenuState,
+    /// Attributes captured via `Copy attributes` (`Ctrl+Shift+C`) for `Paste attributes` (`Ctrl+Shift+V`).
+    pub copied_clip_attributes: Option<::timeline::CopiedClipAttributes>,
+    /// Modal state for `Paste attributes` (`PasteSegmentAttribute.qml`).
+    pub paste_attrs_modal: PasteAttributesModalState,
+    /// Floating panel state for local `EditPilot` assistant.
+    pub editpilot_panel: EditPilotPanelState,
+    /// Floating panel state for `AI edit`.
+    pub ai_edit_panel: AiEditPanelState,
+    /// Modal state for `AI extend` (FFmpeg video extension).
+    pub ai_extend_modal: AiExtendModalState,
+    pub ai_extend_busy: bool,
+    /// Modal state for `Edit > Crop`.
+    pub crop_clip_modal: CropClipModalState,
+    /// Modal state for `Generate audio`.
+    pub generate_audio_modal: GenerateAudioModalState,
+    pub generate_audio_busy: bool,
+    /// Modal state for `Save preset` + persisted user presets (`clip_presets.json`).
+    pub save_preset_modal: SavePresetModalState,
+    pub saved_clip_presets: Vec<::timeline::SavedClipPreset>,
+    pub clip_presets_loaded: bool,
+    /// Modal state for `Trim clip` (`MaterialReplacementEditorView.qml`).
+    pub trim_clip_modal: TrimClipModalState,
+    /// Timeline clip IDs whose inline variable speed curve overlay is expanded (`Show variable speed animation`).
+    pub expanded_speed_curve_clips: Vec<u64>,
+    /// True while a background `Render >` FFmpeg pre-render task is running.
+    pub prerender_busy: bool,
+    pub tl_ctx_async_tx: Option<mpsc::Sender<TimelineContextAsyncResult>>,
+    pub tl_ctx_async_rx: Option<mpsc::Receiver<TimelineContextAsyncResult>>,
 }
 
 /// Active scale corner dot in CapCut 10.0 `EditControl.qml` (`dotRT`, `dotLB`, `dotRB`; `dotLT` is delete `×`).
@@ -1502,6 +1538,15 @@ pub fn show_editor_workspace(
         || ui_state.pro_popup_open
         || ui_state.credits_usage_dialog_open
         || ui_state.media_ctx_menu.open
+        || ui_state.tl_clip_ctx_menu.open
+        || ui_state.paste_attrs_modal.open
+        || ui_state.editpilot_panel.open
+        || ui_state.ai_edit_panel.open
+        || ui_state.ai_extend_modal.open
+        || ui_state.crop_clip_modal.open
+        || ui_state.generate_audio_modal.open
+        || ui_state.save_preset_modal.open
+        || ui_state.trim_clip_modal.open
         || ui_state.media_rename_dialog.open
         || ui_state.media_delete_confirm.open
         || ui_state.auto_caption_job.is_some()
@@ -1819,7 +1864,10 @@ pub fn show_editor_workspace(
     show_empty_export_alert_dialog(ui, full, ui_state, editor_icons, cleartype_text);
     captions_panel_ui::poll_and_show_auto_caption_overlays(ui, full, state, ui_state, brand_mark, cleartype_text);
     show_brand_no_access_alert_dialog(ui, full, editor_icons, cleartype_text);
+    poll_timeline_context_async(ui, state, ui_state);
     show_media_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
+    show_timeline_clip_context_menu(ui, full, state, ui_state, editor_icons, cleartype_text);
+    show_timeline_context_modals(ui, full, state, ui_state, editor_icons, cleartype_text);
     show_media_rename_dialog(ui, full, state, ui_state, cleartype_text);
     show_media_delete_confirm_dialog(ui, full, state, ui_state, editor_icons, cleartype_text);
     if let Some(msg) = project_inspector::show_select_source_frame_dialog(

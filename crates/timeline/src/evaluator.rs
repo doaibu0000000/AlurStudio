@@ -350,13 +350,30 @@ impl EditorWorkspaceState {
         ids
     }
 
-    /// Replaces the Timeline selection with a single clip.
+    /// Replaces the Timeline selection with a single clip — expanding automatically to all unlocked
+    /// members of the same `Group` (`Ctrl+G`) when the clip is grouped, matching CapCut 10.0.
     pub fn select_single_timeline_clip(&mut self, clip_id: u64) {
         self.selected_caption_clip_id = None;
         self.selected_caption_clip_ids.clear();
         self.selected_timeline_clip_id = Some(clip_id);
         self.selected_timeline_clip_ids.clear();
-        self.selected_timeline_clip_ids.push(clip_id);
+        let group_id = self
+            .timeline_clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| c.meta.group_id);
+        if let Some(gid) = group_id {
+            for c in &self.timeline_clips {
+                if c.meta.group_id == Some(gid) && !self.is_track_locked(c.track_index) {
+                    self.selected_timeline_clip_ids.push(c.id);
+                }
+            }
+            if !self.selected_timeline_clip_ids.contains(&clip_id) {
+                self.selected_timeline_clip_ids.push(clip_id);
+            }
+        } else {
+            self.selected_timeline_clip_ids.push(clip_id);
+        }
     }
 
     /// Toggles a clip inside the multi-selection (`Ctrl+Click`).

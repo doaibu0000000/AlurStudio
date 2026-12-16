@@ -478,35 +478,62 @@ pub(super) fn show_timeline_panel(
                 let _ = state.rotate_selected_timeline_clip_90();
             }
             TimelineLeftItem::AiExtend => {
-                let has_video = state.timeline_clips.iter().any(|c| {
-                    state.effective_clip_kind(c) == Some(MediaAssetKind::Video)
-                });
-                if has_video {
-                    ui_state.show_toast("AI extend ready", now);
+                if let Some(c) = state.selected_timeline_clip().cloned()
+                    && state.effective_clip_kind(&c) == Some(MediaAssetKind::Video)
+                    && c.duration_secs() >= 2.0
+                {
+                    ui_state.ai_extend_modal = AiExtendModalState {
+                        open: true,
+                        clip_id: c.id,
+                        extend_secs: 2.0,
+                        at_start: false,
+                        method: AiExtendMethod::SmoothSlowMotion,
+                    };
                 } else {
-                    ui_state.show_toast("Add a video to the timeline first", now);
+                    ui_state.show_toast("Select a video over 2s to extend", now);
                 }
             }
             TimelineLeftItem::AiEdit => {
-                let has_visual = state.timeline_clips.iter().any(|c| {
-                    matches!(
-                        state.effective_clip_kind(c),
+                if let Some(c) = state.selected_timeline_clip().cloned()
+                    && matches!(
+                        state.effective_clip_kind(&c),
                         Some(MediaAssetKind::Video | MediaAssetKind::Photo)
                     )
-                });
-                if has_visual {
-                    ui_state.show_toast("AI edit ready", now);
+                {
+                    ui_state.ai_edit_panel = AiEditPanelState {
+                        open: true,
+                        clip_id: Some(c.id),
+                        prompt: String::new(),
+                        last_applied: None,
+                    };
                 } else {
                     ui_state.show_toast("Add an image or video to the timeline first", now);
                 }
             }
             TimelineLeftItem::SplitScenes => {
-                let parts = state.split_scenes_selected_clip();
-                if parts > 1 {
-                    cache_dirty = true;
-                    ui_state.show_toast(&format!("Split into {parts} scenes"), now);
+                if let Some(c) = state.selected_timeline_clip().cloned()
+                    && let Some(a) = state.media_by_id(c.media_id).cloned()
+                    && a.kind == MediaAssetKind::Video
+                    && std::path::Path::new(&a.path).is_file()
+                {
+                    let tx = ensure_tl_ctx_async_sender(ui_state);
+                    spawn_clip_split_scenes_worker(
+                        c.id,
+                        a.path,
+                        c.trim_in_secs,
+                        c.duration_secs(),
+                        tx,
+                        ui.ctx().clone(),
+                    );
+                    ui_state.show_toast("Detecting scenes...", now);
                 } else {
-                    ui_state.show_toast("Clip is too short to split scenes", now);
+                    let parts = state.split_scenes_selected_clip();
+                    if parts > 1 {
+                        cache_dirty = true;
+                        ui_state.show_toast(format!("Split into {parts} scenes"), now);
+                    } else {
+                        ui_state.show_toast("Clip is too short to split scenes", now);
+                    }
                 }
             }
             TimelineLeftItem::RemoveBackground => {
@@ -1261,6 +1288,41 @@ pub(super) fn show_timeline_panel(
             &state.timeline_markers,
             cleartype_text,
         );
+        // Paint CapCut 10.0 `SelectRangeMask` cyan In/Out range bar on ruler (`Range >`).
+        if let Some((ra, rb)) = state.effective_timeline_range() {
+            let x0 = (origin_x + (ra as f32) * px_per_sec).max(ruler_rect.min.x);
+            let x1 = (origin_x + (rb as f32) * px_per_sec).min(ruler_rect.max.x);
+            if x1 > x0 + 1.0 {
+                let rr = Rect::from_min_max(
+                    Pos2::new(x0.round(), (ruler_rect.min.y + 2.0).round()),
+                    Pos2::new(x1.round(), (ruler_rect.max.y - 2.0).round()),
+                );
+                ui.painter().rect_filled(
+                    rr,
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 52),
+                );
+                ui.painter().rect_stroke(
+                    rr,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+        // Paint CapCut 10.0 `Prerender` green status bar along the bottom edge of the ruler (`Render >`).
+        for &(ps, pe) in &state.prerendered_ranges {
+            let x0 = (origin_x + (ps as f32) * px_per_sec).max(ruler_rect.min.x);
+            let x1 = (origin_x + (pe as f32) * px_per_sec).min(ruler_rect.max.x);
+            if x1 > x0 + 1.0 {
+                let pr = Rect::from_min_max(
+                    Pos2::new(x0.round(), (ruler_rect.max.y - 2.5).round()),
+                    Pos2::new(x1.round(), ruler_rect.max.y),
+                );
+                ui.painter()
+                    .rect_filled(pr, CornerRadius::ZERO, Color32::from_rgb(0x29, 0xCC, 0x7A));
+            }
+        }
         let _ = ui.interact(ruler_rect, egui::Id::NULL.with("ed_tl_ruler"), Sense::click_and_drag());
     }
     let (over_any_clip, track_header_tip, cutting_axis_clip_band) = if has_track_content {
@@ -1957,14 +2019,32 @@ pub(super) fn show_timeline_clips_pass(
             }
         }
 
-        let resp = (vis.is_positive() && !track_locked).then(|| {
+        let resp = vis.is_positive().then(|| {
             ui.interact(
                 vis,
                 egui::Id::NULL.with(("ed_tl_clip", clip.id)),
-                Sense::click_and_drag(),
+                if track_locked {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                },
             )
         });
-        if resp.as_ref().is_some_and(egui::Response::clicked) && !marquee_in_progress {
+        if resp.as_ref().is_some_and(egui::Response::secondary_clicked)
+            && !marquee_in_progress
+            && !ui_state.media_click_over_popup
+        {
+            let anchor = resp
+                .as_ref()
+                .and_then(egui::Response::interact_pointer_pos)
+                .or(pointer)
+                .unwrap_or(vis.center());
+            out.right_clicked_clip = Some((clip.id, anchor));
+        }
+        if !track_locked
+            && resp.as_ref().is_some_and(egui::Response::clicked)
+            && !marquee_in_progress
+        {
             out.clicked_clip = Some(clip.id);
             out.clicked_clip_x = resp
                 .as_ref()
@@ -2029,6 +2109,13 @@ pub(super) fn show_timeline_clips_pass(
                     egui::Id::NULL.with(("ed_tl_clip_trim", clip.id, is_left)),
                     Sense::click_and_drag(),
                 );
+                if eresp.secondary_clicked()
+                    && !marquee_in_progress
+                    && !ui_state.media_click_over_popup
+                {
+                    let anchor = eresp.interact_pointer_pos().or(pointer).unwrap_or(edge_vis.center());
+                    out.right_clicked_clip = Some((clip.id, anchor));
+                }
                 if eresp.clicked() && !marquee_in_progress {
                     out.clicked_clip = Some(clip.id);
                     out.clicked_clip_x = eresp.interact_pointer_pos().or(pointer).map(|p| p.x);
@@ -2260,6 +2347,58 @@ pub(super) fn show_timeline_clips_pass(
                         fill,
                         Stroke::new(1.0, Color32::from_rgb(0x14, 0x14, 0x18)),
                     ));
+                }
+            }
+            // CapCut 10.0 inline Variable Speed Animation curve overlay (`Show variable speed animation`):
+            // interactive polyline + draggable cyan speed control dots directly on the clip body.
+            if live_clip.has_variable_speed()
+                && ui_state.expanded_speed_curve_clips.contains(&live_clip.id)
+                && clip_rect.width() >= 28.0
+            {
+                let top_y = (clip_rect.min.y + TIMELINE_CLIP_HEAD_H + 4.0).min(clip_rect.max.y - 6.0);
+                let bot_y = (clip_rect.max.y - 4.0).max(top_y + 4.0);
+                let span_y = (bot_y - top_y).max(1.0);
+                let pts_screen: Vec<Pos2> = live_clip
+                    .meta
+                    .speed_curve_points
+                    .iter()
+                    .map(|p| {
+                        let px = clip_rect.min.x + p.t.clamp(0.0, 1.0) * clip_rect.width();
+                        // Log-scaled speed mapping: 0.1x -> bottom, 1.0x -> mid, 10.0x -> top
+                        let norm = ((p.speed.clamp(0.1, 10.0).log10() + 1.0) * 0.5).clamp(0.0, 1.0);
+                        let py = bot_y - norm * span_y;
+                        Pos2::new(px, py)
+                    })
+                    .collect();
+                if pts_screen.len() >= 2 {
+                    ui.painter().add(egui::Shape::line(
+                        pts_screen.clone(),
+                        Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN)),
+                    ));
+                }
+                for (pidx, pt_pos) in pts_screen.iter().enumerate() {
+                    let dot_r = Rect::from_center_size(*pt_pos, Vec2::splat(10.0));
+                    let dresp = ui.interact(
+                        dot_r,
+                        egui::Id::NULL.with(("ed_tl_speed_pt", live_clip.id, pidx)),
+                        Sense::drag(),
+                    );
+                    if dresp.hovered() || dresp.dragged() {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                    }
+                    if dresp.dragged()
+                        && let Some(cur_p) = dresp.interact_pointer_pos()
+                    {
+                        let norm = ((bot_y - cur_p.y) / span_y).clamp(0.0, 1.0);
+                        let new_speed = 10.0_f32.powf(norm * 2.0 - 1.0).clamp(0.1, 10.0);
+                        out.speed_curve_update = Some((live_clip.id, pidx, new_speed));
+                    }
+                    ui.painter().circle_filled(*pt_pos, 3.6, Color32::WHITE);
+                    ui.painter().circle_stroke(
+                        *pt_pos,
+                        3.6,
+                        Stroke::new(1.2, rgb(EditorPalette::BRAND_CYAN)),
+                    );
                 }
             }
         });
@@ -3705,6 +3844,7 @@ pub(super) fn show_main_track_content(
     let TimelineClipPassOut {
         clicked_clip,
         clicked_clip_x,
+        right_clicked_clip,
         hovered_clip_band,
         mut over_any_clip,
         mut any_edge_hovered,
@@ -3713,7 +3853,15 @@ pub(super) fn show_main_track_content(
         volume_tooltip,
         started_body_drag,
         selected_borders,
+        speed_curve_update,
     } = clip_pass_out;
+
+    if let Some((sc_cid, pt_idx, new_speed)) = speed_curve_update {
+        let _ = state.update_clip_speed_curve_point(sc_cid, pt_idx, new_speed);
+    }
+    if let Some((rc_cid, rc_pos)) = right_clicked_clip {
+        open_timeline_clip_context_menu(state, ui_state, rc_cid, rc_pos);
+    }
 
     // --- Z-Pass 5: CapCut 10.0 Caption / Subtitle Track (`LVColor.Track_Brown` `#9C4937`, `r=4`) ---
     let mut selected_caption_borders: Vec<(Rect, bool)> = Vec::new();
@@ -5089,8 +5237,14 @@ pub(super) fn paint_timeline_clip(
             ui.set_clip_rect(vis_head);
             let fg = Color32::from_rgb(0xF0, 0xF0, 0xF0);
             let tc = ImportedMediaAsset::format_timecode(clip.duration_secs(), asset.fps);
+            let base_name = clip.meta.custom_label.as_deref().unwrap_or(&asset.file_name);
+            let display_name = if clip.meta.group_id.is_some() {
+                format!("[G] {base_name}")
+            } else {
+                base_name.to_owned()
+            };
             let name_w =
-                cleartype_text.measure_width(ui, &asset.file_name, 10.0, CtWeight::Regular, fg, pill_bg);
+                cleartype_text.measure_width(ui, &display_name, 10.0, CtWeight::Regular, fg, pill_bg);
             let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
             let pill_y = (head.min.y + 2.0).round();
             let pill_h = 14.0;
@@ -5107,7 +5261,7 @@ pub(super) fn paint_timeline_clip(
                 cleartype_text.paint_left_center_w(
                     ui,
                     Pos2::new(name_pill.min.x + 2.0, name_pill.center().y.round()),
-                    &asset.file_name,
+                    &display_name,
                     10.0,
                     CtWeight::Regular,
                     fg,

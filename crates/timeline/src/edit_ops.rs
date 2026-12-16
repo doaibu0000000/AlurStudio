@@ -3,7 +3,7 @@ use capcut_core::editor::{
     VideoInspectorTab, VideoTransform,
 };
 
-use crate::clip::{ClipQuickTools, TimelineClip, VOLUME_DB_MAX, VOLUME_DB_MIN};
+use crate::clip::{ClipExtendedMeta, ClipQuickTools, TimelineClip, VOLUME_DB_MAX, VOLUME_DB_MIN};
 use crate::track::{
     audio_track_index, audio_track_slot, is_audio_track_index, is_overlay_track_index,
     AudioTrackHeaderState, MainTrackHeaderState, OverlayTrackHeaderState, TimelineToolState,
@@ -346,6 +346,7 @@ impl EditorWorkspaceState {
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: ClipQuickTools::default(),
+                meta: ClipExtendedMeta::default(),
             };
             main_clips.insert(insert_pos, new_clip);
 
@@ -371,6 +372,7 @@ impl EditorWorkspaceState {
                 volume_db: 0.0,
                 disabled: false,
                 quick_tools: ClipQuickTools::default(),
+                meta: ClipExtendedMeta::default(),
             });
         }
 
@@ -570,6 +572,7 @@ impl EditorWorkspaceState {
                     volume_db: 0.0,
                     disabled: false,
                     quick_tools: ClipQuickTools::default(),
+                    meta: ClipExtendedMeta::default(),
                 });
                 cursor += clip_dur;
             }
@@ -664,6 +667,7 @@ impl EditorWorkspaceState {
                     volume_db: 0.0,
                     disabled: false,
                     quick_tools: ClipQuickTools::default(),
+                    meta: ClipExtendedMeta::default(),
                 });
                 cursor += clip_dur;
             }
@@ -814,6 +818,7 @@ impl EditorWorkspaceState {
             volume_db: clip.volume_db,
             disabled: clip.disabled,
             quick_tools: right_tools,
+            meta: clip.meta.clone_for_split(),
         };
         self.timeline_clips.insert(idx + 1, right);
         self.select_single_timeline_clip(right_id);
@@ -908,6 +913,7 @@ impl EditorWorkspaceState {
                         volume_db: clip.volume_db,
                         disabled: clip.disabled,
                         quick_tools: right_tools,
+                        meta: clip.meta.clone_for_split(),
                     };
                     self.timeline_clips.insert(i + 1, right);
                     new_right_ids.push(right_id);
@@ -966,6 +972,7 @@ impl EditorWorkspaceState {
             volume_db: clip.volume_db,
             disabled: clip.disabled,
             quick_tools: right_tools,
+            meta: clip.meta.clone_for_split(),
         };
         self.timeline_clips.insert(idx + 1, right);
         // CapCut 10.0 `Split (B)` (`media_1797166246972_188006fc.mp4` `split_10_12.png` vs `frame_20..22`):
@@ -1776,6 +1783,7 @@ impl EditorWorkspaceState {
             volume_db: VOLUME_DB_MIN,
             disabled: clip.disabled,
             quick_tools: freeze_tools,
+            meta: clip.meta.clone_for_split(),
         };
 
         if strictly_inside {
@@ -1801,6 +1809,7 @@ impl EditorWorkspaceState {
                 volume_db: clip.volume_db,
                 disabled: clip.disabled,
                 quick_tools: right_tools,
+                meta: clip.meta.clone_for_split(),
             };
             self.timeline_clips.insert(idx + 1, freeze_clip);
             self.timeline_clips.insert(idx + 2, right_clip);
@@ -1863,6 +1872,7 @@ impl EditorWorkspaceState {
                 volume_db: clip.volume_db,
                 disabled: clip.disabled,
                 quick_tools: audio_tools,
+                meta: ClipExtendedMeta::default(),
             });
             self.sync_overlay_tracks();
             Some(true)
@@ -1933,6 +1943,7 @@ impl EditorWorkspaceState {
                     volume_db: clip.volume_db,
                     disabled: clip.disabled,
                     quick_tools: seg_tools,
+                    meta: clip.meta.clone_for_split(),
                 },
             );
             created_ids.push(new_id);

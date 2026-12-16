@@ -650,6 +650,7 @@ fn blend_over(bg: Color32, r: u8, g: u8, b: u8, alpha: f32) -> Color32 {
 }
 
 /// Exact normalized `(x, w, y, h)` bar array extracted from CapCut 10.0 `wave.svg` (`48×19`, 44 bars).
+#[allow(clippy::approx_constant)]
 const WAVE_BARS: &[(f32, f32, f32, f32)] = &[
     (0.0, 0.0027, 0.27, 0.73),
     (0.0152, 0.0104, 0.27, 0.73),

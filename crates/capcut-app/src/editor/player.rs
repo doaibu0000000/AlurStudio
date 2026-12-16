@@ -3298,13 +3298,15 @@ pub(super) const PLAYER_EDIT_CURSOR_H: f32 = 20.0;
 
 /// Paints a textured quad rotated clockwise by `angle_rad` around `center`, with optional
 /// horizontal mirror flip (`Mirror`, `mirror_1.svg`).
-pub(super) fn paint_rotated_image_mirrored(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_rotated_image_cropped_mirrored(
     painter: &egui::Painter,
     texture_id: egui::TextureId,
     center: Pos2,
     size: Vec2,
     angle_rad: f32,
     mirror_h: bool,
+    crop_uv: Rect,
     tint: Color32,
 ) {
     if size.x <= 0.0 || size.y <= 0.0 {
@@ -3316,30 +3318,57 @@ pub(super) fn paint_rotated_image_mirrored(
     let rot = |lx: f32, ly: f32| -> Pos2 {
         Pos2::new(center.x + lx * c - ly * s, center.y + lx * s + ly * c)
     };
-    let (u0, u1) = if mirror_h { (1.0, 0.0) } else { (0.0, 1.0) };
+    let (u0, u1) = if mirror_h {
+        (crop_uv.max.x, crop_uv.min.x)
+    } else {
+        (crop_uv.min.x, crop_uv.max.x)
+    };
+    let v0 = crop_uv.min.y;
+    let v1 = crop_uv.max.y;
     let mut mesh = egui::Mesh::with_texture(texture_id);
     mesh.vertices.push(egui::epaint::Vertex {
         pos: rot(-hw, -hh),
-        uv: Pos2::new(u0, 0.0),
+        uv: Pos2::new(u0, v0),
         color: tint,
     });
     mesh.vertices.push(egui::epaint::Vertex {
         pos: rot(hw, -hh),
-        uv: Pos2::new(u1, 0.0),
+        uv: Pos2::new(u1, v0),
         color: tint,
     });
     mesh.vertices.push(egui::epaint::Vertex {
         pos: rot(hw, hh),
-        uv: Pos2::new(u1, 1.0),
+        uv: Pos2::new(u1, v1),
         color: tint,
     });
     mesh.vertices.push(egui::epaint::Vertex {
         pos: rot(-hw, hh),
-        uv: Pos2::new(u0, 1.0),
+        uv: Pos2::new(u0, v1),
         color: tint,
     });
     mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
     painter.add(Shape::mesh(mesh));
+}
+
+pub(super) fn paint_rotated_image_mirrored(
+    painter: &egui::Painter,
+    texture_id: egui::TextureId,
+    center: Pos2,
+    size: Vec2,
+    angle_rad: f32,
+    mirror_h: bool,
+    tint: Color32,
+) {
+    paint_rotated_image_cropped_mirrored(
+        painter,
+        texture_id,
+        center,
+        size,
+        angle_rad,
+        mirror_h,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        tint,
+    );
 }
 
 /// Paints a textured quad rotated clockwise by `angle_rad` around `center`.
@@ -3925,19 +3954,37 @@ fn paint_timeline_composited_layers(
         let eff_blend = clip.effective_blend_at(display_sample_secs);
         let layer_tint = Color32::from_white_alpha((eff_blend.effective_opacity() * 255.0).round() as u8);
         let draw_rect = apply_video_transform_rect(media_fit, src_w, &eff_tf);
+        let crop = clip.meta.crop;
+        let clip_uv = if crop.is_full() {
+            uv
+        } else {
+            Rect::from_min_max(Pos2::new(crop.left, crop.top), Pos2::new(crop.right, crop.bottom))
+        };
+        let eff_draw_rect = if crop.is_full() {
+            draw_rect
+        } else {
+            Rect::from_center_size(
+                draw_rect.center(),
+                Vec2::new(
+                    draw_rect.width() * (crop.right - crop.left).max(0.05),
+                    draw_rect.height() * (crop.bottom - crop.top).max(0.05),
+                ),
+            )
+        };
         if let Some(tex) = preview_tex {
             if visible_canvas_clip.is_positive() {
                 let clip_painter = ui.painter().with_clip_rect(visible_canvas_clip);
                 if eff_tf.rotate_deg.abs() < 1e-4 && !clip.quick_tools.mirror_h {
-                    clip_painter.image(tex.id(), draw_rect, uv, layer_tint);
+                    clip_painter.image(tex.id(), eff_draw_rect, clip_uv, layer_tint);
                 } else {
-                    paint_rotated_image_mirrored(
+                    paint_rotated_image_cropped_mirrored(
                         &clip_painter,
                         tex.id(),
-                        draw_rect.center(),
-                        draw_rect.size(),
+                        eff_draw_rect.center(),
+                        eff_draw_rect.size(),
                         eff_tf.rotate_deg.to_radians(),
                         clip.quick_tools.mirror_h,
+                        clip_uv,
                         layer_tint,
                     );
                 }

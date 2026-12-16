@@ -8,6 +8,9 @@ pub struct TimelineAudioClipSpec {
     pub trim_in_secs: f64,
     pub trim_out_secs: f64,
     pub gain: f32,
+    /// Optional real-time FFmpeg vocal isolation DSP (`None` = off, `Some(true)` = Keep vocal,
+    /// `Some(false)` = Remove vocal).
+    pub vocal_isolation: Option<bool>,
 }
 
 
