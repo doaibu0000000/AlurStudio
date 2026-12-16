@@ -459,6 +459,9 @@ pub struct EditorUiState {
     pub export_dialog: crate::export_dialog::ExportDialogState,
     /// Active background `Auto captions` / `Auto lyrics` recognition job (`Generating captions...`).
     auto_caption_job: Option<auto_captions_engine::AutoCaptionJob>,
+    /// Cached GPU texture for the 50 fps AlurStudio loading animation (`LVLoadingDialog.qml`).
+    loading_logo_tex: Option<egui::TextureHandle>,
+    loading_logo_frame: Option<u32>,
     /// Active inline caption text editor modal `(caption_clip_id, primary_text, bilingual_text)`.
     editing_caption_clip: Option<(u64, String, String)>,
     /// CapCut 10.0 `LVModalDialog` (`NativePopupViewModel`, `280×220`) shown when Export/Share

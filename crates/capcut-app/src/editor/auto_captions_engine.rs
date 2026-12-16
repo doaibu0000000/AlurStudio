@@ -14,7 +14,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 
@@ -63,23 +63,69 @@ pub(super) enum AutoCaptionOutcome {
     Cancelled,
 }
 
+/// Active stage of the CapCut 10.0 `LVLoadingDialog` auto-caption pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AutoCaptionStage {
+    Generating = 0,
+    Translating = 1,
+    IdentifyingFillers = 2,
+}
+
 /// Live background job handle owned by `EditorUiState` for the CapCut 10.0
-/// `"Generating captions..."` / `"Identifying filler words..."` progress dialog.
+/// `LVLoadingDialog` (`"Generating captions... 45%"` / `"Translating..."` / `"Identifying filler words..."`).
 pub(super) struct AutoCaptionJob {
     pub progress_permille: Arc<AtomicU32>,
+    pub stage_ceil_permille: Arc<AtomicU32>,
+    pub stage: Arc<AtomicU8>,
     pub cancel_flag: Arc<AtomicBool>,
-    pub identifying_fillers: Arc<AtomicBool>,
     pub rx: mpsc::Receiver<AutoCaptionOutcome>,
     pub is_lyrics: bool,
+    pub started_at: f64,
+    pub last_tick_at: f64,
+    pub displayed_permille: f32,
 }
 
 impl AutoCaptionJob {
-    pub(super) fn progress_fraction(&self) -> f32 {
-        (self.progress_permille.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0)
+    pub(super) fn stage(&self) -> AutoCaptionStage {
+        match self.stage.load(Ordering::Relaxed) {
+            1 => AutoCaptionStage::Translating,
+            2 => AutoCaptionStage::IdentifyingFillers,
+            _ => AutoCaptionStage::Generating,
+        }
     }
 
-    pub(super) fn is_identifying_fillers(&self) -> bool {
-        self.identifying_fillers.load(Ordering::Relaxed)
+    /// Advances smooth, strictly monotonic displayed percentage (`0..=99`) matching CapCut 10.0's
+    /// `LVLoadingDialog`: glides gently within the active stage ceiling so progress never stalls
+    /// or jumps backward, and accelerates smoothly whenever the worker pushes a higher milestone.
+    pub(super) fn advance_display_progress(&mut self, now: f64) -> u32 {
+        let dt = ((now - self.last_tick_at).clamp(0.0, 0.25)) as f32;
+        self.last_tick_at = now;
+
+        let real = self.progress_permille.load(Ordering::Relaxed).min(990) as f32;
+        let ceil = self
+            .stage_ceil_permille
+            .load(Ordering::Relaxed)
+            .clamp(real as u32, 990) as f32;
+
+        // Smooth ease toward real worker milestone OR gentle asymptotic creep up to `stage_ceil`.
+        let next = if self.displayed_permille < real {
+            let diff = real - self.displayed_permille;
+            let step = (diff * (dt * 6.0).clamp(0.08, 0.55)).max(diff.min(18.0 * dt + 2.0));
+            (self.displayed_permille + step).min(real)
+        } else if self.displayed_permille < ceil {
+            let rem = ceil - self.displayed_permille;
+            let creep_rate = if self.displayed_permille < 200.0 {
+                0.28
+            } else {
+                0.085
+            };
+            (self.displayed_permille + rem * creep_rate * dt).min(ceil)
+        } else {
+            self.displayed_permille
+        };
+
+        self.displayed_permille = next.max(self.displayed_permille).clamp(0.0, 990.0);
+        ((self.displayed_permille / 10.0).floor() as u32).min(99)
     }
 
     pub(super) fn cancel(&self) {
@@ -128,35 +174,47 @@ pub(super) fn collect_timeline_audio_sources(state: &EditorWorkspaceState) -> Ve
 pub(super) fn spawn_auto_captions_job(
     req: AutoCaptionRequest,
     ctx: egui::Context,
+    started_at: f64,
 ) -> AutoCaptionJob {
-    let progress_permille = Arc::new(AtomicU32::new(20));
+    let progress_permille = Arc::new(AtomicU32::new(10));
+    let stage_ceil_permille = Arc::new(AtomicU32::new(180));
+    let stage = Arc::new(AtomicU8::new(AutoCaptionStage::Generating as u8));
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let identifying_fillers = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
 
     let p_bg = Arc::clone(&progress_permille);
+    let ceil_bg = Arc::clone(&stage_ceil_permille);
+    let st_bg = Arc::clone(&stage);
     let c_bg = Arc::clone(&cancel_flag);
-    let f_bg = Arc::clone(&identifying_fillers);
     let is_lyrics = req.is_lyrics;
 
     thread::spawn(move || {
-        let outcome = run_auto_captions_pipeline(req, &p_bg, &c_bg, &f_bg, &ctx);
+        let outcome = run_auto_captions_pipeline(req, &p_bg, &ceil_bg, &st_bg, &c_bg, &ctx);
         let _ = tx.send(outcome);
         ctx.request_repaint();
     });
 
     AutoCaptionJob {
         progress_permille,
+        stage_ceil_permille,
+        stage,
         cancel_flag,
-        identifying_fillers,
         rx,
         is_lyrics,
+        started_at,
+        last_tick_at: started_at,
+        displayed_permille: 0.0,
     }
 }
 
+/// Monotonically advances worker progress (`0..=1000`) so displayed progress never jumps backwards.
 fn set_progress(progress: &AtomicU32, ctx: &egui::Context, permille: u32) {
-    progress.store(permille.min(1000), Ordering::Relaxed);
+    progress.fetch_max(permille.min(1000), Ordering::Relaxed);
     ctx.request_repaint();
+}
+
+fn set_stage_ceil(stage_ceil: &AtomicU32, ceil_permille: u32) {
+    stage_ceil.fetch_max(ceil_permille.min(990), Ordering::Relaxed);
 }
 
 fn hidden_cmd(program: &str) -> Command {
@@ -173,8 +231,9 @@ fn hidden_cmd(program: &str) -> Command {
 fn run_auto_captions_pipeline(
     req: AutoCaptionRequest,
     progress: &AtomicU32,
+    stage_ceil: &AtomicU32,
+    stage: &AtomicU8,
     cancel_flag: &AtomicBool,
-    identifying_fillers: &AtomicBool,
     ctx: &egui::Context,
 ) -> AutoCaptionOutcome {
     if req.sources.is_empty() {
@@ -186,7 +245,8 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Cancelled;
     }
 
-    set_progress(progress, ctx, 120);
+    set_progress(progress, ctx, 60);
+    set_stage_ceil(stage_ceil, 180);
 
     // Filter to clips whose files exist and actually have an audio stream.
     let valid_sources: Vec<CaptionAudioSource> = req
@@ -202,7 +262,7 @@ fn run_auto_captions_pipeline(
     }
 
     let wav_path = make_temp_wav_path();
-    let extract_ok = extract_timeline_mix_wav(&valid_sources, &wav_path);
+    let extract_ok = extract_timeline_mix_wav(&valid_sources, &wav_path, cancel_flag);
     if cancel_flag.load(Ordering::Relaxed) {
         let _ = std::fs::remove_file(&wav_path);
         return AutoCaptionOutcome::Cancelled;
@@ -214,7 +274,7 @@ fn run_auto_captions_pipeline(
         );
     }
 
-    set_progress(progress, ctx, 350);
+    set_progress(progress, ctx, 180);
     let samples = match read_wav_pcm16_mono(&wav_path) {
         Some(s) if !s.is_empty() => s,
         _ => {
@@ -233,7 +293,8 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
     }
 
-    set_progress(progress, ctx, 240);
+    set_progress(progress, ctx, 220);
+    set_stage_ceil(stage_ceil, 860);
 
     // 1. Primary native local `whisper.cpp` multilingual ASR (`whisper-cli.exe` + `ggml-small-q5_1.bin`),
     //    supporting all 50 CapCut languages (including Indonesian & `Auto detect`) with live progress.
@@ -260,7 +321,7 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Cancelled;
     }
 
-    set_progress(progress, ctx, 900);
+    set_progress(progress, ctx, 880);
 
     let used_stt = !stt_phrases.is_empty();
     let mut clips: Vec<CaptionClip> = if used_stt {
@@ -295,10 +356,12 @@ fn run_auto_captions_pipeline(
         return AutoCaptionOutcome::Failed("No speech recognized".to_owned());
     }
 
-    // Optional Bilingual captions (`pc_caption_menu_translate`): real translation for all 23
-    // CapCut bilingual target languages with clean offline fallback.
+    // Optional Bilingual captions (`pc_caption_menu_translate` + `pc_captions_translating`):
+    // real translation for all 23 CapCut bilingual target languages with clean offline fallback.
     if let Some(target_lang) = req.bilingual_language.as_deref() {
-        set_progress(progress, ctx, 920);
+        stage.store(AutoCaptionStage::Translating as u8, Ordering::Relaxed);
+        set_progress(progress, ctx, 900);
+        set_stage_ceil(stage_ceil, 960);
         let source_texts: Vec<String> = clips.iter().map(|c| c.text.clone()).collect();
         let translated = translate_captions_batch(
             &source_texts,
@@ -321,8 +384,9 @@ fn run_auto_captions_pipeline(
     let run_filler_scan = req.identify_filler_words && !req.is_lyrics;
     let mut filler_count = 0usize;
     if run_filler_scan {
-        identifying_fillers.store(true, Ordering::Relaxed);
+        stage.store(AutoCaptionStage::IdentifyingFillers as u8, Ordering::Relaxed);
         set_progress(progress, ctx, 950);
+        set_stage_ceil(stage_ceil, 990);
         filler_count = scan_captions_for_filler_words(&mut clips);
     }
 
@@ -366,7 +430,11 @@ fn probe_has_audio_stream(path: &Path) -> bool {
 }
 
 /// Mixes all active timeline audio segments at their exact timeline offsets into a 16 kHz mono WAV.
-fn extract_timeline_mix_wav(sources: &[CaptionAudioSource], out_wav: &Path) -> bool {
+fn extract_timeline_mix_wav(
+    sources: &[CaptionAudioSource],
+    out_wav: &Path,
+    cancel_flag: &AtomicBool,
+) -> bool {
     let mut cmd = hidden_cmd("ffmpeg");
     cmd.args(["-y", "-v", "error"]);
     for src in sources {
@@ -404,11 +472,9 @@ fn extract_timeline_mix_wav(sources: &[CaptionAudioSource], out_wav: &Path) -> b
 
     cmd.args(["-filter_complex", &filters.join(";")])
         .args(["-map", &out_label, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"])
-        .arg(out_wav)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .arg(out_wav);
 
-    cmd.status().is_ok_and(|s| s.success()) && out_wav.is_file()
+    run_cancellable_command(cmd, cancel_flag, 90) && out_wav.is_file()
 }
 
 /// Reads signed 16-bit PCM mono samples from a standard RIFF WAV file.
@@ -786,9 +852,9 @@ fn run_whisper_cpp_stt(
     let start_instant = std::time::Instant::now();
     loop {
         let pct = progress_arc.load(Ordering::Relaxed);
-        let mapped = 300 + (pct.min(100) * 580) / 100;
-        if mapped > progress.load(Ordering::Relaxed) {
-            progress.store(mapped, Ordering::Relaxed);
+        let mapped = 220 + (pct.min(100) * 650) / 100;
+        let prev = progress.fetch_max(mapped, Ordering::Relaxed);
+        if mapped > prev {
             ctx.request_repaint();
         }
         if cancel_flag.load(Ordering::Relaxed) || start_instant.elapsed().as_secs() > 240 {
@@ -1567,5 +1633,55 @@ mod tests {
 
         let (zh_idx, _) = detect_filler_word_indices("嗯 那个 我们开始吧");
         assert_eq!(zh_idx, vec![0, 1]);
+    }
+
+    #[test]
+    fn loading_dialog_progress_controller_is_strictly_monotonic_and_respects_stage_ceilings() {
+        let (_tx, rx) = mpsc::channel();
+        let progress = Arc::new(AtomicU32::new(60));
+        let stage_ceil = Arc::new(AtomicU32::new(180));
+        let stage = Arc::new(AtomicU8::new(AutoCaptionStage::Generating as u8));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let mut job = AutoCaptionJob {
+            progress_permille: Arc::clone(&progress),
+            stage_ceil_permille: Arc::clone(&stage_ceil),
+            stage: Arc::clone(&stage),
+            cancel_flag: Arc::clone(&cancel_flag),
+            rx,
+            is_lyrics: false,
+            started_at: 10.0,
+            last_tick_at: 10.0,
+            displayed_permille: 0.0,
+        };
+
+        assert_eq!(job.stage(), AutoCaptionStage::Generating);
+        let mut prev = 0u32;
+        for step in 1..=200 {
+            let t = 10.0 + step as f64 * 0.02;
+            let pct = job.advance_display_progress(t);
+            assert!(pct >= prev, "progress must never move backwards ({prev} -> {pct})");
+            assert!(pct <= 18, "must not exceed active stage ceiling 18%, got {pct}%");
+            prev = pct;
+        }
+        assert!(prev >= 6, "progress must advance smoothly through initial stage, got {prev}%");
+
+        // Advance worker milestone to whisper stage (45% -> ceiling 86%), then check Translating & Fillers stages.
+        progress.fetch_max(450, Ordering::Relaxed);
+        stage_ceil.fetch_max(860, Ordering::Relaxed);
+        for step in 201..=350 {
+            let t = 10.0 + step as f64 * 0.02;
+            let pct = job.advance_display_progress(t);
+            assert!(pct >= prev);
+            assert!(pct <= 86);
+            prev = pct;
+        }
+        assert!(prev >= 45, "display must reach 45% milestone cleanly, got {prev}%");
+
+        stage.store(AutoCaptionStage::Translating as u8, Ordering::Relaxed);
+        assert_eq!(job.stage(), AutoCaptionStage::Translating);
+        stage.store(AutoCaptionStage::IdentifyingFillers as u8, Ordering::Relaxed);
+        assert_eq!(job.stage(), AutoCaptionStage::IdentifyingFillers);
+        job.cancel();
+        assert!(cancel_flag.load(Ordering::Relaxed));
     }
 }
