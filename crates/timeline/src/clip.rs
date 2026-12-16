@@ -363,23 +363,35 @@ pub fn format_srt_timestamp(secs: f64) -> String {
     format!("{h:02}:{m:02}:{s:02},{ms:03}")
 }
 
-/// Formats timeline caption clips as standard UTF-8 `.srt` subtitle content.
+/// Formats timeline caption clips as standard UTF-8 `.srt` subtitle content matching CapCut 10.0
+/// `TESrtSubtitleWriter::writeSubtitle` (`cccreator.dll` `0x1808eff40`) + `SubtitleManagerImpl`
+/// (`videoeditor.dll` `0x1816271f2`): skips hidden and empty/whitespace-only clips, sorts
+/// chronologically, writes 1-based indices with `HH:MM:SS,mmm --> HH:MM:SS,mmm`, primary (+ optional
+/// bilingual) lines, and a blank line separator after each cue.
 #[must_use]
 pub fn format_captions_as_srt(clips: &[CaptionClip]) -> String {
-    let mut sorted: Vec<&CaptionClip> = clips.iter().filter(|c| !c.hidden).collect();
+    let mut sorted: Vec<&CaptionClip> = clips
+        .iter()
+        .filter(|c| !c.hidden && !c.text.trim().is_empty())
+        .collect();
     sorted.sort_by(|a, b| {
         a.start_secs
             .total_cmp(&b.start_secs)
+            .then_with(|| a.end_secs.total_cmp(&b.end_secs))
+            .then_with(|| a.lane_index.cmp(&b.lane_index))
             .then_with(|| a.id.cmp(&b.id))
     });
     let mut out = String::new();
     for (idx, clip) in sorted.iter().enumerate() {
-        let start = format_srt_timestamp(clip.start_secs);
-        let end = format_srt_timestamp(clip.end_secs.max(clip.start_secs + 0.1));
-        out.push_str(&format!("{}\n{start} --> {end}\n{}\n", idx + 1, clip.text));
+        let start_secs = clip.start_secs.max(0.0);
+        let end_secs = clip.end_secs.max(start_secs + 0.001);
+        let start = format_srt_timestamp(start_secs);
+        let end = format_srt_timestamp(end_secs);
+        out.push_str(&format!("{}\n{start} --> {end}\n{}\n", idx + 1, clip.text.trim()));
         if let Some(bi) = &clip.bilingual_text {
-            if !bi.trim().is_empty() {
-                out.push_str(bi.trim());
+            let bi_trimmed = bi.trim();
+            if !bi_trimmed.is_empty() {
+                out.push_str(bi_trimmed);
                 out.push('\n');
             }
         }
@@ -388,22 +400,31 @@ pub fn format_captions_as_srt(clips: &[CaptionClip]) -> String {
     out
 }
 
-/// Formats timeline caption clips as plain `.txt` lines (one block per caption).
+/// Formats timeline caption clips as plain UTF-8 `.txt` lines matching CapCut 10.0
+/// `TETxtSubtitleWriter::writeSubtitle` (`cccreator.dll` `0x1808f93a0`..`0x1808f94f5`): skips hidden
+/// and empty/whitespace-only clips, sorts chronologically, and writes pure text lines (`text\n`)
+/// with no timestamps, cue numbers, or blank lines.
 #[must_use]
 pub fn format_captions_as_txt(clips: &[CaptionClip]) -> String {
-    let mut sorted: Vec<&CaptionClip> = clips.iter().filter(|c| !c.hidden).collect();
+    let mut sorted: Vec<&CaptionClip> = clips
+        .iter()
+        .filter(|c| !c.hidden && !c.text.trim().is_empty())
+        .collect();
     sorted.sort_by(|a, b| {
         a.start_secs
             .total_cmp(&b.start_secs)
+            .then_with(|| a.end_secs.total_cmp(&b.end_secs))
+            .then_with(|| a.lane_index.cmp(&b.lane_index))
             .then_with(|| a.id.cmp(&b.id))
     });
     let mut out = String::new();
     for clip in sorted {
-        out.push_str(&clip.text);
+        out.push_str(clip.text.trim());
         out.push('\n');
         if let Some(bi) = &clip.bilingual_text {
-            if !bi.trim().is_empty() {
-                out.push_str(bi.trim());
+            let bi_trimmed = bi.trim();
+            if !bi_trimmed.is_empty() {
+                out.push_str(bi_trimmed);
                 out.push('\n');
             }
         }
