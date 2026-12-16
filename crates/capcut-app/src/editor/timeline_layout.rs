@@ -2144,6 +2144,7 @@ pub(super) fn scrub_timeline_playhead(
 pub(super) struct TimelineClipPassOut {
     pub(super) clicked_clip: Option<u64>,
     pub(super) clicked_clip_x: Option<f32>,
+    pub(super) right_clicked_clip: Option<(u64, Pos2)>,
     pub(super) hovered_clip_band: Option<(f32, f32)>,
     pub(super) over_any_clip: bool,
     pub(super) any_edge_hovered: bool,
@@ -2152,6 +2153,7 @@ pub(super) struct TimelineClipPassOut {
     pub(super) volume_tooltip: Option<(Pos2, String)>,
     pub(super) started_body_drag: Option<TimelineClipDragState>,
     pub(super) selected_borders: Vec<(Rect, Rect)>,
+    pub(super) speed_curve_update: Option<(u64, usize, f32)>,
 }
 
 /// CapCut 10.0 `MainTimeLine.qml` L606 (`multiSelectMoveThreshold: 4` on Win/macOS) &

@@ -9325,3 +9325,290 @@ fn caption_multiselect_border_rule_matches_capcut_10_rea() {
     assert!(caption_selection_uses_trim_handles(20, true, false));
     assert!(!caption_selection_uses_trim_handles(20, true, true));
 }
+
+#[test]
+fn capcut_10_timeline_clip_context_menu_parity_shortcuts_submenus_and_modals() {
+    // 1. Exact CapCut 10.0 structure: 33 top-level items, 5 dividers, `306×955` full height.
+    assert_eq!(TimelineClipMenuItem::ALL.len(), 33);
+    assert_eq!(
+        TimelineClipMenuItem::ALL
+            .iter()
+            .filter(|it| it.divider_before())
+            .count(),
+        5
+    );
+    assert!((TL_CTX_MENU_WIDTH - 306.0).abs() < 1e-4);
+    assert!((TL_CTX_MENU_FULL_HEIGHT - 957.0).abs() <= 2.5);
+
+    // 2. Single freshly-placed untrimmed online Video clip MUST match `media_1797409294801_77258d5c.png`
+    //    enable/disable matrix item-for-item!
+    let mut st = EditorWorkspaceState::new_project("ClipMenuParity", "C:/Drafts");
+    let v1 = st.add_imported_media(
+        "C:/Media/SahamSummary_video_no_watermark.mp4".to_owned(),
+        "SahamSummary_video_no_watermark.mp4".to_owned(),
+        MediaAssetKind::Video,
+        47.0,
+        1920,
+        1080,
+        30.0,
+        "15:09:59".to_owned(),
+    );
+    let v2 = st.add_imported_media(
+        "C:/Media/second.mp4".to_owned(),
+        "second.mp4".to_owned(),
+        MediaAssetKind::Video,
+        12.0,
+        1920,
+        1080,
+        30.0,
+        "15:10:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(v1, 0.0, 1.0, "15:10:01".to_owned()).unwrap();
+
+    let (flags, dyn_l) = compute_timeline_clip_menu_state(&st, &[c1], None, &[], |_| true);
+    // All enabled items in screenshot:
+    assert!(flags.edit_pilot);
+    assert!(flags.copy);
+    assert!(flags.cut);
+    assert!(flags.copy_attributes);
+    assert!(flags.delete);
+    assert!(flags.edit);
+    assert!(flags.generate_video);
+    assert!(flags.ai_edit);
+    assert!(flags.ai_extend);
+    assert!(flags.more_ai_tools);
+    assert!(flags.split_scenes);
+    assert!(flags.transcript);
+    assert!(flags.generate_audio);
+    assert!(flags.isolate_voice);
+    assert!(flags.extract_audio);
+    assert!(flags.create_compound_clip);
+    assert!(flags.save_preset);
+    assert!(flags.export_selected_clips);
+    assert!(flags.deactivate_clip);
+    assert!(flags.replace_clip);
+    assert!(flags.restore_lut);
+    assert!(flags.open_file_location);
+    assert!(flags.range);
+    assert!(flags.render);
+    // All 9 disabled items in screenshot:
+    assert!(!flags.paste_attributes, "Paste attributes disabled when clipboard empty");
+    assert!(!flags.sync_video_and_audio, "Sync disabled on single clip");
+    assert!(!flags.create_multi_camera_clip, "Multicam disabled on single clip");
+    assert!(!flags.group, "Group disabled on single clip");
+    assert!(!flags.ungroup, "Ungroup disabled when not grouped");
+    assert!(!flags.trim_clip, "Trim clip disabled on full untrimmed clip with no Range");
+    assert!(!flags.link_to_media, "Link to media disabled when file exists online");
+    assert!(!flags.edit_effects, "Edit effects disabled when no active effects");
+    assert!(!flags.show_variable_speed_animation, "Variable speed disabled when curve off");
+    assert!(!flags.edit_live_photo, "Apply as LIVE photo disabled on Video clip");
+    assert_eq!(TimelineClipMenuItem::DeactivateClip.label(dyn_l), "Deactivate clip");
+    assert_eq!(TimelineClipMenuItem::ExtractAudio.label(dyn_l), "Extract audio");
+    assert_eq!(
+        TimelineClipMenuItem::CreateCompoundClip.label(dyn_l),
+        "Create compound clip (subproject)"
+    );
+
+    // 3. Offline file flips `Link to media` ON and `Open file location` / `Split scenes` OFF.
+    let (offline_flags, _) = compute_timeline_clip_menu_state(&st, &[c1], None, &[], |_| false);
+    assert!(offline_flags.link_to_media);
+    assert!(!offline_flags.open_file_location);
+    assert!(!offline_flags.split_scenes);
+
+    // 4. Multi-selection enables `Sync video and audio`, `Create multi-camera clip`, `Group`.
+    let c2 = st.add_media_to_timeline(v2, 0.0, 1.0, "15:10:02".to_owned()).unwrap();
+    st.set_timeline_clip_selection(vec![c1, c2]);
+    let copied_attrs = st.copy_selected_clip_attributes();
+    let (multi_flags, _) =
+        compute_timeline_clip_menu_state(&st, &[c1, c2], copied_attrs.as_ref(), &[], |_| true);
+    assert!(multi_flags.paste_attributes);
+    assert!(multi_flags.sync_video_and_audio);
+    assert!(multi_flags.create_multi_camera_clip);
+    assert!(multi_flags.group);
+    assert!(!multi_flags.ungroup);
+
+    // 5. Export selected clips filters & normalizes start_secs to 0.0s!
+    let snap_c2 = crate::export_dialog::build_timeline_export_snapshot_for_clips(&st, Some(&[c2]));
+    assert_eq!(snap_c2.clips.len(), 1);
+    assert!((snap_c2.clips[0].start_secs - 0.0).abs() < 1e-4);
+    assert!((snap_c2.total_duration_secs - 12.0).abs() < 1e-4);
+
+    // 6. Live keyboard shortcuts (`Ctrl+Shift+C`, `Ctrl+Shift+V`, `Ctrl+G`, `Ctrl+Shift+G`, `Alt+G`,
+    //    `Alt+Shift+G`, `I`, `O`, `Shift+X`, `Alt+X`, `Ctrl+Shift+S`, `Shift+B`).
+    let ctx = egui::Context::default();
+    let mut ui_st = EditorUiState::default();
+    let press_key = |key: egui::Key, modifiers: egui::Modifiers| egui::RawInput {
+        events: vec![egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }],
+        ..Default::default()
+    };
+    let ctrl_shift = egui::Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+    let alt = egui::Modifiers { alt: true, ..Default::default() };
+    let alt_shift = egui::Modifiers { alt: true, shift: true, ..Default::default() };
+    let shift = egui::Modifiers { shift: true, ..Default::default() };
+
+    st.select_single_timeline_clip(c1);
+    ctx.run_ui(press_key(egui::Key::C, ctrl_shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(ui_st.copied_clip_attributes.is_some(), "Ctrl+Shift+C must copy attributes");
+
+    ctx.run_ui(press_key(egui::Key::V, ctrl_shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(ui_st.paste_attrs_modal.open, "Ctrl+Shift+V must open Paste attributes modal");
+    ui_st.paste_attrs_modal.open = false;
+
+    ctx.run_ui(press_key(egui::Key::S, ctrl_shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.audio_extracted, "Ctrl+Shift+S extracts audio");
+    let extracted_vid_gain = build_timeline_audio_specs(&st)
+        .into_iter()
+        .find(|s| s.clip_id == c1)
+        .unwrap()
+        .gain;
+    assert_eq!(extracted_vid_gain, 0.0, "Video clip with extracted audio must mute embedded audio stream");
+    ctx.run_ui(press_key(egui::Key::S, ctrl_shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(!st.selected_timeline_clip().unwrap().quick_tools.audio_extracted, "Ctrl+Shift+S restores audio");
+    let restored_vid_gain = build_timeline_audio_specs(&st)
+        .into_iter()
+        .find(|s| s.clip_id == c1)
+        .unwrap()
+        .gain;
+    assert!(restored_vid_gain > 0.5, "Restored audio must unmute embedded audio stream");
+
+    // Verify vocal isolation propagates into live audio specs (`Keep vocal`, `Remove vocal`, `Off`).
+    assert_eq!(st.set_selected_clips_vocal_isolation_mode(Some(true)), 1);
+    assert_eq!(
+        build_timeline_audio_specs(&st).into_iter().find(|s| s.clip_id == c1).unwrap().vocal_isolation,
+        Some(true)
+    );
+    assert_eq!(st.set_selected_clips_vocal_isolation_mode(Some(false)), 1);
+    assert_eq!(
+        build_timeline_audio_specs(&st).into_iter().find(|s| s.clip_id == c1).unwrap().vocal_isolation,
+        Some(false)
+    );
+    assert_eq!(st.set_selected_clips_vocal_isolation_mode(None), 1);
+    assert_eq!(
+        build_timeline_audio_specs(&st).into_iter().find(|s| s.clip_id == c1).unwrap().vocal_isolation,
+        None
+    );
+
+    st.set_timeline_clip_selection(vec![c1, c2]);
+    ctx.run_ui(press_key(egui::Key::G, ctrl), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(st.can_ungroup_selected_clips(), "Ctrl+G must group clips");
+    ctx.run_ui(press_key(egui::Key::G, ctrl_shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(!st.can_ungroup_selected_clips(), "Ctrl+Shift+G must ungroup clips");
+
+    st.set_timeline_clip_selection(vec![c1, c2]);
+    ctx.run_ui(press_key(egui::Key::G, alt), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(st.can_undo_compound_selection(), "Alt+G must create compound clip");
+    ctx.run_ui(press_key(egui::Key::G, alt_shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(!st.can_undo_compound_selection(), "Alt+Shift+G must dissolve compound clip");
+
+    let cur_first = st.timeline_clips[0].id;
+    st.select_single_timeline_clip(cur_first);
+    ctx.run_ui(press_key(egui::Key::X, shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(st.effective_timeline_range().is_some(), "Shift+X must select Range by clip");
+    ctx.run_ui(press_key(egui::Key::X, alt), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(st.effective_timeline_range().is_none(), "Alt+X must deselect Range");
+
+    ctx.run_ui(press_key(egui::Key::B, shift), |ui| {
+        dispatch_editor_shortcuts(ui, &mut st, &mut ui_st);
+    })
+    .textures_delta
+    .clear();
+    assert!(st.selected_timeline_clip().unwrap().has_variable_speed(), "Shift+B must enable curve speed");
+
+    // 7. EditPilot local command runner + AI edit local apply + FFmpeg arg builders.
+    let ep_msg = execute_editpilot_local_command("mirror", &mut st, &mut ui_st, ctx.clone(), 1.0);
+    assert!(ep_msg.contains("Mirror"));
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.mirror_h);
+
+    let ai_msg = apply_ai_edit_preset_or_prompt("Cinematic color grade", Some(cur_first), &mut st, &mut ui_st)
+        .expect("AI edit must apply");
+    assert!(ai_msg.contains("Cinematic"));
+    assert!(st.selected_timeline_clip().unwrap().has_active_effects());
+
+    assert!(!build_scene_detect_ffmpeg_args("C:/a.mp4", 1.0, 5.0, 0.32).is_empty());
+    assert!(!build_ai_extend_ffmpeg_args("C:/a.mp4", 4.0, 1.0, 2.0, AiExtendMethod::SmoothSlowMotion, std::path::Path::new("C:/out.mp4")).is_empty());
+    assert!(!build_generate_audio_ffmpeg_args(GenerateAudioKind::WhooshSfx, 2.0, std::path::Path::new("C:/out.wav")).is_empty());
+
+    // 8. Full headless render smoke test of context menu (all 6 submenus) + all 8 modals.
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    open_timeline_clip_context_menu(&mut st, &mut ui_st, cur_first, Pos2::new(300.0, 200.0));
+    assert!(ui_st.tl_clip_ctx_menu.open);
+    for sub in [
+        None,
+        Some(TimelineClipSubmenu::Edit),
+        Some(TimelineClipSubmenu::MoreAiTools),
+        Some(TimelineClipSubmenu::IsolateVoice),
+        Some(TimelineClipSubmenu::RestoreLut),
+        Some(TimelineClipSubmenu::Range),
+        Some(TimelineClipSubmenu::Render),
+    ] {
+        ui_st.tl_clip_ctx_menu.open_submenu = sub;
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(win), ..Default::default() }, |ui| {
+            show_timeline_clip_context_menu(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    }
+    ui_st.tl_clip_ctx_menu.close();
+
+    // Render all 8 modals headlessly to guarantee zero layout panics.
+    ui_st.paste_attrs_modal.open = true;
+    ui_st.editpilot_panel.open = true;
+    ui_st.ai_edit_panel.open = true;
+    ui_st.ai_extend_modal.open = true;
+    ui_st.crop_clip_modal.open = true;
+    ui_st.generate_audio_modal.open = true;
+    ui_st.save_preset_modal.open = true;
+    ui_st.trim_clip_modal.open = true;
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(win), ..Default::default() }, |ui| {
+        show_timeline_context_modals(ui, win, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+}

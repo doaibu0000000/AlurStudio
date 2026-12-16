@@ -116,6 +116,146 @@ impl ClipQuickTools {
     }
 }
 
+/// A single control point along a clip's variable/curve speed envelope (`Speed > Curve`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedCurvePoint {
+    /// Normalized position along clip duration (`0.0..=1.0`).
+    pub t: f32,
+    /// Playback speed multiplier (`0.1..=10.0`, default `1.0`).
+    pub speed: f32,
+}
+
+/// Non-destructive normalized crop rectangle (`Edit > Crop`, `0.0..=1.0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipCropRect {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Default for ClipCropRect {
+    fn default() -> Self {
+        Self {
+            left: 0.0,
+            top: 0.0,
+            right: 1.0,
+            bottom: 1.0,
+        }
+    }
+}
+
+impl ClipCropRect {
+    /// Returns `true` when the crop covers the entire frame with no inset.
+    #[must_use]
+    pub fn is_full(self) -> bool {
+        self.left <= 1e-4
+            && self.top <= 1e-4
+            && self.right >= 1.0 - 1e-4
+            && self.bottom >= 1.0 - 1e-4
+    }
+
+    /// Computes a centered crop rectangle for target aspect ratio `target_aspect = w / h`
+    /// inside a source frame of aspect ratio `source_aspect = src_w / src_h`.
+    #[must_use]
+    pub fn centered_for_aspect(source_aspect: f32, target_aspect: f32) -> Self {
+        if source_aspect <= 1e-4 || target_aspect <= 1e-4 {
+            return Self::default();
+        }
+        if (source_aspect - target_aspect).abs() <= 1e-3 {
+            return Self::default();
+        }
+        if target_aspect < source_aspect {
+            let w_norm = (target_aspect / source_aspect).clamp(0.1, 1.0);
+            let pad = (1.0 - w_norm) * 0.5;
+            Self {
+                left: pad,
+                top: 0.0,
+                right: 1.0 - pad,
+                bottom: 1.0,
+            }
+        } else {
+            let h_norm = (source_aspect / target_aspect).clamp(0.1, 1.0);
+            let pad = (1.0 - h_norm) * 0.5;
+            Self {
+                left: 0.0,
+                top: pad,
+                right: 1.0,
+                bottom: 1.0 - pad,
+            }
+        }
+    }
+}
+
+/// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations:
+/// `Group`/`Ungroup`, `Create compound clip (subproject)`, `Create multi-camera clip`,
+/// `Edit > Crop`, `Restore LUT`, `Edit effects`, and `Show variable speed animation`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipExtendedMeta {
+    /// Shared group ID assigned by `Group` (`Ctrl+G`).
+    pub group_id: Option<u64>,
+    /// Nested child clips when this clip is a Compound Clip (`Alt+G`), with `start_secs`
+    /// stored relative to the compound clip's `start_secs`.
+    pub compound_children: Vec<TimelineClip>,
+    /// Optional label override shown on the Timeline clip header (e.g. `"Compound clip 1"`).
+    pub custom_label: Option<String>,
+    /// Multi-camera angle clips when created via `Create multi-camera clip`.
+    pub multicam_angles: Vec<TimelineClip>,
+    /// Active camera angle index into `multicam_angles`.
+    pub active_multicam_idx: usize,
+    /// Non-destructive crop rectangle (`Edit > Crop`).
+    pub crop: ClipCropRect,
+    /// Whether variable/curve speed is enabled on this clip (`Shift+B` / `Speed > Curve`).
+    pub speed_curve_enabled: bool,
+    /// Control points for variable speed animation (`t in 0..=1`, `speed in 0.1..=10.0`).
+    pub speed_curve_points: Vec<SpeedCurvePoint>,
+    /// Uniform speed rate multiplier (`0.1..=100.0`, default `1.0`).
+    pub speed_rate: f32,
+    /// Per-clip `Restore LUT` display name (`None` = unapplied).
+    pub restore_lut: Option<String>,
+    /// Active applied effect/filter labels (e.g. `"AI edit: Cinematic"`, `"Relight"`).
+    pub active_effects: Vec<String>,
+}
+
+impl Default for ClipExtendedMeta {
+    fn default() -> Self {
+        Self {
+            group_id: None,
+            compound_children: Vec::new(),
+            custom_label: None,
+            multicam_angles: Vec::new(),
+            active_multicam_idx: 0,
+            crop: ClipCropRect::default(),
+            speed_curve_enabled: false,
+            speed_curve_points: Vec::new(),
+            speed_rate: 1.0,
+            restore_lut: None,
+            active_effects: Vec::new(),
+        }
+    }
+}
+
+impl ClipExtendedMeta {
+    /// Clones inheritable visual/speed/effect metadata for the right half of a split clip
+    /// (without duplicating nested compound children ownership).
+    #[must_use]
+    pub fn clone_for_split(&self) -> Self {
+        Self {
+            group_id: self.group_id,
+            compound_children: Vec::new(),
+            custom_label: self.custom_label.clone(),
+            multicam_angles: self.multicam_angles.clone(),
+            active_multicam_idx: self.active_multicam_idx,
+            crop: self.crop,
+            speed_curve_enabled: self.speed_curve_enabled,
+            speed_curve_points: self.speed_curve_points.clone(),
+            speed_rate: self.speed_rate,
+            restore_lut: self.restore_lut.clone(),
+            active_effects: self.active_effects.clone(),
+        }
+    }
+}
+
 /// A placed clip segment on the Timeline (`0` = main video track, `1..` = overlay video tracks
 /// stacked upward above the main track matching `MainTimeLineVideoTrack.qml`).
 #[derive(Debug, Clone, PartialEq)]
@@ -139,9 +279,63 @@ pub struct TimelineClip {
     pub disabled: bool,
     /// Per-clip CapCut 10.0 quick-toolbar flags & parameters.
     pub quick_tools: ClipQuickTools,
+    /// Extended CapCut 10.0 clip metadata (group, compound, multicam, crop, speed curve, LUT, effects).
+    pub meta: ClipExtendedMeta,
 }
 
 impl TimelineClip {
+    /// Returns `true` when this clip wraps nested child clips (`Create compound clip (subproject)`).
+    #[must_use]
+    pub fn is_compound(&self) -> bool {
+        !self.meta.compound_children.is_empty()
+    }
+
+    /// Returns `true` when this clip is a multi-camera clip (`>= 2` angles).
+    #[must_use]
+    pub fn is_multicam(&self) -> bool {
+        self.meta.multicam_angles.len() >= 2
+    }
+
+    /// Returns `true` when the clip has any active visual/video effects or adjustments (`Edit effects`).
+    #[must_use]
+    pub fn has_active_effects(&self) -> bool {
+        self.quick_tools.auto_adjust
+            || self.quick_tools.auto_removal
+            || self.quick_tools.stabilize
+            || self.quick_tools.enhance_quality
+            || self.quick_tools.reduce_image_noise
+            || self.quick_tools.optical_flow
+            || self.meta.restore_lut.is_some()
+            || !self.meta.active_effects.is_empty()
+            || !self.meta.crop.is_full()
+    }
+
+    /// Returns `true` when variable/curve speed is enabled (`Show variable speed animation`).
+    #[must_use]
+    pub fn has_variable_speed(&self) -> bool {
+        self.meta.speed_curve_enabled && self.meta.speed_curve_points.len() >= 2
+    }
+
+    /// Evaluates the clip's instantaneous playback speed multiplier at normalized position `norm_t` (`0..=1`).
+    #[must_use]
+    pub fn effective_speed_at(&self, norm_t: f32) -> f32 {
+        if !self.has_variable_speed() {
+            return self.meta.speed_rate.clamp(0.1, 100.0);
+        }
+        let t = norm_t.clamp(0.0, 1.0);
+        let pts = &self.meta.speed_curve_points;
+        if t <= pts[0].t {
+            return pts[0].speed.clamp(0.1, 10.0);
+        }
+        for win in pts.windows(2) {
+            if t <= win[1].t {
+                let span = (win[1].t - win[0].t).max(1e-5);
+                let u = ((t - win[0].t) / span).clamp(0.0, 1.0);
+                return (win[0].speed + (win[1].speed - win[0].speed) * u).clamp(0.1, 10.0);
+            }
+        }
+        pts.last().map_or(1.0, |p| p.speed.clamp(0.1, 10.0))
+    }
     /// Active duration of the clip on the Timeline.
     #[must_use]
     pub fn duration_secs(&self) -> f64 {

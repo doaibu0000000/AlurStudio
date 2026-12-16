@@ -908,6 +908,9 @@ pub struct ExportDialogState {
     /// (`VECreator.dll` `0x184718013` + `export_captions_qml.qml:23-26`):
     /// `true` only when the timeline contains at least one visible, non-empty caption clip.
     pub captions_export_available: bool,
+    /// Optional clip ID filter set by Timeline `"Export selected clips"` (normalized to `t = 0.0`).
+    /// Cleared to `None` whenever exporting the full project.
+    pub selected_clip_ids: Option<Vec<u64>>,
     subtitle_prefs_loaded: bool,
     resolution_user_modified: bool,
     title_user_modified: bool,
@@ -936,6 +939,7 @@ impl Default for ExportDialogState {
             audio_export_available: true,
             gif_export_available: true,
             captions_export_available: true,
+            selected_clip_ids: None,
             subtitle_prefs_loaded: false,
             resolution_user_modified: false,
             title_user_modified: false,
@@ -1034,7 +1038,49 @@ impl ExportDialogState {
         self.custom_cover_path = None;
         self.cover_texture = None;
         self.cover_rx = None;
+        self.selected_clip_ids = None;
         self.open = true;
+    }
+
+    /// Initializes and opens the Export modal scoped strictly to `clip_ids` (`Export selected clips`).
+    pub fn open_for_selected_clips(&mut self, state: &EditorWorkspaceState, clip_ids: &[u64]) {
+        self.open_for_project(state);
+        let valid: Vec<u64> = clip_ids
+            .iter()
+            .copied()
+            .filter(|id| state.timeline_clips.iter().any(|c| c.id == *id))
+            .collect();
+        if valid.is_empty() {
+            return;
+        }
+        let snap = build_timeline_export_snapshot_for_clips(state, Some(&valid));
+        self.selected_clip_ids = Some(valid.clone());
+        self.gif_export_available = timeline_supports_gif_export(snap.total_duration_secs);
+        if !self.gif_export_available {
+            self.settings.gif_enabled = false;
+        }
+        self.audio_export_available = snap.clips.iter().any(|c| c.include_audio);
+        if !self.audio_export_available {
+            self.settings.audio_enabled = false;
+        }
+        if let Some(lead) = state.timeline_clips.iter().find(|c| c.id == valid[0]) {
+            if let Some(asset) = state.media_by_id(lead.media_id) {
+                let stem = Path::new(&asset.file_name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&asset.file_name);
+                let clean = sanitize_export_title(stem);
+                if !clean.is_empty() {
+                    self.project_title = clean;
+                    self.settings.title = deduplicate_export_title_for_settings(
+                        &self.settings.export_dir,
+                        &self.project_title,
+                        &self.settings,
+                    );
+                }
+            }
+            self.cover_time_secs = lead.start_secs.clamp(0.0, state.timeline_duration_secs());
+        }
     }
 
     /// Refreshes automatic filename deduplication (`1215` -> `1215(1)`) against the active output
@@ -1810,8 +1856,25 @@ pub fn format_duration_short(secs: f64) -> String {
 /// Captures an immutable snapshot of all active timeline clips ready for background FFmpeg export.
 #[must_use]
 pub fn build_timeline_export_snapshot(state: &EditorWorkspaceState) -> ExportTimelineSnapshot {
+    build_timeline_export_snapshot_for_clips(state, None)
+}
+
+/// Captures an immutable snapshot of active timeline clips — either the entire timeline (`None`)
+/// or strictly the selected clip IDs (`Some(ids)`, shifted cleanly so the earliest clip starts at `0.0s`).
+#[must_use]
+pub fn build_timeline_export_snapshot_for_clips(
+    state: &EditorWorkspaceState,
+    filter_clip_ids: Option<&[u64]>,
+) -> ExportTimelineSnapshot {
     let mut clips: Vec<ExportClipItem> = Vec::new();
+    let mut min_start = f64::INFINITY;
+    let mut max_end = 0.0_f64;
     for clip in &state.timeline_clips {
+        if let Some(allowed) = filter_clip_ids
+            && !allowed.contains(&clip.id)
+        {
+            continue;
+        }
         if clip.disabled {
             continue;
         }
@@ -1833,13 +1896,17 @@ pub fn build_timeline_export_snapshot(state: &EditorWorkspaceState) -> ExportTim
         if !include_video && !include_audio {
             continue;
         }
+        let s = clip.start_secs.max(0.0);
+        let d = clip.duration_secs().max(0.05);
+        min_start = min_start.min(s);
+        max_end = max_end.max(s + d);
         clips.push(ExportClipItem {
             path: PathBuf::from(&asset.path),
             kind: asset.kind,
             track_index: clip.track_index,
-            start_secs: clip.start_secs.max(0.0),
+            start_secs: s,
             trim_in_secs: clip.trim_in_secs.max(0.0),
-            duration_secs: clip.duration_secs().max(0.05),
+            duration_secs: d,
             volume_linear,
             include_video,
             include_audio,
@@ -1849,6 +1916,14 @@ pub fn build_timeline_export_snapshot(state: &EditorWorkspaceState) -> ExportTim
             source_h: asset.height.max(2),
         });
     }
+    let total_duration_secs = if filter_clip_ids.is_some() && min_start.is_finite() {
+        for c in &mut clips {
+            c.start_secs = (c.start_secs - min_start).max(0.0);
+        }
+        (max_end - min_start).max(0.1)
+    } else {
+        state.timeline_duration_secs().max(0.1)
+    };
     clips.sort_by(|a, b| {
         a.track_index
             .cmp(&b.track_index)
@@ -1856,7 +1931,7 @@ pub fn build_timeline_export_snapshot(state: &EditorWorkspaceState) -> ExportTim
     });
     ExportTimelineSnapshot {
         clips,
-        total_duration_secs: state.timeline_duration_secs().max(0.1),
+        total_duration_secs,
         canvas_aspect_ratio: resolve_project_aspect_ratio(state),
     }
 }
@@ -2793,7 +2868,8 @@ fn start_export_job(
     ctx: egui::Context,
 ) {
     dialog.settings.title = clean_export_title_on_blur(&dialog.settings.title);
-    let snapshot = build_timeline_export_snapshot(state);
+    let snapshot =
+        build_timeline_export_snapshot_for_clips(state, dialog.selected_clip_ids.as_deref());
     let caption_clips: Vec<timeline::CaptionClip> = if state.caption_track_hidden {
         Vec::new()
     } else {

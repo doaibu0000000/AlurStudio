@@ -2635,3 +2635,223 @@ fn caption_multitrack_move_insert_compact_trim_past_video_and_player_transform_m
     assert!((fc1.effective_fixed_width_norm(&st.caption_style).unwrap() - 0.45).abs() < 1e-5);
     assert!((fc3.effective_fixed_width_norm(&st.caption_style).unwrap() - 0.72).abs() < 1e-5);
 }
+
+#[test]
+fn capcut_10_timeline_clip_menu_domain_ops_all_work_with_undo() {
+    let mut st = EditorWorkspaceState::new_project("MenuTest", "C:/Drafts");
+    let v1 = st.add_imported_media(
+        "C:/Media/clip1.mp4".to_owned(),
+        "clip1.mp4".to_owned(),
+        MediaAssetKind::Video,
+        20.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let v2 = st.add_imported_media(
+        "C:/Media/clip2.mp4".to_owned(),
+        "clip2.mp4".to_owned(),
+        MediaAssetKind::Video,
+        10.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:01".to_owned(),
+    );
+    let p1 = st.add_imported_media(
+        "C:/Media/photo.png".to_owned(),
+        "photo.png".to_owned(),
+        MediaAssetKind::Photo,
+        5.0,
+        1080,
+        1080,
+        30.0,
+        "12:00:02".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(v1, 0.0, 1.0, "12:00:03".to_owned()).unwrap();
+    st.timeline_playhead_secs = 20.0;
+    let c2 = st.add_media_to_timeline(v2, 0.0, 1.0, "12:00:04".to_owned()).unwrap();
+
+    // 1. Copy attributes + selective Paste attributes (Maintain vs StretchToFit) + Undo
+    st.select_single_timeline_clip(c1);
+    {
+        let clip1 = st.selected_timeline_clip_mut().unwrap();
+        clip1.transform.scale_x = 140.0;
+        clip1.transform.scale_y = 140.0;
+        clip1.transform.rotate_deg = 15.0;
+        clip1.blend.opacity = 75.0;
+        clip1.volume_db = -6.0;
+        clip1.quick_tools.auto_adjust = true;
+        clip1.meta.restore_lut = Some("CineTeal".to_owned());
+        clip1.transform_keyframes.scale_x = vec![
+            capcut_core::editor::ScalarKeyframe { offset_secs: 0.0, value: 100.0 },
+            capcut_core::editor::ScalarKeyframe { offset_secs: 10.0, value: 150.0 },
+        ];
+    }
+    let attrs = st.copy_selected_clip_attributes().expect("copy attrs");
+    assert!(attrs.has_keyframes());
+    st.select_single_timeline_clip(c2);
+    let sel = PasteAttributesSelection {
+        transform: true,
+        blend: true,
+        crop: false,
+        visual_effects: true,
+        restore_lut: true,
+        audio: false,
+        speed: false,
+        keyframe_timing: KeyframeTimingMode::StretchToFit,
+    };
+    assert_eq!(st.paste_attributes_to_selected_clips(&attrs, sel), 1);
+    let pasted = st.selected_timeline_clip().unwrap();
+    assert!((pasted.transform.scale_x - 140.0).abs() < 1e-4);
+    assert!((pasted.blend.opacity - 75.0).abs() < 1e-4);
+    assert!((pasted.volume_db - 0.0).abs() < 1e-4, "audio unchecked must stay untouched");
+    assert_eq!(pasted.meta.restore_lut.as_deref(), Some("CineTeal"));
+    // StretchToFit scales keyframe at 10.0s (half of 20s) to 5.0s (half of 10s)!
+    assert_eq!(pasted.transform_keyframes.scale_x.len(), 2);
+    assert!((pasted.transform_keyframes.scale_x[1].offset_secs - 5.0).abs() < 1e-3);
+    assert!(st.undo_timeline());
+    assert!((st.timeline_clips.iter().find(|c| c.id == c2).unwrap().transform.scale_x - 100.0).abs() < 1e-4);
+
+    // 2. Group (`Ctrl+G`) & Ungroup (`Ctrl+Shift+G`) + automatic group-wide selection + Undo
+    st.select_single_timeline_clip(c1);
+    assert!(!st.can_group_selected_clips());
+    assert!(!st.can_ungroup_selected_clips());
+    st.set_timeline_clip_selection(vec![c1, c2]);
+    assert!(st.can_group_selected_clips());
+    let gid = st.group_selected_timeline_clips().expect("group clips");
+    assert!(!st.can_group_selected_clips(), "already in same group");
+    assert!(st.can_ungroup_selected_clips());
+    // Selecting just c1 automatically pulls in c2!
+    st.select_single_timeline_clip(c1);
+    let sel_after = st.selected_timeline_clip_ids_effective();
+    assert!(sel_after.contains(&c1) && sel_after.contains(&c2));
+    assert_eq!(st.timeline_clips.iter().find(|c| c.id == c2).unwrap().meta.group_id, Some(gid));
+    assert!(st.ungroup_selected_timeline_clips());
+    assert!(!st.can_ungroup_selected_clips());
+    assert!(st.undo_timeline());
+    assert!(st.can_ungroup_selected_clips());
+    assert!(st.ungroup_selected_timeline_clips());
+
+    // 3. Create compound clip (`Alt+G`) -> move -> Undo compound clip (`Alt+Shift+G`)
+    st.set_timeline_clip_selection(vec![c1, c2]);
+    let comp_id = st.create_compound_clip_from_selection().expect("create compound");
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(st.can_undo_compound_selection());
+    assert!(st.timeline_clips[0].is_compound());
+    st.timeline_clips[0].start_secs = 4.0;
+    let restored = st.undo_compound_clip_selected();
+    assert_eq!(restored.len(), 2);
+    assert!(!st.can_undo_compound_selection());
+    let min_start = st.timeline_clips.iter().map(|c| c.start_secs).fold(f64::INFINITY, f64::min);
+    assert!((min_start - 4.0).abs() < 1e-4, "dissolved children must inherit compound clip start");
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips[0].id, comp_id);
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 2);
+
+    // 4. Create multi-camera clip -> switch angle -> flatten
+    let ids_now: Vec<u64> = st.timeline_clips.iter().map(|c| c.id).collect();
+    st.set_timeline_clip_selection(ids_now);
+    let mc_id = st.create_multicam_clip_from_selection().expect("create multicam");
+    assert!(st.timeline_clips[0].is_multicam());
+    assert_eq!(st.timeline_clips[0].media_id, v1);
+    assert!(st.switch_multicam_angle(mc_id, 1));
+    assert_eq!(st.timeline_clips[0].media_id, v2);
+    assert!(st.flatten_multicam_clip(mc_id));
+    assert!(!st.timeline_clips[0].is_multicam());
+    assert!(st.undo_timeline());
+    assert!(st.undo_timeline());
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 2);
+
+    // 5. Split scenes at real source cut times + atomic Undo
+    let main_cid = st.timeline_clips[0].id;
+    let parts = st.split_timeline_clip_at_source_times(main_cid, &[5.0, 5.05, 12.0, 19.99]);
+    assert_eq!(parts, 3, "5.05 deduplicated and 19.99 too close to end");
+    assert_eq!(st.timeline_clips.len(), 4);
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 2);
+
+    // 6. Crop + Trim clip window + Replace clip + Vocal isolation + Restore LUT + Variable speed curve
+    st.select_single_timeline_clip(main_cid);
+    assert!(!st.can_trim_clip_dialog(main_cid), "full untrimmed clip without Range must disable Trim clip");
+    let crop_1_1 = ClipCropRect::centered_for_aspect(16.0 / 9.0, 1.0);
+    assert!(!crop_1_1.is_full());
+    assert!(st.apply_crop_to_selected_clip(crop_1_1));
+    assert!(st.selected_timeline_clip().unwrap().has_active_effects());
+
+    assert!(st.set_clip_source_trim_window(main_cid, 2.0, 14.0));
+    assert!(st.can_trim_clip_dialog(main_cid), "trimmed clip with handles must enable Trim clip");
+    assert!((st.selected_timeline_clip().unwrap().duration_secs() - 12.0).abs() < 1e-4);
+
+    assert!(st.replace_timeline_clip_media(main_cid, v2));
+    assert_eq!(st.selected_timeline_clip().unwrap().media_id, v2);
+    assert!((st.selected_timeline_clip().unwrap().duration_secs() - 10.0).abs() < 1e-4, "clamped to v2 duration");
+
+    assert_eq!(st.set_selected_clips_vocal_isolation_mode(Some(false)), 1);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation);
+    assert!(!st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation_keep);
+    assert_eq!(st.set_selected_clips_vocal_isolation_mode(Some(true)), 1);
+    assert!(st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation_keep);
+    assert_eq!(st.set_selected_clips_vocal_isolation_mode(None), 1);
+    assert!(!st.selected_timeline_clip().unwrap().quick_tools.vocal_isolation);
+
+    assert_eq!(st.apply_selected_clips_restore_lut(Some("Rec709".to_owned())), 1);
+    assert_eq!(st.selected_timeline_clip().unwrap().meta.restore_lut.as_deref(), Some("Rec709"));
+
+    assert!(!st.selected_timeline_clip().unwrap().has_variable_speed());
+    assert!(st.set_selected_clip_variable_speed(true));
+    assert!(st.selected_timeline_clip().unwrap().has_variable_speed());
+    assert!(st.update_clip_speed_curve_point(main_cid, 2, 3.5));
+    assert!((st.selected_timeline_clip().unwrap().effective_speed_at(0.5) - 3.5).abs() < 1e-3);
+
+    // 7. Range (`I`, `O`, `Shift+X`, `Alt+X`) + Pre-render range merging
+    st.set_timeline_range_in(1.5);
+    st.set_timeline_range_out(6.5);
+    assert_eq!(st.effective_timeline_range(), Some((1.5, 6.5)));
+    assert!(st.select_timeline_range_by_selected_clips());
+    assert!(st.clear_timeline_range());
+    assert_eq!(st.effective_timeline_range(), None);
+
+    st.add_prerendered_range(0.0, 5.0);
+    st.add_prerendered_range(4.98, 9.0);
+    st.add_prerendered_range(12.0, 15.0);
+    assert_eq!(st.prerendered_ranges.len(), 2);
+    assert!((st.prerendered_ranges[0].1 - 9.0).abs() < 1e-4);
+
+    // 8. Edit > Apply as a LIVE photo (Photo only!)
+    assert!(!st.apply_live_photo_motion_selected_clip(), "must reject Video clip");
+    let photo_cid = st.add_media_to_timeline(p1, 0.0, 1.0, "12:00:10".to_owned()).unwrap();
+    st.select_single_timeline_clip(photo_cid);
+    assert!(st.apply_live_photo_motion_selected_clip());
+    assert_eq!(st.selected_timeline_clip().unwrap().transform_keyframes.scale_x.len(), 2);
+
+    // 9. Pure-Rust audio cross-correlation (`Sync video and audio`) recovers exact lag
+    let mut ref_env = vec![0.02_f32; 400]; // 4.0s at 100 Hz
+    let mut sec_env = vec![0.02_f32; 300]; // 3.0s at 100 Hz
+    for i in 0..40 {
+        let pulse = ((i as f32) * 0.25).sin().abs() * 0.9;
+        ref_env[125 + i] = pulse; // peak starts at 1.25s in reference
+        sec_env[i] = pulse;       // peak starts at 0.00s in secondary -> lag = +1.25s
+    }
+    let (lag, conf) = estimate_audio_sync_lag_secs(&ref_env, &sec_env, 100.0, 3.0)
+        .expect("must detect synthetic audio sync peak");
+    assert!((lag - 1.25).abs() <= 0.02, "expected lag ~1.25s, got {lag}");
+    assert!(conf > 0.9, "expected strong correlation, got {conf}");
+    assert!(st.apply_audio_sync_position(photo_cid, 2.25));
+    assert!(!st.timeline.main_track_magnet, "syncing main track clip disables main track magnet");
+
+    // 10. SavedClipPreset JSON round-trip & apply
+    let lead = st.timeline_clips.iter().find(|c| c.id == main_cid).unwrap();
+    let preset = SavedClipPreset::from_clip("My \"Cine\" Look".to_owned(), lead, true, true, true, true);
+    let json = serialize_clip_presets_json(std::slice::from_ref(&preset));
+    let parsed = parse_clip_presets_json(&json);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].name, "My \"Cine\" Look");
+    assert_eq!(parsed[0].restore_lut.as_deref(), Some("Rec709"));
+    st.select_single_timeline_clip(photo_cid);
+    assert_eq!(st.apply_saved_preset_to_selected_clips(&parsed[0]), 1);
+    assert_eq!(st.selected_timeline_clip().unwrap().meta.restore_lut.as_deref(), Some("Rec709"));
+}

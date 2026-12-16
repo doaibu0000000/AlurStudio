@@ -540,7 +540,7 @@ pub(super) fn execute_delete_media_now(
 
 /// Paints CapCut 10.0's `25×12` purple-indigo `[Free]` badge pill (`VEShortcutMenuItem.qml:49-59`,
 /// `frame_002.png`, `frame_040.png`) at `left_center`, dimmed to `0.22` opacity when disabled.
-fn paint_free_badge_pill(
+pub(super) fn paint_free_badge_pill(
     ui: &egui::Ui,
     left_center: Pos2,
     enabled: bool,
@@ -598,7 +598,7 @@ fn paint_free_badge_pill(
 
 /// Paints a CapCut 10.0 `LVMenu` surface card (`#303030`, `r=8`, outer `#242424`, inner `#3A3A3D`,
 /// soft drop shadow).
-fn paint_lv_menu_shell(painter: &egui::Painter, rect: Rect) {
+pub(super) fn paint_lv_menu_shell(painter: &egui::Painter, rect: Rect) {
     let shadow = egui::Shadow {
         offset: [0, 10],
         blur: 28,
@@ -1529,7 +1529,7 @@ pub(super) fn show_media_delete_confirm_dialog(
     }
 }
 
-fn ensure_media_ctx_async_sender(
+pub(super) fn ensure_media_ctx_async_sender(
     ui_state: &mut EditorUiState,
 ) -> mpsc::Sender<MediaContextAsyncResult> {
     if let Some(ref tx) = ui_state.media_ctx_async_tx {
@@ -1683,7 +1683,7 @@ fn open_via_sh_open_folder_and_select_items(win_path: &str) -> bool {
 }
 
 /// Opens a native Windows file picker for `.cube`/`.3dl` LUT files on a background thread.
-fn pick_lut_file_async(
+pub(super) fn pick_lut_file_async(
     media_ids: Vec<u64>,
     tx: mpsc::Sender<MediaContextAsyncResult>,
     ctx: egui::Context,
@@ -1701,7 +1701,7 @@ fn pick_lut_file_async(
 }
 
 /// Opens a native Windows file picker for relinking an offline/missing media file.
-fn pick_relink_media_file_async(
+pub(super) fn pick_relink_media_file_async(
     media_id: u64,
     tx: mpsc::Sender<MediaContextAsyncResult>,
     ctx: egui::Context,

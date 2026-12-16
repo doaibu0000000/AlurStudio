@@ -376,11 +376,19 @@ impl ActiveAudioClipStream {
             Condvar::new(),
         ));
         let r_path = spec.path.clone();
+        let r_vocal_iso = spec.vocal_isolation;
         let r_stop = Arc::clone(&stop);
         let r_child = child.clone();
         let r_queue = Arc::clone(&queue);
         let reader = std::thread::spawn(move || {
-            run_clip_audio_reader(&r_path, src_seek_secs, &r_stop, &r_child, &r_queue);
+            run_clip_audio_reader(
+                &r_path,
+                src_seek_secs,
+                r_vocal_iso,
+                &r_stop,
+                &r_child,
+                &r_queue,
+            );
         });
         Self {
             clip_id: spec.clip_id,
@@ -480,30 +488,40 @@ impl Drop for ActiveAudioClipStream {
 fn run_clip_audio_reader(
     path: &str,
     src_seek_secs: f64,
+    vocal_isolation: Option<bool>,
     stop: &AtomicBool,
     child_handle: &ChildHandle,
     queue: &(Mutex<ActiveAudioClipQueue>, Condvar),
 ) {
     let (lock, cv) = queue;
     let seek = format!("{:.3}", src_seek_secs.max(0.0));
-    let Ok(mut child) = hidden_ffmpeg()
-        .args([
-            "-v",
-            "error",
-            "-analyzeduration",
-            "200000",
-            "-probesize",
-            "500000",
-            "-threads",
-            "0",
-            "-fflags",
-            "nobuffer",
-            "-ss",
-            &seek,
-            "-i",
-            path,
-            "-vn",
-        ])
+    let mut cmd = hidden_ffmpeg();
+    cmd.args([
+        "-v",
+        "error",
+        "-analyzeduration",
+        "200000",
+        "-probesize",
+        "500000",
+        "-threads",
+        "0",
+        "-fflags",
+        "nobuffer",
+        "-ss",
+        &seek,
+        "-i",
+        path,
+        "-vn",
+    ]);
+    if let Some(keep_vocal) = vocal_isolation {
+        let af = if keep_vocal {
+            "highpass=f=180,lowpass=f=3800,afftdn"
+        } else {
+            "pan=stereo|c0=c0-c1|c1=c1-c0"
+        };
+        cmd.args(["-af", af]);
+    }
+    let Ok(mut child) = cmd
         .args(["-f", "s16le", "-ac", "2", "-ar", "44100", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -524,11 +524,20 @@ pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<Ti
             if !matches!(asset.kind, MediaAssetKind::Video | MediaAssetKind::Audio) {
                 return None;
             }
-            let gain = if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
+            let extracted_video_muted =
+                clip.quick_tools.audio_extracted && !clip.quick_tools.is_extracted_audio;
+            let gain = if clip.disabled
+                || extracted_video_muted
+                || state.is_track_audio_silenced(clip.track_index)
+            {
                 0.0
             } else {
                 clip.volume_linear_gain()
             };
+            let vocal_isolation = clip
+                .quick_tools
+                .vocal_isolation
+                .then_some(clip.quick_tools.vocal_isolation_keep);
             Some(TimelineAudioClipSpec {
                 clip_id: clip.id,
                 path: asset.path.clone(),
@@ -537,6 +546,7 @@ pub(super) fn build_timeline_audio_specs(state: &EditorWorkspaceState) -> Vec<Ti
                 trim_in_secs: clip.trim_in_secs,
                 trim_out_secs: clip.trim_out_secs,
                 gain,
+                vocal_isolation,
             })
         })
         .collect();
@@ -550,7 +560,12 @@ pub(super) fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u6
         .timeline_clips
         .iter()
         .map(|clip| {
-            let gain = if clip.disabled || state.is_track_audio_silenced(clip.track_index) {
+            let extracted_video_muted =
+                clip.quick_tools.audio_extracted && !clip.quick_tools.is_extracted_audio;
+            let gain = if clip.disabled
+                || extracted_video_muted
+                || state.is_track_audio_silenced(clip.track_index)
+            {
                 0.0
             } else {
                 clip.volume_linear_gain()
@@ -1129,17 +1144,185 @@ pub(super) fn dispatch_editor_shortcuts(
             }
             ui.ctx().request_repaint();
         }
+    } else if pressed("tl_in_point") {
+        state.set_timeline_range_in(state.timeline_playhead_secs);
+        ui_state.show_timeline_toast("In point set", now);
+    } else if pressed("tl_out_point") {
+        state.set_timeline_range_out(state.timeline_playhead_secs);
+        ui_state.show_timeline_toast("Out point set", now);
     } else if pressed("tl_select_by_clip") {
-        state.select_clips_at_playhead();
+        if state.select_timeline_range_by_selected_clips() {
+            ui_state.show_timeline_toast("Range selected by clip", now);
+        } else {
+            state.select_clips_at_playhead();
+        }
     } else if pressed("tl_deselect") {
-        state.clear_timeline_selection();
-        state.clear_media_selection();
+        if state.clear_timeline_range() {
+            ui_state.show_timeline_toast("Range deselected", now);
+        } else {
+            state.clear_timeline_selection();
+            state.clear_media_selection();
+        }
     }
 
-    if pressed("tl_speed_panel") || pressed("tl_curve_speed") {
-        if state.selected_timeline_clip().is_some() {
-            state.video_inspector_tab = VideoInspectorTab::Speed;
+    if pressed("tl_curve_speed") {
+        if let Some(cid) = state.selected_timeline_clip_id {
+            let currently_on = state
+                .selected_timeline_clip()
+                .is_some_and(TimelineClip::has_variable_speed);
+            if state.set_selected_clip_variable_speed(!currently_on) {
+                if !currently_on && !ui_state.expanded_speed_curve_clips.contains(&cid) {
+                    ui_state.expanded_speed_curve_clips.push(cid);
+                }
+                state.video_inspector_tab = VideoInspectorTab::Speed;
+                ui_state.show_timeline_toast(
+                    if !currently_on {
+                        "Variable speed curve enabled"
+                    } else {
+                        "Variable speed curve disabled"
+                    },
+                    now,
+                );
+            }
         }
+    } else if pressed("tl_speed_panel") && state.selected_timeline_clip().is_some() {
+        state.video_inspector_tab = VideoInspectorTab::Speed;
+    }
+
+    // --- Copy / Paste Attributes (`Ctrl+Shift+C`, `Ctrl+Shift+V`) ---
+    if pressed("ba_copy_attr") {
+        if let Some(attrs) = state.copy_selected_clip_attributes() {
+            ui_state.copied_clip_attributes = Some(attrs);
+            ui_state.show_timeline_toast("Attributes copied", now);
+        }
+    } else if pressed("ba_paste_attr") && ui_state.copied_clip_attributes.is_some() {
+        ui_state.paste_attrs_modal = PasteAttributesModalState {
+            open: true,
+            selection: ::timeline::PasteAttributesSelection::default(),
+        };
+    }
+
+    // --- Extract/Restore Audio (`Ctrl+Shift+S`), Compound (`Alt+G` / `Alt+Shift+G`), Group/Ungroup (`Ctrl+G` / `Ctrl+Shift+G`) ---
+    if pressed("tl_extract_audio") {
+        if let Some(extracted) = state.extract_or_restore_audio_selected_clip() {
+            sync_track_live_audio(state, ui_state);
+            ui_state.reset_player_cache();
+            ui_state.show_timeline_toast(
+                if extracted { "Audio extracted" } else { "Audio restored" },
+                now,
+            );
+        }
+    } else if pressed("tl_undo_compound") {
+        let restored = state.undo_compound_clip_selected();
+        if !restored.is_empty() {
+            ui_state.reset_player_cache();
+            ui_state.show_timeline_toast("Compound clip dissolved", now);
+        }
+    } else if pressed("tl_create_compound") {
+        if state.create_compound_clip_from_selection().is_some() {
+            ui_state.reset_player_cache();
+            ui_state.show_timeline_toast("Compound clip created", now);
+        }
+    } else if pressed("tl_ungroup") {
+        if state.ungroup_selected_timeline_clips() {
+            ui_state.show_timeline_toast("Clips ungrouped", now);
+        }
+    } else if pressed("tl_group") && state.group_selected_timeline_clips().is_some() {
+        ui_state.show_timeline_toast("Clips grouped", now);
+    }
+
+    // --- Optional bindable clip-menu shortcuts from CapCut 10.0 `SHORTCUT_CATALOG` ---
+    if pressed("tl_freeze") && state.freeze_selected_timeline_clip_at_playhead() {
+        ui_state.reset_player_cache();
+        ui_state.show_timeline_toast("Freeze frame inserted", now);
+    } else if (pressed("tl_reverse") && state.toggle_reverse_selected_timeline_clip())
+        || (pressed("tl_mirror") && state.mirror_selected_timeline_clip())
+        || (pressed("tl_rotate") && state.rotate_selected_timeline_clip_90())
+        || (pressed("tl_live_photo") && state.apply_live_photo_motion_selected_clip())
+    {
+        ui_state.reset_player_cache();
+    } else if pressed("tl_crop") {
+        if let Some(c) = state.selected_timeline_clip().cloned() {
+            ui_state.crop_clip_modal = CropClipModalState {
+                open: true,
+                clip_id: c.id,
+                preset_idx: 0,
+                crop: c.meta.crop,
+            };
+        }
+    } else if pressed("tl_trim") {
+        if let Some(c) = state.selected_timeline_clip().cloned()
+            && state.can_trim_clip_dialog(c.id)
+        {
+            let max_src = state
+                .media_by_id(c.media_id)
+                .map_or(c.trim_out_secs.max(0.2), |a| a.duration_secs.max(0.2));
+            ui_state.trim_clip_modal = TrimClipModalState {
+                open: true,
+                clip_id: c.id,
+                trim_in: c.trim_in_secs,
+                trim_out: c.trim_out_secs,
+                source_max_secs: max_src,
+            };
+        }
+    } else if (pressed("tl_dont_isolate") && state.set_selected_clips_vocal_isolation_mode(None) > 0)
+        || (pressed("tl_keep_vocal") && state.set_selected_clips_vocal_isolation_mode(Some(true)) > 0)
+        || (pressed("tl_remove_vocal") && state.set_selected_clips_vocal_isolation_mode(Some(false)) > 0)
+    {
+        sync_track_live_audio(state, ui_state);
+        if state.is_playing {
+            start_timeline_playback_engine(state, ui_state, ui.ctx());
+        }
+    } else if pressed("tl_export_clips") {
+        let sel = state.selected_timeline_clip_ids_effective();
+        if !sel.is_empty() {
+            ui_state.export_dialog.open_for_selected_clips(state, &sel);
+        }
+    } else if pressed("tl_save_preset") {
+        if let Some(cid) = state.selected_timeline_clip_id {
+            ensure_clip_presets_loaded(ui_state);
+            ui_state.save_preset_modal = SavePresetModalState {
+                open: true,
+                clip_id: cid,
+                name: format!("Preset {}", ui_state.saved_clip_presets.len() + 1),
+                include_transform: true,
+                include_blend: true,
+                include_effects: true,
+                include_audio: true,
+            };
+        }
+    } else if pressed("tl_open_file") {
+        if let Some(c) = state.selected_timeline_clip()
+            && let Some(a) = state.media_by_id(c.media_id)
+        {
+            let _ = open_file_location_in_os(&a.path);
+        }
+    } else if pressed("tl_multicam") && state.create_multicam_clip_from_selection().is_some() {
+        ui_state.reset_player_cache();
+        ui_state.show_timeline_toast("Multi-camera clip created", now);
+    } else if pressed("tl_transcript") {
+        let sel = state.selected_timeline_clip_ids_effective();
+        let _ = launch_transcript_for_selected_clips(state, ui_state, &sel, ui.ctx().clone(), now);
+    } else if pressed("tl_replace_clip") {
+        if let Some(cid) = state.selected_timeline_clip_id {
+            let tx = ensure_tl_ctx_async_sender(ui_state);
+            spawn_replace_clip_picker_worker(cid, tx, ui.ctx().clone());
+        }
+    } else if pressed("tl_split_scenes")
+        && let Some(c) = state.selected_timeline_clip().cloned()
+        && let Some(a) = state.media_by_id(c.media_id).cloned()
+        && a.kind == MediaAssetKind::Video
+    {
+        let tx = ensure_tl_ctx_async_sender(ui_state);
+        spawn_clip_split_scenes_worker(
+            c.id,
+            a.path,
+            c.trim_in_secs,
+            c.duration_secs(),
+            tx,
+            ui.ctx().clone(),
+        );
+        ui_state.show_timeline_toast("Detecting scenes...", now);
     }
 
     // --- Clipboard (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`) ---
