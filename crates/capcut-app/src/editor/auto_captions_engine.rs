@@ -5,9 +5,9 @@
 //! 1. Collects all active, unmuted timeline video/audio clips with real audio paths.
 //! 2. Mixes timeline audio into a temporary 16 kHz mono PCM16 WAV via `ffmpeg`.
 //! 3. Runs pure-Rust adaptive-floor Voice Activity Detection (VAD) to reject silent clips.
-//! 4. Runs native local `whisper.cpp` (`whisper-cli.exe` + multilingual `ggml-small-q5_1.bin`
-//!    cached in `%LOCALAPPDATA%\AlurStudio\asr\`) supporting all 50 CapCut languages including
-//!    Indonesian & `Auto detect`, streaming real-time progress into the modal.
+//! 4. Runs native local `whisper.cpp` (`whisper-cli.exe` + multilingual `ggml-large-v3-turbo-q5_0.bin`
+//!    + `ggml-silero-v5.1.2.bin` neural VAD cached in `%LOCALAPPDATA%\AlurStudio\asr\`) supporting all
+//!    50 CapCut languages with per-word JSON timestamps (`-ojf`) and CapCut DP clause grouping.
 //! 5. Falls back to `whisper` on `PATH`, Windows `System.Speech`, or VAD-timed segments if offline
 //!    bootstrap is unavailable, then chunks into CapCut-paced cues (`base-techniques.md`).
 
@@ -20,11 +20,18 @@ use std::thread;
 
 const WHISPER_CPP_ZIP_URL: &str =
     "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
-const WHISPER_MODEL_FILE: &str = "ggml-small-q5_1.bin";
+/// Flagship multilingual Whisper Large-v3-Turbo (`q5_0`, ~547 MB): dramatically higher accuracy
+/// on Indonesian/English code-switching & 50 CapCut languages than `small`, with fast 4-layer decoder.
+const WHISPER_MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
 const WHISPER_MODEL_URL: &str =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
-/// Leading silence prepended to mixed WAV (`300 ms`) so Whisper never clips opening speech words
-/// starting right at `t = 0.00s` (subtracted cleanly from returned timestamps).
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+const WHISPER_FALLBACK_MODEL_FILE: &str = "ggml-small-q5_1.bin";
+/// Silero neural VAD (`0.8 MB`) for millisecond-exact speech boundaries (eliminates silence bleed).
+const WHISPER_VAD_MODEL_FILE: &str = "ggml-silero-v5.1.2.bin";
+const WHISPER_VAD_MODEL_URL: &str =
+    "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
+/// Leading silence prepended to mixed WAV (`300 ms`) so Silero VAD + Whisper never clip opening
+/// speech words starting right at `t = 0.00s` (subtracted cleanly from returned timestamps).
 const ASR_LEAD_PAD_MS: u64 = 300;
 const ASR_LEAD_PAD_SECS: f64 = 0.300;
 
@@ -706,13 +713,14 @@ fn run_cancellable_command(mut cmd: Command, cancel_flag: &AtomicBool, timeout_s
     }
 }
 
-/// Ensures local `whisper-cli.exe` and `ggml-small-q5_1.bin` exist in `%LOCALAPPDATA%\AlurStudio\asr\`.
-/// Instant zero-network return once cached; auto-bootstraps cleanly on first use if missing.
+/// Ensures local `whisper-cli.exe`, `ggml-large-v3-turbo-q5_0.bin` (with offline fallback to
+/// cached `ggml-small-q5_1.bin`), and optional `ggml-silero-v5.1.2.bin` VAD model exist in
+/// `%LOCALAPPDATA%\AlurStudio\asr\`. Instant zero-network return once cached.
 fn ensure_whisper_cpp_runtime(
     progress: &AtomicU32,
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
-) -> Option<(PathBuf, PathBuf)> {
+) -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
     let dir = asr_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     let cli_name = if cfg!(target_os = "windows") {
@@ -721,13 +729,16 @@ fn ensure_whisper_cpp_runtime(
         "whisper-cli"
     };
     let cli_path = dir.join(cli_name);
-    let model_path = dir.join(WHISPER_MODEL_FILE);
+    let mut model_path = dir.join(WHISPER_MODEL_FILE);
+    let fallback_model_path = dir.join(WHISPER_FALLBACK_MODEL_FILE);
+    let vad_path = dir.join(WHISPER_VAD_MODEL_FILE);
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
 
     if !cli_path.is_file() {
         if !cfg!(target_os = "windows") || cancel_flag.load(Ordering::Relaxed) {
             return None;
         }
-        set_progress(progress, ctx, 250);
+        set_progress(progress, ctx, 230);
         let zip_path = dir.join("whisper-bin-x64.zip");
         let mut dl = hidden_cmd("curl.exe");
         dl.args(["-fL", "--retry", "2", WHISPER_CPP_ZIP_URL, "-o"])
@@ -752,26 +763,43 @@ fn ensure_whisper_cpp_runtime(
         }
     }
 
+    if !vad_path.is_file() && !cancel_flag.load(Ordering::Relaxed) {
+        let tmp_vad = dir.join(format!("{WHISPER_VAD_MODEL_FILE}.part"));
+        let mut dl = hidden_cmd(curl_bin);
+        dl.args(["-fL", "--retry", "2", WHISPER_VAD_MODEL_URL, "-o"])
+            .arg(&tmp_vad);
+        if run_cancellable_command(dl, cancel_flag, 45)
+            && std::fs::metadata(&tmp_vad).is_ok_and(|m| m.len() > 100_000)
+        {
+            let _ = std::fs::rename(&tmp_vad, &vad_path);
+        } else {
+            let _ = std::fs::remove_file(&tmp_vad);
+        }
+    }
+
     if !model_path.is_file() {
         if cancel_flag.load(Ordering::Relaxed) {
             return None;
         }
-        set_progress(progress, ctx, 280);
+        set_progress(progress, ctx, 240);
         let tmp_model = dir.join(format!("{WHISPER_MODEL_FILE}.part"));
-        let mut dl = hidden_cmd(if cfg!(target_os = "windows") { "curl.exe" } else { "curl" });
+        let mut dl = hidden_cmd(curl_bin);
         dl.args(["-fL", "--retry", "2", WHISPER_MODEL_URL, "-o"])
             .arg(&tmp_model);
-        if !run_cancellable_command(dl, cancel_flag, 300) {
+        let ok = run_cancellable_command(dl, cancel_flag, 480)
+            && std::fs::metadata(&tmp_model).is_ok_and(|m| m.len() > 100_000_000)
+            && std::fs::rename(&tmp_model, &model_path).is_ok();
+        if !ok {
             let _ = std::fs::remove_file(&tmp_model);
-            return None;
-        }
-        if std::fs::rename(&tmp_model, &model_path).is_err() {
-            let _ = std::fs::remove_file(&tmp_model);
-            return None;
+            if fallback_model_path.is_file() {
+                model_path = fallback_model_path;
+            } else {
+                return None;
+            }
         }
     }
 
-    Some((cli_path, model_path))
+    Some((cli_path, model_path, vad_path.is_file().then_some(vad_path)))
 }
 
 /// Parses `whisper-cli -pp` stderr progress lines (`progress =  83%`) into `0..=100`.
@@ -798,8 +826,500 @@ fn is_whisper_nonspeech_artifact(text: &str, is_lyrics: bool) -> bool {
     false
 }
 
-/// Runs native `whisper-cli.exe` (`ggml-small-q5_1.bin`) with real-time progress streaming
-/// supporting all 50 CapCut languages (including Indonesian & `Auto detect`).
+#[derive(Debug, Clone)]
+struct WhisperTokenSpan {
+    text: String,
+    from_ms: f64,
+    to_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+struct WhisperJsonSegment {
+    from_ms: f64,
+    to_ms: f64,
+    text: String,
+    tokens: Vec<WhisperTokenSpan>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TimedWord {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub raw: String,
+    pub clean: String,
+}
+
+/// Zero-dependency pure-Rust scanner for `whisper-cli -ojf` JSON output (`transcription[]` with
+/// per-segment `offsets.{from,to}` and per-token `text` + `offsets.{from,to}`).
+fn parse_whisper_full_json_segments(raw: &str) -> Vec<WhisperJsonSegment> {
+    struct JsonCursor<'a> {
+        b: &'a [u8],
+        i: usize,
+    }
+    impl<'a> JsonCursor<'a> {
+        fn skip_ws(&mut self) {
+            while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn peek(&mut self) -> Option<u8> {
+            self.skip_ws();
+            self.b.get(self.i).copied()
+        }
+        fn eat(&mut self, ch: u8) -> bool {
+            self.skip_ws();
+            if self.b.get(self.i) == Some(&ch) {
+                self.i += 1;
+                true
+            } else {
+                false
+            }
+        }
+        fn read_string(&mut self) -> Option<String> {
+            if !self.eat(b'"') {
+                return None;
+            }
+            let mut out = String::new();
+            while self.i < self.b.len() {
+                let c = self.b[self.i];
+                self.i += 1;
+                if c == b'"' {
+                    return Some(out);
+                }
+                if c == b'\\' && self.i < self.b.len() {
+                    let esc = self.b[self.i];
+                    self.i += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' if self.i + 4 <= self.b.len() => {
+                            if let Ok(hex) = std::str::from_utf8(&self.b[self.i..self.i + 4]) {
+                                if let Ok(cp) = u32::from_str_radix(hex, 16) {
+                                    if let Some(ch) = char::from_u32(cp) {
+                                        out.push(ch);
+                                    }
+                                }
+                            }
+                            self.i += 4;
+                        }
+                        other => out.push(other as char),
+                    }
+                } else {
+                    let start = self.i - 1;
+                    while self.i < self.b.len() && self.b[self.i] != b'"' && self.b[self.i] != b'\\' {
+                        self.i += 1;
+                    }
+                    if let Ok(chunk) = std::str::from_utf8(&self.b[start..self.i]) {
+                        out.push_str(chunk);
+                    }
+                }
+            }
+            None
+        }
+        fn read_f64(&mut self) -> Option<f64> {
+            self.skip_ws();
+            let start = self.i;
+            while self.i < self.b.len()
+                && matches!(self.b[self.i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+            {
+                self.i += 1;
+            }
+            std::str::from_utf8(&self.b[start..self.i]).ok()?.parse::<f64>().ok()
+        }
+        fn skip_value(&mut self) {
+            match self.peek() {
+                Some(b'"') => {
+                    let _ = self.read_string();
+                }
+                Some(b'{') => {
+                    self.i += 1;
+                    let mut depth = 1usize;
+                    while self.i < self.b.len() && depth > 0 {
+                        match self.b[self.i] {
+                            b'"' => {
+                                let _ = self.read_string();
+                            }
+                            b'{' => {
+                                depth += 1;
+                                self.i += 1;
+                            }
+                            b'}' => {
+                                depth -= 1;
+                                self.i += 1;
+                            }
+                            _ => self.i += 1,
+                        }
+                    }
+                }
+                Some(b'[') => {
+                    self.i += 1;
+                    let mut depth = 1usize;
+                    while self.i < self.b.len() && depth > 0 {
+                        match self.b[self.i] {
+                            b'"' => {
+                                let _ = self.read_string();
+                            }
+                            b'[' => {
+                                depth += 1;
+                                self.i += 1;
+                            }
+                            b']' => {
+                                depth -= 1;
+                                self.i += 1;
+                            }
+                            _ => self.i += 1,
+                        }
+                    }
+                }
+                Some(_) => {
+                    while self.i < self.b.len()
+                        && !matches!(self.b[self.i], b',' | b'}' | b']' | b' ' | b'\n' | b'\r' | b'\t')
+                    {
+                        self.i += 1;
+                    }
+                }
+                None => {}
+            }
+        }
+        fn read_offsets_obj(&mut self) -> (f64, f64) {
+            let (mut from_ms, mut to_ms) = (0.0, 0.0);
+            if !self.eat(b'{') {
+                self.skip_value();
+                return (from_ms, to_ms);
+            }
+            while self.peek() != Some(b'}') && self.i < self.b.len() {
+                let Some(key) = self.read_string() else {
+                    break;
+                };
+                if !self.eat(b':') {
+                    break;
+                }
+                match key.as_str() {
+                    "from" => from_ms = self.read_f64().unwrap_or(0.0),
+                    "to" => to_ms = self.read_f64().unwrap_or(0.0),
+                    _ => self.skip_value(),
+                }
+                let _ = self.eat(b',');
+            }
+            let _ = self.eat(b'}');
+            (from_ms, to_ms)
+        }
+        fn read_token_obj(&mut self) -> Option<WhisperTokenSpan> {
+            if !self.eat(b'{') {
+                return None;
+            }
+            let mut text = String::new();
+            let (mut from_ms, mut to_ms) = (0.0, 0.0);
+            while self.peek() != Some(b'}') && self.i < self.b.len() {
+                let Some(key) = self.read_string() else {
+                    break;
+                };
+                if !self.eat(b':') {
+                    break;
+                }
+                match key.as_str() {
+                    "text" => text = self.read_string().unwrap_or_default(),
+                    "offsets" => (from_ms, to_ms) = self.read_offsets_obj(),
+                    _ => self.skip_value(),
+                }
+                let _ = self.eat(b',');
+            }
+            let _ = self.eat(b'}');
+            Some(WhisperTokenSpan { text, from_ms, to_ms })
+        }
+        fn read_segment_obj(&mut self) -> Option<WhisperJsonSegment> {
+            if !self.eat(b'{') {
+                return None;
+            }
+            let (mut from_ms, mut to_ms) = (0.0, 0.0);
+            let mut text = String::new();
+            let mut tokens = Vec::new();
+            while self.peek() != Some(b'}') && self.i < self.b.len() {
+                let Some(key) = self.read_string() else {
+                    break;
+                };
+                if !self.eat(b':') {
+                    break;
+                }
+                match key.as_str() {
+                    "offsets" => (from_ms, to_ms) = self.read_offsets_obj(),
+                    "text" => text = self.read_string().unwrap_or_default(),
+                    "tokens" => {
+                        if self.eat(b'[') {
+                            while self.peek() != Some(b']') && self.i < self.b.len() {
+                                if let Some(tok) = self.read_token_obj() {
+                                    tokens.push(tok);
+                                } else {
+                                    self.skip_value();
+                                }
+                                let _ = self.eat(b',');
+                            }
+                            let _ = self.eat(b']');
+                        } else {
+                            self.skip_value();
+                        }
+                    }
+                    _ => self.skip_value(),
+                }
+                let _ = self.eat(b',');
+            }
+            let _ = self.eat(b'}');
+            Some(WhisperJsonSegment {
+                from_ms,
+                to_ms,
+                text,
+                tokens,
+            })
+        }
+    }
+
+    let mut cur = JsonCursor { b: raw.as_bytes(), i: 0 };
+    if !cur.eat(b'{') {
+        return Vec::new();
+    }
+    let mut segments = Vec::new();
+    while cur.peek() != Some(b'}') && cur.i < cur.b.len() {
+        let Some(key) = cur.read_string() else {
+            break;
+        };
+        if !cur.eat(b':') {
+            break;
+        }
+        if key == "transcription" && cur.eat(b'[') {
+            while cur.peek() != Some(b']') && cur.i < cur.b.len() {
+                if let Some(seg) = cur.read_segment_obj() {
+                    segments.push(seg);
+                } else {
+                    cur.skip_value();
+                }
+                let _ = cur.eat(b',');
+            }
+            let _ = cur.eat(b']');
+            break;
+        } else {
+            cur.skip_value();
+        }
+        let _ = cur.eat(b',');
+    }
+    segments
+}
+
+/// Reconstructs whole timed words from BPE tokens in a Whisper segment and linearly remaps
+/// compressed Silero-VAD token timestamps into exact original timeline seconds `[seg_from, seg_to]`.
+fn extract_remapped_segment_words(seg: &WhisperJsonSegment, lead_pad_secs: f64) -> Vec<TimedWord> {
+    let seg_from = (seg.from_ms / 1000.0 - lead_pad_secs).max(0.0);
+    let seg_to = (seg.to_ms / 1000.0 - lead_pad_secs).max(seg_from + 0.25);
+
+    let mut raw_words: Vec<(f64, f64, String)> = Vec::new();
+    let mut cur_txt = String::new();
+    let mut cur_s: Option<f64> = None;
+    let mut cur_e: f64 = 0.0;
+
+    for tok in &seg.tokens {
+        let t = tok.text.as_str();
+        let trimmed = t.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            continue;
+        }
+        let ts = tok.from_ms / 1000.0;
+        let te = (tok.to_ms / 1000.0).max(ts);
+        if t.starts_with(' ') && !cur_txt.trim().is_empty() {
+            let s = cur_s.unwrap_or(ts);
+            raw_words.push((s, cur_e.max(s), cur_txt.trim().to_owned()));
+            cur_txt.clear();
+            cur_txt.push_str(t.trim_start());
+            cur_s = Some(ts);
+            cur_e = te;
+        } else {
+            if cur_txt.trim().is_empty() {
+                cur_s = Some(ts);
+                cur_e = te;
+            } else {
+                cur_e = cur_e.max(te);
+            }
+            cur_txt.push_str(t);
+        }
+    }
+    if !cur_txt.trim().is_empty() {
+        let s = cur_s.unwrap_or(0.0);
+        raw_words.push((s, cur_e.max(s), cur_txt.trim().to_owned()));
+    }
+    if raw_words.is_empty() {
+        return Vec::new();
+    }
+
+    let tmin = raw_words.first().map_or(0.0, |w| w.0);
+    let tmax = raw_words.last().map_or(tmin + 0.05, |w| w.1).max(tmin + 0.05);
+    let tok_span = (tmax - tmin).max(0.05);
+    let real_span = (seg_to - seg_from).max(0.25);
+
+    raw_words
+        .into_iter()
+        .filter_map(|(s, e, raw)| {
+            let clean = clean_caption_cue_text(&raw);
+            if clean.is_empty() {
+                return None;
+            }
+            let rs = seg_from + ((s - tmin) / tok_span) * real_span;
+            let re = (seg_from + ((e - tmin) / tok_span) * real_span).max(rs + 0.05);
+            Some(TimedWord {
+                start_secs: rs,
+                end_secs: re,
+                raw,
+                clean,
+            })
+        })
+        .collect()
+}
+
+/// CapCut 10.0 `TextInspectorTask::addToDraft` (`VECreator.dll @ 0xcca7238`: `utterances`,
+/// `words_per_line`, `max_lines = 2`, `adjust_endtime`) anti-orphan DP word grouper:
+/// splits a segment's timed words into balanced 1–2 line cues favoring natural pauses,
+/// sentence/clause punctuation, and coordinating conjunction boundaries (`dan`, `atau`, `tapi`,
+/// `and`, `or`, `but`, etc.) while keeping millisecond-exact first/last word timestamps.
+pub(super) fn group_timed_words_dp(words: &[TimedWord], max_chars: usize) -> Vec<(f64, f64, String)> {
+    const STRONG_CONJ: [&str; 17] = [
+        "dan", "atau", "tapi", "tetapi", "terus", "lalu", "setelah", "kalau", "karena",
+        "misalnya", "and", "or", "but", "so", "then", "because", "after",
+    ];
+    const WEAK_PREP: [&str; 9] = [
+        "tanpa", "langsung", "yang", "buat", "untuk", "dengan", "without", "for", "with",
+    ];
+
+    let n = words.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let span_chars = |i: usize, j: usize| -> usize {
+        let chars: usize = words[i..j].iter().map(|w| w.clean.chars().count()).sum();
+        chars + (j - i).saturating_sub(1)
+    };
+    if span_chars(0, n) <= max_chars {
+        let text = words.iter().map(|w| w.clean.as_str()).collect::<Vec<_>>().join(" ");
+        return vec![(words[0].start_secs, words[n - 1].end_secs, text)];
+    }
+
+    let mut dp_cost = vec![f64::INFINITY; n + 1];
+    let mut dp_prev = vec![0usize; n + 1];
+    dp_cost[0] = 0.0;
+    let target = (max_chars as f64) * 0.76;
+
+    for j in 1..=n {
+        for i in (0..j).rev() {
+            let len = span_chars(i, j);
+            if len > max_chars && j - i > 1 {
+                break;
+            }
+            let diff = (len as f64 - target) / 11.0;
+            let mut cost = diff * diff;
+            if j - i == 1 && len < 14 {
+                cost += 28.0; // Strong anti-orphan penalty (never leave lone `"Creator"` cue).
+            } else if len < 16 {
+                cost += 9.0;
+            }
+            if i > 0 {
+                let prev_raw = words[i - 1].raw.as_str();
+                let pause = words[i].start_secs - words[i - 1].end_secs;
+                if prev_raw.ends_with(['.', '?', '!', '。', '？', '！']) {
+                    cost -= 10.0;
+                } else if prev_raw.ends_with([',', ';', '，']) {
+                    cost -= 5.0;
+                }
+                if pause >= 0.12 {
+                    cost -= (pause * 28.0).min(8.0);
+                }
+                let lower = words[i].clean.to_lowercase();
+                if STRONG_CONJ.contains(&lower.as_str()) {
+                    cost -= 6.5;
+                } else if WEAK_PREP.contains(&lower.as_str()) {
+                    cost -= 2.5;
+                }
+            }
+            let total = dp_cost[i] + cost + 2.5;
+            if total < dp_cost[j] {
+                dp_cost[j] = total;
+                dp_prev[j] = i;
+            }
+        }
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut cur = n;
+    while cur > 0 {
+        let prev = dp_prev[cur];
+        ranges.push((prev, cur));
+        cur = prev;
+    }
+    ranges.reverse();
+
+    ranges
+        .into_iter()
+        .map(|(i, j)| {
+            let text = words[i..j]
+                .iter()
+                .map(|w| w.clean.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (
+                words[i].start_secs,
+                words[j - 1].end_secs.max(words[i].start_secs + 0.25),
+                text,
+            )
+        })
+        .collect()
+}
+
+/// Parses Whisper `-ojf` full JSON output into CapCut-paced, millisecond-synced cues with
+/// `adjust_endtime` micro-gap closure (`< 0.20s`).
+pub(super) fn parse_whisper_json_to_synced_cues(
+    raw_json: &str,
+    spoken_language: &str,
+    is_lyrics: bool,
+    lead_pad_secs: f64,
+) -> Vec<(f64, f64, String)> {
+    let max_chars = if matches!(spoken_language, "Chinese" | "Cantonese" | "Japanese" | "Korean") {
+        26usize
+    } else {
+        52usize
+    };
+    let segments = parse_whisper_full_json_segments(raw_json);
+    let mut cues: Vec<(f64, f64, String)> = Vec::new();
+    for seg in &segments {
+        if is_whisper_nonspeech_artifact(&seg.text, is_lyrics) {
+            continue;
+        }
+        let words = extract_remapped_segment_words(seg, lead_pad_secs);
+        if !words.is_empty() {
+            cues.extend(group_timed_words_dp(&words, max_chars));
+        } else {
+            let clean = clean_caption_cue_text(&seg.text);
+            if !clean.is_empty() {
+                let s = (seg.from_ms / 1000.0 - lead_pad_secs).max(0.0);
+                let e = (seg.to_ms / 1000.0 - lead_pad_secs).max(s + 0.30);
+                cues.push((s, e, clean));
+            }
+        }
+    }
+    // CapCut `adjust_endtime` (`VECreator.dll @ 0xcca7252`): close micro-gaps `< 0.20s` seamlessly
+    // while keeping genuine pauses `>= 0.20s` intact.
+    for i in 0..cues.len().saturating_sub(1) {
+        let gap = cues[i + 1].0 - cues[i].1;
+        if gap > 0.0 && gap < 0.20 {
+            cues[i].1 = cues[i + 1].0;
+        } else if cues[i].1 > cues[i + 1].0 {
+            cues[i].1 = cues[i + 1].0.max(cues[i].0 + 0.20);
+        }
+    }
+    cues
+}
+
+/// Runs native `whisper-cli.exe` (`ggml-large-v3-turbo-q5_0.bin` + `ggml-silero-v5.1.2.bin` VAD)
+/// with beam search `5`, `-ojf` per-word timestamps, and live progress streaming across all 50
+/// CapCut languages (including Indonesian & `Auto detect`).
 fn run_whisper_cpp_stt(
     wav_path: &Path,
     spoken_language: &str,
@@ -808,7 +1328,9 @@ fn run_whisper_cpp_stt(
     cancel_flag: &AtomicBool,
     ctx: &egui::Context,
 ) -> Vec<(f64, f64, String)> {
-    let Some((cli_path, model_path)) = ensure_whisper_cpp_runtime(progress, cancel_flag, ctx) else {
+    let Some((cli_path, model_path, vad_path)) =
+        ensure_whisper_cpp_runtime(progress, cancel_flag, ctx)
+    else {
         return Vec::new();
     };
     if cancel_flag.load(Ordering::Relaxed) {
@@ -823,11 +1345,6 @@ fn run_whisper_cpp_stt(
             .map_or(0, |d| d.as_millis())
     ));
     let lang_code = spoken_language_to_whisper_code(spoken_language);
-    let max_cue_len = if matches!(spoken_language, "Chinese" | "Cantonese" | "Japanese" | "Korean") {
-        "28"
-    } else {
-        "48"
-    };
     let threads = thread::available_parallelism()
         .map(|n| n.get().clamp(4, 8))
         .unwrap_or(6);
@@ -836,26 +1353,17 @@ fn run_whisper_cpp_stt(
     if let Some(parent) = cli_path.parent() {
         cmd.current_dir(parent);
     }
-    // `-bs 5` (beam search 5) + `-ml 48 -sow` (word-level split on CapCut 2-line budget) gives
-    // accurate opening-word capture and true word-level timestamps without linear-interpolation drift.
     cmd.args(["-m"])
         .arg(&model_path)
         .args(["-f"])
         .arg(wav_path)
-        .args([
-            "-l",
-            lang_code,
-            "-t",
-            &threads.to_string(),
-            "-bs",
-            "5",
-            "-ml",
-            max_cue_len,
-            "-sow",
-            "-pp",
-            "-osrt",
-            "-of",
-        ])
+        .args(["-l", lang_code, "-t", &threads.to_string(), "-bs", "5", "-bo", "5"]);
+    if let Some(vad) = &vad_path {
+        cmd.args(["--vad", "-vm"])
+            .arg(vad)
+            .args(["-vt", "0.45", "-vsd", "180", "-vp", "120"]);
+    }
+    cmd.args(["-pp", "-ojf", "-osrt", "-of"])
         .arg(&out_prefix)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -894,6 +1402,7 @@ fn run_whisper_cpp_stt(
             if let Some(h) = stderr_handle {
                 let _ = h.join();
             }
+            let _ = std::fs::remove_file(out_prefix.with_extension("json"));
             let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
             return Vec::new();
         }
@@ -904,6 +1413,7 @@ fn run_whisper_cpp_stt(
                 if let Some(h) = stderr_handle {
                     let _ = h.join();
                 }
+                let _ = std::fs::remove_file(out_prefix.with_extension("json"));
                 let _ = std::fs::remove_file(out_prefix.with_extension("srt"));
                 return Vec::new();
             }
@@ -913,7 +1423,19 @@ fn run_whisper_cpp_stt(
         let _ = h.join();
     }
 
+    let json_path = out_prefix.with_extension("json");
     let srt_path = out_prefix.with_extension("srt");
+    let json_cues = std::fs::read_to_string(&json_path)
+        .map(|raw| parse_whisper_json_to_synced_cues(&raw, spoken_language, is_lyrics, ASR_LEAD_PAD_SECS))
+        .unwrap_or_default();
+    let _ = std::fs::remove_file(&json_path);
+
+    if !json_cues.is_empty() {
+        let _ = std::fs::remove_file(&srt_path);
+        return json_cues;
+    }
+
+    // Fallback to `.srt` if `-ojf` JSON output was unavailable.
     let parsed = std::fs::read_to_string(&srt_path)
         .map(|raw| timeline::parse_subtitle_file_content("srt", &raw))
         .unwrap_or_default();
@@ -1102,17 +1624,17 @@ pub(super) fn clean_caption_cue_text(raw: &str) -> String {
     cleaned_words.join(" ")
 }
 
-/// Splits long recognized phrases into readable CapCut-paced caption clips (`<= 48` Latin chars
-/// or `<= 28` CJK chars each — displayed as 1–2 balanced centered lines on 9:16 and 16:9).
+/// Splits long recognized phrases into readable CapCut-paced caption clips (`<= 52` Latin chars
+/// or `<= 26` CJK chars each — displayed as 1–2 balanced centered lines on 9:16 and 16:9).
 #[must_use]
 pub(super) fn chunk_stt_phrases_to_captions(
     phrases: &[(f64, f64, String)],
     spoken_language: &str,
 ) -> Vec<CaptionClip> {
     let max_chars = if matches!(spoken_language, "Chinese" | "Cantonese" | "Japanese" | "Korean") {
-        28usize
+        26usize
     } else {
-        48usize
+        52usize
     };
     let mut out: Vec<CaptionClip> = Vec::new();
     for (start, end, text) in phrases {
@@ -1613,7 +2135,7 @@ mod tests {
         )];
         let chunks = chunk_stt_phrases_to_captions(&phrases, "English");
         assert!(chunks.len() >= 2);
-        assert!(chunks.iter().all(|c| c.text.chars().count() <= 48));
+        assert!(chunks.iter().all(|c| c.text.chars().count() <= 52));
         assert!((chunks.first().unwrap().start_secs - 1.0).abs() < 1e-6);
         assert!((chunks.last().unwrap().end_secs - 5.0).abs() < 1e-6);
         for pair in chunks.windows(2) {
@@ -1689,6 +2211,42 @@ mod tests {
 
         let (zh_idx, _) = detect_filler_word_indices("嗯 那个 我们开始吧");
         assert_eq!(zh_idx, vec![0, 1]);
+
+        // Whisper `-ojf` JSON parser + Silero-VAD token timestamp remapping + CapCut anti-orphan DP word grouper.
+        let sample_whisper_json = r#"{
+            "transcription": [
+                {
+                    "offsets": { "from": 29610, "to": 32030 },
+                    "text": " Linknya gue taro di caption dan follow gue buat ngerti tentang AI.",
+                    "tokens": [
+                        { "text": "[_BEG_]", "offsets": { "from": 25950, "to": 25950 } },
+                        { "text": " Link", "offsets": { "from": 25950, "to": 26000 } },
+                        { "text": "nya", "offsets": { "from": 26000, "to": 26060 } },
+                        { "text": " gue", "offsets": { "from": 26060, "to": 26170 } },
+                        { "text": " taro", "offsets": { "from": 26170, "to": 26300 } },
+                        { "text": " di", "offsets": { "from": 26300, "to": 26340 } },
+                        { "text": " caption", "offsets": { "from": 26500, "to": 26650 } },
+                        { "text": " dan", "offsets": { "from": 26660, "to": 26760 } },
+                        { "text": " follow", "offsets": { "from": 26760, "to": 26980 } },
+                        { "text": " gue", "offsets": { "from": 26990, "to": 27100 } },
+                        { "text": " buat", "offsets": { "from": 27100, "to": 27250 } },
+                        { "text": " ngerti", "offsets": { "from": 27250, "to": 27600 } },
+                        { "text": " tentang", "offsets": { "from": 27600, "to": 27950 } },
+                        { "text": " AI", "offsets": { "from": 27950, "to": 28200 } },
+                        { "text": ".", "offsets": { "from": 28200, "to": 28300 } }
+                    ]
+                }
+            ]
+        }"#;
+        let synced = parse_whisper_json_to_synced_cues(sample_whisper_json, "Auto detect", false, 0.300);
+        assert_eq!(synced.len(), 2, "expected natural clause split at 'dan', got {synced:?}");
+        assert_eq!(synced[0].2, "Linknya gue taro di caption");
+        assert_eq!(synced[1].2, "dan follow gue buat ngerti tentang AI");
+        // Verify VAD-remapped timestamps minus 0.300s lead pad (`29.61 - 0.30 = 29.31s`, end `31.73s`).
+        assert!((synced[0].0 - 29.31).abs() < 0.02);
+        assert!((synced[1].1 - 31.73).abs() < 0.02);
+        // `adjust_endtime` closes micro-gap seamlessly between Cue 0 & Cue 1.
+        assert!((synced[0].1 - synced[1].0).abs() < 1e-6);
     }
 
     #[test]
