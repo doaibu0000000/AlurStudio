@@ -10194,5 +10194,46 @@ fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_ho
     assert!(st.caption_style.bold);
     assert_eq!(st.caption_style.case_mode, ::timeline::CaptionCaseMode::Upper);
 
+    // 7. Exact CapCut 10.0 `VEToast.qml` (`FusionUI.dll` `OverlineRegular10` -> `10px Regular`,
+    //    `media_1797425105685_1aafb73a.png`: `269×28`, `r=14`, `16px` L/R padding, `ruler_top + 44px`,
+    //    `300ms` slide-down `PathAnimation` + `200ms` fade-out) pixel parity check!
+    let mut measured_tw = 0.0_f32;
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(win),
+            ..Default::default()
+        },
+        |ui| {
+            measured_tw = ct.measure_width(
+                ui,
+                TOAST_CLIP_OVER_2H,
+                TIMELINE_WHITE_TOAST_FONT_SIZE,
+                CtWeight::Regular,
+                Color32::BLACK,
+                Color32::WHITE,
+            );
+        },
+    )
+    .textures_delta
+    .clear();
+    let tl_rect = Rect::from_min_size(Pos2::new(8.0, 420.0), Vec2::new(760.0, 290.0));
+    let ruler_top = 452.0_f32;
+    let (settled_r, settled_a) =
+        compute_timeline_white_toast_geometry(tl_rect, ruler_top, measured_tw, 0.5);
+    assert!(
+        (settled_r.width() - 269.0).abs() <= 4.0,
+        "VEToast width must match CapCut's 269px (got {}, text_w={measured_tw})",
+        settled_r.width()
+    );
+    assert_eq!(settled_r.height(), 28.0);
+    assert_eq!(settled_r.min.y, ruler_top + 44.0);
+    assert!((settled_a - 1.0).abs() < 1e-5);
+    let (start_r, start_a) =
+        compute_timeline_white_toast_geometry(tl_rect, ruler_top, measured_tw, 0.0);
+    assert_eq!(start_r.min.y, (ruler_top + 44.0 - 77.0).round());
+    assert!(start_a < 1e-5);
+    let (_, fade_a) = compute_timeline_white_toast_geometry(tl_rect, ruler_top, measured_tw, 2.9);
+    assert!((fade_a - 0.5).abs() < 1e-4);
+
     let _ = std::fs::remove_file(&tmp_media);
 }

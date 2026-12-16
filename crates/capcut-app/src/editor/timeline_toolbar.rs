@@ -1754,10 +1754,57 @@ pub(super) fn paint_cutting_axis_line(
     }
 }
 
-/// CapCut 10.0 `VEToast.qml` (`VECreator.dll` `0x1827cd8b0`: `duration = 3000ms`, `#FFFFFF` capsule pill,
-/// `#000000` `11px` Regular text, `16px` horizontal padding, `28px` height, `radius = 14`, soft `Alpha50B`
-/// shadow, horizontally centered over the Timeline panel at `ruler_top + 41px`).
+/// CapCut 10.0 `VEToast.qml` (`VECreator.dll @ 0x9304d50` + `FusionUI.dll @ 0x18003a021`):
+/// - `font`: `LVFont.OverlineRegular10` (`CaptionRegular` = `10.0px`, Regular `400`)
+/// - `color`: `LVColor.Transparency_Black_100` (`#000000`) on `LVColor.Transparency_White_100` (`#FFFFFF`)
+/// - `width`: `contentWidth + 32` (`16px` left + `16px` right, matching `269×28` for `"Clip is more than 2 hours. Split and recognize again"`)
+/// - `height`: `contentHeight(12) + 16 = 28px`, `radius = height / 2 = 14px`
+/// - `DropShadow`: `offset (0, 2)`, `radius = 7`, `color = LVColor.Alpha50B` (`rgba(0,0,0,128)`)
+/// - `PathAnimation` + `PropertyAnimation`: `300ms` linear fade-in + `77px` slide-down (`toastY - 80 -> toastY - 3`), `200ms` linear fade-out.
 pub(super) const TIMELINE_WHITE_TOAST_DURATION_SECS: f64 = 3.0;
+pub(super) const TIMELINE_WHITE_TOAST_FONT_SIZE: f32 = 10.0;
+pub(super) const TIMELINE_WHITE_TOAST_LR_MARGIN: f32 = 16.0;
+pub(super) const TIMELINE_WHITE_TOAST_HEIGHT: f32 = 28.0;
+pub(super) const TIMELINE_WHITE_TOAST_RADIUS: u8 = 14;
+pub(super) const TIMELINE_WHITE_TOAST_Y_OFFSET: f32 = 44.0;
+pub(super) const TIMELINE_WHITE_TOAST_APPEAR_SECS: f64 = 0.30;
+pub(super) const TIMELINE_WHITE_TOAST_DISAPPEAR_SECS: f64 = 0.20;
+pub(super) const TIMELINE_WHITE_TOAST_PATH_SLIDE_PX: f32 = 77.0;
+
+/// Computes exact CapCut 10.0 `VEToast.qml` `(rect, alpha_f)` for a given measured `text_w` and `elapsed`.
+#[must_use]
+pub(super) fn compute_timeline_white_toast_geometry(
+    timeline_rect: Rect,
+    ruler_top_y: f32,
+    text_w: f32,
+    elapsed: f64,
+) -> (Rect, f32) {
+    let e = elapsed.max(0.0);
+    let alpha_f = if e < TIMELINE_WHITE_TOAST_APPEAR_SECS {
+        (e / TIMELINE_WHITE_TOAST_APPEAR_SECS) as f32
+    } else if e > TIMELINE_WHITE_TOAST_DURATION_SECS - TIMELINE_WHITE_TOAST_DISAPPEAR_SECS {
+        ((TIMELINE_WHITE_TOAST_DURATION_SECS - e) / TIMELINE_WHITE_TOAST_DISAPPEAR_SECS) as f32
+    } else {
+        1.0
+    }
+    .clamp(0.0, 1.0);
+    let appear_t = (e / TIMELINE_WHITE_TOAST_APPEAR_SECS).clamp(0.0, 1.0) as f32;
+    let slide_offset = -TIMELINE_WHITE_TOAST_PATH_SLIDE_PX * (1.0 - appear_t);
+
+    let pill_w = (text_w + TIMELINE_WHITE_TOAST_LR_MARGIN * 2.0)
+        .round()
+        .clamp(48.0, (timeline_rect.width() - 16.0).max(48.0));
+    let pill_h = TIMELINE_WHITE_TOAST_HEIGHT;
+    let toast_min_x = (timeline_rect.center().x - pill_w * 0.5)
+        .clamp(
+            timeline_rect.min.x + 8.0,
+            (timeline_rect.max.x - pill_w - 8.0).max(timeline_rect.min.x + 8.0),
+        )
+        .round();
+    let toast_min_y = (ruler_top_y + TIMELINE_WHITE_TOAST_Y_OFFSET + slide_offset).round();
+    let rect = Rect::from_min_size(Pos2::new(toast_min_x, toast_min_y), Vec2::new(pill_w, pill_h));
+    (rect, alpha_f)
+}
 
 pub(super) fn show_timeline_white_toast(
     ui: &egui::Ui,
@@ -1776,36 +1823,19 @@ pub(super) fn show_timeline_white_toast(
         return;
     }
     ui.ctx().request_repaint();
-    let alpha_f = if elapsed < 0.15 {
-        (elapsed / 0.15) as f32
-    } else if elapsed > TIMELINE_WHITE_TOAST_DURATION_SECS - 0.20 {
-        ((TIMELINE_WHITE_TOAST_DURATION_SECS - elapsed) / 0.20) as f32
-    } else {
-        1.0
-    }
-    .clamp(0.0, 1.0);
-    let alpha_u8 = (alpha_f * 255.0).round() as u8;
-    let bg = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
-    let fg = Color32::from_rgba_unmultiplied(0x14, 0x14, 0x14, alpha_u8);
     let tw = cleartype_text.measure_width(
         ui,
         msg,
-        11.0,
+        TIMELINE_WHITE_TOAST_FONT_SIZE,
         CtWeight::Regular,
-        Color32::from_rgb(0x14, 0x14, 0x14),
+        Color32::BLACK,
         Color32::WHITE,
     );
-    let pill_w = (tw + 32.0).round().max(120.0);
-    let pill_h = 28.0;
-    let toast_min_x = (timeline_rect.center().x - pill_w * 0.5)
-        .clamp(
-            timeline_rect.min.x + 8.0,
-            (timeline_rect.max.x - pill_w - 8.0).max(timeline_rect.min.x + 8.0),
-        )
-        .round();
-    let toast_min_y = (ruler_top_y + 40.0).round();
-    let rect = Rect::from_min_size(Pos2::new(toast_min_x, toast_min_y), Vec2::new(pill_w, pill_h));
-    let corner = CornerRadius::same(14);
+    let (rect, alpha_f) =
+        compute_timeline_white_toast_geometry(timeline_rect, ruler_top_y, tw, elapsed);
+    let alpha_u8 = (alpha_f * 255.0).round() as u8;
+    let bg = Color32::from_rgba_unmultiplied(255, 255, 255, alpha_u8);
+    let corner = CornerRadius::same(TIMELINE_WHITE_TOAST_RADIUS);
     egui::Area::new(egui::Id::NULL.with("ed_tl_ve_white_toast"))
         .order(egui::Order::Tooltip)
         .fixed_pos(rect.min)
@@ -1820,14 +1850,15 @@ pub(super) fn show_timeline_white_toast(
             };
             ui.painter().add(shadow.as_shape(tr, corner));
             ui.painter().rect_filled(tr, corner, bg);
-            cleartype_text.paint_center_w(
+            cleartype_text.paint_center_w_alpha(
                 ui,
                 tr.center().round(),
                 msg,
-                11.0,
+                TIMELINE_WHITE_TOAST_FONT_SIZE,
                 CtWeight::Regular,
-                fg,
+                Color32::BLACK,
                 Color32::WHITE,
+                alpha_u8,
             );
         });
 }
