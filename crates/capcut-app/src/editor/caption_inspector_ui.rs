@@ -776,9 +776,14 @@ fn show_caption_filter_words_view(
         state.timeline_playhead_secs = t;
     }
 
-    // Fixed `36px` `#303030` bottom bar (`FilterWordsView.qml:301-405`: `Identify filler words` + `Remove`).
+    // Fixed `36px` `#303030` bottom bar (`FilterWordsView.qml:301-405`: `Identify filler words` + `Remove`,
+    // `leftBottomRadius: 8, rightBottomRadius: 8`).
     let footer_bg = Color32::from_rgb(0x30, 0x30, 0x30);
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, footer_bg);
+    ui.painter().rect_filled(
+        footer_rect,
+        super::panel_footer_corner_radius(true, true),
+        footer_bg,
+    );
     ui.painter().rect_filled(
         Rect::from_min_size(footer_rect.min, Vec2::new(footer_rect.width(), 1.0)),
         CornerRadius::ZERO,
@@ -1163,8 +1168,12 @@ fn show_caption_text_tab(
         );
     }
 
-    // Fixed bottom footer (`Save as preset` button matching `frame_032.png`).
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    // Fixed bottom footer (`Save as preset` button matching `frame_032.png`, `leftBottomRadius: 8, rightBottomRadius: 8`).
+    ui.painter().rect_filled(
+        footer_rect,
+        super::panel_footer_corner_radius(true, true),
+        panel_bg,
+    );
     ui.painter().rect_filled(
         Rect::from_min_size(footer_rect.min, Vec2::new(footer_rect.width(), 1.0)),
         CornerRadius::ZERO,

@@ -204,7 +204,7 @@ pub(super) fn render_ai_image_generate_panel(
         ),
     );
     let footer_rect = Rect::from_min_max(
-        Pos2::new(content_rect.min.x, body_rect.max.y),
+        Pos2::new((content_rect.min.x + 1.0).min(content_rect.max.x), body_rect.max.y),
         content_rect.max,
     );
 
@@ -581,8 +581,12 @@ pub(super) fn render_ai_image_generate_panel(
         }
     });
 
-    // 5. Fixed bottom footer (`✦ Generate` + floating `Free` badge).
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    // 5. Fixed bottom footer (`✦ Generate` + floating `Free` badge, `rightBottomRadius: 8`).
+    ui.painter().rect_filled(
+        footer_rect,
+        super::panel_footer_corner_radius(false, true),
+        panel_bg,
+    );
     let has_prompt = !prompt.trim().is_empty();
     let gen_w = 102.0;
     let gen_h = 28.0;
@@ -1048,7 +1052,10 @@ pub(super) fn render_ai_video_generate_panel(
         content_rect.min,
         Pos2::new(content_rect.max.x, (content_rect.max.y - footer_h).max(content_rect.min.y)),
     );
-    let footer_rect = Rect::from_min_max(Pos2::new(content_rect.min.x, body_rect.max.y), content_rect.max);
+    let footer_rect = Rect::from_min_max(
+        Pos2::new((content_rect.min.x + 1.0).min(content_rect.max.x), body_rect.max.y),
+        content_rect.max,
+    );
 
     let left_x = (body_rect.min.x + 14.0).round();
     let right_x = (body_rect.max.x - 14.0).round();
@@ -1414,8 +1421,12 @@ pub(super) fn render_ai_video_generate_panel(
         }
     });
 
-    // 5. Fixed bottom footer: Ultra upgrade banner + `✦ Generate` CTA with `✦ 2440` badge.
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    // 5. Fixed bottom footer: Ultra upgrade banner + `✦ Generate` CTA with `✦ 2440` badge (`rightBottomRadius: 8`).
+    ui.painter().rect_filled(
+        footer_rect,
+        super::panel_footer_corner_radius(false, true),
+        panel_bg,
+    );
     let gen_w = 100.0;
     let gen_h = 28.0;
     let gen_r = Rect::from_min_size(
@@ -1894,7 +1905,10 @@ pub(super) fn render_ai_dialogue_scene_panel(
         content_rect.min,
         Pos2::new(content_rect.max.x, (content_rect.max.y - footer_h).max(content_rect.min.y)),
     );
-    let footer_rect = Rect::from_min_max(Pos2::new(content_rect.min.x, body_rect.max.y), content_rect.max);
+    let footer_rect = Rect::from_min_max(
+        Pos2::new((content_rect.min.x + 1.0).min(content_rect.max.x), body_rect.max.y),
+        content_rect.max,
+    );
 
     let left_x = (body_rect.min.x + 14.0).round();
     let right_x = (body_rect.max.x - 14.0).round();
@@ -2299,8 +2313,12 @@ pub(super) fn render_ai_dialogue_scene_panel(
         }
     });
 
-    // 5. Fixed bottom footer: `Estimated ... ✦ 0 11  Credits left 500 >  [✦ Generate]`.
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    // 5. Fixed bottom footer: `Estimated ... ✦ 0 11  Credits left 500 >  [✦ Generate]` (`rightBottomRadius: 8`).
+    ui.painter().rect_filled(
+        footer_rect,
+        super::panel_footer_corner_radius(false, true),
+        panel_bg,
+    );
     let fy = footer_rect.center().y.round();
     let gen_w = 96.0;
     let gen_h = 28.0;

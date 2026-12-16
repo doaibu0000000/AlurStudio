@@ -660,7 +660,7 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
 
     // Exact `CaptionRecognitionPanelView.qml:235-246`: bottom bar height `38`, `leftMargin: 1`
     // (preserves the 1px `#070709` vertical tree divider), `LVColor.Fill_Background_Level4` (`#303030`),
-    // keeping sharp bottom-right corner (`CornerRadius::ZERO`).
+    // and exact `rightBottomRadius: 8` (`EditorLayoutMetrics::PANEL_RADIUS`).
     let footer_h = CAPTION_FOOTER_HEIGHT;
     let body_rect = Rect::from_min_max(
         content_rect.min,
@@ -901,9 +901,13 @@ pub(super) fn render_auto_captions_or_lyrics_panel(
 
     // 4. Fixed bottom bar (`CaptionRecognitionPanelView.qml:235-318`):
     //    `height: 38`, `color: LVColor.Fill_Background_Level4` (`#303030`), no top hairline,
-    //    sharp bottom-right corner preserved (`CornerRadius::ZERO`).
+    //    exact `rightBottomRadius: 8` matching CapCut 10.0 dock panel corners.
     let footer_bg = CAPTION_FOOTER_BG;
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, footer_bg);
+    ui.painter().rect_filled(
+        footer_rect,
+        super::panel_footer_corner_radius(false, true),
+        footer_bg,
+    );
     let fy = footer_rect.center().y.round();
 
     let chk_size = CAPTION_FOOTER_CHECKBOX_SIZE;
@@ -1702,6 +1706,15 @@ mod tests {
         // Exact CapCut 10.0 `CaptionRecognitionPanelView.qml:235-303` + `VETextButton.qml` footer metrics:
         assert_eq!(CAPTION_FOOTER_HEIGHT, 38.0);
         assert_eq!(CAPTION_FOOTER_LEFT_MARGIN, 1.0);
+        assert_eq!(capcut_core::editor::EditorLayoutMetrics::PANEL_RADIUS, 8);
+        assert_eq!(
+            crate::editor::panel_footer_corner_radius(false, true),
+            CornerRadius { nw: 0, ne: 0, sw: 0, se: 8 }
+        );
+        assert_eq!(
+            crate::editor::panel_footer_corner_radius(true, true),
+            CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }
+        );
         assert_eq!(CAPTION_FOOTER_BG, Color32::from_rgb(0x30, 0x30, 0x30));
         assert_eq!(CAPTION_FOOTER_CHECKBOX_SIZE, 12.0);
         assert_eq!(CAPTION_FOOTER_CHECKBOX_GAP, 6.0);

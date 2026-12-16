@@ -357,7 +357,11 @@ pub fn render_speed_inspector_tab(
     }
 
     // --- 6. Fixed bottom `Reset` button footer ---
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    ui.painter().rect_filled(
+        footer_rect,
+        crate::editor::panel_footer_corner_radius(true, true),
+        panel_bg,
+    );
     let rst_rect = Rect::from_min_size(
         Pos2::new((body_rect.max.x - 12.0 - 64.0).round(), (footer_rect.center().y - 12.0).round()),
         Vec2::new(64.0, 24.0),

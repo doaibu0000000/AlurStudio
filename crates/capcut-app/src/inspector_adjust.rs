@@ -541,7 +541,11 @@ pub fn render_adjust_inspector_tab(
     }
 
     // 6. Fixed bottom footer: `Save as preset` (cyan) + `Apply to all` (gray) — hidden on `Mask`.
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    ui.painter().rect_filled(
+        footer_rect,
+        crate::editor::panel_footer_corner_radius(true, true),
+        panel_bg,
+    );
     if active_sub == 4 {
         return;
     }
