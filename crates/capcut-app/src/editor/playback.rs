@@ -1455,8 +1455,8 @@ pub(super) fn dispatch_editor_shortcuts(
         } else {
             Vec::new()
         };
-        let has_timeline_sel = !state.selected_timeline_clip_ids_effective().is_empty()
-            || !state.selected_caption_clip_ids_effective().is_empty();
+        let has_timeline_sel = state.has_selected_timeline_clips()
+            || state.has_selected_caption_clips();
         if !media_targets.is_empty() {
             if request_delete_media_items(state, ui_state, media_targets) {
                 ui_state.shuttle_speed = 0.0;

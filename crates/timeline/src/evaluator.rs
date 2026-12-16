@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use capcut_core::editor::{ImportedMediaAsset, MediaAssetKind};
 
 use crate::clip::TimelineClip;
@@ -333,21 +335,49 @@ impl EditorWorkspaceState {
             .any(|c| c.track_index == track_index && self.is_timeline_clip_selected(c.id))
     }
 
-    /// Returns all currently selected valid Timeline clip IDs without duplicates.
+    /// Returns all currently selected valid Timeline clip IDs without duplicates in O(N + K).
     #[must_use]
     pub fn selected_timeline_clip_ids_effective(&self) -> Vec<u64> {
+        if self.timeline_clips.is_empty()
+            || (self.selected_timeline_clip_ids.is_empty() && self.selected_timeline_clip_id.is_none())
+        {
+            return Vec::new();
+        }
+        let valid_ids: HashSet<u64> = self.timeline_clips.iter().map(|c| c.id).collect();
+        let mut seen: HashSet<u64> = HashSet::with_capacity(self.selected_timeline_clip_ids.len() + 1);
         let mut ids: Vec<u64> = Vec::with_capacity(self.selected_timeline_clip_ids.len() + 1);
         for &id in &self.selected_timeline_clip_ids {
-            if self.timeline_clips.iter().any(|c| c.id == id) && !ids.contains(&id) {
+            if valid_ids.contains(&id) && seen.insert(id) {
                 ids.push(id);
             }
         }
-        if let Some(id) = self.selected_timeline_clip_id {
-            if self.timeline_clips.iter().any(|c| c.id == id) && !ids.contains(&id) {
-                ids.push(id);
-            }
+        if let Some(id) = self.selected_timeline_clip_id
+            && valid_ids.contains(&id)
+            && seen.insert(id)
+        {
+            ids.push(id);
         }
         ids
+    }
+
+    /// Fast check for whether at least one valid Timeline clip is currently selected.
+    #[must_use]
+    pub fn has_selected_timeline_clips(&self) -> bool {
+        if self.timeline_clips.is_empty()
+            || (self.selected_timeline_clip_ids.is_empty() && self.selected_timeline_clip_id.is_none())
+        {
+            return false;
+        }
+        if let Some(id) = self.selected_timeline_clip_id
+            && self.timeline_clips.iter().any(|c| c.id == id)
+        {
+            return true;
+        }
+        if self.selected_timeline_clip_ids.is_empty() {
+            return false;
+        }
+        let selected: HashSet<u64> = self.selected_timeline_clip_ids.iter().copied().collect();
+        self.timeline_clips.iter().any(|c| selected.contains(&c.id))
     }
 
     /// Replaces the Timeline selection with a single clip — expanding automatically to all unlocked

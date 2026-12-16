@@ -4598,7 +4598,7 @@ pub(super) fn update_player_edit_control_interaction(
         }
         ui.ctx().request_repaint();
     } else if state.selected_timeline_clip().is_some()
-        || !state.selected_caption_clip_ids_effective().is_empty()
+        || state.has_selected_caption_clips()
     {
         state.clear_timeline_selection();
         state.project_inspector_tab = ProjectInspectorTab::Project;

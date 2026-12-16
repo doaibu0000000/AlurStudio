@@ -10,6 +10,9 @@
 //! - `Captions` tab: scrollable batch list of all generated/imported caption clips with live
 //!   inline text editing synced immediately to Timeline and Player preview.
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+
 use capcut_core::editor::{EditorLayoutMetrics, EditorPalette};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
@@ -419,19 +422,22 @@ fn show_captions_batch_list_tab(
     // 2. Normal inline batch editor list (with live search filtering).
     let inner = content_rect.shrink2(Vec2::new(12.0, 8.0));
     let query_lower = search_query.trim().to_lowercase();
-    let matching_indices: Vec<usize> = state
-        .caption_clips
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| {
-            query_lower.is_empty()
-                || c.text.to_lowercase().contains(&query_lower)
-                || c.bilingual_text
-                    .as_deref()
-                    .is_some_and(|b| b.to_lowercase().contains(&query_lower))
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let matching_indices: Vec<usize> = if query_lower.is_empty() {
+        (0..state.caption_clips.len()).collect()
+    } else {
+        state
+            .caption_clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.text.to_lowercase().contains(&query_lower)
+                    || c.bilingual_text
+                        .as_deref()
+                        .is_some_and(|b| b.to_lowercase().contains(&query_lower))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
 
     if matching_indices.is_empty() {
         cleartype_text.paint_center_w(
@@ -464,10 +470,14 @@ fn show_captions_batch_list_tab(
     let mut select_and_seek: Option<(u64, f64)> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
         ui.set_clip_rect(inner);
-        let mut y = (inner.min.y - scroll_y).round();
         let locked = state.caption_track_locked;
         let selected_id = state.selected_caption_clip_id;
-        for clip_idx in matching_indices {
+        let row_pitch = row_h + 6.0;
+        let first_vis = ((scroll_y / row_pitch).floor().max(0.0) as usize).min(matching_indices.len());
+        let vis_count = ((inner.height() / row_pitch).ceil().max(0.0) as usize) + 2;
+        let end_vis = first_vis.saturating_add(vis_count).min(matching_indices.len());
+        for (row_pos, &clip_idx) in matching_indices[first_vis..end_vis].iter().enumerate() {
+            let y = (inner.min.y + ((first_vis + row_pos) as f32) * row_pitch - scroll_y).round();
             let clip = &mut state.caption_clips[clip_idx];
             let rr = Rect::from_min_size(Pos2::new(inner.min.x, y), Vec2::new(inner.width(), row_h));
             if rr.max.y >= inner.min.y && rr.min.y <= inner.max.y {
@@ -544,7 +554,6 @@ fn show_captions_batch_list_tab(
                     }
                 });
             }
-            y += row_h + 6.0;
         }
     });
 
@@ -592,6 +601,7 @@ fn show_caption_filter_words_view(
     let card_gap = 6.0;
     let chips_avail_w = (inner.width() - card_pad_x * 2.0).max(60.0);
 
+    #[derive(Clone)]
     struct ClipWordLayout {
         clip_id: u64,
         start_secs: f64,
@@ -602,42 +612,91 @@ fn show_caption_filter_words_view(
         chips: Vec<(usize, String, f32, f32, f32, bool, f64)>,
     }
 
-    let mut layouts: Vec<ClipWordLayout> = Vec::with_capacity(state.caption_clips.len());
-    let mut total_h = 0.0_f32;
+    #[derive(Clone)]
+    struct CachedFilterWordsLayout {
+        fingerprint: u64,
+        total_h: f32,
+        layouts: Vec<ClipWordLayout>,
+    }
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (chips_avail_w.round() as i32).hash(&mut hasher);
+    state.caption_clips.len().hash(&mut hasher);
+    for clip in &state.caption_clips {
+        clip.id.hash(&mut hasher);
+        clip.text.hash(&mut hasher);
+        clip.filler_word_indices.hash(&mut hasher);
+        clip.start_secs.to_bits().hash(&mut hasher);
+        clip.end_secs.to_bits().hash(&mut hasher);
+    }
+    let layout_fingerprint = hasher.finish();
+
+    let cache_id = egui::Id::NULL.with("ed_cap_filter_words_layout_cache");
+    let cached = ui
+        .ctx()
+        .data(|d| d.get_temp::<std::sync::Arc<CachedFilterWordsLayout>>(cache_id))
+        .filter(|c| c.fingerprint == layout_fingerprint);
+
     let chip_normal_bg = Color32::from_rgb(0x31, 0x31, 0x35);
     let chip_normal_fg = Color32::from_rgb(0xC2, 0xC2, 0xCA);
 
-    for clip in &state.caption_clips {
-        let mut chips = Vec::new();
-        let mut cx = 0.0_f32;
-        let mut cy = 0.0_f32;
-        let mut rows_used = 0usize;
-        for (word_idx, word) in clip.text.split_whitespace().enumerate() {
-            let tw = cleartype_text.measure_width(ui, word, 11.0, CtWeight::Regular, chip_normal_fg, chip_normal_bg);
-            let cw = (tw + chip_pad_x * 2.0).min(chips_avail_w).max(18.0).round();
-            if cx > 0.0 && cx + cw > chips_avail_w {
-                cx = 0.0;
-                cy += chip_h + chip_gap_y;
+    let layout_arc = if let Some(hit) = cached {
+        hit
+    } else {
+        let mut layouts: Vec<ClipWordLayout> = Vec::with_capacity(state.caption_clips.len());
+        let mut total_h = 0.0_f32;
+        let mut word_width_cache: HashMap<&str, f32> = HashMap::new();
+
+        for clip in &state.caption_clips {
+            let mut chips = Vec::new();
+            let mut cx = 0.0_f32;
+            let mut cy = 0.0_f32;
+            let mut rows_used = 0usize;
+            for (word_idx, word) in clip.text.split_whitespace().enumerate() {
+                let tw = *word_width_cache.entry(word).or_insert_with(|| {
+                    cleartype_text.measure_width(
+                        ui,
+                        word,
+                        11.0,
+                        CtWeight::Regular,
+                        chip_normal_fg,
+                        chip_normal_bg,
+                    )
+                });
+                let cw = (tw + chip_pad_x * 2.0).min(chips_avail_w).max(18.0).round();
+                if cx > 0.0 && cx + cw > chips_avail_w {
+                    cx = 0.0;
+                    cy += chip_h + chip_gap_y;
+                }
+                let is_marked = clip.filler_word_indices.contains(&word_idx);
+                let word_start_secs = caption_word_time_span(clip, word_idx)
+                    .map_or(clip.start_secs, |(ws, _)| ws);
+                chips.push((word_idx, word.to_owned(), cx, cy, cw, is_marked, word_start_secs));
+                cx += cw + chip_gap_x;
+                rows_used = rows_used.max(1);
             }
-            let is_marked = clip.filler_word_indices.contains(&word_idx);
-            let word_start_secs = caption_word_time_span(clip, word_idx)
-                .map_or(clip.start_secs, |(ws, _)| ws);
-            chips.push((word_idx, word.to_owned(), cx, cy, cw, is_marked, word_start_secs));
-            cx += cw + chip_gap_x;
-            rows_used = rows_used.max(1);
+            let body_h = if rows_used == 0 { chip_h } else { cy + chip_h };
+            let card_h = card_pad_top + body_h + card_pad_bot;
+            total_h += card_h + card_gap;
+            layouts.push(ClipWordLayout {
+                clip_id: clip.id,
+                start_secs: clip.start_secs,
+                end_secs: clip.end_secs,
+                has_fillers: !clip.filler_word_indices.is_empty(),
+                card_h,
+                chips,
+            });
         }
-        let body_h = if rows_used == 0 { chip_h } else { cy + chip_h };
-        let card_h = card_pad_top + body_h + card_pad_bot;
-        total_h += card_h + card_gap;
-        layouts.push(ClipWordLayout {
-            clip_id: clip.id,
-            start_secs: clip.start_secs,
-            end_secs: clip.end_secs,
-            has_fillers: !clip.filler_word_indices.is_empty(),
-            card_h,
-            chips,
+        let built = std::sync::Arc::new(CachedFilterWordsLayout {
+            fingerprint: layout_fingerprint,
+            total_h,
+            layouts,
         });
-    }
+        ui.ctx().data_mut(|d| d.insert_temp(cache_id, std::sync::Arc::clone(&built)));
+        built
+    };
+    let total_h = layout_arc.total_h;
+    let layouts = &layout_arc.layouts;
 
     let scroll_id = egui::Id::NULL.with("ed_cap_filter_scroll");
     let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
@@ -661,7 +720,7 @@ fn show_caption_filter_words_view(
         ui.set_clip_rect(inner);
         let mut y = (inner.min.y - scroll_y).round();
         let cyan = rgb(EditorPalette::BRAND_CYAN);
-        for item in &layouts {
+        for item in layouts {
             let card_r = Rect::from_min_size(Pos2::new(inner.min.x, y), Vec2::new(inner.width(), item.card_h));
             if card_r.max.y >= inner.min.y && card_r.min.y <= inner.max.y {
                 let is_sel = selected_id == Some(item.clip_id);
