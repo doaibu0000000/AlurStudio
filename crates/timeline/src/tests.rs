@@ -3107,3 +3107,63 @@ fn apply_generated_captions_delete_current_and_multi_hour_zoom_work_end_to_end()
         "all 4 split clips must be <= 2 hours (7200s)"
     );
 }
+
+#[test]
+fn two_hour_4000_captions_selection_edit_undo_and_delete_stay_fast() {
+    let mut st = EditorWorkspaceState::new_project("TwoHour4k", "C:/Drafts");
+    let make_batch = |n: usize| -> Vec<CaptionClip> {
+        (0..n)
+            .map(|i| {
+                let s = (i as f64) * 1.77;
+                CaptionClip {
+                    id: 0,
+                    lane_index: 0,
+                    start_secs: s,
+                    end_secs: s + 1.65,
+                    text: format!("Kalimat nomor {i} silakan lihat dulu ya"),
+                    ..CaptionClip::default()
+                }
+            })
+            .collect()
+    };
+
+    let t0 = std::time::Instant::now();
+    assert_eq!(st.apply_generated_captions(make_batch(4_000), false), 4_000);
+    assert!(st.has_selected_caption_clips());
+    let eff = st.selected_caption_clip_ids_effective();
+    assert_eq!(eff.len(), 4_000);
+    assert_eq!(st.selected_caption_clip_id_set().len(), 4_000);
+
+    // Shift all 4,000 selected captions together, verify exact offset.
+    assert!(st.shift_caption_clips(&eff, 1.5));
+    assert!((st.caption_clips[0].start_secs - 1.5).abs() < 1e-6);
+
+    // Second additive pass overlapping 4,000 clips promotes to lane 1 in O((N+M) log N).
+    assert_eq!(st.apply_generated_captions(make_batch(4_000), false), 4_000);
+    assert_eq!(st.caption_clips.len(), 8_000);
+    assert_eq!(st.caption_lane_count(), 2);
+
+    // Undo / redo & bulk delete of 4,000 selected captions must all stay linear-time.
+    assert!(st.undo_timeline());
+    assert_eq!(st.caption_clips.len(), 4_000);
+    assert!(st.redo_timeline());
+    assert_eq!(st.caption_clips.len(), 8_000);
+    let lane1_ids: Vec<u64> = st
+        .caption_clips
+        .iter()
+        .filter(|c| c.lane_index == 1)
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(lane1_ids.len(), 4_000);
+    st.set_caption_clip_selection(lane1_ids);
+    assert!(st.delete_selected_caption_clip());
+    assert_eq!(st.caption_clips.len(), 4_000);
+    assert!(st.undo_timeline());
+    assert_eq!(st.caption_clips.len(), 8_000);
+
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "4,000-caption selection/edit/undo/delete suite took too long: {elapsed:?}"
+    );
+}

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use capcut_core::editor::{
     normalize_media_path_key, AudioInspectorTab, EditorLayoutMode, ImportedMediaAsset,
     MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails,
@@ -1003,13 +1005,42 @@ impl EditorWorkspaceState {
         let target_lane = if delete_current || self.caption_clips.is_empty() {
             0
         } else {
-            let overlaps = incoming.iter().any(|new_c| {
-                self.caption_clips.iter().any(|cur| {
-                    cur.lane_index == 0
-                        && new_c.start_secs < cur.end_secs - 1e-3
-                        && new_c.end_secs > cur.start_secs + 1e-3
-                })
-            });
+            // O((N + M) log(N + M)) sweep-line interval overlap check against existing lane-0 captions.
+            let mut existing_l0: Vec<(f64, f64)> = self
+                .caption_clips
+                .iter()
+                .filter(|cur| cur.lane_index == 0)
+                .map(|cur| (cur.start_secs, cur.end_secs))
+                .collect();
+            let overlaps = if existing_l0.is_empty() || incoming.is_empty() {
+                false
+            } else {
+                existing_l0.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut incoming_spans: Vec<(f64, f64)> = incoming
+                    .iter()
+                    .map(|c| {
+                        let s = c.start_secs.max(0.0);
+                        (s, c.end_secs.max(s + 0.15))
+                    })
+                    .collect();
+                incoming_spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let (mut i, mut j) = (0usize, 0usize);
+                let mut hit = false;
+                while i < incoming_spans.len() && j < existing_l0.len() {
+                    let (ns, ne) = incoming_spans[i];
+                    let (es, ee) = existing_l0[j];
+                    if ns < ee - 1e-3 && ne > es + 1e-3 {
+                        hit = true;
+                        break;
+                    }
+                    if ne <= ee {
+                        i += 1;
+                    } else {
+                        j += 1;
+                    }
+                }
+                hit
+            };
             if overlaps {
                 self.caption_clips
                     .iter()
@@ -1055,21 +1086,72 @@ impl EditorWorkspaceState {
         added
     }
 
-    /// Returns deduplicated currently selected caption clip IDs filtered to existing clips.
+    /// Returns deduplicated currently selected caption clip IDs filtered to existing clips in O(N + K).
     #[must_use]
     pub fn selected_caption_clip_ids_effective(&self) -> Vec<u64> {
+        if self.caption_clips.is_empty()
+            || (self.selected_caption_clip_ids.is_empty() && self.selected_caption_clip_id.is_none())
+        {
+            return Vec::new();
+        }
+        let valid_ids: HashSet<u64> = self.caption_clips.iter().map(|c| c.id).collect();
+        let mut seen: HashSet<u64> = HashSet::with_capacity(self.selected_caption_clip_ids.len() + 1);
         let mut out = Vec::with_capacity(self.selected_caption_clip_ids.len() + 1);
         for &id in &self.selected_caption_clip_ids {
-            if self.caption_clips.iter().any(|c| c.id == id) && !out.contains(&id) {
+            if valid_ids.contains(&id) && seen.insert(id) {
                 out.push(id);
             }
         }
-        if let Some(id) = self.selected_caption_clip_id {
-            if self.caption_clips.iter().any(|c| c.id == id) && !out.contains(&id) {
-                out.push(id);
-            }
+        if let Some(id) = self.selected_caption_clip_id
+            && valid_ids.contains(&id)
+            && seen.insert(id)
+        {
+            out.push(id);
         }
         out
+    }
+
+    /// Returns the deduplicated set of currently selected valid caption clip IDs in O(N + K).
+    #[must_use]
+    pub fn selected_caption_clip_id_set(&self) -> HashSet<u64> {
+        if self.caption_clips.is_empty()
+            || (self.selected_caption_clip_ids.is_empty() && self.selected_caption_clip_id.is_none())
+        {
+            return HashSet::new();
+        }
+        let mut selected: HashSet<u64> =
+            HashSet::with_capacity(self.selected_caption_clip_ids.len() + 1);
+        selected.extend(self.selected_caption_clip_ids.iter().copied());
+        if let Some(id) = self.selected_caption_clip_id {
+            selected.insert(id);
+        }
+        let mut valid: HashSet<u64> = HashSet::with_capacity(selected.len().min(self.caption_clips.len()));
+        for c in &self.caption_clips {
+            if selected.contains(&c.id) {
+                valid.insert(c.id);
+            }
+        }
+        valid
+    }
+
+    /// Fast check for whether at least one valid caption clip is currently selected.
+    #[must_use]
+    pub fn has_selected_caption_clips(&self) -> bool {
+        if self.caption_clips.is_empty()
+            || (self.selected_caption_clip_ids.is_empty() && self.selected_caption_clip_id.is_none())
+        {
+            return false;
+        }
+        if let Some(id) = self.selected_caption_clip_id
+            && self.caption_clips.iter().any(|c| c.id == id)
+        {
+            return true;
+        }
+        if self.selected_caption_clip_ids.is_empty() {
+            return false;
+        }
+        let selected: HashSet<u64> = self.selected_caption_clip_ids.iter().copied().collect();
+        self.caption_clips.iter().any(|c| selected.contains(&c.id))
     }
 
     /// Returns whether the given caption clip ID is currently selected.
@@ -1083,11 +1165,13 @@ impl EditorWorkspaceState {
     /// video/audio clip selection (used by marquee box select & `Ctrl+A` mixed selection).
     pub fn set_caption_clip_selection(&mut self, clip_ids: Vec<u64>) {
         self.selected_caption_clip_ids.clear();
-        for id in clip_ids {
-            if self.caption_clips.iter().any(|c| c.id == id)
-                && !self.selected_caption_clip_ids.contains(&id)
-            {
-                self.selected_caption_clip_ids.push(id);
+        if !clip_ids.is_empty() && !self.caption_clips.is_empty() {
+            let valid_ids: HashSet<u64> = self.caption_clips.iter().map(|c| c.id).collect();
+            let mut seen: HashSet<u64> = HashSet::with_capacity(clip_ids.len());
+            for id in clip_ids {
+                if valid_ids.contains(&id) && seen.insert(id) {
+                    self.selected_caption_clip_ids.push(id);
+                }
             }
         }
         self.selected_caption_clip_id = self.selected_caption_clip_ids.first().copied();
@@ -1129,10 +1213,11 @@ impl EditorWorkspaceState {
         if self.caption_track_locked || clip_ids.is_empty() || delta_secs.abs() < 1e-6 {
             return false;
         }
+        let target_set: HashSet<u64> = clip_ids.iter().copied().collect();
         let min_start = self
             .caption_clips
             .iter()
-            .filter(|c| clip_ids.contains(&c.id))
+            .filter(|c| target_set.contains(&c.id))
             .map(|c| c.start_secs)
             .fold(f64::INFINITY, f64::min);
         if !min_start.is_finite() {
@@ -1148,7 +1233,7 @@ impl EditorWorkspaceState {
         }
         let mut changed = false;
         for c in &mut self.caption_clips {
-            if clip_ids.contains(&c.id) {
+            if target_set.contains(&c.id) {
                 let dur = (c.end_secs - c.start_secs).max(0.15);
                 c.start_secs = (c.start_secs + clamped_delta).max(0.0);
                 c.end_secs = c.start_secs + dur;
@@ -1238,19 +1323,20 @@ impl EditorWorkspaceState {
         else {
             return false;
         };
-        let movable_ids: Vec<u64> = self
+        let requested_set: HashSet<u64> = clip_ids.iter().copied().collect();
+        let movable_set: HashSet<u64> = self
             .caption_clips
             .iter()
-            .filter(|c| clip_ids.contains(&c.id))
+            .filter(|c| requested_set.contains(&c.id))
             .map(|c| c.id)
             .collect();
-        if movable_ids.is_empty() {
+        if movable_set.is_empty() {
             return false;
         }
         let min_start = self
             .caption_clips
             .iter()
-            .filter(|c| movable_ids.contains(&c.id))
+            .filter(|c| movable_set.contains(&c.id))
             .map(|c| c.start_secs)
             .fold(f64::INFINITY, f64::min);
         if !min_start.is_finite() {
@@ -1266,21 +1352,21 @@ impl EditorWorkspaceState {
         let all_same_src = self
             .caption_clips
             .iter()
-            .filter(|c| movable_ids.contains(&c.id))
+            .filter(|c| movable_set.contains(&c.id))
             .all(|c| c.lane_index == anchor_orig_lane);
 
         if insert_new_lane {
             for c in &mut self.caption_clips {
-                if !movable_ids.contains(&c.id) && c.lane_index >= target_lane {
+                if !movable_set.contains(&c.id) && c.lane_index >= target_lane {
                     c.lane_index += 1;
                 }
             }
         }
 
         let lane_delta = target_lane as isize - anchor_orig_lane as isize;
-        let mut placements: Vec<(u64, usize, f64, f64)> = Vec::with_capacity(movable_ids.len());
+        let mut placements: Vec<(u64, usize, f64, f64)> = Vec::with_capacity(movable_set.len());
         for c in &self.caption_clips {
-            if !movable_ids.contains(&c.id) {
+            if !movable_set.contains(&c.id) {
                 continue;
             }
             let dur = c.duration_secs();
@@ -1297,9 +1383,24 @@ impl EditorWorkspaceState {
         // If dropping onto an existing lane where any moved clip overlaps an unselected clip,
         // bump the whole moved block upward to the lowest collision-free lane offset.
         if !insert_new_lane {
+            let mut stationary_by_lane: HashMap<usize, Vec<(f64, f64)>> = HashMap::new();
+            for c in &self.caption_clips {
+                if !movable_set.contains(&c.id) {
+                    stationary_by_lane
+                        .entry(c.lane_index)
+                        .or_default()
+                        .push((c.start_secs, c.end_secs));
+                }
+            }
+            for spans in stationary_by_lane.values_mut() {
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            }
             let mut bump = 0usize;
             while placements.iter().any(|&(_, lane, s, e)| {
-                self.has_caption_overlap_on_lane_excluding(lane + bump, s, e, &movable_ids)
+                stationary_by_lane.get(&(lane + bump)).is_some_and(|spans| {
+                    let pos = spans.partition_point(|&(_, ee)| ee <= s + 1e-4);
+                    spans.get(pos).is_some_and(|&(ss, _)| ss < e - 1e-4)
+                })
             }) {
                 bump += 1;
                 if bump > 64 {
@@ -1313,8 +1414,12 @@ impl EditorWorkspaceState {
             }
         }
 
-        for (cid, dst_lane, new_start, new_end) in placements {
-            if let Some(c) = self.caption_clips.iter_mut().find(|c| c.id == cid) {
+        let placement_map: HashMap<u64, (usize, f64, f64)> = placements
+            .into_iter()
+            .map(|(cid, dst_lane, new_start, new_end)| (cid, (dst_lane, new_start, new_end)))
+            .collect();
+        for c in &mut self.caption_clips {
+            if let Some(&(dst_lane, new_start, new_end)) = placement_map.get(&c.id) {
                 c.lane_index = dst_lane;
                 c.start_secs = new_start;
                 c.end_secs = new_end;
@@ -1483,11 +1588,11 @@ impl EditorWorkspaceState {
         if self.caption_track_locked {
             return false;
         }
-        let mut targets = self.selected_caption_clip_ids.clone();
+        let mut targets: HashSet<u64> =
+            HashSet::with_capacity(self.selected_caption_clip_ids.len() + 1);
+        targets.extend(self.selected_caption_clip_ids.iter().copied());
         if let Some(id) = self.selected_caption_clip_id {
-            if !targets.contains(&id) {
-                targets.push(id);
-            }
+            targets.insert(id);
         }
         if targets.is_empty() {
             return false;
@@ -1789,17 +1894,18 @@ impl EditorWorkspaceState {
         }
         self.caption_clips.retain(|c| !c.text.trim().is_empty());
         self.compact_caption_lanes();
-        let surviving: Vec<u64> = self.caption_clips.iter().map(|c| c.id).collect();
-        self.selected_caption_clip_ids.retain(|id| surviving.contains(id));
+        let surviving_set: HashSet<u64> = self.caption_clips.iter().map(|c| c.id).collect();
+        self.selected_caption_clip_ids
+            .retain(|id| surviving_set.contains(id));
         if self
             .selected_caption_clip_id
-            .is_some_and(|id| !surviving.contains(&id))
+            .is_some_and(|id| !surviving_set.contains(&id))
         {
             self.selected_caption_clip_id = self
                 .selected_caption_clip_ids
                 .first()
                 .copied()
-                .or_else(|| surviving.first().copied());
+                .or_else(|| self.caption_clips.first().map(|c| c.id));
             if let Some(id) = self.selected_caption_clip_id {
                 if !self.selected_caption_clip_ids.contains(&id) {
                     self.selected_caption_clip_ids.push(id);

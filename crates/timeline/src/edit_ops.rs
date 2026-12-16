@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use capcut_core::editor::{
     AudioInspectorTab, MediaAssetKind, TransformKeyframes, VideoBasicSubTab, VideoBlendSettings,
     VideoInspectorTab, VideoTransform,
@@ -2875,9 +2877,10 @@ impl EditorWorkspaceState {
             if let Some((_, prev_caps)) = self.caption_undo_stack.pop() {
                 if self.caption_clips != prev_caps {
                     captions_changed = true;
+                    let cur_ids: HashSet<u64> = self.caption_clips.iter().map(|c| c.id).collect();
                     restored_caption_ids = prev_caps
                         .iter()
-                        .filter(|c| !self.caption_clips.iter().any(|cur| cur.id == c.id))
+                        .filter(|c| !cur_ids.contains(&c.id))
                         .map(|c| c.id)
                         .collect();
                 }
@@ -2894,11 +2897,7 @@ impl EditorWorkspaceState {
             if !restored_caption_ids.is_empty() {
                 self.set_caption_clip_selection(restored_caption_ids);
             } else {
-                let valid: Vec<u64> = self
-                    .selected_caption_clip_ids_effective()
-                    .into_iter()
-                    .filter(|id| self.caption_clips.iter().any(|c| c.id == *id))
-                    .collect();
+                let valid = self.selected_caption_clip_ids_effective();
                 self.set_caption_clip_selection(valid);
             }
         } else if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
@@ -2947,11 +2946,7 @@ impl EditorWorkspaceState {
 
         self.sync_overlay_tracks();
         if !clips_changed && captions_changed {
-            let valid: Vec<u64> = self
-                .selected_caption_clip_ids_effective()
-                .into_iter()
-                .filter(|id| self.caption_clips.iter().any(|c| c.id == *id))
-                .collect();
+            let valid = self.selected_caption_clip_ids_effective();
             self.set_caption_clip_selection(valid);
         } else if let Some(last_id) = self.timeline_clips.last().map(|c| c.id) {
             self.select_single_timeline_clip(last_id);

@@ -10237,3 +10237,121 @@ fn auto_captions_2h_limit_toasts_batching_templates_dropdown_scroll_and_multi_ho
 
     let _ = std::fs::remove_file(&tmp_media);
 }
+
+#[test]
+fn two_hour_4000_captions_timeline_lod_coalescing_and_zoomed_in_culling() {
+    let mut state = EditorWorkspaceState::new_project("TwoHourLod", "C:/Drafts");
+    let incoming: Vec<::timeline::CaptionClip> = (0..4_000)
+        .map(|i| {
+            let s = (i as f64) * 1.776;
+            ::timeline::CaptionClip {
+                id: 0,
+                lane_index: 0,
+                start_secs: s,
+                end_secs: s + 1.70,
+                text: format!("silakan lihat dulu ya {i}"),
+                ..::timeline::CaptionClip::default()
+            }
+        })
+        .collect();
+    assert_eq!(state.apply_generated_captions(incoming, false), 4_000);
+
+    let lane_indices: Vec<usize> = (0..state.caption_clips.len()).collect();
+    let selected_set = state.selected_caption_clip_id_set();
+    let empty_drag = std::collections::HashSet::new();
+    let canvas_clip = Rect::from_min_size(Pos2::new(80.0, 460.0), Vec2::new(620.0, 220.0));
+
+    // 1. Zoomed-out 2-hour view (`px_per_sec = 0.06` -> 7,104s spans ~426px):
+    //    4,000 sub-pixel captions coalesce cleanly into 1 `DenseRun` with 1 selection rect
+    //    (eliminating both the O(N^3) freeze and the solid-white border overlap smear).
+    let t0 = std::time::Instant::now();
+    let dense_items = build_caption_lane_render_items(
+        &state.caption_clips,
+        &lane_indices,
+        &selected_set,
+        &empty_drag,
+        None,
+        false,
+        80.0,
+        0.06,
+        540.0,
+        0,
+        canvas_clip,
+    );
+    assert_eq!(
+        dense_items.len(),
+        1,
+        "4,000 contiguous sub-pixel captions at 2h zoom must coalesce into 1 dense visual band"
+    );
+    match &dense_items[0] {
+        CaptionLaneRenderItem::DenseRun {
+            first_lane_pos,
+            last_lane_pos,
+            bar_r,
+            selected_rects,
+            ..
+        } => {
+            assert_eq!(*first_lane_pos, 0);
+            assert_eq!(*last_lane_pos, 3_999);
+            assert!(
+                (bar_r.width() - 426.0).abs() <= 4.0,
+                "coalesced band must match true 2h span (~426px), got {}",
+                bar_r.width()
+            );
+            assert_eq!(
+                selected_rects.len(),
+                1,
+                "contiguous selected dense captions must emit 1 crisp outer selection rect"
+            );
+        }
+        other => panic!("expected DenseRun at 2h zoom, got {other:?}"),
+    }
+
+    // Drag-snapping all 4,000 selected captions must also complete immediately.
+    let all_ids = state.selected_caption_clip_ids_effective();
+    let _ = compute_caption_drag_target(
+        Pos2::new(140.0, 520.0),
+        Pos2::new(100.0, 520.0),
+        0,
+        0.0,
+        &all_ids,
+        80.0,
+        0.06,
+        540.0,
+        1,
+        &state,
+    );
+
+    // 2. Zoomed-in editing view (`px_per_sec = 30.0` -> viewport shows ~20.6s):
+    //    off-screen captions are culled and visible clips render individually with full geometry.
+    let zoomed_items = build_caption_lane_render_items(
+        &state.caption_clips,
+        &lane_indices,
+        &selected_set,
+        &empty_drag,
+        None,
+        false,
+        80.0,
+        30.0,
+        540.0,
+        0,
+        canvas_clip,
+    );
+    assert!(
+        zoomed_items.len() >= 10 && zoomed_items.len() <= 16,
+        "zoomed-in 20s viewport must cull off-screen captions (~12 visible), got {}",
+        zoomed_items.len()
+    );
+    assert!(
+        zoomed_items
+            .iter()
+            .all(|it| matches!(it, CaptionLaneRenderItem::Individual { .. })),
+        "zoomed-in wide captions must stay Individual with full trim handles and labels"
+    );
+
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "4,000-caption LOD + drag target + zoomed culling took too long: {elapsed:?}"
+    );
+}

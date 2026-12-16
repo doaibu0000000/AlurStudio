@@ -162,8 +162,7 @@ pub(super) fn show_timeline_panel(
         .selected_timeline_clip()
         .filter(|c| !state.is_track_locked(c.track_index));
     let has_sel_clip = sel_clip_unlocked.is_some();
-    let has_sel_caption = !state.caption_track_locked
-        && !state.selected_caption_clip_ids_effective().is_empty();
+    let has_sel_caption = !state.caption_track_locked && state.has_selected_caption_clips();
     let sel_qt = sel_clip_unlocked.map(|c| c.quick_tools).unwrap_or_default();
     let can_undo = !state.timeline_undo_stack.is_empty();
     let can_redo = !state.timeline_redo_stack.is_empty();
@@ -3873,6 +3872,7 @@ pub(super) fn show_main_track_content(
 
     // --- Z-Pass 5: CapCut 10.0 Caption / Subtitle Track (`LVColor.Track_Brown` `#9C4937`, `r=4`) ---
     let mut selected_caption_borders: Vec<(Rect, bool)> = Vec::new();
+    let mut selected_caption_count: usize = 0;
     let mut caption_trim_delta: Option<(u64, bool, f64, bool, bool)> = None;
     let mut started_caption_drag: Option<TimelineCaptionDragState> = None;
     if !state.caption_clips.is_empty() {
@@ -3909,6 +3909,7 @@ pub(super) fn show_main_track_content(
         if cap_out.any_edge_hovered {
             any_edge_hovered = true;
         }
+        selected_caption_count = cap_out.selected_count;
         caption_trim_delta = cap_out.trim_delta;
         started_caption_drag = cap_out.started_drag;
     }
@@ -4414,10 +4415,7 @@ pub(super) fn show_main_track_content(
     //   multi-selection (`media_1797387796145_b6c47cd0.png`), paint full `3px` white trim handles
     //   ON TOP in Pass 2.
     if !selected_caption_borders.is_empty() {
-        let sel_count = state
-            .selected_caption_clip_ids_effective()
-            .len()
-            .max(selected_caption_borders.len());
+        let sel_count = selected_caption_count.max(selected_caption_borders.len());
         ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
             ui.set_clip_rect(canvas_clip);
             for &(cap_r, is_hovered_or_trimmed) in &selected_caption_borders {
@@ -4449,25 +4447,34 @@ pub(super) fn show_main_track_content(
             .map_or(stack.main.lane.min.y, |o| o.lane.min.y);
         ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
             ui.set_clip_rect(canvas_clip);
-            let mut dragged_caps: Vec<::timeline::CaptionClip> = state
+            let dragged_id_set: std::collections::HashSet<u64> =
+                cdrag.clip_ids.iter().copied().collect();
+            let mut dragged_indices: Vec<usize> = state
                 .caption_clips
                 .iter()
-                .filter(|c| cdrag.clip_ids.contains(&c.id))
-                .cloned()
+                .enumerate()
+                .filter(|(_, c)| dragged_id_set.contains(&c.id))
+                .map(|(i, _)| i)
                 .collect();
-            dragged_caps.sort_by(|a, b| {
-                a.lane_index
-                    .cmp(&b.lane_index)
-                    .then_with(|| a.start_secs.total_cmp(&b.start_secs))
-                    .then_with(|| a.id.cmp(&b.id))
+            dragged_indices.sort_by(|&a, &b| {
+                let ca = &state.caption_clips[a];
+                let cb = &state.caption_clips[b];
+                ca.lane_index
+                    .cmp(&cb.lane_index)
+                    .then_with(|| ca.start_secs.total_cmp(&cb.start_secs))
+                    .then_with(|| ca.id.cmp(&cb.id))
             });
 
             if let Some(target) = cdrag.target {
                 match target {
                     TimelineCaptionDragTarget::ExistingLane { lane, .. } => {
                         let lane_delta = lane as isize - cdrag.orig_lane as isize;
-                        let same_src = dragged_caps.iter().all(|c| c.lane_index == cdrag.orig_lane);
-                        for c in &dragged_caps {
+                        let same_src = dragged_indices
+                            .iter()
+                            .all(|&i| state.caption_clips[i].lane_index == cdrag.orig_lane);
+                        let mut merged_ph: Vec<Rect> = Vec::new();
+                        for &i in &dragged_indices {
+                            let c = &state.caption_clips[i];
                             let dst_lane = if same_src {
                                 lane
                             } else {
@@ -4484,15 +4491,27 @@ pub(super) fn show_main_track_content(
                                 video_top_y,
                                 dst_lane,
                             );
-                            if ph.intersect(canvas_clip).is_positive() {
-                                ui.painter().rect(
-                                    ph,
-                                    CornerRadius::same(4),
-                                    Color32::from_rgb(0x3A, 0x3A, 0x3A),
-                                    Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x44)),
-                                    StrokeKind::Inside,
-                                );
+                            if !ph.intersect(canvas_clip).is_positive() {
+                                continue;
                             }
+                            if let Some(last) = merged_ph.last_mut()
+                                && (last.min.y - ph.min.y).abs() < 0.5
+                                && ph.min.x <= last.max.x + 1.5
+                                && (e - s) as f32 * px_per_sec < 4.0
+                            {
+                                last.max.x = last.max.x.max(ph.max.x);
+                                continue;
+                            }
+                            merged_ph.push(ph);
+                        }
+                        for ph in merged_ph {
+                            ui.painter().rect(
+                                ph,
+                                CornerRadius::same(4),
+                                Color32::from_rgb(0x3A, 0x3A, 0x3A),
+                                Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x44)),
+                                StrokeKind::Inside,
+                            );
                         }
                     }
                     TimelineCaptionDragTarget::InsertLane { insert_line_y, .. } => {
@@ -4522,8 +4541,20 @@ pub(super) fn show_main_track_content(
             }
 
             let track_brown = Color32::from_rgb(0x9C, 0x49, 0x37);
-            let mut float_borders: Vec<(Rect, bool)> = Vec::with_capacity(dragged_caps.len());
-            for c in &dragged_caps {
+            let float_offset = Vec2::new(cdrag.float_dx_px.round(), cdrag.float_dy_px.round());
+            let mut float_borders: Vec<(Rect, bool)> = Vec::new();
+            let mut active_dense_float: Option<Rect> = None;
+            let flush_dense_float = |ui: &mut egui::Ui,
+                                     dense: &mut Option<Rect>,
+                                     borders: &mut Vec<(Rect, bool)>| {
+                if let Some(dr) = dense.take() {
+                    ui.painter().rect_filled(dr, CornerRadius::same(4), track_brown);
+                    borders.push((dr, false));
+                }
+            };
+            for &i in &dragged_indices {
+                let c = &state.caption_clips[i];
+                let true_w = (c.duration_secs() as f32) * px_per_sec;
                 let base_r = compute_caption_clip_rect(
                     origin_x,
                     c.start_secs,
@@ -4533,13 +4564,28 @@ pub(super) fn show_main_track_content(
                     video_top_y,
                     c.lane_index,
                 );
-                let float_r = base_r.translate(Vec2::new(cdrag.float_dx_px.round(), cdrag.float_dy_px.round()));
-                if float_r.intersect(canvas_clip).is_positive() {
+                let float_r = base_r.translate(float_offset);
+                if !float_r.intersect(canvas_clip).is_positive() {
+                    continue;
+                }
+                if true_w < 4.0 && dragged_indices.len() > 1 {
+                    if let Some(dr) = active_dense_float.as_mut()
+                        && (dr.min.y - float_r.min.y).abs() < 0.5
+                        && float_r.min.x <= dr.max.x + 2.0
+                    {
+                        dr.max.x = dr.max.x.max(float_r.max.x);
+                        continue;
+                    }
+                    flush_dense_float(ui, &mut active_dense_float, &mut float_borders);
+                    active_dense_float = Some(float_r);
+                } else {
+                    flush_dense_float(ui, &mut active_dense_float, &mut float_borders);
                     paint_caption_clip_bar(ui, float_r, c, track_brown, canvas_clip, cleartype_text);
                     float_borders.push((float_r, c.id == cdrag.clip_id));
                 }
             }
-            let float_count = float_borders.len();
+            flush_dense_float(ui, &mut active_dense_float, &mut float_borders);
+            let float_count = dragged_indices.len().max(float_borders.len());
             for &(fr, is_anchor) in &float_borders {
                 if !caption_selection_uses_trim_handles(float_count, is_anchor, false) {
                     ui.painter().rect_stroke(
@@ -5880,8 +5926,201 @@ pub(super) fn collect_visible_caption_clip_rects(
 struct CaptionTrackPassOutput {
     over_caption: bool,
     any_edge_hovered: bool,
+    selected_count: usize,
     trim_delta: Option<(u64, bool, f64, bool, bool)>,
     started_drag: Option<TimelineCaptionDragState>,
+}
+
+/// Level-of-detail caption lane render item so zoomed-out multi-hour tracks with thousands of
+/// sub-pixel captions stay 60 FPS and visually crisp (no solid-white overlapping border smear).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CaptionLaneRenderItem {
+    /// Normal distinguishable caption pill (`true_w >= 4.0px`, actively trimmed, or singleton).
+    Individual { clip_idx: usize, bar_r: Rect },
+    /// Coalesced contiguous run of `>= 2` dense sub-pixel captions on the same lane.
+    DenseRun {
+        first_lane_pos: usize,
+        last_lane_pos: usize,
+        first_clip_id: u64,
+        hidden: bool,
+        bar_r: Rect,
+        selected_rects: Vec<Rect>,
+    },
+}
+
+/// Builds visible render items for a single sorted caption lane (`lane_indices` referencing
+/// `caption_clips`), culling off-screen clips and coalescing adjacent sub-pixel dense runs (`< 4px`)
+/// in strictly `O(K)` time with zero `CaptionClip` clones.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_caption_lane_render_items(
+    caption_clips: &[::timeline::CaptionClip],
+    lane_indices: &[usize],
+    selected_set: &std::collections::HashSet<u64>,
+    dragged_set: &std::collections::HashSet<u64>,
+    trimming_clip_id: Option<u64>,
+    track_hidden: bool,
+    origin_x: f32,
+    px_per_sec: f32,
+    video_top_y: f32,
+    lane: usize,
+    canvas_clip: Rect,
+) -> Vec<CaptionLaneRenderItem> {
+    struct PendingDense {
+        first_lane_pos: usize,
+        last_lane_pos: usize,
+        first_clip_idx: usize,
+        first_clip_id: u64,
+        first_bar_r: Rect,
+        hidden: bool,
+        min_x: f32,
+        max_x: f32,
+        selected_spans: Vec<(f32, f32)>,
+    }
+
+    let (_, _, bar_top, bar_h) = compute_caption_lane_y(video_top_y, lane);
+    let bar_bottom = bar_top + bar_h;
+    let mut items: Vec<CaptionLaneRenderItem> = Vec::new();
+    let mut pending: Option<PendingDense> = None;
+
+    let flush_pending = |pending: &mut Option<PendingDense>, items: &mut Vec<CaptionLaneRenderItem>| {
+        let Some(p) = pending.take() else {
+            return;
+        };
+        if p.first_lane_pos == p.last_lane_pos {
+            items.push(CaptionLaneRenderItem::Individual {
+                clip_idx: p.first_clip_idx,
+                bar_r: p.first_bar_r,
+            });
+            return;
+        }
+        let bar_x0 = p.min_x.round();
+        let bar_x1 = p.max_x.round().max(bar_x0 + 4.0);
+        let bar_r = Rect::from_min_max(Pos2::new(bar_x0, bar_top), Pos2::new(bar_x1, bar_bottom));
+        let selected_rects: Vec<Rect> = p
+            .selected_spans
+            .into_iter()
+            .map(|(sx0, sx1)| {
+                let x0 = sx0.round().clamp(bar_x0, (bar_x1 - 4.0).max(bar_x0));
+                let x1 = sx1.round().max(x0 + 4.0).min(bar_x1);
+                Rect::from_min_max(Pos2::new(x0, bar_top), Pos2::new(x1, bar_bottom))
+            })
+            .collect();
+        items.push(CaptionLaneRenderItem::DenseRun {
+            first_lane_pos: p.first_lane_pos,
+            last_lane_pos: p.last_lane_pos,
+            first_clip_id: p.first_clip_id,
+            hidden: p.hidden,
+            bar_r,
+            selected_rects,
+        });
+    };
+
+    for (lane_pos, &clip_idx) in lane_indices.iter().enumerate() {
+        let clip = &caption_clips[clip_idx];
+        if dragged_set.contains(&clip.id) {
+            flush_pending(&mut pending, &mut items);
+            continue;
+        }
+        let raw_x0 = origin_x + (clip.start_secs as f32) * px_per_sec;
+        if raw_x0 > canvas_clip.max.x + 12.0 {
+            break;
+        }
+        let raw_x1 = origin_x + (clip.end_secs as f32) * px_per_sec;
+        if raw_x1.max(raw_x0 + 4.0) < canvas_clip.min.x - 12.0 {
+            continue;
+        }
+
+        let next_start = lane_indices.get(lane_pos + 1).map(|&ni| caption_clips[ni].start_secs);
+        let true_w = raw_x1 - raw_x0;
+        let next_x0 = next_start.map_or(f32::INFINITY, |ns| origin_x + (ns as f32) * px_per_sec);
+        let is_trimming = trimming_clip_id == Some(clip.id);
+        let is_dense = !is_trimming && (true_w < 4.0 || (next_x0 - raw_x0) < 4.5);
+
+        if is_dense {
+            let is_hidden = track_hidden || clip.hidden;
+            let is_sel = selected_set.contains(&clip.id);
+            let span_x0 = raw_x0;
+            let span_x1 = raw_x1.max(raw_x0 + 1.0);
+            let can_extend = pending.as_ref().is_some_and(|p| {
+                p.hidden == is_hidden && span_x0 <= p.max_x + 2.5
+            });
+            if can_extend {
+                if let Some(p) = pending.as_mut() {
+                    p.last_lane_pos = lane_pos;
+                    p.max_x = p.max_x.max(span_x1);
+                    if is_sel {
+                        if let Some(last_sel) = p.selected_spans.last_mut() {
+                            if span_x0 <= last_sel.1 + 2.5 {
+                                last_sel.1 = last_sel.1.max(span_x1);
+                            } else {
+                                p.selected_spans.push((span_x0, span_x1));
+                            }
+                        } else {
+                            p.selected_spans.push((span_x0, span_x1));
+                        }
+                    }
+                }
+            } else {
+                flush_pending(&mut pending, &mut items);
+                let first_bar_r = compute_caption_clip_rect(
+                    origin_x,
+                    clip.start_secs,
+                    clip.end_secs,
+                    next_start,
+                    px_per_sec,
+                    video_top_y,
+                    lane,
+                );
+                let mut selected_spans = Vec::new();
+                if is_sel {
+                    selected_spans.push((span_x0, span_x1));
+                }
+                pending = Some(PendingDense {
+                    first_lane_pos: lane_pos,
+                    last_lane_pos: lane_pos,
+                    first_clip_idx: clip_idx,
+                    first_clip_id: clip.id,
+                    first_bar_r,
+                    hidden: is_hidden,
+                    min_x: span_x0,
+                    max_x: span_x1,
+                    selected_spans,
+                });
+            }
+        } else {
+            flush_pending(&mut pending, &mut items);
+            let bar_r = compute_caption_clip_rect(
+                origin_x,
+                clip.start_secs,
+                clip.end_secs,
+                next_start,
+                px_per_sec,
+                video_top_y,
+                lane,
+            );
+            items.push(CaptionLaneRenderItem::Individual { clip_idx, bar_r });
+        }
+    }
+    flush_pending(&mut pending, &mut items);
+    items
+}
+
+/// Resolves the exact caption clip inside a sorted dense run at screen `pointer_x` in `O(log K)`.
+#[must_use]
+fn resolve_dense_caption_clip_at_x(
+    caption_clips: &[::timeline::CaptionClip],
+    run_lane_indices: &[usize],
+    origin_x: f32,
+    px_per_sec: f32,
+    pointer_x: f32,
+) -> Option<usize> {
+    if run_lane_indices.is_empty() {
+        return None;
+    }
+    let t = f64::from((pointer_x - origin_x) / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC)).max(0.0);
+    let pos = run_lane_indices.partition_point(|&ci| caption_clips[ci].start_secs <= t);
+    let idx = pos.saturating_sub(1).min(run_lane_indices.len() - 1);
+    Some(run_lane_indices[idx])
 }
 
 /// Snaps a caption trim edge (`start_secs` or `end_secs`) within `6px` to `0.0s`, playhead,
@@ -5924,7 +6163,8 @@ fn snap_caption_edge_secs(
 }
 
 /// Snaps a dragged caption (or multi-selected caption group) horizontally within `6px` across
-/// both left & right edges against `0.0s`, playhead, video/audio edges, and stationary captions.
+/// both left & right edges against `0.0s`, playhead, video/audio edges, and stationary captions
+/// in `O((N + K) log N)` time via sorted binary search.
 fn snap_caption_drag_delta_secs(
     raw_delta: f64,
     dragged_ids: &[u64],
@@ -5936,43 +6176,65 @@ fn snap_caption_drag_delta_secs(
     if !state.timeline.auto_snapping {
         return (None, None);
     }
+    let dragged_set: std::collections::HashSet<u64> = dragged_ids.iter().copied().collect();
     let mut anchors: Vec<f64> = Vec::with_capacity(
         2 + state.timeline_clips.len() * 2 + state.caption_clips.len() * 2,
     );
     anchors.push(0.0);
-    anchors.push(state.timeline_playhead_secs);
+    anchors.push(state.timeline_playhead_secs.max(0.0));
     for c in &state.timeline_clips {
-        anchors.push(c.start_secs);
-        anchors.push(c.end_secs());
+        anchors.push(c.start_secs.max(0.0));
+        anchors.push(c.end_secs().max(0.0));
     }
     for c in &state.caption_clips {
-        if !dragged_ids.contains(&c.id) {
-            anchors.push(c.start_secs);
-            anchors.push(c.end_secs);
+        if !dragged_set.contains(&c.id) {
+            anchors.push(c.start_secs.max(0.0));
+            anchors.push(c.end_secs.max(0.0));
         }
+    }
+    anchors.sort_by(f64::total_cmp);
+    anchors.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    if anchors.is_empty() {
+        return (None, None);
     }
 
     let mut best_dist = 6.0_f32;
     let mut best: Option<(f64, f32)> = None;
-    for c in &state.caption_clips {
-        if !dragged_ids.contains(&c.id) {
-            continue;
-        }
-        let edges = [c.start_secs, c.end_secs];
-        for &edge in &edges {
-            let shifted = (edge + raw_delta).max(0.0);
-            let shifted_x = origin_x + (shifted as f32) * px_per_sec;
-            for &anchor in &anchors {
-                let ax = (origin_x + (anchor.max(0.0) as f32) * px_per_sec).round();
-                let d = (shifted_x - ax).abs();
-                if d <= best_dist {
-                    let cand_delta = anchor.max(0.0) - edge;
-                    if min_start + cand_delta >= -1e-4 {
-                        best_dist = d;
-                        best = Some((cand_delta.max(-min_start), ax));
-                    }
+    let mut consider_edge = |edge: f64| {
+        let shifted = (edge + raw_delta).max(0.0);
+        let shifted_x = origin_x + (shifted as f32) * px_per_sec;
+        let pos = anchors.partition_point(|&a| a < shifted);
+        let lo = pos.saturating_sub(1);
+        let hi = (pos + 1).min(anchors.len());
+        for &anchor in &anchors[lo..hi] {
+            let ax = (origin_x + (anchor as f32) * px_per_sec).round();
+            let d = (shifted_x - ax).abs();
+            if d <= best_dist {
+                let cand_delta = anchor - edge;
+                if min_start + cand_delta >= -1e-4 {
+                    best_dist = d;
+                    best = Some((cand_delta.max(-min_start), ax));
                 }
             }
+        }
+    };
+
+    if dragged_set.len() > 128 {
+        let mut max_end = 0.0_f64;
+        for c in &state.caption_clips {
+            if dragged_set.contains(&c.id) {
+                max_end = max_end.max(c.end_secs);
+            }
+        }
+        consider_edge(min_start);
+        consider_edge(max_end);
+    } else {
+        for c in &state.caption_clips {
+            if !dragged_set.contains(&c.id) {
+                continue;
+            }
+            consider_edge(c.start_secs);
+            consider_edge(c.end_secs);
         }
     }
     best.map_or((None, None), |(dt, sx)| (Some(dt), Some(sx)))
@@ -5993,10 +6255,11 @@ pub(super) fn compute_caption_drag_target(
     lane_count: usize,
     state: &EditorWorkspaceState,
 ) -> (f32, f32, f64, TimelineCaptionDragTarget) {
+    let dragged_set: std::collections::HashSet<u64> = dragged_ids.iter().copied().collect();
     let min_start = state
         .caption_clips
         .iter()
-        .filter(|c| dragged_ids.contains(&c.id))
+        .filter(|c| dragged_set.contains(&c.id))
         .map(|c| c.start_secs)
         .fold(f64::INFINITY, f64::min);
     let group_min_start = if min_start.is_finite() { min_start } else { 0.0 };
@@ -6188,9 +6451,63 @@ fn render_timeline_caption_tracks(
         .map(|c| c.lane_index)
         .max()
         .unwrap_or(0);
+    // Pre-compute O(1) selection & drag lookup sets ONCE per frame (eliminates O(N^3) per-frame
+    // freeze on multi-hour timelines with thousands of generated captions).
+    let selected_cap_set = state.selected_caption_clip_id_set();
+    let selected_cap_count = selected_cap_set.len();
+    let multi_cap_sel = selected_cap_count > 1;
+    let active_cap_drag = ui_state
+        .dragging_timeline_caption
+        .as_ref()
+        .filter(|d| d.active);
+    let dragged_cap_set: std::collections::HashSet<u64> = active_cap_drag
+        .map(|d| d.clip_ids.iter().copied().collect())
+        .unwrap_or_default();
+    let highlighted_lane = active_cap_drag.and_then(|d| match d.target {
+        Some(TimelineCaptionDragTarget::ExistingLane { lane, .. }) => Some(lane),
+        _ => None,
+    });
+    let any_active_cap_drag = active_cap_drag.is_some();
+    let any_active_clip_drag = ui_state
+        .dragging_timeline_clip
+        .as_ref()
+        .is_some_and(|d| d.active);
+    let trimming_clip_id = ui_state.trimming_caption.map(|(id, _)| id);
+
+    // Group clip indices by lane once without cloning any `CaptionClip` strings.
+    let mut lane_buckets: Vec<Vec<usize>> = vec![Vec::new(); max_lane + 1];
+    let mut lane_has_selected: Vec<bool> = vec![false; max_lane + 1];
+    for (idx, clip) in state.caption_clips.iter().enumerate() {
+        let l = clip.lane_index.min(max_lane);
+        lane_buckets[l].push(idx);
+        if !lane_has_selected[l] && selected_cap_set.contains(&clip.id) {
+            lane_has_selected[l] = true;
+        }
+    }
+    for bucket in &mut lane_buckets {
+        let is_sorted = bucket.windows(2).all(|w| {
+            let a = &state.caption_clips[w[0]];
+            let b = &state.caption_clips[w[1]];
+            a.start_secs
+                .total_cmp(&b.start_secs)
+                .then_with(|| a.id.cmp(&b.id))
+                .is_le()
+        });
+        if !is_sorted {
+            bucket.sort_by(|&a, &b| {
+                let ca = &state.caption_clips[a];
+                let cb = &state.caption_clips[b];
+                ca.start_secs
+                    .total_cmp(&cb.start_secs)
+                    .then_with(|| ca.id.cmp(&cb.id))
+            });
+        }
+    }
+
     let mut out = CaptionTrackPassOutput {
         over_caption: false,
         any_edge_hovered: false,
+        selected_count: selected_cap_count,
         trim_delta: None,
         started_drag: None,
     };
@@ -6199,16 +6516,7 @@ fn render_timeline_caption_tracks(
     let track_brown_hover = Color32::from_rgb(0xAE, 0x55, 0x41);
     let track_brown_hidden = Color32::from_rgb(0x55, 0x34, 0x2D);
 
-    let active_cap_drag = ui_state
-        .dragging_timeline_caption
-        .as_ref()
-        .filter(|d| d.active);
-    let highlighted_lane = active_cap_drag.and_then(|d| match d.target {
-        Some(TimelineCaptionDragTarget::ExistingLane { lane, .. }) => Some(lane),
-        _ => None,
-    });
-
-    for lane in 0..=max_lane {
+    for (lane, lane_indices) in lane_buckets.iter().enumerate() {
         let (lane_top, lane_bottom, _, _) = compute_caption_lane_y(video_top_y, lane);
         let lane_rect = Rect::from_min_max(
             Pos2::new(canvas_clip.min.x, lane_top),
@@ -6216,11 +6524,7 @@ fn render_timeline_caption_tracks(
         );
         let vis_lane = compute_track_lane_canvas_rect(origin_x, lane_rect, canvas_clip);
         if vis_lane.is_positive() {
-            let lane_has_sel = state
-                .caption_clips
-                .iter()
-                .any(|c| c.lane_index == lane && state.is_caption_clip_selected(c.id));
-            let lane_highlighted = highlighted_lane == Some(lane) || lane_has_sel;
+            let lane_highlighted = highlighted_lane == Some(lane) || lane_has_selected[lane];
             let lane_bg = if lane_highlighted {
                 Color32::from_rgb(0x2E, 0x2E, 0x2E)
             } else {
@@ -6322,202 +6626,288 @@ fn render_timeline_caption_tracks(
             }
         }
 
-        // Paint each caption segment on this lane (`LVColor.Track_Brown` `#9C4937`, `r=4`, `A≡` badge).
-        let mut lane_clips: Vec<_> = state
-            .caption_clips
-            .iter()
-            .filter(|c| c.lane_index == lane)
-            .cloned()
-            .collect();
-        lane_clips.sort_by(|a, b| a.start_secs.total_cmp(&b.start_secs).then_with(|| a.id.cmp(&b.id)));
+        // Paint visible caption segments on this lane (`LVColor.Track_Brown` `#9C4937`, `r=4`,
+        // `A≡` badge), coalescing zoomed-out sub-pixel runs so multi-hour tracks render in <0.2ms.
+        let render_items = build_caption_lane_render_items(
+            &state.caption_clips,
+            lane_indices,
+            &selected_cap_set,
+            &dragged_cap_set,
+            trimming_clip_id,
+            state.caption_track_hidden,
+            origin_x,
+            px_per_sec,
+            video_top_y,
+            lane,
+            canvas_clip,
+        );
         ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_clip), |ui| {
             ui.set_clip_rect(canvas_clip);
-            for (idx, clip) in lane_clips.iter().enumerate() {
-                if ui_state
-                    .dragging_timeline_caption
-                    .as_ref()
-                    .is_some_and(|d| d.active && d.clip_ids.contains(&clip.id))
-                {
-                    // Actively dragged caption(s) float smoothly on top in the drag overlay pass.
-                    continue;
-                }
+            for item in render_items {
+                match item {
+                    CaptionLaneRenderItem::Individual { clip_idx, bar_r } => {
+                        let clip = &state.caption_clips[clip_idx];
+                        let hit = bar_r.intersect(canvas_clip);
+                        let is_sel = selected_cap_set.contains(&clip.id);
+                        let trimming_this_cap = trimming_clip_id == Some(clip.id);
 
-                let next_start = lane_clips.get(idx + 1).map(|n| n.start_secs);
-                let bar_r = compute_caption_clip_rect(
-                    origin_x,
-                    clip.start_secs,
-                    clip.end_secs,
-                    next_start,
-                    px_per_sec,
-                    video_top_y,
-                    lane,
-                );
-                let hit = bar_r.intersect(canvas_clip);
-                let is_sel = state.is_caption_clip_selected(clip.id);
-                let trimming_this_cap = ui_state.trimming_caption.is_some_and(|(id, _)| id == clip.id);
-
-                // Left / right caption edge trim hot-zones (`MainTimeLineSegment.qml` +
-                // `media_1797386031896_5e1c1611.png`): active whenever unlocked & not in Split/marquee.
-                // In multi-select (`selected_caption_count > 1`), avoid expanding outer `3px` edge
-                // hit boxes on every pill so adjacent narrow captions never steal hover from each other.
-                let multi_cap_sel = state.selected_caption_clip_ids_effective().len() > 1;
-                let single_sel_trim = (is_sel && !multi_cap_sel) || trimming_this_cap;
-                let mut edge_hovered = false;
-                if !split_mode
-                    && !state.caption_track_locked
-                    && !marquee_active
-                    && (single_sel_trim || bar_r.width() >= 14.0)
-                    && !ui_state.dragging_timeline_caption.as_ref().is_some_and(|d| d.active)
-                    && !ui_state.dragging_timeline_clip.as_ref().is_some_and(|d| d.active)
-                {
-                    for is_left in [true, false] {
-                        let trimming_this_edge = ui_state.trimming_caption == Some((clip.id, is_left));
-                        let inner_trim = (bar_r.width() * 0.22).clamp(1.0, 4.0);
-                        let edge_rect = if single_sel_trim {
-                            if is_left {
-                                Rect::from_min_size(
-                                    Pos2::new(bar_r.min.x - TIMELINE_RANGE_SLIDER_W - 1.0, bar_r.min.y),
-                                    Vec2::new(TIMELINE_RANGE_SLIDER_W + 1.0 + inner_trim, bar_r.height()),
-                                )
-                            } else {
-                                Rect::from_min_size(
-                                    Pos2::new(bar_r.max.x - inner_trim, bar_r.min.y),
-                                    Vec2::new(inner_trim + TIMELINE_RANGE_SLIDER_W + 1.0, bar_r.height()),
-                                )
-                            }
-                        } else if is_left {
-                            Rect::from_min_size(bar_r.min, Vec2::new(inner_trim.max(3.5), bar_r.height()))
-                        } else {
-                            let w = inner_trim.max(3.5);
-                            Rect::from_min_size(
-                                Pos2::new(bar_r.max.x - w, bar_r.min.y),
-                                Vec2::new(w, bar_r.height()),
-                            )
-                        };
-                        let raw_edge_vis = edge_rect.intersect(canvas_clip);
-                        let edge_vis = if raw_edge_vis.is_positive() {
-                            raw_edge_vis
-                        } else if trimming_this_edge && canvas_clip.is_positive() {
-                            let cx = edge_rect.center().x.clamp(
-                                canvas_clip.min.x,
-                                (canvas_clip.max.x - 1.0).max(canvas_clip.min.x),
-                            );
-                            let cy = edge_rect.center().y.clamp(
-                                canvas_clip.min.y,
-                                (canvas_clip.max.y - 1.0).max(canvas_clip.min.y),
-                            );
-                            Rect::from_min_size(Pos2::new(cx, cy), Vec2::splat(1.0))
-                        } else {
-                            continue;
-                        };
-                        let eresp = ui.interact(
-                            edge_vis,
-                            egui::Id::NULL.with(("ed_tl_cap_trim", clip.id, is_left)),
-                            Sense::click_and_drag(),
-                        );
-                        if eresp.clicked() && !marquee_active {
-                            clicked_caption = Some((clip.id, clip.start_secs, false));
-                        }
-                        if eresp.hovered()
-                            || eresp.dragged()
-                            || eresp.is_pointer_button_down_on()
-                            || (trimming_this_edge && primary_down)
+                        // Left / right caption edge trim hot-zones (`MainTimeLineSegment.qml` +
+                        // `media_1797386031896_5e1c1611.png`): active whenever unlocked & not in Split/marquee.
+                        let single_sel_trim = (is_sel && !multi_cap_sel) || trimming_this_cap;
+                        let mut edge_hovered = false;
+                        if !split_mode
+                            && !state.caption_track_locked
+                            && !marquee_active
+                            && (single_sel_trim || bar_r.width() >= 14.0)
+                            && !any_active_cap_drag
+                            && !any_active_clip_drag
                         {
-                            edge_hovered = true;
+                            for is_left in [true, false] {
+                                let trimming_this_edge =
+                                    ui_state.trimming_caption == Some((clip.id, is_left));
+                                let inner_trim = (bar_r.width() * 0.22).clamp(1.0, 4.0);
+                                let edge_rect = if single_sel_trim {
+                                    if is_left {
+                                        Rect::from_min_size(
+                                            Pos2::new(bar_r.min.x - TIMELINE_RANGE_SLIDER_W - 1.0, bar_r.min.y),
+                                            Vec2::new(TIMELINE_RANGE_SLIDER_W + 1.0 + inner_trim, bar_r.height()),
+                                        )
+                                    } else {
+                                        Rect::from_min_size(
+                                            Pos2::new(bar_r.max.x - inner_trim, bar_r.min.y),
+                                            Vec2::new(inner_trim + TIMELINE_RANGE_SLIDER_W + 1.0, bar_r.height()),
+                                        )
+                                    }
+                                } else if is_left {
+                                    Rect::from_min_size(bar_r.min, Vec2::new(inner_trim.max(3.5), bar_r.height()))
+                                } else {
+                                    let w = inner_trim.max(3.5);
+                                    Rect::from_min_size(
+                                        Pos2::new(bar_r.max.x - w, bar_r.min.y),
+                                        Vec2::new(w, bar_r.height()),
+                                    )
+                                };
+                                let raw_edge_vis = edge_rect.intersect(canvas_clip);
+                                let edge_vis = if raw_edge_vis.is_positive() {
+                                    raw_edge_vis
+                                } else if trimming_this_edge && canvas_clip.is_positive() {
+                                    let cx = edge_rect.center().x.clamp(
+                                        canvas_clip.min.x,
+                                        (canvas_clip.max.x - 1.0).max(canvas_clip.min.x),
+                                    );
+                                    let cy = edge_rect.center().y.clamp(
+                                        canvas_clip.min.y,
+                                        (canvas_clip.max.y - 1.0).max(canvas_clip.min.y),
+                                    );
+                                    Rect::from_min_size(Pos2::new(cx, cy), Vec2::splat(1.0))
+                                } else {
+                                    continue;
+                                };
+                                let eresp = ui.interact(
+                                    edge_vis,
+                                    egui::Id::NULL.with(("ed_tl_cap_trim", clip.id, is_left)),
+                                    Sense::click_and_drag(),
+                                );
+                                if eresp.clicked() && !marquee_active {
+                                    clicked_caption = Some((clip.id, clip.start_secs, false));
+                                }
+                                if eresp.hovered()
+                                    || eresp.dragged()
+                                    || eresp.is_pointer_button_down_on()
+                                    || (trimming_this_edge && primary_down)
+                                {
+                                    edge_hovered = true;
+                                    out.over_caption = true;
+                                    out.any_edge_hovered = true;
+                                    let cur = if is_left {
+                                        &editor_icons.cursor_cut_left
+                                    } else {
+                                        &editor_icons.cursor_cut_right
+                                    };
+                                    ui.ctx().set_cursor_image(Some(cur.clone()));
+                                }
+                                if eresp.drag_started() || eresp.dragged() || eresp.drag_stopped() {
+                                    let dx_secs = f64::from(
+                                        eresp.drag_delta().x / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC),
+                                    );
+                                    out.trim_delta = Some((
+                                        clip.id,
+                                        is_left,
+                                        dx_secs,
+                                        eresp.drag_started(),
+                                        eresp.drag_stopped(),
+                                    ));
+                                }
+                            }
+                        }
+
+                        if !hit.is_positive() {
+                            continue;
+                        }
+                        if !state.caption_track_locked && pointer.is_some_and(|p| hit.contains(p)) {
                             out.over_caption = true;
-                            out.any_edge_hovered = true;
-                            let cur = if is_left {
-                                &editor_icons.cursor_cut_left
-                            } else {
-                                &editor_icons.cursor_cut_right
-                            };
-                            ui.ctx().set_cursor_image(Some(cur.clone()));
                         }
-                        if eresp.drag_started() || eresp.dragged() || eresp.drag_stopped() {
-                            let dx_secs = f64::from(eresp.drag_delta().x / px_per_sec.max(MIN_TIMELINE_PX_PER_SEC));
-                            out.trim_delta = Some((
-                                clip.id,
-                                is_left,
-                                dx_secs,
-                                eresp.drag_started(),
-                                eresp.drag_stopped(),
-                            ));
+                        let sense = if state.caption_track_locked
+                            || marquee_active
+                            || edge_hovered
+                            || ui_state.trimming_caption.is_some()
+                        {
+                            Sense::hover()
+                        } else {
+                            Sense::click_and_drag()
+                        };
+                        let resp =
+                            ui.interact(hit, egui::Id::NULL.with(("ed_tl_cap_clip", clip.id)), sense);
+                        if !state.caption_track_locked
+                            && !marquee_active
+                            && !edge_hovered
+                            && ui_state.trimming_caption.is_none()
+                            && resp.hovered()
+                        {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if !state.caption_track_locked
+                            && !marquee_active
+                            && !edge_hovered
+                            && ui_state.trimming_caption.is_none()
+                        {
+                            if resp.double_clicked() {
+                                clicked_caption = Some((clip.id, clip.start_secs, true));
+                            } else if resp.is_pointer_button_down_on()
+                                && ui.input(|i| i.pointer.primary_pressed())
+                                && !split_mode
+                            {
+                                if let Some(p) = resp.interact_pointer_pos().or(pointer) {
+                                    let drag_ids = if is_sel {
+                                        state.selected_caption_clip_ids_effective()
+                                    } else {
+                                        vec![clip.id]
+                                    };
+                                    out.started_drag = Some(TimelineCaptionDragState {
+                                        clip_id: clip.id,
+                                        clip_ids: drag_ids,
+                                        orig_lane: clip.lane_index,
+                                        orig_start_secs: clip.start_secs,
+                                        press_pos: p,
+                                        active: false,
+                                        float_dx_px: 0.0,
+                                        float_dy_px: 0.0,
+                                        commit_delta_secs: 0.0,
+                                        target: None,
+                                    });
+                                }
+                            } else if resp.clicked() && !just_finished_caption_drag {
+                                clicked_caption = Some((clip.id, clip.start_secs, false));
+                            }
+                        }
+
+                        let fill = if state.caption_track_hidden || clip.hidden {
+                            track_brown_hidden
+                        } else if resp.hovered() && !marquee_active && !state.caption_track_locked {
+                            track_brown_hover
+                        } else {
+                            track_brown
+                        };
+                        paint_caption_clip_bar(ui, bar_r, clip, fill, canvas_clip, cleartype_text);
+                        if is_sel {
+                            let is_hovered_or_trimmed = !state.caption_track_locked
+                                && !marquee_active
+                                && (resp.hovered() || edge_hovered || trimming_this_cap);
+                            selected_caption_borders.push((bar_r, is_hovered_or_trimmed));
                         }
                     }
-                }
-
-                if !hit.is_positive() {
-                    continue;
-                }
-                if !state.caption_track_locked && pointer.is_some_and(|p| hit.contains(p)) {
-                    out.over_caption = true;
-                }
-                let sense = if state.caption_track_locked
-                    || marquee_active
-                    || edge_hovered
-                    || ui_state.trimming_caption.is_some()
-                {
-                    Sense::hover()
-                } else {
-                    Sense::click_and_drag()
-                };
-                let resp = ui.interact(hit, egui::Id::NULL.with(("ed_tl_cap_clip", clip.id)), sense);
-                if !state.caption_track_locked
-                    && !marquee_active
-                    && !edge_hovered
-                    && ui_state.trimming_caption.is_none()
-                    && resp.hovered()
-                {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                if !state.caption_track_locked
-                    && !marquee_active
-                    && !edge_hovered
-                    && ui_state.trimming_caption.is_none()
-                {
-                    if resp.double_clicked() {
-                        clicked_caption = Some((clip.id, clip.start_secs, true));
-                    } else if resp.is_pointer_button_down_on()
-                        && ui.input(|i| i.pointer.primary_pressed())
-                        && !split_mode
-                    {
-                        if let Some(p) = resp.interact_pointer_pos().or(pointer) {
-                            let drag_ids = if is_sel {
-                                state.selected_caption_clip_ids_effective()
-                            } else {
-                                vec![clip.id]
-                            };
-                            out.started_drag = Some(TimelineCaptionDragState {
-                                clip_id: clip.id,
-                                clip_ids: drag_ids,
-                                orig_lane: clip.lane_index,
-                                orig_start_secs: clip.start_secs,
-                                press_pos: p,
-                                active: false,
-                                float_dx_px: 0.0,
-                                float_dy_px: 0.0,
-                                commit_delta_secs: 0.0,
-                                target: None,
-                            });
+                    CaptionLaneRenderItem::DenseRun {
+                        first_lane_pos,
+                        last_lane_pos,
+                        first_clip_id,
+                        hidden,
+                        bar_r,
+                        selected_rects,
+                    } => {
+                        let hit = bar_r.intersect(canvas_clip);
+                        if !hit.is_positive() {
+                            continue;
                         }
-                    } else if resp.clicked() && !just_finished_caption_drag {
-                        clicked_caption = Some((clip.id, clip.start_secs, false));
-                    }
-                }
+                        if !state.caption_track_locked && pointer.is_some_and(|p| hit.contains(p)) {
+                            out.over_caption = true;
+                        }
+                        let sense = if state.caption_track_locked
+                            || marquee_active
+                            || ui_state.trimming_caption.is_some()
+                        {
+                            Sense::hover()
+                        } else {
+                            Sense::click_and_drag()
+                        };
+                        let resp = ui.interact(
+                            hit,
+                            egui::Id::NULL.with(("ed_tl_cap_dense", lane, first_clip_id)),
+                            sense,
+                        );
+                        if !state.caption_track_locked
+                            && !marquee_active
+                            && ui_state.trimming_caption.is_none()
+                            && resp.hovered()
+                        {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if !state.caption_track_locked
+                            && !marquee_active
+                            && ui_state.trimming_caption.is_none()
+                        {
+                            let run_slice = &lane_indices[first_lane_pos..=last_lane_pos];
+                            if let Some(p) = resp.interact_pointer_pos().or(pointer)
+                                && let Some(target_idx) = resolve_dense_caption_clip_at_x(
+                                    &state.caption_clips,
+                                    run_slice,
+                                    origin_x,
+                                    px_per_sec,
+                                    p.x,
+                                )
+                            {
+                                    let clip = &state.caption_clips[target_idx];
+                                    if resp.double_clicked() {
+                                        clicked_caption = Some((clip.id, clip.start_secs, true));
+                                    } else if resp.is_pointer_button_down_on()
+                                        && ui.input(|i| i.pointer.primary_pressed())
+                                        && !split_mode
+                                    {
+                                        let is_sel = selected_cap_set.contains(&clip.id);
+                                        let drag_ids = if is_sel {
+                                            state.selected_caption_clip_ids_effective()
+                                        } else {
+                                            vec![clip.id]
+                                        };
+                                        out.started_drag = Some(TimelineCaptionDragState {
+                                            clip_id: clip.id,
+                                            clip_ids: drag_ids,
+                                            orig_lane: clip.lane_index,
+                                            orig_start_secs: clip.start_secs,
+                                            press_pos: p,
+                                            active: false,
+                                            float_dx_px: 0.0,
+                                            float_dy_px: 0.0,
+                                            commit_delta_secs: 0.0,
+                                            target: None,
+                                        });
+                                    } else if resp.clicked() && !just_finished_caption_drag {
+                                        clicked_caption = Some((clip.id, clip.start_secs, false));
+                                    }
+                            }
+                        }
 
-                let fill = if state.caption_track_hidden || clip.hidden {
-                    track_brown_hidden
-                } else if resp.hovered() && !marquee_active && !state.caption_track_locked {
-                    track_brown_hover
-                } else {
-                    track_brown
-                };
-                paint_caption_clip_bar(ui, bar_r, clip, fill, canvas_clip, cleartype_text);
-                if is_sel {
-                    let is_hovered_or_trimmed = !state.caption_track_locked
-                        && !marquee_active
-                        && (resp.hovered() || edge_hovered || trimming_this_cap);
-                    selected_caption_borders.push((bar_r, is_hovered_or_trimmed));
+                        let fill = if hidden {
+                            track_brown_hidden
+                        } else if resp.hovered() && !marquee_active && !state.caption_track_locked {
+                            track_brown_hover
+                        } else {
+                            track_brown
+                        };
+                        ui.painter().rect_filled(bar_r, CornerRadius::same(4), fill);
+                        for sel_r in selected_rects {
+                            selected_caption_borders.push((sel_r, false));
+                        }
+                    }
                 }
             }
         });

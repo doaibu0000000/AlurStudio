@@ -423,7 +423,10 @@ fn hidden_cmd(program: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        // Keeps full multi-core throughput on idle CPUs while preventing 2-hour `ffmpeg` /
+        // `whisper-cli` runs from starving the Normal-priority AlurStudio GUI thread.
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
     }
     cmd
 }
@@ -559,6 +562,8 @@ fn run_auto_captions_pipeline(
             spoken_language_to_whisper_code(&req.spoken_language),
             req.is_lyrics,
         );
+        // Release the ~230 MB PCM16 buffer (for a 2-hour clip) before `whisper-cli` loads its model.
+        drop(samples);
 
         set_progress(progress, ctx, batch_asr_range.0);
 
@@ -849,27 +854,72 @@ fn extract_timeline_mix_wav(
     }
 }
 
-/// Reads signed 16-bit PCM mono samples from a standard RIFF WAV file.
+/// Reads signed 16-bit PCM mono samples from a standard RIFF WAV file via streaming chunks
+/// (halves peak RAM on 2-hour ~230 MB WAV files by avoiding a second full-file byte buffer).
 pub(super) fn read_wav_pcm16_mono(path: &Path) -> Option<Vec<i16>> {
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len < 44 {
         return None;
     }
-    let mut pos = 12usize;
-    while pos + 8 <= bytes.len() {
-        let chunk_id = &bytes[pos..pos + 4];
-        let chunk_len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+    let mut riff_hdr = [0u8; 12];
+    file.read_exact(&mut riff_hdr).ok()?;
+    if &riff_hdr[0..4] != b"RIFF" || &riff_hdr[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos: u64 = 12;
+    let mut chunk_hdr = [0u8; 8];
+    while pos + 8 <= file_len {
+        file.read_exact(&mut chunk_hdr).ok()?;
+        let chunk_id = &chunk_hdr[0..4];
+        let chunk_len = u64::from(u32::from_le_bytes([
+            chunk_hdr[4],
+            chunk_hdr[5],
+            chunk_hdr[6],
+            chunk_hdr[7],
+        ]));
         pos += 8;
         if chunk_id == b"data" {
-            let end = (pos + chunk_len).min(bytes.len());
-            let sample_count = (end - pos) / 2;
+            let avail = file_len.saturating_sub(pos);
+            let data_bytes = chunk_len.min(avail) as usize;
+            let sample_count = data_bytes / 2;
             let mut out = Vec::with_capacity(sample_count);
-            for frame in bytes[pos..pos + sample_count * 2].chunks_exact(2) {
-                out.push(i16::from_le_bytes([frame[0], frame[1]]));
+            let mut buf = [0u8; 65_536];
+            let mut remaining = sample_count * 2;
+            while remaining > 0 {
+                let to_read = remaining.min(buf.len()) & !1;
+                if to_read == 0 {
+                    break;
+                }
+                let n = file.read(&mut buf[..to_read]).ok()?;
+                if n < 2 {
+                    break;
+                }
+                let aligned = n & !1;
+                let (pairs, _) = buf[..aligned].as_chunks::<2>();
+                for &frame in pairs {
+                    out.push(i16::from_le_bytes(frame));
+                }
+                remaining = remaining.saturating_sub(aligned);
+                if n & 1 == 1 {
+                    let mut next_byte = [0u8; 1];
+                    if remaining >= 2 && file.read_exact(&mut next_byte).is_ok() {
+                        out.push(i16::from_le_bytes([buf[aligned], next_byte[0]]));
+                        remaining = remaining.saturating_sub(2);
+                    } else {
+                        break;
+                    }
+                }
             }
             return Some(out);
         }
-        pos = pos.saturating_add(chunk_len + (chunk_len & 1));
+        let skip = chunk_len.saturating_add(chunk_len & 1);
+        pos = pos.saturating_add(skip);
+        if file.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
     }
     None
 }
@@ -2330,7 +2380,7 @@ fn run_whisper_cpp_stt(
             if pct > last_recal_pct && pct < 100 && enc_elapsed > 0.25 {
                 last_recal_pct = pct;
                 let measured_total = enc_elapsed / (f64::from(pct) / 100.0);
-                live_est_encode_secs = Some(measured_total.clamp(0.5, 600.0));
+                live_est_encode_secs = Some(measured_total.clamp(0.5, 7200.0));
             }
             let est_secs = live_est_encode_secs.unwrap_or(base_est);
             let decoded_secs = f64::from(stdout_end_ms_arc.load(Ordering::Relaxed)) / 1000.0;

@@ -1632,8 +1632,8 @@ pub fn show_editor_workspace(
     // 3. Render the 4 docked panels.
     show_media_panel(ui, rects.media, state, ui_state, editor_icons, cleartype_text);
     let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
-    let has_cap_sel = !state.selected_caption_clip_ids_effective().is_empty();
-    let has_clip_sel = !state.selected_timeline_clip_ids_effective().is_empty();
+    let has_cap_sel = state.has_selected_caption_clips();
+    let has_clip_sel = state.has_selected_timeline_clips();
     if has_cap_sel && !has_clip_sel && !marquee_dragging {
         caption_inspector_ui::show_caption_inspector_panel(
             ui,
