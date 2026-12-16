@@ -652,7 +652,7 @@ pub(super) fn show_player_panel(
         Vec::new()
     };
     let mut active_timeline = active_layers.last().cloned();
-    let has_timeline = !state.timeline_clips.is_empty();
+    let has_timeline = !state.timeline_clips.is_empty() || !state.caption_clips.is_empty();
     let zoom_factor = ui_state.player_zoom.factor();
     if zoom_factor <= 1.0 + 1e-4 {
         ui_state.player_pan_norm = Vec2::ZERO;
@@ -662,6 +662,7 @@ pub(super) fn show_player_panel(
 
     if let Some(ref asset) = selected_asset {
         ui_state.player_edit_drag = None;
+        ui_state.player_caption_edit_drag = None;
         if asset.kind == MediaAssetKind::Audio {
             if canvas_rect.is_positive() {
                 paint_player_audio_cover(ui.painter(), canvas_rect);
@@ -802,7 +803,13 @@ pub(super) fn show_player_panel(
                                 (ts.x, ts.y)
                             })
                     })
-                    .unwrap_or((0.0, 0.0))
+                    .unwrap_or_else(|| {
+                        if !state.caption_clips.is_empty() {
+                            (1920.0, 1080.0)
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    })
             },
             |(w, h)| (w as f32, h as f32),
         );
@@ -838,16 +845,32 @@ pub(super) fn show_player_panel(
                     .map(|m| m.global_rect)
                 })
                 .flatten();
-            let edit_hovered_corner = update_player_edit_control_interaction(
+            let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
+            let (caption_consumed, caption_hovered_handle) = update_player_caption_edit_interaction(
                 ui,
                 canvas_rect,
                 base_rect,
-                canvas_w,
-                canvas_h,
+                display_timeline_sample_secs,
                 minimap_rect,
+                marquee_dragging,
                 state,
                 ui_state,
             );
+            let edit_hovered_corner = if caption_consumed {
+                ui_state.player_edit_drag = None;
+                None
+            } else {
+                update_player_edit_control_interaction(
+                    ui,
+                    canvas_rect,
+                    base_rect,
+                    canvas_w,
+                    canvas_h,
+                    minimap_rect,
+                    state,
+                    ui_state,
+                )
+            };
 
             // Re-read ALL visible visual layers (bottom-to-top: Main Track 0 -> Overlay 1 -> 2 -> ...)
             // after interactive transform / delete updates.
@@ -894,16 +917,20 @@ pub(super) fn show_player_panel(
             }
 
             // Live CapCut 10.0 active caption / bilingual subtitle overlay synced to playhead
-            // (`frame_038.png`, `frame_046.png`, `frame_058.png`, `frame_074.png`).
-            let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
+            // (`EditControl.qml`: rotated text, cyan snap guides, `1px` white box, top-left `×`,
+            // `9×9` corner scale dots, `4×12` left/right wrap-width pills, bottom rotate handle,
+            // `70×24` rotation pill, and custom `30×20` `cursor_shape.svg` cursor).
             paint_player_caption_overlay(
                 ui,
                 &canvas_painter,
+                canvas_rect,
                 base_rect,
                 display_timeline_sample_secs,
                 state,
+                ui_state,
+                caption_hovered_handle,
                 editor_icons,
-                uv,
+                cleartype_text,
                 marquee_dragging,
             );
 
@@ -926,9 +953,11 @@ pub(super) fn show_player_panel(
             );
         } else {
             ui_state.player_edit_drag = None;
+            ui_state.player_caption_edit_drag = None;
         }
     } else {
         ui_state.player_edit_drag = None;
+        ui_state.player_caption_edit_drag = None;
     }
 
     // CapCut `EditPanel.qml:115-145` + `VECreator.dll` `MiniMapView` (`0x1823c0680`/`0x1823c0750`/
@@ -1469,10 +1498,58 @@ where
     lines
 }
 
+/// Wraps caption text greedily left-to-right to fit an explicit user-dragged wrap width
+/// (`EditControl.qml:1651-1723` `fixedWidthUndo`, `media_1797386132439_0bd4fa73.png`):
+/// widening the right/left vertical pill handle pulls words onto earlier lines live without
+/// changing `Font size`, while narrowing pushes words onto additional lines.
+pub(super) fn wrap_caption_to_fixed_width<F>(
+    text: &str,
+    max_wrap_w: f32,
+    mut measure_width: F,
+) -> Vec<String>
+where
+    F: FnMut(&str) -> f32,
+{
+    let limit = max_wrap_w.max(12.0);
+    let mut lines = Vec::new();
+    for raw_para in text.lines() {
+        let para = raw_para.trim();
+        if para.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = para.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        let mut cur = String::new();
+        for w in words {
+            let candidate = if cur.is_empty() {
+                w.to_owned()
+            } else {
+                format!("{cur} {w}")
+            };
+            if !cur.is_empty() && measure_width(&candidate) > limit {
+                lines.push(std::mem::take(&mut cur));
+                cur.push_str(w);
+            } else {
+                cur = candidate;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    if lines.is_empty() && !text.trim().is_empty() {
+        lines.push(text.trim().to_owned());
+    }
+    lines
+}
+
 /// Paints a single horizontally centered caption line matching CapCut 10.0 default Auto Captions
 /// (`media_1797381214517_ff9a700b.jpg` + `videoeditor.dll` `border_width = 0.0`):
 /// zero hard black stroke/outline, only a soft feathered diffuse shadow behind crisp single-pass
 /// `#FFFFFF` geometric Medium glyphs (switching to SemiBold font when `Bold` is toggled on).
+/// Supports arbitrary box rotation (`rotation_deg`) around `pivot_center` using `TextShape::with_angle`.
 #[allow(clippy::too_many_arguments)]
 fn paint_centered_caption_line(
     painter: &egui::Painter,
@@ -1480,47 +1557,75 @@ fn paint_centered_caption_line(
     font_id: &egui::FontId,
     center_x: f32,
     y: f32,
+    pivot_center: Pos2,
+    rotation_deg: f32,
     fill: Color32,
     underline: bool,
 ) -> Vec2 {
     let fg_galley = painter.layout_no_wrap(line.to_owned(), font_id.clone(), fill);
     let sz = fg_galley.size();
-    let pos = Pos2::new((center_x - sz.x * 0.5).round(), y.round());
-
-    // 1. Wide ultra-soft ambient feather (`alpha = 18`) — subtle contrast lift on bright shirts
-    //    without forming any visible dark stroke/outline around glyphs (`border_width = 0.0`).
+    let local_pos = Pos2::new((center_x - sz.x * 0.5).round(), y.round());
     let ambient = painter.layout_no_wrap(
         line.to_owned(),
         font_id.clone(),
         Color32::from_rgba_unmultiplied(0, 0, 0, 18),
     );
-    for (dx, dy) in [(-1.4, -0.6), (1.4, -0.6), (-1.4, 1.4), (1.4, 1.4)] {
-        painter.galley(pos + Vec2::new(dx, dy), ambient.clone(), Color32::TRANSPARENT);
-    }
-
-    // 2. Soft downward drop shadow (`+1.1px` alpha 44, `+2.2px` alpha 22) matching CapCut's gentle
-    //    diffuse caption shadow (`media_1797381214517_ff9a700b.jpg`).
     let drop_near = painter.layout_no_wrap(
         line.to_owned(),
         font_id.clone(),
         Color32::from_rgba_unmultiplied(0, 0, 0, 44),
     );
-    painter.galley(pos + Vec2::new(0.0, 1.1), drop_near, Color32::TRANSPARENT);
     let drop_far = painter.layout_no_wrap(
         line.to_owned(),
         font_id.clone(),
         Color32::from_rgba_unmultiplied(0, 0, 0, 22),
     );
-    painter.galley(pos + Vec2::new(0.0, 2.2), drop_far, Color32::TRANSPARENT);
 
-    // 3. Single crisp foreground pass (no artificial double-stamp faux-bold).
-    painter.galley(pos, fg_galley, Color32::TRANSPARENT);
-    if underline {
-        let uy = (pos.y + sz.y - 1.5).round();
-        painter.line_segment(
-            [Pos2::new(pos.x, uy), Pos2::new(pos.x + sz.x, uy)],
-            Stroke::new(1.2, fill),
-        );
+    if rotation_deg.abs() < 1e-4 {
+        for (dx, dy) in [(-1.4, -0.6), (1.4, -0.6), (-1.4, 1.4), (1.4, 1.4)] {
+            painter.galley(local_pos + Vec2::new(dx, dy), ambient.clone(), Color32::TRANSPARENT);
+        }
+        painter.galley(local_pos + Vec2::new(0.0, 1.1), drop_near, Color32::TRANSPARENT);
+        painter.galley(local_pos + Vec2::new(0.0, 2.2), drop_far, Color32::TRANSPARENT);
+        painter.galley(local_pos, fg_galley, Color32::TRANSPARENT);
+        if underline {
+            let uy = (local_pos.y + sz.y - 1.5).round();
+            painter.line_segment(
+                [Pos2::new(local_pos.x, uy), Pos2::new(local_pos.x + sz.x, uy)],
+                Stroke::new(1.2, fill),
+            );
+        }
+    } else {
+        let angle = rotation_deg.to_radians();
+        let (s, c) = angle.sin_cos();
+        let rot_pt = |p: Pos2| -> Pos2 {
+            let d = p - pivot_center;
+            Pos2::new(
+                pivot_center.x + d.x * c - d.y * s,
+                pivot_center.y + d.x * s + d.y * c,
+            )
+        };
+        let draw_rot = |galley: std::sync::Arc<egui::Galley>, p: Pos2| {
+            let shape = egui::epaint::TextShape::new(rot_pt(p), galley, Color32::TRANSPARENT)
+                .with_angle(angle);
+            painter.add(egui::Shape::Text(shape));
+        };
+        for (dx, dy) in [(-1.4, -0.6), (1.4, -0.6), (-1.4, 1.4), (1.4, 1.4)] {
+            draw_rot(ambient.clone(), local_pos + Vec2::new(dx, dy));
+        }
+        draw_rot(drop_near, local_pos + Vec2::new(0.0, 1.1));
+        draw_rot(drop_far, local_pos + Vec2::new(0.0, 2.2));
+        draw_rot(fg_galley, local_pos);
+        if underline {
+            let uy = local_pos.y + sz.y - 1.5;
+            painter.line_segment(
+                [
+                    rot_pt(Pos2::new(local_pos.x, uy)),
+                    rot_pt(Pos2::new(local_pos.x + sz.x, uy)),
+                ],
+                Stroke::new(1.2, fill),
+            );
+        }
     }
     sz
 }
@@ -1566,62 +1671,84 @@ pub(super) fn caption_overlay_metrics(frame_rect: Rect, style_font_size: f32) ->
     (base_px, line_pitch, default_y_frac)
 }
 
-/// Renders active Timeline caption clips directly over the Video Player frame matching CapCut 10.0:
-/// - Unselected playback (`frame_005.png`, `frame_031.png`): centered balanced 1–2 line white text
-///   with feathered radial dark drop-shadow (no opaque black box behind text), honoring
-///   `CaptionStyle` (`font_size`, `bold`, `underline`, `case_mode`, `pos_offset_norm`) and
-///   aspect-aware vertical positioning (`base-techniques.md`: 9:16 short-form vs 16:9 lower third).
-/// - Selected caption (`frame_038.png`, `frame_046.png`): `1px` white bounding box with top-left
-///   `×` delete button (`player_edit_close`), 3 white corner dots, bottom-center rotate handle
-///   (`player_edit_rotate`), and live drag-to-reposition.
-#[allow(clippy::too_many_arguments)]
-fn paint_player_caption_overlay(
-    ui: &mut egui::Ui,
+/// Resolved per-caption layout and rotated `EditControl.qml` handle geometry on the Player canvas.
+struct CaptionPlayerBoxLayout {
+    clip_id: u64,
+    primary_lines: Vec<String>,
+    bi_lines: Vec<String>,
+    font_id: egui::FontId,
+    bi_font_id: egui::FontId,
+    line_pitch: f32,
+    bi_pitch: f32,
+    bi_gap: f32,
+    scale: f32,
+    pos_offset_norm: [f32; 2],
+    default_y_frac: f32,
+    draw_rect: Rect,
+    geom: PlayerEditControlGeometry,
+    left_pill_center: Pos2,
+    right_pill_center: Pos2,
+}
+
+/// Computes exact screen-space text wrap lines, bounding rect, and CapCut 10.0 `EditControl.qml`
+/// handle positions (top-left `×`, 3 corner dots, left/right `4×12` wrap-width pills, bottom
+/// rotate handle) for every active visible caption at `playhead_secs`.
+fn resolve_active_caption_box_layouts(
     painter: &egui::Painter,
     frame_rect: Rect,
     playhead_secs: f64,
-    state: &mut EditorWorkspaceState,
-    editor_icons: &EditorIconTextures,
-    uv: Rect,
-    marquee_dragging: bool,
-) {
+    state: &EditorWorkspaceState,
+) -> Vec<CaptionPlayerBoxLayout> {
     let active: Vec<::timeline::CaptionClip> = state
         .active_captions_at(playhead_secs)
         .into_iter()
         .cloned()
         .collect();
     if active.is_empty() || !frame_rect.is_positive() {
-        return;
+        return Vec::new();
     }
-    let style = state.caption_style.clone();
+    let style = &state.caption_style;
     let is_portrait = frame_rect.width() < frame_rect.height();
-    let (base_px, line_pitch, default_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
-    let bi_px = (base_px * 0.84).clamp(9.5, 34.0);
-    let bi_pitch = (bi_px * 1.12).round().max(9.0);
-    let max_wrap_w = (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 }).max(80.0);
+    let (raw_base_px, _, default_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
     let family = resolve_caption_font_family(&style.font_family, style.bold);
-    let font_id = egui::FontId::new(base_px, family.clone());
-    let bi_font_id = egui::FontId::new(bi_px, family);
 
-    let offset_x = style.pos_offset_norm[0] * frame_rect.width();
-    let offset_y = style.pos_offset_norm[1] * frame_rect.height();
-    let mut center_y = (frame_rect.min.y + frame_rect.height() * default_y_frac + offset_y)
-        .clamp(frame_rect.min.y + 24.0, frame_rect.max.y - 24.0);
-    let center_x = (frame_rect.center().x + offset_x)
-        .clamp(frame_rect.min.x + 24.0, frame_rect.max.x - 24.0);
+    let mut out = Vec::with_capacity(active.len());
+    let mut stacked_auto_y: Option<f32> = None;
 
-    let mut delete_selected = false;
-    let mut select_clicked_id: Option<u64> = None;
-    let mut drag_delta = Vec2::ZERO;
+    for clip in active {
+        let scale = clip.effective_scale(style);
+        let pos_offset_norm = clip.effective_pos_offset(style);
+        let fixed_width_norm = clip.effective_fixed_width_norm(style);
+        let rotation_deg = clip.effective_rotation_deg(style);
 
-    for clip in active.into_iter().rev() {
+        let scaled_base_px = (raw_base_px * scale).clamp(6.0, 140.0);
+        let line_pitch = (scaled_base_px * 1.10).round().max(6.0);
+        let bi_px = (scaled_base_px * 0.84).clamp(5.5, 110.0);
+        let bi_pitch = (bi_px * 1.12).round().max(5.5);
+        let font_id = egui::FontId::new(scaled_base_px, family.clone());
+        let bi_font_id = egui::FontId::new(bi_px, family.clone());
+
         let display_primary = style.transform_text(&clip.text);
-        let primary_lines = split_caption_balanced_lines(&display_primary, max_wrap_w, |s| {
-            painter
-                .layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE)
-                .size()
-                .x
-        });
+        let (primary_lines, explicit_inner_w) = if let Some(fw_norm) = fixed_width_norm {
+            let inner_w = (fw_norm * frame_rect.width() * scale).max(22.0);
+            let lines = wrap_caption_to_fixed_width(&display_primary, inner_w, |s| {
+                painter
+                    .layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            });
+            (lines, Some(inner_w))
+        } else {
+            let auto_w = (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
+                .max(60.0 * scale);
+            let lines = split_caption_balanced_lines(&display_primary, auto_w, |s| {
+                painter
+                    .layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            });
+            (lines, None)
+        };
         let primary_metrics: Vec<Vec2> = primary_lines
             .iter()
             .map(|l| {
@@ -1638,12 +1765,24 @@ fn paint_player_caption_overlay(
             .filter(|s| !s.is_empty())
             .map(|s| {
                 let txt = style.transform_text(s);
-                split_caption_balanced_lines(&txt, max_wrap_w, |seg| {
-                    painter
-                        .layout_no_wrap(seg.to_owned(), bi_font_id.clone(), Color32::WHITE)
-                        .size()
-                        .x
-                })
+                if let Some(inner_w) = explicit_inner_w {
+                    wrap_caption_to_fixed_width(&txt, inner_w, |seg| {
+                        painter
+                            .layout_no_wrap(seg.to_owned(), bi_font_id.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                } else {
+                    let auto_w =
+                        (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
+                            .max(60.0 * scale);
+                    split_caption_balanced_lines(&txt, auto_w, |seg| {
+                        painter
+                            .layout_no_wrap(seg.to_owned(), bi_font_id.clone(), Color32::WHITE)
+                            .size()
+                            .x
+                    })
+                }
             })
             .unwrap_or_default();
         let bi_metrics: Vec<Vec2> = bi_lines
@@ -1656,7 +1795,7 @@ fn paint_player_caption_overlay(
             .collect();
 
         let p_w = primary_metrics.iter().map(|s| s.x).fold(0.0_f32, f32::max);
-        let p_first_h = primary_metrics.first().map_or(base_px, |s| s.y);
+        let p_first_h = primary_metrics.first().map_or(scaled_base_px, |s| s.y);
         let p_h = if primary_metrics.is_empty() {
             0.0
         } else {
@@ -1669,116 +1808,836 @@ fn paint_player_caption_overlay(
         } else {
             b_first_h + bi_pitch * bi_metrics.len().saturating_sub(1) as f32
         };
-        let bi_gap = if bi_lines.is_empty() { 0.0 } else { 3.0 };
-        let content_w = p_w.max(b_w).max(24.0);
-        let content_h = p_h + bi_gap + b_h;
-        let box_rect = Rect::from_center_size(
-            Pos2::new(center_x.round(), center_y.round()),
-            Vec2::new(content_w + 14.0, content_h + 8.0),
-        );
+        let bi_gap = if bi_lines.is_empty() { 0.0 } else { 3.0 * scale };
+        let content_w = explicit_inner_w
+            .map_or(p_w.max(b_w), |iw| iw.max(p_w).max(b_w))
+            .max(24.0);
+        let content_h = (p_h + bi_gap + b_h).max(14.0);
 
-        let is_selected = !marquee_dragging && state.is_caption_clip_selected(clip.id);
-        let mut cursor_y = (box_rect.min.y + 4.0).round();
-        for (idx, line) in primary_lines.iter().enumerate() {
+        let box_w = content_w + 14.0;
+        let box_h = content_h + 8.0;
+        let center_x = frame_rect.center().x + pos_offset_norm[0] * frame_rect.width();
+        let raw_center_y =
+            frame_rect.min.y + frame_rect.height() * default_y_frac + pos_offset_norm[1] * frame_rect.height();
+        let center_y = if clip.pos_offset_norm.is_none() {
+            if let Some(prev_top) = stacked_auto_y {
+                prev_top - box_h * 0.5 - 8.0
+            } else {
+                raw_center_y
+            }
+        } else {
+            raw_center_y
+        };
+        if clip.pos_offset_norm.is_none() {
+            stacked_auto_y = Some(center_y - box_h * 0.5);
+        }
+
+        let draw_rect = Rect::from_center_size(
+            Pos2::new(center_x.round(), center_y.round()),
+            Vec2::new(box_w.round(), box_h.round()),
+        );
+        let geom = compute_player_edit_geometry(draw_rect, rotation_deg);
+        let left_pill_center = Pos2::new((geom.lt.x + geom.lb.x) * 0.5, (geom.lt.y + geom.lb.y) * 0.5);
+        let right_pill_center = Pos2::new((geom.rt.x + geom.rb.x) * 0.5, (geom.rt.y + geom.rb.y) * 0.5);
+
+        out.push(CaptionPlayerBoxLayout {
+            clip_id: clip.id,
+            primary_lines,
+            bi_lines,
+            font_id,
+            bi_font_id,
+            line_pitch,
+            bi_pitch,
+            bi_gap,
+            scale,
+            pos_offset_norm,
+            default_y_frac,
+            draw_rect,
+            geom,
+            left_pill_center,
+            right_pill_center,
+        });
+    }
+    out
+}
+
+/// Runs CapCut 10.0 `EditControl.qml` Player interaction for active caption clips BEFORE video
+/// clips (captions sit above video tracks in Z-order):
+/// - Body drag-to-reposition with `5px` cyan magnetic snap (`lineL/R/T/B/V/H`).
+/// - Top-left `16×16` `×` close button to delete the selected caption clip.
+/// - 3 corner scale dots (`dotRT`/`dotLB`/`dotRB`) for uniform text scaling (`sizeUndo`).
+/// - Left & right `4×12` vertical white pill handles (`leftHandle`/`rightHandle`) for live
+///   text-box wrap-width reflow (`fixedWidthUndo`, opposite edge anchored or `Alt` symmetric).
+/// - Bottom-center `16×16` rotate button (`rotationBtn`) with `4°` snap every `90°`.
+///
+/// Returns `(consumed_pointer, hovered_resize_handle)`.
+#[allow(clippy::too_many_arguments)]
+fn update_player_caption_edit_interaction(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    base_rect: Rect,
+    sample_secs: f64,
+    minimap_rect: Option<Rect>,
+    marquee_dragging: bool,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) -> (bool, Option<PlayerCaptionHoverHandle>) {
+    let (pointer_pos, primary_pressed, primary_down, ctrl_held, alt_held, esc_pressed) = ui.input(|i| {
+        (
+            i.pointer.latest_pos(),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.modifiers.ctrl || i.modifiers.command,
+            i.modifiers.alt,
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+
+    // 1. Continue, cancel, or commit an active Player caption edit drag.
+    if let Some(mut drag) = ui_state.player_caption_edit_drag.take() {
+        if esc_pressed {
+            state.caption_style = drag.undo_style;
+            state.caption_clips = drag.undo_clips;
+            ui.ctx().request_repaint();
+            return (true, None);
+        }
+        if !state.caption_clips.iter().any(|c| c.id == drag.clip_id) {
+            return (true, None);
+        }
+        if !primary_down {
+            ui.ctx().request_repaint();
+            return (true, None);
+        }
+
+        let mut active_handle: Option<PlayerCaptionHoverHandle> = None;
+        if let Some(pos) = pointer_pos {
+            let layouts = resolve_active_caption_box_layouts(ui.painter(), base_rect, sample_secs, state);
+            if let Some(cur_layout) = layouts.iter().find(|l| l.clip_id == drag.clip_id) {
+                let cur_rot = cur_layout.geom.rotation_deg;
+                let default_y_frac = cur_layout.default_y_frac;
+                match &mut drag.mode {
+                    PlayerCaptionDragMode::Move {
+                        grab_offset,
+                        press_pos,
+                        moved,
+                    } => {
+                        if *moved || (pos - *press_pos).length() >= 1.5 {
+                            *moved = true;
+                            let cand_center = pos - *grab_offset;
+                            let (snapped_center, guides) = apply_player_edit_move_snap(
+                                cand_center,
+                                cur_layout.draw_rect.size(),
+                                cur_rot,
+                                base_rect,
+                                ui_state.player_operator_safe_area,
+                                ctrl_held,
+                            );
+                            drag.guides = guides;
+                            let nx = ((snapped_center.x - base_rect.center().x)
+                                / base_rect.width().max(1.0))
+                            .clamp(-0.55, 0.55);
+                            let ny = ((snapped_center.y
+                                - (base_rect.min.y + base_rect.height() * default_y_frac))
+                                / base_rect.height().max(1.0))
+                            .clamp(-0.85, 0.35);
+                            state.apply_caption_player_transform(
+                                drag.clip_id,
+                                Some([nx, ny]),
+                                None,
+                                None,
+                                None,
+                            );
+                        }
+                        ui.ctx().set_cursor_icon(CursorIcon::Move);
+                    }
+                    PlayerCaptionDragMode::Scale {
+                        corner,
+                        start_pos,
+                        center_pos,
+                        offset_pos,
+                        overturn,
+                        start_scale,
+                        moved,
+                    } => {
+                        *moved = true;
+                        let radio_w = (pos.x - start_pos.x) * overturn.x / offset_pos.x.max(1.0);
+                        let radio_h = (pos.y - start_pos.y) * overturn.y / offset_pos.y.max(1.0);
+                        let radio = (radio_w + radio_h) * 0.5;
+                        let raw_scale_pct = (*start_scale * (1.0 + radio) * 100.0)
+                            .clamp(::timeline::CAPTION_SCALE_MIN * 100.0, ::timeline::CAPTION_SCALE_MAX * 100.0);
+                        let orig_fit_size = Vec2::new(
+                            cur_layout.draw_rect.width() / cur_layout.scale.max(0.1),
+                            cur_layout.draw_rect.height() / cur_layout.scale.max(0.1),
+                        );
+                        let (snapped_pct, _, guides) = apply_player_edit_scale_snap(
+                            raw_scale_pct,
+                            raw_scale_pct,
+                            true,
+                            *center_pos,
+                            orig_fit_size,
+                            cur_rot,
+                            base_rect,
+                            ui_state.player_operator_safe_area,
+                            ctrl_held,
+                        );
+                        drag.guides = guides;
+                        let new_scale = (snapped_pct / 100.0)
+                            .clamp(::timeline::CAPTION_SCALE_MIN, ::timeline::CAPTION_SCALE_MAX);
+                        state.apply_caption_player_transform(
+                            drag.clip_id,
+                            None,
+                            Some(new_scale),
+                            None,
+                            None,
+                        );
+                        active_handle = Some(PlayerCaptionHoverHandle::Corner(*corner, cur_rot));
+                    }
+                    PlayerCaptionDragMode::WrapWidth {
+                        is_left,
+                        start_pos,
+                        start_center_norm,
+                        start_width_px,
+                        start_scale,
+                        rot_deg,
+                        alt_symmetric,
+                        moved,
+                    } => {
+                        *moved = true;
+                        let rot_rad = rot_deg.to_radians();
+                        let dir = if *is_left { -1.0_f32 } else { 1.0_f32 };
+                        let outward_axis = Vec2::new(rot_rad.cos() * dir, rot_rad.sin() * dir);
+                        let offset_px = (pos - *start_pos).dot(outward_axis);
+                        let mult = if *alt_symmetric { 2.0 } else { 1.0 };
+                        let min_box_w = 36.0_f32;
+                        let max_box_w =
+                            (base_rect.width() * ::timeline::CAPTION_FIXED_WIDTH_MAX_NORM * (*start_scale))
+                                .max(min_box_w + 1.0);
+                        let new_box_w = (*start_width_px + offset_px * mult).clamp(min_box_w, max_box_w);
+                        let inner_w = (new_box_w - 14.0).max(22.0);
+                        let new_fw_norm = (inner_w
+                            / (base_rect.width().max(1.0) * (*start_scale).max(0.1)))
+                        .clamp(
+                            ::timeline::CAPTION_FIXED_WIDTH_MIN_NORM,
+                            ::timeline::CAPTION_FIXED_WIDTH_MAX_NORM,
+                        );
+                        let new_pos_norm = if *alt_symmetric {
+                            None
+                        } else {
+                            let applied_delta_px =
+                                (new_fw_norm * base_rect.width() * (*start_scale) + 14.0) - *start_width_px;
+                            let nx = (start_center_norm[0]
+                                + (applied_delta_px * 0.5 * rot_rad.cos() * dir)
+                                    / base_rect.width().max(1.0))
+                            .clamp(-0.55, 0.55);
+                            let ny = (start_center_norm[1]
+                                + (applied_delta_px * 0.5 * rot_rad.sin() * dir)
+                                    / base_rect.height().max(1.0))
+                            .clamp(-0.85, 0.35);
+                            Some([nx, ny])
+                        };
+                        drag.guides = PlayerEditSnapGuides::default();
+                        state.apply_caption_player_transform(
+                            drag.clip_id,
+                            new_pos_norm,
+                            None,
+                            Some(Some(new_fw_norm)),
+                            None,
+                        );
+                        active_handle = Some(PlayerCaptionHoverHandle::SideWidth(*is_left, *rot_deg));
+                    }
+                    PlayerCaptionDragMode::Rotate {
+                        center_pos,
+                        last_vec,
+                        base_deg,
+                        unwrapped_delta_deg,
+                        moved,
+                    } => {
+                        let cur_vec = pos - *center_pos;
+                        if cur_vec.length_sq() >= 4.0 && last_vec.length_sq() >= 4.0 {
+                            let cross = last_vec.x * cur_vec.y - last_vec.y * cur_vec.x;
+                            let dot = last_vec.x * cur_vec.x + last_vec.y * cur_vec.y;
+                            let step_deg = cross.atan2(dot).to_degrees();
+                            if step_deg.abs() > 1e-4 {
+                                *moved = true;
+                                *unwrapped_delta_deg += step_deg;
+                                *last_vec = cur_vec;
+                            }
+                            let snapped = apply_player_edit_rotate_snap(
+                                *base_deg + *unwrapped_delta_deg,
+                                ctrl_held,
+                            );
+                            state.apply_caption_player_transform(
+                                drag.clip_id,
+                                None,
+                                None,
+                                None,
+                                Some(snapped),
+                            );
+                        }
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                    }
+                }
+            }
+        }
+        ui_state.player_caption_edit_drag = Some(drag);
+        ui.ctx().request_repaint();
+        return (true, active_handle);
+    }
+
+    if marquee_dragging || state.caption_track_hidden || state.caption_clips.is_empty() {
+        return (false, None);
+    }
+    let blocked = ui_state.player_menu_open
+        || ui_state.player_bar_popup.is_some()
+        || ui_state.menu_open
+        || ui_state.modify_dialog_open
+        || ui_state.shortcuts_dialog_open
+        || ui_state.linkage_dialog_open
+        || ui_state.playhead_scrubbing
+        || ui_state.dragging_media_id.is_some()
+        || ui_state.dragging_timeline_clip.is_some()
+        || ui_state.dragging_timeline_caption.is_some()
+        || ui_state.trimming_clip.is_some()
+        || ui_state.trimming_caption.is_some()
+        || ui_state.dragging_volume_clip_id.is_some();
+    if blocked {
+        return (false, None);
+    }
+    let Some(pos) = pointer_pos else {
+        return (false, None);
+    };
+    if !canvas_rect.contains(pos)
+        || minimap_rect.is_some_and(|r| r.contains(pos))
+        || ui_state.voiceover_dialog.contains_point(pos)
+    {
+        return (false, None);
+    }
+
+    let layouts = resolve_active_caption_box_layouts(ui.painter(), base_rect, sample_secs, state);
+    if layouts.is_empty() {
+        return (false, None);
+    }
+
+    let selected_layout = layouts
+        .iter()
+        .rev()
+        .find(|l| state.is_caption_clip_selected(l.clip_id));
+
+    let dot_hit_r = PLAYER_EDIT_DOT_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
+    let close_hit_r = PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5 + 2.0;
+    let rot_hit_r = PLAYER_EDIT_ROT_BTN_WIDTH * 0.5 + PLAYER_EDIT_DOT_HIT_MARGIN;
+    let pill_hit_r = 9.0_f32;
+
+    let mut hovered_handle: Option<PlayerCaptionHoverHandle> = None;
+    let mut over_selected_handle = false;
+
+    if let Some(sel) = selected_layout {
+        if !state.caption_track_locked {
+            if pos.distance(sel.geom.lt) <= close_hit_r {
+                over_selected_handle = true;
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            } else if pos.distance(sel.right_pill_center) <= pill_hit_r {
+                over_selected_handle = true;
+                hovered_handle = Some(PlayerCaptionHoverHandle::SideWidth(
+                    false,
+                    sel.geom.rotation_deg,
+                ));
+            } else if pos.distance(sel.left_pill_center) <= pill_hit_r {
+                over_selected_handle = true;
+                hovered_handle = Some(PlayerCaptionHoverHandle::SideWidth(
+                    true,
+                    sel.geom.rotation_deg,
+                ));
+            } else if sel.geom.dots_visible {
+                for corner in [
+                    PlayerEditCorner::Rb,
+                    PlayerEditCorner::Rt,
+                    PlayerEditCorner::Lb,
+                ] {
+                    if pos.distance(sel.geom.corner_pos(corner)) <= dot_hit_r {
+                        over_selected_handle = true;
+                        hovered_handle = Some(PlayerCaptionHoverHandle::Corner(
+                            corner,
+                            sel.geom.rotation_deg,
+                        ));
+                        break;
+                    }
+                }
+            }
+            if !over_selected_handle && pos.distance(sel.geom.rot_btn_center) <= rot_hit_r {
+                over_selected_handle = true;
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+            }
+        }
+    }
+
+    let body_hit = layouts.iter().rev().find(|l| {
+        point_in_rotated_box(pos, l.geom.center, l.geom.size, l.geom.rotation_deg)
+    });
+
+    if !over_selected_handle && body_hit.is_some() && !state.caption_track_locked {
+        ui.ctx().set_cursor_icon(CursorIcon::Move);
+    }
+
+    if !primary_pressed {
+        return (over_selected_handle || body_hit.is_some(), hovered_handle);
+    }
+
+    let pause_playback = |state: &mut EditorWorkspaceState, ui_state: &mut EditorUiState| {
+        if state.is_playing {
+            state.is_playing = false;
+            ui_state.timeline_follow_suppressed = false;
+            ui_state.stop_playback();
+            ui_state.scrub_cache.set_playback_active(false);
+        }
+    };
+
+    // Priority 1–4: active selected caption handles (`dotLT` delete, `leftHandle`/`rightHandle`
+    // wrap-width pill, 3 corner scale dots, `rotationBtn`).
+    if let Some(sel) = selected_layout {
+        if !state.caption_track_locked {
+            if pos.distance(sel.geom.lt) <= close_hit_r {
+                state.delete_selected_caption_clip();
+                ui.ctx().request_repaint();
+                return (true, None);
+            }
+            if let Some(PlayerCaptionHoverHandle::SideWidth(is_left, rot_deg)) = hovered_handle {
+                pause_playback(state, ui_state);
+                ui_state.player_caption_edit_drag = Some(PlayerCaptionEditDragState {
+                    clip_id: sel.clip_id,
+                    undo_style: state.caption_style.clone(),
+                    undo_clips: state.caption_clips.clone(),
+                    mode: PlayerCaptionDragMode::WrapWidth {
+                        is_left,
+                        start_pos: pos,
+                        start_center_norm: sel.pos_offset_norm,
+                        start_width_px: sel.draw_rect.width(),
+                        start_scale: sel.scale,
+                        rot_deg,
+                        alt_symmetric: alt_held,
+                        moved: false,
+                    },
+                    guides: PlayerEditSnapGuides::default(),
+                });
+                ui.ctx().request_repaint();
+                return (true, hovered_handle);
+            }
+            if let Some(PlayerCaptionHoverHandle::Corner(corner, _)) = hovered_handle {
+                pause_playback(state, ui_state);
+                let d = pos - sel.geom.center;
+                let overturn = Vec2::new(
+                    if d.x > 0.0 { 1.0 } else { -1.0 },
+                    if d.y > 0.0 { 1.0 } else { -1.0 },
+                );
+                let mut offset = Vec2::new(d.x.abs(), d.y.abs());
+                if offset.x > offset.y {
+                    offset.y += offset.x;
+                } else {
+                    offset.x += offset.y;
+                }
+                offset.x = offset.x.max(1.0);
+                offset.y = offset.y.max(1.0);
+                ui_state.player_caption_edit_drag = Some(PlayerCaptionEditDragState {
+                    clip_id: sel.clip_id,
+                    undo_style: state.caption_style.clone(),
+                    undo_clips: state.caption_clips.clone(),
+                    mode: PlayerCaptionDragMode::Scale {
+                        corner,
+                        start_pos: pos,
+                        center_pos: sel.geom.center,
+                        offset_pos: offset,
+                        overturn,
+                        start_scale: sel.scale,
+                        moved: false,
+                    },
+                    guides: PlayerEditSnapGuides::default(),
+                });
+                ui.ctx().request_repaint();
+                return (true, hovered_handle);
+            }
+            if pos.distance(sel.geom.rot_btn_center) <= rot_hit_r {
+                pause_playback(state, ui_state);
+                let mut init_vec = pos - sel.geom.center;
+                if init_vec.length_sq() < 4.0 {
+                    init_vec = Vec2::new(0.0, 24.0);
+                }
+                ui_state.player_caption_edit_drag = Some(PlayerCaptionEditDragState {
+                    clip_id: sel.clip_id,
+                    undo_style: state.caption_style.clone(),
+                    undo_clips: state.caption_clips.clone(),
+                    mode: PlayerCaptionDragMode::Rotate {
+                        center_pos: sel.geom.center,
+                        last_vec: init_vec,
+                        base_deg: sel.geom.rotation_deg,
+                        unwrapped_delta_deg: 0.0,
+                        moved: false,
+                    },
+                    guides: PlayerEditSnapGuides::default(),
+                });
+                ui.ctx().request_repaint();
+                return (true, None);
+            }
+        }
+    }
+
+    // Priority 5: click/drag inside any active caption text box.
+    if let Some(hit) = body_hit {
+        let cid = hit.clip_id;
+        let center = hit.geom.center;
+        state.select_single_caption_clip(cid);
+        if !state.caption_track_locked {
+            pause_playback(state, ui_state);
+            ui_state.player_caption_edit_drag = Some(PlayerCaptionEditDragState {
+                clip_id: cid,
+                undo_style: state.caption_style.clone(),
+                undo_clips: state.caption_clips.clone(),
+                mode: PlayerCaptionDragMode::Move {
+                    grab_offset: pos - center,
+                    press_pos: pos,
+                    moved: false,
+                },
+                guides: PlayerEditSnapGuides::default(),
+            });
+        }
+        ui.ctx().request_repaint();
+        return (true, None);
+    }
+
+    (false, None)
+}
+
+/// Paints a rotated `4×12` vertical white pill handle (`EditControl.qml:1827-1847`: `leftHandle` /
+/// `rightHandle`, `width: 4`, `height: 12`, `radius: 4`, `color: LVColor.White0`).
+fn paint_caption_width_pill_handle(painter: &egui::Painter, center: Pos2, rotation_deg: f32) {
+    if rotation_deg.abs() < 1e-4 {
+        let r = Rect::from_center_size(Pos2::new(center.x.round(), center.y.round()), Vec2::new(4.0, 12.0));
+        painter.rect_filled(r, CornerRadius::same(2), Color32::WHITE);
+    } else {
+        let (s, c) = rotation_deg.to_radians().sin_cos();
+        let half_len = 4.0_f32;
+        let p0 = Pos2::new(center.x + half_len * s, center.y - half_len * c);
+        let p1 = Pos2::new(center.x - half_len * s, center.y + half_len * c);
+        painter.line_segment([p0, p1], Stroke::new(4.0, Color32::WHITE));
+        painter.circle_filled(p0, 2.0, Color32::WHITE);
+        painter.circle_filled(p1, 2.0, Color32::WHITE);
+    }
+}
+
+/// Renders active Timeline caption clips directly over the Video Player frame matching CapCut 10.0:
+/// - Unselected playback: centered balanced or explicit-width wrapped white text with feathered
+///   radial dark drop-shadow and full rotation support.
+/// - Selected caption (`EditControl.qml` + `media_1797386082310_fda1bcd6.png`,
+///   `media_1797386098957_7a25df0d.png`, `media_1797386132439_0bd4fa73.png`): cyan alignment snap
+///   guides, `1px` white rotated bounding box, top-left `16×16` `×` delete button, 3 `9×9` corner
+///   scale dots (hidden while dragging side width pill), left/right `4×12` vertical white wrap-width
+///   pills (opposite hidden while dragging), bottom `16×16` rotate handle, floating `70×24` white
+///   rotation pill, and custom rotated `30×20` `cursor_shape.svg` resize cursor.
+#[allow(clippy::too_many_arguments)]
+fn paint_player_caption_overlay(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    frame_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    ui_state: &EditorUiState,
+    hovered_handle: Option<PlayerCaptionHoverHandle>,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    marquee_dragging: bool,
+) {
+    let layouts = resolve_active_caption_box_layouts(painter, frame_rect, playhead_secs, state);
+    if layouts.is_empty() {
+        return;
+    }
+
+    // 1. Cyan `1px #00C1CD` magnetic snap guide lines while moving/scaling a caption (`EditPanel.qml`).
+    if let Some(ref drag) = ui_state.player_caption_edit_drag {
+        let g = drag.guides;
+        if g.line_l {
+            painter.rect_filled(
+                Rect::from_min_size(frame_rect.left_top(), Vec2::new(1.0, frame_rect.height())),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_r {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(frame_rect.max.x - 1.0, frame_rect.min.y),
+                    Vec2::new(1.0, frame_rect.height()),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_t {
+            painter.rect_filled(
+                Rect::from_min_size(frame_rect.left_top(), Vec2::new(frame_rect.width(), 1.0)),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_b {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(frame_rect.min.x, frame_rect.max.y - 1.0),
+                    Vec2::new(frame_rect.width(), 1.0),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_h {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(
+                        frame_rect.min.x,
+                        (frame_rect.min.y + (frame_rect.height() - 1.0) * 0.5).round(),
+                    ),
+                    Vec2::new(frame_rect.width(), 1.0),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+        if g.line_v {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(
+                        (frame_rect.min.x + (frame_rect.width() - 1.0) * 0.5).round(),
+                        frame_rect.min.y,
+                    ),
+                    Vec2::new(1.0, frame_rect.height()),
+                ),
+                CornerRadius::ZERO,
+                PLAYER_EDIT_SNAP_LINE_COLOR,
+            );
+        }
+    }
+
+    let style = &state.caption_style;
+    let mut selected_gizmo: Option<&CaptionPlayerBoxLayout> = None;
+
+    // 2. Render all active caption text lines bottom-to-top.
+    for layout in &layouts {
+        let mut cursor_y = (layout.draw_rect.min.y + 4.0).round();
+        let cx = layout.draw_rect.center().x;
+        let pivot = layout.geom.center;
+        let rot_deg = layout.geom.rotation_deg;
+
+        for (idx, line) in layout.primary_lines.iter().enumerate() {
             let sz = paint_centered_caption_line(
                 painter,
                 line,
-                &font_id,
-                center_x,
+                &layout.font_id,
+                cx,
                 cursor_y,
+                pivot,
+                rot_deg,
                 Color32::WHITE,
                 style.underline,
             );
-            if idx + 1 < primary_lines.len() {
-                cursor_y += line_pitch;
+            if idx + 1 < layout.primary_lines.len() {
+                cursor_y += layout.line_pitch;
             } else {
                 cursor_y += sz.y;
             }
         }
-        if !bi_lines.is_empty() {
-            cursor_y += bi_gap;
-            for (idx, line) in bi_lines.iter().enumerate() {
+        if !layout.bi_lines.is_empty() {
+            cursor_y += layout.bi_gap;
+            for (idx, line) in layout.bi_lines.iter().enumerate() {
                 let sz = paint_centered_caption_line(
                     painter,
                     line,
-                    &bi_font_id,
-                    center_x,
+                    &layout.bi_font_id,
+                    cx,
                     cursor_y,
+                    pivot,
+                    rot_deg,
                     Color32::from_rgb(0xEC, 0xF0, 0xF5),
                     false,
                 );
-                if idx + 1 < bi_lines.len() {
-                    cursor_y += bi_pitch;
+                if idx + 1 < layout.bi_lines.len() {
+                    cursor_y += layout.bi_pitch;
                 } else {
                     cursor_y += sz.y;
                 }
             }
         }
 
-        // Hit-test caption text box for click-to-select & drag-to-reposition.
-        let body_resp = ui.interact(box_rect, egui::Id::NULL.with(("ed_pl_cap_box", clip.id)), Sense::click_and_drag());
-        if body_resp.hovered() || body_resp.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::Move);
+        if !marquee_dragging && state.is_caption_clip_selected(layout.clip_id) {
+            selected_gizmo = Some(layout);
         }
-        if body_resp.clicked() && !is_selected {
-            select_clicked_id = Some(clip.id);
-        }
-        if body_resp.dragged() && !state.caption_track_locked {
-            if !is_selected {
-                select_clicked_id = Some(clip.id);
-            }
-            drag_delta += body_resp.drag_delta();
-        }
+    }
 
-        // Exact CapCut 10.0 selection bounding box (`frame_038.png`, `frame_046.png`):
-        // `1px` white outline + top-left `×` close handle + 3 white corner dots + bottom-center rotate handle.
-        if is_selected {
+    // 3. Paint CapCut 10.0 `EditControl.qml` selection frame & handles on top of text.
+    if let Some(sel) = selected_gizmo {
+        let geom = sel.geom;
+        let rot_rad = geom.rotation_deg.to_radians();
+
+        if geom.rotation_deg.abs() < 1e-4 {
             painter.rect_stroke(
-                box_rect,
+                sel.draw_rect,
                 CornerRadius::ZERO,
                 Stroke::new(1.0, Color32::WHITE),
                 StrokeKind::Outside,
             );
-            for corner in [
-                Pos2::new(box_rect.max.x, box_rect.min.y),
-                Pos2::new(box_rect.min.x, box_rect.max.y),
-                Pos2::new(box_rect.max.x, box_rect.max.y),
-            ] {
-                painter.circle_filled(corner, 3.6, Color32::WHITE);
-                painter.circle_stroke(corner, 3.6, Stroke::new(0.8, Color32::from_rgb(0x40, 0x40, 0x44)));
-            }
-
-            // Top-left `16×16` circular delete handle (`close2.svg`).
-            let del_r = Rect::from_center_size(box_rect.min, Vec2::splat(16.0));
-            let del_resp = ui.interact(del_r, egui::Id::NULL.with(("ed_pl_cap_del", clip.id)), Sense::click());
-            if del_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            painter.image(editor_icons.player_edit_close.id(), del_r, uv, Color32::WHITE);
-            if del_resp.clicked() {
-                delete_selected = true;
-            }
-
-            // Bottom-center `16×16` circular rotate handle (`rotation.svg`).
-            let rot_c = Pos2::new(box_rect.center().x.round(), (box_rect.max.y + 12.0).round());
-            let rot_r = Rect::from_center_size(rot_c, Vec2::splat(16.0));
-            painter.image(editor_icons.player_edit_rotate.id(), rot_r, uv, Color32::WHITE);
+        } else {
+            painter.add(Shape::closed_line(
+                vec![geom.lt, geom.rt, geom.rb, geom.lb],
+                Stroke::new(1.0, Color32::WHITE),
+            ));
         }
 
-        center_y = box_rect.min.y - content_h * 0.5 - 10.0;
+        let active_drag_mode = ui_state
+            .player_caption_edit_drag
+            .as_ref()
+            .filter(|d| d.clip_id == sel.clip_id)
+            .map(|d| &d.mode);
+        let dragging_scale_corner = match active_drag_mode {
+            Some(PlayerCaptionDragMode::Scale { corner, .. }) => Some(*corner),
+            _ => None,
+        };
+        let dragging_wrap_side = match active_drag_mode {
+            Some(PlayerCaptionDragMode::WrapWidth { is_left, .. }) => Some(*is_left),
+            _ => None,
+        };
+        let dragging_rotate = matches!(active_drag_mode, Some(PlayerCaptionDragMode::Rotate { .. }));
+
+        // Top-left `dotLT`: `16×16` `#E0E0E0` circle + `10×10` `close2.svg` (always visible).
+        painter.circle_filled(
+            geom.lt,
+            PLAYER_EDIT_CLOSE_DOT_WIDTH * 0.5,
+            PLAYER_EDIT_DOT_COLOR,
+        );
+        paint_rotated_image(
+            painter,
+            editor_icons.player_edit_close.id(),
+            geom.lt,
+            Vec2::splat(PLAYER_EDIT_CLOSE_ICON_SIZE),
+            rot_rad,
+            Color32::WHITE,
+        );
+
+        // 3 corner scale dots (`dotRT`, `dotLB`, `dotRB`, `9×9` `#E0E0E0`): hidden when dragging
+        // left/right wrap-width pills (`!root.inTextOperator`, `media_1797386132439_0bd4fa73.png`),
+        // and non-dragged corners hide while scaling one corner (`EditControl.qml:1589-1620`).
+        if geom.dots_visible && dragging_wrap_side.is_none() {
+            for corner in [
+                PlayerEditCorner::Rt,
+                PlayerEditCorner::Lb,
+                PlayerEditCorner::Rb,
+            ] {
+                let visible = match dragging_scale_corner {
+                    Some(active) => active == corner,
+                    None => true,
+                };
+                if visible {
+                    painter.circle_filled(
+                        geom.corner_pos(corner),
+                        PLAYER_EDIT_DOT_WIDTH * 0.5,
+                        PLAYER_EDIT_DOT_COLOR,
+                    );
+                }
+            }
+        }
+
+        // Left & right `4×12` vertical white wrap-width pill handles (`EditControl.qml:1827-1847`):
+        // hidden while corner-scaling or rotating; hides opposite side pill while dragging one side.
+        if dragging_scale_corner.is_none() && !dragging_rotate && sel.draw_rect.height() > 12.0 {
+            let show_left = match dragging_wrap_side {
+                Some(true) => true,
+                Some(false) => false,
+                None => sel.draw_rect.width() >= 20.0,
+            };
+            let show_right = match dragging_wrap_side {
+                Some(false) => true,
+                Some(true) => false,
+                None => sel.draw_rect.width() > 12.0,
+            };
+            if show_left {
+                paint_caption_width_pill_handle(painter, sel.left_pill_center, geom.rotation_deg);
+            }
+            if show_right {
+                paint_caption_width_pill_handle(painter, sel.right_pill_center, geom.rotation_deg);
+            }
+        }
+
+        // Bottom-center `rotationBtn` (`16×16` `#FFFFFF` circle + `rotation.svg`): hidden while
+        // corner-scaling or wrap-width dragging (`EditControl.qml:1878`).
+        if dragging_scale_corner.is_none() && dragging_wrap_side.is_none() {
+            painter.circle_filled(
+                geom.rot_btn_center,
+                PLAYER_EDIT_ROT_BTN_WIDTH * 0.5,
+                Color32::WHITE,
+            );
+            paint_rotated_image(
+                painter,
+                editor_icons.player_edit_rotate.id(),
+                geom.rot_btn_center,
+                Vec2::splat(PLAYER_EDIT_ROT_BTN_WIDTH),
+                rot_rad,
+                Color32::WHITE,
+            );
+        }
+
+        // Floating `70×24` white rotation angle pill (`rotationInfo`, `EditControl.qml:2163-2184`).
+        if dragging_rotate {
+            let label = format_capcut_player_rotation(geom.rotation_deg);
+            let text_w = cleartype_text.measure_width(
+                ui,
+                &label,
+                12.0,
+                CtWeight::Regular,
+                Color32::BLACK,
+                Color32::WHITE,
+            );
+            let pill_w = (text_w + 18.0).max(PLAYER_EDIT_ROT_PILL_MIN_W).round();
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(
+                    (canvas_rect.center().x - pill_w * 0.5).round(),
+                    (canvas_rect.min.y + PLAYER_EDIT_ROT_PILL_TOP_MARGIN).round(),
+                ),
+                Vec2::new(pill_w, PLAYER_EDIT_ROT_PILL_H),
+            );
+            painter.rect_filled(pill_rect, CornerRadius::same(12), Color32::WHITE);
+            cleartype_text.paint_center_w(
+                ui,
+                pill_rect.center(),
+                &label,
+                12.0,
+                CtWeight::Regular,
+                Color32::BLACK,
+                Color32::WHITE,
+            );
+        }
     }
 
-    if let Some(cid) = select_clicked_id {
-        state.select_single_caption_clip(cid);
-    }
-    if drag_delta != Vec2::ZERO {
-        state.caption_style.pos_offset_norm[0] =
-            (state.caption_style.pos_offset_norm[0] + drag_delta.x / frame_rect.width().max(1.0)).clamp(-0.42, 0.42);
-        state.caption_style.pos_offset_norm[1] =
-            (state.caption_style.pos_offset_norm[1] + drag_delta.y / frame_rect.height().max(1.0)).clamp(-0.62, 0.18);
-    }
-    if delete_selected {
-        state.delete_selected_caption_clip();
+    // 4. Custom rotated `30×20` `cursor_shape.svg` cursor (`EditControl.qml:1538, 1820`):
+    // diagonal (`±45° + rot`) on corner dots; horizontal (`0° + rot`) on left/right width pills!
+    if let Some(handle) = hovered_handle {
+        if let Some(pointer) = ui.input(|i| i.pointer.latest_pos()) {
+            ui.ctx().set_cursor_icon(CursorIcon::None);
+            let cursor_deg = match handle {
+                PlayerCaptionHoverHandle::Corner(corner, rot_deg) => {
+                    rot_deg + if corner.is_diag_nwse() { 45.0 } else { -45.0 }
+                }
+                PlayerCaptionHoverHandle::SideWidth(_, rot_deg) => rot_deg,
+            };
+            let cursor_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::NULL.with("ed_player_cap_edit_cursor"),
+            ));
+            paint_rotated_image(
+                &cursor_painter,
+                editor_icons.player_edit_cursor_scale.id(),
+                pointer,
+                Vec2::new(PLAYER_EDIT_CURSOR_W, PLAYER_EDIT_CURSOR_H),
+                cursor_deg.to_radians(),
+                Color32::WHITE,
+            );
+        }
     }
 }
 
@@ -3360,7 +4219,9 @@ pub(super) fn update_player_edit_control_interaction(
         || ui_state.playhead_scrubbing
         || ui_state.dragging_media_id.is_some()
         || ui_state.dragging_timeline_clip.is_some()
+        || ui_state.dragging_timeline_caption.is_some()
         || ui_state.trimming_clip.is_some()
+        || ui_state.trimming_caption.is_some()
         || ui_state.dragging_volume_clip_id.is_some()
         || ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
     if blocked {
@@ -3552,7 +4413,9 @@ pub(super) fn update_player_edit_control_interaction(
             });
         }
         ui.ctx().request_repaint();
-    } else if state.selected_timeline_clip().is_some() {
+    } else if state.selected_timeline_clip().is_some()
+        || !state.selected_caption_clip_ids_effective().is_empty()
+    {
         state.clear_timeline_selection();
         state.project_inspector_tab = ProjectInspectorTab::Project;
         ui.ctx().request_repaint();

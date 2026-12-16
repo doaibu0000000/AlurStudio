@@ -648,12 +648,16 @@ pub struct EditorUiState {
     pub timeline_follow_suppressed: bool,
     /// Active left (`true`) or right (`false`) edge trim drag on a Timeline clip `(clip_id, is_left)`.
     pub trimming_clip: Option<(u64, bool)>,
+    /// Active left (`true`) or right (`false`) edge trim drag on a Timeline caption `(clip_id, is_left)`.
+    pub trimming_caption: Option<(u64, bool)>,
     /// Pre-trim Timeline total duration captured on trim start, held in Player's white total
     /// timecode during active edge drag (`f_028`: `00:00:09:25 / 00:00:05:00`, `f_032`:
     /// `00:00:12:20 / 00:00:03:00`) and refreshed immediately upon release (`f_029`, `f_034`).
     pub trimming_pre_total_secs: Option<f64>,
     /// Active cyan vertical snap guide X during a Timeline clip edge trim (`Auto snapping`).
     pub trim_snap_line_x: Option<f32>,
+    /// Active cyan vertical snap guide X during a Timeline caption edge trim (`Auto snapping`).
+    pub caption_trim_snap_line_x: Option<f32>,
     /// Live CapCut 10.0 `MainTimeLineAxis` hover timestamp when `Preview axis (S)` is ON
     /// (previews frame & timecode in Player without moving `state.timeline_playhead_secs`).
     pub preview_axis_hover_secs: Option<f64>,
@@ -695,6 +699,8 @@ pub struct EditorUiState {
     pub dragging_volume_clip_id: Option<u64>,
     /// Active intra-timeline clip body drag (horizontal slide + vertical track switch / overlay insert).
     dragging_timeline_clip: Option<TimelineClipDragState>,
+    /// Active intra-timeline 2D caption clip drag (horizontal slide + stacked caption track switch/insert).
+    dragging_timeline_caption: Option<TimelineCaptionDragState>,
     /// Active CapCut `MainTimeLine.qml` L604-768 marquee rubber-band multi-selection (`selectedBox`).
     timeline_marquee: Option<TimelineMarqueeState>,
     /// Active CapCut 10.0 `Select leftward ([)` / `Select rightward (])` group horizontal drag (`MainTimeLine.qml:892-996`).
@@ -740,6 +746,9 @@ pub struct EditorUiState {
     /// Active CapCut 10.0 `EditControl.qml` interactive transform drag (move / corner scale / rotate)
     /// and live cyan alignment snap guides (`EditPanel.qml:570-712`).
     player_edit_drag: Option<PlayerEditDragState>,
+    /// Active CapCut 10.0 `EditControl.qml` interactive Player caption drag (move / corner scale /
+    /// left-right vertical pill wrap-width resize / rotate) with cyan alignment snap guides.
+    player_caption_edit_drag: Option<PlayerCaptionEditDragState>,
 }
 
 /// Active scale corner dot in CapCut 10.0 `EditControl.qml` (`dotRT`, `dotLB`, `dotRB`; `dotLT` is delete `×`).
@@ -804,6 +813,99 @@ struct PlayerEditDragState {
     undo_snapshot: Vec<TimelineClip>,
     mode: PlayerEditDragMode,
     guides: PlayerEditSnapGuides,
+}
+
+/// Active interaction mode for a Player Caption selection box (`EditControl.qml` text/subtitle gizmo).
+#[derive(Debug, Clone)]
+enum PlayerCaptionDragMode {
+    Move {
+        grab_offset: Vec2,
+        press_pos: Pos2,
+        moved: bool,
+    },
+    Scale {
+        corner: PlayerEditCorner,
+        start_pos: Pos2,
+        center_pos: Pos2,
+        offset_pos: Vec2,
+        overturn: Vec2,
+        start_scale: f32,
+        moved: bool,
+    },
+    WrapWidth {
+        is_left: bool,
+        start_pos: Pos2,
+        start_center_norm: [f32; 2],
+        start_width_px: f32,
+        start_scale: f32,
+        rot_deg: f32,
+        alt_symmetric: bool,
+        moved: bool,
+    },
+    Rotate {
+        center_pos: Pos2,
+        last_vec: Vec2,
+        base_deg: f32,
+        unwrapped_delta_deg: f32,
+        moved: bool,
+    },
+}
+
+/// Hovered caption resize handle in the Player (`EditControl.qml`: corner dot `±45°` or side width pill `0°`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PlayerCaptionHoverHandle {
+    Corner(PlayerEditCorner, f32),
+    SideWidth(bool, f32),
+}
+
+/// Persistent drag state for CapCut 10.0 Player caption move / corner scale / wrap-width / rotate.
+#[derive(Debug, Clone)]
+struct PlayerCaptionEditDragState {
+    clip_id: u64,
+    undo_style: ::timeline::CaptionStyle,
+    undo_clips: Vec<::timeline::CaptionClip>,
+    mode: PlayerCaptionDragMode,
+    guides: PlayerEditSnapGuides,
+}
+
+/// Computed drop target for intra-timeline 2D caption drag (`ExistingLane` vs `InsertLane` cyan line).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TimelineCaptionDragTarget {
+    ExistingLane {
+        lane: usize,
+        snap_line_x: Option<f32>,
+    },
+    InsertLane {
+        insert_lane: usize,
+        insert_line_y: f32,
+        snap_line_x: Option<f32>,
+    },
+}
+
+impl TimelineCaptionDragTarget {
+    #[must_use]
+    const fn snap_line_x(self) -> Option<f32> {
+        match self {
+            Self::ExistingLane { snap_line_x, .. } | Self::InsertLane { snap_line_x, .. } => {
+                snap_line_x
+            }
+        }
+    }
+}
+
+/// Active intra-timeline 2D caption drag state (`MainTimeLineSegment.qml:888-911` + stacked caption lanes).
+#[derive(Debug, Clone)]
+struct TimelineCaptionDragState {
+    clip_id: u64,
+    clip_ids: Vec<u64>,
+    orig_lane: usize,
+    orig_start_secs: f64,
+    press_pos: Pos2,
+    active: bool,
+    float_dx_px: f32,
+    float_dy_px: f32,
+    commit_delta_secs: f64,
+    target: Option<TimelineCaptionDragTarget>,
 }
 
 /// A Media card press recorded in `show_media_panel` that turns into a drag-out once the pointer

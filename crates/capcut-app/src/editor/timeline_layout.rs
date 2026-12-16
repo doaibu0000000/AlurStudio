@@ -429,6 +429,7 @@ pub(super) fn compute_timeline_track_stack_with_audio(
 /// (`AUDIO_TRACK_INDEX_BASE + slot`) below it using per-track CapCut 10.0 `Short / Default / Tall`
 /// heights (`VECreator.dll` `0x1827730ee..0x182773170`: Main `24/76/113`, Overlay `24/52/77`,
 /// Audio `24/50/74`) and `MainTimeLine.qml` (`bottomAdsorbRect` L1172-1193) vertical scrolling.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_timeline_track_stack_with_heights(
     panel_rect: Rect,
@@ -436,6 +437,33 @@ pub(super) fn compute_timeline_track_stack_with_heights(
     main_clip_h: f32,
     overlay_heights: &[TrackHeightMode],
     audio_heights: &[TrackHeightMode],
+    scroll_x: f32,
+    scroll_y: f32,
+) -> TimelineTrackStackLayout {
+    compute_timeline_track_stack_with_heights_and_captions(
+        panel_rect,
+        canvas,
+        main_clip_h,
+        overlay_heights,
+        audio_heights,
+        0,
+        scroll_x,
+        scroll_y,
+    )
+}
+
+/// Same as [`compute_timeline_track_stack_with_heights`], additionally reserving vertical space
+/// above the topmost video/overlay track for `caption_lane_count` stacked caption tracks (`30px`
+/// per lane + `6px` bottom gap, matching `compute_caption_lane_y`) so multi-track caption stacks
+/// (`media_1797386001344_a43a2a03.png`) never clip under the Timeline ruler and scroll smoothly.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compute_timeline_track_stack_with_heights_and_captions(
+    panel_rect: Rect,
+    canvas: &TimelineCanvasLayout,
+    main_clip_h: f32,
+    overlay_heights: &[TrackHeightMode],
+    audio_heights: &[TrackHeightMode],
+    caption_lane_count: usize,
     scroll_x: f32,
     scroll_y: f32,
 ) -> TimelineTrackStackLayout {
@@ -454,6 +482,11 @@ pub(super) fn compute_timeline_track_stack_with_heights(
         .iter()
         .map(|m| m.overlay_track_height_px() + TIMELINE_TRACK_GAP)
         .sum();
+    let caption_total_h: f32 = if caption_lane_count > 0 {
+        (caption_lane_count as f32) * 30.0 + 6.0
+    } else {
+        0.0
+    };
     let audio_total_h: f32 = audio_heights
         .iter()
         .map(|m| m.audio_track_height_px() + TIMELINE_TRACK_GAP)
@@ -466,14 +499,14 @@ pub(super) fn compute_timeline_track_stack_with_heights(
         applied_scroll_y,
         bottom_adsorb_rect,
         overlay_clip_max_y,
-    ) = if overlay_count == 0 && audio_count == 0 {
+    ) = if overlay_count == 0 && audio_count == 0 && caption_lane_count <= 1 {
         // Keep the Main Track top edge stably anchored (`vp_top + 64px`) across `Short` (24px),
         // `Default` (76px), and `Tall` (113px) so toggling `Track height` expands/contracts
         // downward from the same top Y without bouncing upward (`max_scroll_y == 0`).
         let offset = 64.0_f32.min((vp_h - main_lane_h - 4.0).max(6.0));
         let top = (vp_top + offset).round();
         (top, top + main_lane_h, 0.0, 0.0, None, vp_bot)
-    } else if overlay_count == 0 {
+    } else if overlay_count == 0 && caption_lane_count <= 1 {
         // Exact CapCut 10.0 `VECreator.dll` `MainTimeLineCanvasModelImpl::updateTrackLayout`
         // (`0x18275d63c..0x18275d9e0`): with dedicated Audio tracks below Main Track,
         // `upperSum = 48.0`, `lowerSum = 48.0 + audio_total_h`,
@@ -497,7 +530,7 @@ pub(super) fn compute_timeline_track_stack_with_heights(
         let top = (vp_top + offset - sy).round();
         (top, top + main_lane_h, max_sy, sy, None, vp_bot)
     } else {
-        let main_virtual_top = TIMELINE_UPPER_RESERVED_AREA + overlay_total_h;
+        let main_virtual_top = TIMELINE_UPPER_RESERVED_AREA + caption_total_h + overlay_total_h;
         let lower_pad = TIMELINE_LOWER_RESERVED_AREA + audio_total_h;
         let content_h = main_virtual_top + main_lane_h + lower_pad;
         let max_sy = (content_h - vp_h).max(0.0);
@@ -539,7 +572,7 @@ pub(super) fn compute_timeline_track_stack_with_heights(
     };
 
     let mut top_down_tops = vec![0.0_f32; overlay_count];
-    let mut ov_y = vp_top + TIMELINE_UPPER_RESERVED_AREA - applied_scroll_y;
+    let mut ov_y = vp_top + TIMELINE_UPPER_RESERVED_AREA + caption_total_h - applied_scroll_y;
     for idx_from_top in 0..overlay_count {
         let ov_idx = overlay_count - 1 - idx_from_top;
         top_down_tops[ov_idx] = ov_y.round();

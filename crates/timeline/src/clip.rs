@@ -211,6 +211,15 @@ pub enum CaptionCaseMode {
     Title,
 }
 
+/// Minimum uniform scale factor for Player caption transform (`EditControl.qml` corner dots).
+pub const CAPTION_SCALE_MIN: f32 = 0.2;
+/// Maximum uniform scale factor for Player caption transform (`EditControl.qml` corner dots).
+pub const CAPTION_SCALE_MAX: f32 = 5.0;
+/// Minimum explicit caption wrap width relative to Player canvas width (`leftHandle`/`rightHandle`).
+pub const CAPTION_FIXED_WIDTH_MIN_NORM: f32 = 0.08;
+/// Maximum explicit caption wrap width relative to Player canvas width (`leftHandle`/`rightHandle`).
+pub const CAPTION_FIXED_WIDTH_MAX_NORM: f32 = 1.80;
+
 /// CapCut 10.0 `Captions > Text > Basic` styling state (`frame_032.png`, `frame_038.png`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptionStyle {
@@ -223,6 +232,11 @@ pub struct CaptionStyle {
     pub case_mode: CaptionCaseMode,
     /// Normalized offset `(dx, dy)` relative to player frame size for interactive Player drag.
     pub pos_offset_norm: [f32; 2],
+    /// Uniform visual scale factor (`1.0` = 100%, modified by Player corner dots `dotRT`/`dotLB`/`dotRB`).
+    pub scale: f32,
+    /// Optional explicit wrap-box width relative to player frame width (at `scale == 1.0`),
+    /// set when dragging CapCut's left/right vertical white pill handles (`fixedWidthUndo`).
+    pub fixed_width_norm: Option<f32>,
     pub rotation_deg: f32,
 }
 
@@ -237,6 +251,8 @@ impl Default for CaptionStyle {
             italic: false,
             case_mode: CaptionCaseMode::Original,
             pos_offset_norm: [0.0, 0.0],
+            scale: 1.0,
+            fixed_width_norm: None,
             rotation_deg: 0.0,
         }
     }
@@ -271,7 +287,7 @@ impl CaptionStyle {
 
 /// A timed caption/subtitle segment on the Timeline (`LVColor.Track_Brown` `#9C4937` bar,
 /// matching CapCut 10.0 `Auto captions` / `Auto lyrics` / `Local captions`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CaptionClip {
     pub id: u64,
     /// Caption lane (`0` = primary subtitle track above video tracks; `1+` stacked lanes).
@@ -290,6 +306,14 @@ pub struct CaptionClip {
     /// Spoken language label used during recognition or import (e.g., `"Auto detect"`, `"English"`).
     pub spoken_language: String,
     pub hidden: bool,
+    /// Optional per-clip Player position offset override when `Apply to all` is OFF.
+    pub pos_offset_norm: Option<[f32; 2]>,
+    /// Optional per-clip uniform Player scale override when `Apply to all` is OFF.
+    pub scale: Option<f32>,
+    /// Optional per-clip Player fixed wrap-width override when `Apply to all` is OFF.
+    pub fixed_width_norm: Option<f32>,
+    /// Optional per-clip Player rotation override in degrees when `Apply to all` is OFF.
+    pub rotation_deg: Option<f32>,
 }
 
 impl CaptionClip {
@@ -301,6 +325,30 @@ impl CaptionClip {
     #[must_use]
     pub fn contains_time(&self, timeline_secs: f64) -> bool {
         !self.hidden && timeline_secs >= self.start_secs - 1e-6 && timeline_secs < self.end_secs
+    }
+
+    #[must_use]
+    pub fn effective_pos_offset(&self, style: &CaptionStyle) -> [f32; 2] {
+        self.pos_offset_norm.unwrap_or(style.pos_offset_norm)
+    }
+
+    #[must_use]
+    pub fn effective_scale(&self, style: &CaptionStyle) -> f32 {
+        self.scale
+            .unwrap_or(style.scale)
+            .clamp(CAPTION_SCALE_MIN, CAPTION_SCALE_MAX)
+    }
+
+    #[must_use]
+    pub fn effective_fixed_width_norm(&self, style: &CaptionStyle) -> Option<f32> {
+        self.fixed_width_norm
+            .or(style.fixed_width_norm)
+            .map(|w| w.clamp(CAPTION_FIXED_WIDTH_MIN_NORM, CAPTION_FIXED_WIDTH_MAX_NORM))
+    }
+
+    #[must_use]
+    pub fn effective_rotation_deg(&self, style: &CaptionStyle) -> f32 {
+        self.rotation_deg.unwrap_or(style.rotation_deg)
     }
 }
 
@@ -421,6 +469,7 @@ fn parse_srt_captions(content: &str) -> Vec<CaptionClip> {
             filler_word_indices: Vec::new(),
             spoken_language: "Imported".to_owned(),
             hidden: false,
+            ..CaptionClip::default()
         });
     }
     out
@@ -463,6 +512,7 @@ fn parse_lrc_captions(content: &str) -> Vec<CaptionClip> {
             filler_word_indices: Vec::new(),
             spoken_language: "Imported".to_owned(),
             hidden: false,
+            ..CaptionClip::default()
         });
     }
     out
@@ -511,6 +561,7 @@ fn parse_ass_captions(content: &str) -> Vec<CaptionClip> {
             filler_word_indices: Vec::new(),
             spoken_language: "Imported".to_owned(),
             hidden: false,
+            ..CaptionClip::default()
         });
     }
     out

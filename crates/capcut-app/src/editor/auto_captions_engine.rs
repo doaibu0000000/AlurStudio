@@ -371,6 +371,7 @@ fn run_auto_captions_pipeline(
                     filler_word_indices: Vec::new(),
                     spoken_language: req.spoken_language.clone(),
                     hidden: false,
+                    ..CaptionClip::default()
                 }
             })
             .collect()
@@ -1715,6 +1716,7 @@ pub(super) fn chunk_stt_phrases_to_captions(
                 filler_word_indices: Vec::new(),
                 spoken_language: spoken_language.to_owned(),
                 hidden: false,
+                ..CaptionClip::default()
             });
             t = seg_end;
         }
