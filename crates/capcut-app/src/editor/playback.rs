@@ -575,11 +575,13 @@ pub(super) fn build_timeline_live_gains(state: &EditorWorkspaceState) -> Vec<(u6
         .collect()
 }
 
-/// Builds a 1:1 physical-pixel Lanczos-3 video stream spec for a `Video` Timeline clip.
+/// Builds a 1:1 physical-pixel Lanczos-3 video stream spec for a `Video` Timeline clip,
+/// substituting the processed `Video > Basic` FFmpeg cache `.mp4` whenever ready.
 pub(super) fn build_timeline_video_spec(
     clip: &TimelineClip,
     asset: &ImportedMediaAsset,
     target_phys: (u32, u32),
+    ui_state: &EditorUiState,
 ) -> Option<TimelineVideoClipSpec> {
     if asset.kind != MediaAssetKind::Video {
         return None;
@@ -590,10 +592,11 @@ pub(super) fn build_timeline_video_spec(
         target_phys.0,
         target_phys.1,
     );
+    let path = resolve_clip_effective_video_path(clip, asset, ui_state);
     Some(TimelineVideoClipSpec {
         clip_id: clip.id,
         asset_id: asset.id,
-        path: asset.path.clone(),
+        path,
         start_secs: clip.start_secs,
         end_secs: clip.end_secs(),
         trim_in_secs: clip.trim_in_secs,
@@ -621,13 +624,16 @@ pub(super) fn start_timeline_playback_engine(
     let active_layers = state.active_visible_video_clips_at(start_secs);
     let initial_videos: Vec<TimelineVideoClipSpec> = active_layers
         .iter()
-        .filter_map(|(c, a)| build_timeline_video_spec(c, a, ui_state.player_target_phys_size))
+        .filter_map(|(c, a)| {
+            build_timeline_video_spec(c, a, ui_state.player_target_phys_size, ui_state)
+        })
         .collect();
     let upcoming_videos: Vec<(f64, TimelineVideoClipSpec)> = state
         .upcoming_visible_video_clips_after(start_secs, media_playback::TIMELINE_PREWARM_SECS)
         .into_iter()
         .filter_map(|(t, c, a)| {
-            build_timeline_video_spec(c, a, ui_state.player_target_phys_size).map(|spec| (t, spec))
+            build_timeline_video_spec(c, a, ui_state.player_target_phys_size, ui_state)
+                .map(|spec| (t, spec))
         })
         .collect();
     let top_clip_id = active_layers.last().map(|(c, _)| c.id);
@@ -730,13 +736,16 @@ pub(super) fn drive_timeline_playback(
         .collect();
     let active_video_specs: Vec<TimelineVideoClipSpec> = active_layers
         .iter()
-        .filter_map(|(c, a)| build_timeline_video_spec(c, a, ui_state.player_target_phys_size))
+        .filter_map(|(c, a)| {
+            build_timeline_video_spec(c, a, ui_state.player_target_phys_size, ui_state)
+        })
         .collect();
     let upcoming_video_specs: Vec<(f64, TimelineVideoClipSpec)> = state
         .upcoming_visible_video_clips_after(clock_secs, media_playback::TIMELINE_PREWARM_SECS)
         .into_iter()
         .filter_map(|(t, c, a)| {
-            build_timeline_video_spec(c, a, ui_state.player_target_phys_size).map(|spec| (t, spec))
+            build_timeline_video_spec(c, a, ui_state.player_target_phys_size, ui_state)
+                .map(|spec| (t, spec))
         })
         .collect();
     let mut live_gains = build_timeline_live_gains(state);

@@ -11,13 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use capcut_core::editor::{EditorPalette, MediaAssetKind, VideoTransform};
+use capcut_core::editor::{
+    EditorPalette, MediaAssetKind, VideoBlendMode, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
+    VideoReduceNoiseLevel, VideoTransform,
+};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
 };
 use media::hidden_command;
-use ::timeline::EditorWorkspaceState;
+use ::timeline::{ClipCropRect, EditorWorkspaceState, effective_relight_lights_at};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -859,10 +862,53 @@ pub struct ExportClipItem {
     pub source_h: u32,
 }
 
+/// Per-clip CapCut 10.0 `Video > Basic` rendering effects captured into `ExportTimelineSnapshot`
+/// so Export output matches the live Player (Blend modes & opacity, Crop, Canvas backgrounds,
+/// Relight color balance, AI movement, and inline FFmpeg fallbacks when cache is not warm yet).
+#[derive(Debug, Clone)]
+pub struct ExportClipBasicFx {
+    pub blend_mode: VideoBlendMode,
+    pub blend_opacity: f32,
+    pub crop: ClipCropRect,
+    pub canvas_enabled: bool,
+    pub canvas_mode_idx: usize,
+    pub canvas_blur_idx: usize,
+    pub canvas_color_rgb: [u8; 3],
+    pub canvas_pattern_idx: usize,
+    pub canvas_brand_image_path: Option<PathBuf>,
+    pub relight_color_balance: Option<(f32, f32, f32, f32)>,
+    pub ai_movement_preset_idx: usize,
+    pub ai_movement_scale: f32,
+    pub ai_movement_distance: f32,
+    pub inline_vf_filters: Vec<String>,
+}
+
+impl Default for ExportClipBasicFx {
+    fn default() -> Self {
+        Self {
+            blend_mode: VideoBlendMode::Default,
+            blend_opacity: 1.0,
+            crop: ClipCropRect::default(),
+            canvas_enabled: false,
+            canvas_mode_idx: 0,
+            canvas_blur_idx: 0,
+            canvas_color_rgb: [0x00, 0x00, 0x00],
+            canvas_pattern_idx: 0,
+            canvas_brand_image_path: None,
+            relight_color_balance: None,
+            ai_movement_preset_idx: 0,
+            ai_movement_scale: 0.0,
+            ai_movement_distance: 0.0,
+            inline_vf_filters: Vec::new(),
+        }
+    }
+}
+
 /// Immutable project snapshot captured at Export start.
 #[derive(Debug, Clone)]
 pub struct ExportTimelineSnapshot {
     pub clips: Vec<ExportClipItem>,
+    pub clip_basic_fx: Vec<ExportClipBasicFx>,
     pub total_duration_secs: f64,
     pub canvas_aspect_ratio: f32,
 }
@@ -1866,9 +1912,16 @@ pub fn build_timeline_export_snapshot_for_clips(
     state: &EditorWorkspaceState,
     filter_clip_ids: Option<&[u64]>,
 ) -> ExportTimelineSnapshot {
-    let mut clips: Vec<ExportClipItem> = Vec::new();
+    let mut entries: Vec<(ExportClipItem, ExportClipBasicFx)> = Vec::new();
     let mut min_start = f64::INFINITY;
     let mut max_end = 0.0_f64;
+    let fx_cache_dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("AlurStudio")
+        .join("User Data")
+        .join("Cache")
+        .join("VideoBasic");
     for clip in &state.timeline_clips {
         if let Some(allowed) = filter_clip_ids
             && !allowed.contains(&clip.id)
@@ -1900,37 +1953,196 @@ pub fn build_timeline_export_snapshot_for_clips(
         let d = clip.duration_secs().max(0.05);
         min_start = min_start.min(s);
         max_end = max_end.max(s + d);
-        clips.push(ExportClipItem {
-            path: PathBuf::from(&asset.path),
-            kind: asset.kind,
-            track_index: clip.track_index,
-            start_secs: s,
-            trim_in_secs: clip.trim_in_secs.max(0.0),
-            duration_secs: d,
-            volume_linear,
-            include_video,
-            include_audio,
-            transform: clip.effective_transform_at(clip.start_secs),
-            mirror_h: clip.quick_tools.mirror_h,
-            source_w: asset.width.max(2),
-            source_h: asset.height.max(2),
-        });
+
+        // Prefer content-addressed pre-processed `Video > Basic` FFmpeg cache when already built;
+        // otherwise compute inline FFmpeg fallback filters so Export never drops an enabled effect.
+        let is_photo = asset.kind == MediaAssetKind::Photo;
+        let mut resolved_path = PathBuf::from(&asset.path);
+        let mut inline_vf_filters = Vec::new();
+        if include_video {
+            let mut used_cache = false;
+            if let Some(sig) = clip.video_fx_processing_signature(&asset.path) {
+                let ext = if is_photo { "png" } else { "mp4" };
+                let cached = fx_cache_dir.join(format!("fx_{sig:016x}.{ext}"));
+                if cached.is_file() && std::fs::metadata(&cached).is_ok_and(|m| m.len() > 256) {
+                    resolved_path = cached;
+                    used_cache = true;
+                }
+            }
+            if !used_cache {
+                let q = &clip.quick_tools;
+                let fx = &clip.meta.basic_fx;
+                if q.stabilize && !is_photo {
+                    inline_vf_filters.push("deshake".to_owned());
+                }
+                if q.enhance_quality {
+                    inline_vf_filters.push(
+                        match q.enhance_quality_level {
+                            VideoEnhanceQualityLevel::Hd => {
+                                "hqdn3d=1.5:1.5:3:3,unsharp=5:5:0.75:3:3:0.3,eq=contrast=1.04:saturation=1.05"
+                            }
+                            VideoEnhanceQualityLevel::Uhd => {
+                                "hqdn3d=2:1.5:4:3,unsharp=5:5:1.25:5:5:0.5,eq=contrast=1.07:saturation=1.08"
+                            }
+                            VideoEnhanceQualityLevel::AiHd => {
+                                "hqdn3d=2.5:2:5:4,unsharp=7:7:1.5:5:5:0.6,eq=contrast=1.09:saturation=1.10"
+                            }
+                        }
+                        .to_owned(),
+                    );
+                }
+                if q.reduce_image_noise {
+                    inline_vf_filters.push(
+                        match q.reduce_image_noise_level {
+                            VideoReduceNoiseLevel::Weak => "hqdn3d=3:2:5:4",
+                            VideoReduceNoiseLevel::Strong => "hqdn3d=8:6:10:8",
+                        }
+                        .to_owned(),
+                    );
+                }
+                if fx.remove_flickers_enabled && !is_photo {
+                    let mode = if fx.remove_flickers_mode_idx == 1 { "gm" } else { "am" };
+                    let size = match fx.remove_flickers_level_idx {
+                        0 => 5,
+                        2 => 15,
+                        _ => 9,
+                    };
+                    inline_vf_filters.push(format!("deflicker=mode={mode}:size={size}"));
+                }
+                if fx.motion_blur_enabled && !is_photo {
+                    let strength =
+                        (fx.motion_blur_blur.max(0.0) + fx.motion_blur_blend.max(0.0)).round() as u32;
+                    let frames = ((strength / 36) + 2 + fx.motion_blur_speed_idx as u32).clamp(2, 7);
+                    inline_vf_filters.push(format!("tmix=frames={frames}"));
+                }
+                if q.optical_flow && !is_photo {
+                    let fps = match q.optical_flow_fps {
+                        VideoOpticalFlowFps::Fps30 => 30,
+                        VideoOpticalFlowFps::Fps50 => 50,
+                        VideoOpticalFlowFps::Fps60 => 60,
+                    };
+                    inline_vf_filters.push(format!("minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc"));
+                }
+                if fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty() {
+                    let sw = asset.width.max(16) as f32;
+                    let sh = asset.height.max(16) as f32;
+                    let (mut min_x, mut min_y, mut max_x, mut max_y) = (1.0_f32, 1.0_f32, 0.0_f32, 0.0_f32);
+                    for st in &fx.ai_remove_strokes {
+                        let r = st.radius_norm.clamp(0.01, 0.25);
+                        min_x = min_x.min(st.x_norm - r);
+                        min_y = min_y.min(st.y_norm - r);
+                        max_x = max_x.max(st.x_norm + r);
+                        max_y = max_y.max(st.y_norm + r);
+                    }
+                    let x = ((min_x * sw).floor() as i32).clamp(2, (asset.width as i32 - 6).max(2)) as u32;
+                    let y = ((min_y * sh).floor() as i32).clamp(2, (asset.height as i32 - 6).max(2)) as u32;
+                    let bw = (((max_x - min_x) * sw).ceil() as u32)
+                        .clamp(4, asset.width.saturating_sub(x + 2).max(4));
+                    let bh = (((max_y - min_y) * sh).ceil() as u32)
+                        .clamp(4, asset.height.saturating_sub(y + 2).max(4));
+                    if x + bw < asset.width && y + bh < asset.height {
+                        inline_vf_filters.push(format!("delogo=x={x}:y={y}:w={bw}:h={bh}"));
+                    }
+                }
+                if fx.ai_remix_enabled
+                    && let Some(ref style) = fx.ai_remix_local_style
+                {
+                    let f = match style.as_str() {
+                        "bw" => "hue=s=0,eq=contrast=1.12",
+                        "vintage" => {
+                            "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,eq=contrast=1.05"
+                        }
+                        "neon" => "eq=saturation=1.45:contrast=1.12,colorbalance=bs=0.18:rm=0.14",
+                        "warm" => "colorbalance=rs=0.12:gs=0.04:bs=-0.10",
+                        "cool" => "colorbalance=rs=-0.10:bs=0.14",
+                        "cinematic" => "eq=contrast=1.14:saturation=0.92,colorbalance=rs=-0.04:bs=0.06",
+                        "vivid" => "eq=saturation=1.32:contrast=1.08:brightness=0.04",
+                        "dreamy" => "gblur=sigma=1.2,eq=brightness=0.05:saturation=1.10",
+                        _ => "eq=contrast=1.06:saturation=1.08",
+                    };
+                    inline_vf_filters.push(f.to_owned());
+                }
+            }
+        }
+
+        let eff_blend = clip.effective_blend_at(clip.start_secs);
+        let relight_lights = effective_relight_lights_at(clip, clip.start_secs);
+        let relight_color_balance = if !relight_lights.is_empty() {
+            let (mut rs, mut gs, mut bs, mut br) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+            for lt in &relight_lights {
+                let w = (lt.intensity / 100.0).clamp(0.0, 1.0) * 0.35;
+                rs += ((f32::from(lt.color_rgb[0]) / 255.0) - 0.5) * w;
+                gs += ((f32::from(lt.color_rgb[1]) / 255.0) - 0.5) * w;
+                bs += ((f32::from(lt.color_rgb[2]) / 255.0) - 0.5) * w;
+                br += w * (0.12 + (lt.highlights / 100.0) * 0.14);
+            }
+            Some((
+                rs.clamp(-0.6, 0.6),
+                gs.clamp(-0.6, 0.6),
+                bs.clamp(-0.6, 0.6),
+                br.clamp(-0.3, 0.3),
+            ))
+        } else {
+            None
+        };
+        let bfx = &clip.meta.basic_fx;
+        let export_fx = ExportClipBasicFx {
+            blend_mode: eff_blend.effective_mode(),
+            blend_opacity: eff_blend.effective_opacity(),
+            crop: clip.meta.crop,
+            canvas_enabled: bfx.canvas_enabled,
+            canvas_mode_idx: bfx.canvas_mode_idx,
+            canvas_blur_idx: bfx.canvas_blur_idx,
+            canvas_color_rgb: bfx.canvas_color_rgb,
+            canvas_pattern_idx: bfx.canvas_pattern_idx,
+            canvas_brand_image_path: bfx.canvas_brand_image_path.as_ref().map(PathBuf::from),
+            relight_color_balance,
+            ai_movement_preset_idx: if bfx.ai_movement_enabled {
+                bfx.ai_movement_preset_idx
+            } else {
+                0
+            },
+            ai_movement_scale: bfx.ai_movement_scale,
+            ai_movement_distance: bfx.ai_movement_distance,
+            inline_vf_filters,
+        };
+
+        entries.push((
+            ExportClipItem {
+                path: resolved_path,
+                kind: asset.kind,
+                track_index: clip.track_index,
+                start_secs: s,
+                trim_in_secs: clip.trim_in_secs.max(0.0),
+                duration_secs: d,
+                volume_linear,
+                include_video,
+                include_audio,
+                transform: clip.effective_transform_at(clip.start_secs),
+                mirror_h: clip.quick_tools.mirror_h,
+                source_w: asset.width.max(2),
+                source_h: asset.height.max(2),
+            },
+            export_fx,
+        ));
     }
     let total_duration_secs = if filter_clip_ids.is_some() && min_start.is_finite() {
-        for c in &mut clips {
+        for (c, _) in &mut entries {
             c.start_secs = (c.start_secs - min_start).max(0.0);
         }
         (max_end - min_start).max(0.1)
     } else {
         state.timeline_duration_secs().max(0.1)
     };
-    clips.sort_by(|a, b| {
+    entries.sort_by(|(a, _), (b, _)| {
         a.track_index
             .cmp(&b.track_index)
             .then_with(|| a.start_secs.total_cmp(&b.start_secs))
     });
+    let (clips, clip_basic_fx): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
     ExportTimelineSnapshot {
         clips,
+        clip_basic_fx,
         total_duration_secs,
         canvas_aspect_ratio: resolve_project_aspect_ratio(state),
     }
@@ -2042,11 +2254,21 @@ pub fn build_ffmpeg_video_args(
         }
 
         if clip.include_video {
-            let sx = (clip.transform.scale_x / 100.0).clamp(0.05, 8.0);
+            let bfx = snapshot
+                .clip_basic_fx
+                .get(idx)
+                .cloned()
+                .unwrap_or_default();
+            let ai_scale_mul = if bfx.ai_movement_preset_idx > 0 {
+                1.0 + (bfx.ai_movement_scale / 100.0).clamp(0.0, 0.35) * 0.25 + 0.04
+            } else {
+                1.0
+            };
+            let sx = (clip.transform.scale_x / 100.0 * ai_scale_mul).clamp(0.05, 8.0);
             let sy = if clip.transform.uniform_scale {
                 sx
             } else {
-                (clip.transform.scale_y / 100.0).clamp(0.05, 8.0)
+                (clip.transform.scale_y / 100.0 * ai_scale_mul).clamp(0.05, 8.0)
             };
             let src_ar = (clip.source_w as f32) / (clip.source_h.max(1) as f32);
             let out_ar = (out_w as f32) / (out_h as f32);
@@ -2061,6 +2283,93 @@ pub fn build_ffmpeg_video_args(
             let ox = (clip.transform.pos_x * unit).round() as i32;
             let oy = (-clip.transform.pos_y * unit).round() as i32;
 
+            let start = clip.start_secs;
+            let end = clip.start_secs + clip.duration_secs;
+            let overlay_fmt = if use_rle_rgba { ":format=rgb" } else { ":format=auto" };
+
+            // Optional `Video > Basic > Canvas` backdrop (`Blur` / `Color` / `Pattern` / `Brand`)
+            // painted onto `v_chain` behind this clip during `[start..end]`.
+            let mut src_stream_label = format!("[{in_idx}:v]");
+            if bfx.canvas_enabled {
+                match bfx.canvas_mode_idx {
+                    // 1: Blur backdrop from the clip's own video stream
+                    1 => {
+                        let sigma = match bfx.canvas_blur_idx {
+                            0 => 6,
+                            1 => 14,
+                            2 => 24,
+                            _ => 36,
+                        };
+                        filter_parts.push(format!(
+                            "[{in_idx}:v]split=2[cbg_raw{idx}][cfg_raw{idx}]"
+                        ));
+                        filter_parts.push(format!(
+                            "[cbg_raw{idx}]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},gblur=sigma={sigma},format={base_fmt},setpts=PTS-STARTPTS+{start:.4}/TB[cbg{idx}]"
+                        ));
+                        let next_bg = format!("[vbg{idx}]");
+                        filter_parts.push(format!(
+                            "{v_chain}[cbg{idx}]overlay=0:0:enable='between(t,{start:.4},{end:.4})':eof_action=pass{overlay_fmt}{next_bg}"
+                        ));
+                        v_chain = next_bg;
+                        src_stream_label = format!("[cfg_raw{idx}]");
+                    }
+                    // 2: Color solid fill / 3: Pattern representative solid tint
+                    2 | 3 => {
+                        let [r, g, b] = if bfx.canvas_mode_idx == 2 {
+                            bfx.canvas_color_rgb
+                        } else {
+                            match bfx.canvas_pattern_idx {
+                                0 => [0x1E, 0x20, 0x25],
+                                1 => [0x12, 0x62, 0x7A],
+                                2 => [0xC8, 0x5A, 0x52],
+                                3 => [0x28, 0x24, 0x36],
+                                4 => [0x5A, 0x28, 0x8A],
+                                5 => [0x2B, 0x2D, 0x34],
+                                6 => [0x2E, 0x32, 0x52],
+                                _ => [0xDF, 0xD9, 0xCD],
+                            }
+                        };
+                        let next_bg = format!("[vbg{idx}]");
+                        filter_parts.push(format!(
+                            "color=c=#{r:02x}{g:02x}{b:02x}:s={out_w}x{out_h}:r={base_rate}:d={:.4},format={base_fmt},setpts=PTS-STARTPTS+{start:.4}/TB[cbg{idx}]",
+                            clip.duration_secs
+                        ));
+                        filter_parts.push(format!(
+                            "{v_chain}[cbg{idx}]overlay=0:0:enable='between(t,{start:.4},{end:.4})':eof_action=pass{overlay_fmt}{next_bg}"
+                        ));
+                        v_chain = next_bg;
+                    }
+                    // 4: Brand custom background image
+                    4 => {
+                        if let Some(ref bpath) = bfx.canvas_brand_image_path
+                            && bpath.is_file()
+                        {
+                            let b_idx = next_input_idx;
+                            next_input_idx += 1;
+                            args.extend([
+                                "-framerate".to_owned(),
+                                "1".to_owned(),
+                                "-loop".to_owned(),
+                                "1".to_owned(),
+                                "-t".to_owned(),
+                                format!("{:.4}", clip.duration_secs),
+                                "-i".to_owned(),
+                                bpath.to_string_lossy().into_owned(),
+                            ]);
+                            let next_bg = format!("[vbg{idx}]");
+                            filter_parts.push(format!(
+                                "[{b_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},format={base_fmt},setpts=PTS-STARTPTS+{start:.4}/TB[cbg{idx}]"
+                            ));
+                            filter_parts.push(format!(
+                                "{v_chain}[cbg{idx}]overlay=0:0:enable='between(t,{start:.4},{end:.4})':eof_action=pass{overlay_fmt}{next_bg}"
+                            ));
+                            v_chain = next_bg;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             let clip_has_alpha_ext = clip
                 .path
                 .extension()
@@ -2071,8 +2380,12 @@ pub fn build_ffmpeg_video_args(
                         "png" | "webp" | "gif" | "tga" | "tif" | "tiff"
                     )
                 });
-            let clip_needs_alpha =
-                use_rle_rgba || clip.transform.rotate_deg.abs() > 0.05 || clip_has_alpha_ext;
+            let has_opacity_alpha =
+                bfx.blend_mode == VideoBlendMode::Default && bfx.blend_opacity < 0.999;
+            let clip_needs_alpha = use_rle_rgba
+                || clip.transform.rotate_deg.abs() > 0.05
+                || clip_has_alpha_ext
+                || has_opacity_alpha;
             let clip_fmt = if use_rle_rgba {
                 "rgba"
             } else if clip_needs_alpha {
@@ -2080,8 +2393,32 @@ pub fn build_ffmpeg_video_args(
             } else {
                 "yuv420p"
             };
-            let mut vf =
-                format!("[{in_idx}:v]scale={scaled_w}:{scaled_h}:flags=lanczos,format={clip_fmt}");
+
+            let mut pre_filters: Vec<String> = Vec::new();
+            if !bfx.crop.is_full() {
+                let cw = (bfx.crop.right - bfx.crop.left).clamp(0.05, 1.0);
+                let ch = (bfx.crop.bottom - bfx.crop.top).clamp(0.05, 1.0);
+                pre_filters.push(format!(
+                    "crop=trunc(iw*{cw:.4}/2)*2:trunc(ih*{ch:.4}/2)*2:trunc(iw*{:.4}):trunc(ih*{:.4})",
+                    bfx.crop.left, bfx.crop.top
+                ));
+            }
+            for f in &bfx.inline_vf_filters {
+                pre_filters.push(f.clone());
+            }
+            if let Some((rs, gs, bs, br)) = bfx.relight_color_balance {
+                pre_filters.push(format!(
+                    "colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}:gh={gs:.3}:bh={bs:.3},eq=brightness={br:.3}"
+                ));
+            }
+            let pre_chain = if pre_filters.is_empty() {
+                String::new()
+            } else {
+                format!("{},", pre_filters.join(","))
+            };
+            let mut vf = format!(
+                "{src_stream_label}{pre_chain}scale={scaled_w}:{scaled_h}:flags=lanczos,format={clip_fmt}"
+            );
             if clip.mirror_h {
                 vf.push_str(",hflip");
             }
@@ -2091,29 +2428,64 @@ pub fn build_ffmpeg_video_args(
                     ",rotate={rad:.6}:c=none:ow=rotw({rad:.6}):oh=roth({rad:.6})"
                 ));
             }
+            if has_opacity_alpha {
+                vf.push_str(&format!(
+                    ",colorchannelmixer=aa={:.4}",
+                    bfx.blend_opacity.clamp(0.0, 1.0)
+                ));
+            }
             vf.push_str(&format!(
                 ",setpts=PTS-STARTPTS+{:.4}/TB[vc{idx}]",
                 clip.start_secs
             ));
             filter_parts.push(vf);
 
-            let start = clip.start_secs;
-            let end = clip.start_secs + clip.duration_secs;
             let next_v = format!("[vo{idx}]");
-            let x_expr = if ox >= 0 {
+            let mut x_expr = if ox >= 0 {
                 format!("(W-w)/2+{ox}")
             } else {
                 format!("(W-w)/2{ox}")
             };
-            let y_expr = if oy >= 0 {
+            let mut y_expr = if oy >= 0 {
                 format!("(H-h)/2+{oy}")
             } else {
                 format!("(H-h)/2{oy}")
             };
-            let overlay_fmt = if use_rle_rgba { ":format=rgb" } else { ":format=auto" };
-            filter_parts.push(format!(
-                "{v_chain}[vc{idx}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start:.4},{end:.4})':eof_action=pass{overlay_fmt}{next_v}"
-            ));
+            if bfx.ai_movement_preset_idx > 0 {
+                let amp = (8.0 + (bfx.ai_movement_distance / 100.0) * 18.0).clamp(4.0, 32.0);
+                let period = match bfx.ai_movement_preset_idx {
+                    1 => 2.2, // Dynamic
+                    2 => 3.5, // Zoom
+                    3 => 0.45, // Shake
+                    _ => 4.2, // Soft
+                };
+                x_expr.push_str(&format!("+{amp:.1}*sin(2*PI*(t-{start:.4})/{period:.2})"));
+                y_expr.push_str(&format!("+{:.1}*cos(2*PI*(t-{start:.4})/{:.2})", amp * 0.65, period * 1.15));
+            }
+            if bfx.blend_mode != VideoBlendMode::Default {
+                // Full-frame composite pad ensures identical `{out_w}x{out_h}` & pixel format for FFmpeg `blend`.
+                let op = bfx.blend_opacity.clamp(0.0, 1.0);
+                filter_parts.push(format!(
+                    "color=c=black:s={out_w}x{out_h}:r={base_rate}:d={total_dur:.4},format={base_fmt}[bpad{idx}]"
+                ));
+                filter_parts.push(format!(
+                    "[bpad{idx}][vc{idx}]overlay=x={x_expr}:y={y_expr}:eof_action=pass:format=auto,format={base_fmt}[bsrc{idx}]"
+                ));
+                if let Some(ff_mode) = bfx.blend_mode.ffmpeg_blend_mode() {
+                    filter_parts.push(format!(
+                        "{v_chain}[bsrc{idx}]blend=all_mode={ff_mode}:all_opacity={op:.4}:enable='between(t,{start:.4},{end:.4})'{next_v}"
+                    ));
+                } else {
+                    // `LinearBurn`: `max(A+B-255, 0)`
+                    filter_parts.push(format!(
+                        "{v_chain}[bsrc{idx}]blend=all_expr='max(A+B-255,0)':all_opacity={op:.4}:enable='between(t,{start:.4},{end:.4})'{next_v}"
+                    ));
+                }
+            } else {
+                filter_parts.push(format!(
+                    "{v_chain}[vc{idx}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start:.4},{end:.4})':eof_action=pass{overlay_fmt}{next_v}"
+                ));
+            }
             v_chain = next_v;
         }
 
@@ -6227,6 +6599,7 @@ mod tests {
                 source_h: 1080,
             }],
             total_duration_secs: 4.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
         let mut s = ExportSettings::default();
@@ -6337,6 +6710,7 @@ mod tests {
                 source_h: 180,
             }],
             total_duration_secs: 0.6,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
 
@@ -6473,6 +6847,7 @@ mod tests {
                 source_h: 1080,
             }],
             total_duration_secs: 54.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 1.0,
         };
         let v_args = build_ffmpeg_video_args(&photo_snap, &settings, &[false], Path::new("C:/tmp/out.mp4"));
@@ -6557,6 +6932,7 @@ mod tests {
                 source_h: 1080,
             }],
             total_duration_secs: 53.6,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 1.0,
         };
         let args_8k = build_ffmpeg_video_args(&photo_8k, &s, &[false], Path::new("C:/tmp/8k.mp4"));
@@ -6708,6 +7084,7 @@ mod tests {
                 source_h: 1080,
             }],
             total_duration_secs: 10.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
         let mut s_enc = ExportSettings::default();
@@ -6801,6 +7178,7 @@ mod tests {
                 source_h: 1080,
             }],
             total_duration_secs: 2.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
         s.codec = ExportVideoCodec::Av1;
@@ -6861,6 +7239,7 @@ mod tests {
                 source_h: 480,
             }],
             total_duration_secs: 0.4,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 1.0,
         };
         for codec in ExportVideoCodec::ALL {
@@ -7140,6 +7519,7 @@ mod tests {
                 source_h: 180,
             }],
             total_duration_secs: 1.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
 
@@ -7302,6 +7682,7 @@ mod tests {
                 source_h: 480,
             }],
             total_duration_secs: 0.5,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 1.0,
         };
 
@@ -7463,6 +7844,7 @@ mod tests {
                 source_h: 1080,
             }],
             total_duration_secs: 1.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
         for &(fps, _label, rate_expr, _probe_rate, keyint, _proj_label) in expected {
@@ -7538,6 +7920,7 @@ mod tests {
                 source_h: 180,
             }],
             total_duration_secs: 0.5,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
 
@@ -7930,6 +8313,7 @@ mod tests {
                 source_h: 2,
             }],
             total_duration_secs: 2.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
 
@@ -8233,6 +8617,7 @@ mod tests {
                 source_h: 720,
             }],
             total_duration_secs: 1.0,
+            clip_basic_fx: Vec::new(),
             canvas_aspect_ratio: 16.0 / 9.0,
         };
 

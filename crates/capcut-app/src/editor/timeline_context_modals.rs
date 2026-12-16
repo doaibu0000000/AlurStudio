@@ -458,6 +458,7 @@ pub(super) fn apply_ai_edit_preset_or_prompt(
     } else if p.contains("relight") || p.contains("bright") || p.contains("light") {
         clip.quick_tools.auto_adjust = true;
         clip.quick_tools.auto_adjust_intensity = 65;
+        clip.meta.basic_fx.relight_enabled = true;
         state.relight_enabled = true;
         state.relight_expanded = true;
         "AI edit: Studio relight".to_owned()
@@ -467,6 +468,7 @@ pub(super) fn apply_ai_edit_preset_or_prompt(
     } else if p.contains("stabil") || p.contains("smooth") || p.contains("motion") {
         clip.quick_tools.stabilize = true;
         clip.quick_tools.optical_flow = true;
+        clip.meta.basic_fx.motion_blur_enabled = true;
         state.motion_blur_enabled = true;
         "AI edit: Stabilize & smooth motion".to_owned()
     } else if p.contains("denoise") || p.contains("clean") || p.contains("sharp") || p.contains("upscale") {

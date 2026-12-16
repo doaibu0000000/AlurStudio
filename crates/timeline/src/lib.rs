@@ -7,6 +7,7 @@ pub mod evaluator;
 pub mod linkage;
 pub mod track;
 pub mod transform_ops;
+pub mod video_basic_ops;
 pub mod workspace;
 #[cfg(test)]
 mod tests;
@@ -18,4 +19,5 @@ pub use evaluator::TimelineEvaluator;
 pub use linkage::*;
 pub use track::*;
 pub use transform_ops::*;
+pub use video_basic_ops::*;
 pub use workspace::*;

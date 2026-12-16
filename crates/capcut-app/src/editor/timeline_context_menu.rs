@@ -1356,11 +1356,13 @@ fn show_active_timeline_submenu(
                     ui_state.show_timeline_toast("Enhance quality enabled", now);
                 }
                 1 => {
+                    let _ = state.mutate_selected_basic_fx(true, |fx| fx.ai_remove_enabled = true);
                     state.ai_remove_enabled = true;
                     state.ai_remove_expanded = true;
                     ui_state.show_timeline_toast("AI remove opened in Inspector", now);
                 }
                 2 => {
+                    let _ = state.mutate_selected_basic_fx(true, |fx| fx.ai_expand_enabled = true);
                     state.ai_expand_enabled = true;
                     state.ai_expand_expanded = true;
                     ui_state.show_timeline_toast("AI expand opened in Inspector", now);

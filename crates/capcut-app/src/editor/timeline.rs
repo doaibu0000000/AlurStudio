@@ -5248,13 +5248,74 @@ pub(super) fn paint_timeline_clip(
             let tc_w = cleartype_text.measure_width(ui, &tc, 10.0, CtWeight::Regular, fg, pill_bg);
             let pill_y = (head.min.y + 2.0).round();
             let pill_h = 14.0;
-            let pill_left = (rect.min.x.max(vis_clip.min.x) + 4.0)
+            let mut cursor_x = (rect.min.x.max(vis_clip.min.x) + 4.0)
                 .min((rect.max.x - name_w - 10.0).max(rect.min.x + 4.0))
                 .round();
-            if pill_left < vis_head.max.x {
+            // CapCut 10.0 active effect & live worker progress pills (`MainTimeLineSegmentVideo.qml`,
+            // e.g. `[Enhance quality]` right before `[filename]`).
+            if !is_audio_only {
+                if let Some((label, pct)) = ui_state.video_fx_progress.get(&clip.id) {
+                    let prog_txt = format!("{label} {pct}%");
+                    let prog_bg = Color32::from_rgb(0x00, 0x6D, 0x75);
+                    let pw = cleartype_text.measure_width(
+                        ui,
+                        &prog_txt,
+                        10.0,
+                        CtWeight::Medium,
+                        fg,
+                        prog_bg,
+                    );
+                    if cursor_x < vis_head.max.x {
+                        let p_rect = Rect::from_min_size(
+                            Pos2::new(cursor_x, pill_y),
+                            Vec2::new((pw + 6.0).round(), pill_h),
+                        );
+                        ui.painter().rect_filled(p_rect, CornerRadius::same(2), prog_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(p_rect.min.x + 3.0, p_rect.center().y.round()),
+                            &prog_txt,
+                            10.0,
+                            CtWeight::Medium,
+                            fg,
+                            prog_bg,
+                        );
+                        cursor_x = (p_rect.max.x + 4.0).round();
+                    }
+                }
+                for badge in clip.active_effect_badges() {
+                    if cursor_x >= vis_head.max.x {
+                        break;
+                    }
+                    let bw = cleartype_text.measure_width(
+                        ui,
+                        badge,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    let b_rect = Rect::from_min_size(
+                        Pos2::new(cursor_x, pill_y),
+                        Vec2::new((bw + 6.0).round(), pill_h),
+                    );
+                    ui.painter().rect_filled(b_rect, CornerRadius::same(2), pill_bg);
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(b_rect.min.x + 3.0, b_rect.center().y.round()),
+                        badge,
+                        10.0,
+                        CtWeight::Regular,
+                        fg,
+                        pill_bg,
+                    );
+                    cursor_x = (b_rect.max.x + 4.0).round();
+                }
+            }
+            if cursor_x < vis_head.max.x {
                 // `MainTimeLineSegmentIconLabel.qml` L26, L80 (`spacing: 2`, `width: implicitWidth + 4`).
                 let name_pill = Rect::from_min_size(
-                    Pos2::new(pill_left, pill_y),
+                    Pos2::new(cursor_x, pill_y),
                     Vec2::new((name_w + 4.0).round(), pill_h),
                 );
                 ui.painter().rect_filled(name_pill, CornerRadius::same(2), pill_bg);

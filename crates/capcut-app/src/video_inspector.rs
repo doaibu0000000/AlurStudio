@@ -8,7 +8,7 @@
 use capcut_core::editor::{
     EditorLayoutMetrics, EditorPalette, MediaAssetKind, VideoBasicSubTab, VideoInspectorTab,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{EditorWorkspaceState, RelightPresetRecord};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
@@ -31,9 +31,9 @@ use crate::video_relight_ui::{
     estimate_motion_blur_section_height, estimate_relight_section_height,
     estimate_remove_flickers_section_height, render_ai_movement_section,
     render_auto_reframe_section, render_camera_tracking_section, render_canvas_section,
-    render_chroma_key_section, render_custom_removal_section, render_mask_settings_and_track,
-    render_motion_blur_section, render_relight_section, render_remove_bg_stroke_section,
-    render_remove_flickers_section,
+    render_chroma_key_section, render_custom_removal_section, render_eye_contact_section,
+    render_mask_settings_and_track, render_motion_blur_section, render_relight_section,
+    render_remove_bg_stroke_section, render_remove_flickers_section,
 };
 use crate::video_transform_ui::{
     estimate_transform_section_height, paint_small_caret, render_transform_section,
@@ -47,6 +47,7 @@ pub fn show_video_inspector_panel(
     state: &mut EditorWorkspaceState,
     scroll_y: &mut f32,
     tab_scroll_x: &mut f32,
+    saved_relight_presets: &[RelightPresetRecord],
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
 ) -> VideoInspectorFeedback {
@@ -530,19 +531,24 @@ pub fn show_video_inspector_panel(
     } else {
         0.0
     };
+    let fx_snapshot = state.selected_basic_fx().cloned().unwrap_or_default();
     let airem_h = estimate_ai_remove_section_height(state.ai_remove_expanded);
     let aiexp_h = estimate_ai_expand_section_height(state.ai_expand_expanded);
     let airemix_h = estimate_ai_remix_section_height(state.ai_remix_expanded);
     const BASIC_ROW_H: f32 = 44.0;
     let eye_contact_h = BASIC_ROW_H;
-    let lipsync_h = estimate_lip_sync_section_height(state.lip_sync_expanded, state.lip_sync_tab);
-    let relight_h = estimate_relight_section_height(state.relight_expanded, state.relight_tab);
+    let lipsync_h = estimate_lip_sync_section_height(state.lip_sync_expanded, fx_snapshot.lip_sync_tab);
+    let relight_h = estimate_relight_section_height(
+        state.relight_expanded,
+        fx_snapshot.relight_tab,
+        saved_relight_presets.len(),
+    );
     let autoref_h = estimate_auto_reframe_section_height(state.auto_reframe_expanded);
     let remflk_h = estimate_remove_flickers_section_height(state.remove_flickers_expanded);
     let aimov_h = estimate_ai_movement_section_height(state.ai_movement_expanded);
     let camtrk_h = estimate_camera_tracking_section_height(state.camera_tracking_expanded);
     let motblur_h = estimate_motion_blur_section_height(state.motion_blur_expanded);
-    let canvas_h = estimate_canvas_section_height(state.canvas_expanded);
+    let canvas_h = estimate_canvas_section_height(state.canvas_expanded, fx_snapshot.canvas_mode_idx);
     let total_h = 14.0
         + tf_h
         + blend_h
@@ -745,21 +751,19 @@ pub fn show_video_inspector_panel(
             &mut feedback,
         );
 
-        // --- `Video > Basic > Eye contact` (single row) ---
-        render_inspector_section_rows(
+        // --- `Video > Basic > Eye contact` (`VideoEyeCorrectView.qml`) ---
+        render_eye_contact_section(
             ui,
-            "ed_vbasic_eye",
-            &VIDEO_BASIC_SECTIONS[8..9],
-            true,
+            state,
             scroll_rect,
             left_x,
             right_x,
-            content_w,
             &mut y,
             panel_bg,
             editor_icons,
             cleartype_text,
             uv,
+            &mut feedback,
         );
 
         // --- `Video > Basic > Lip sync` ---
@@ -782,6 +786,7 @@ pub fn show_video_inspector_panel(
         render_relight_section(
             ui,
             state,
+            saved_relight_presets,
             scroll_rect,
             left_x,
             right_x,
@@ -937,6 +942,7 @@ fn paint_keyframe_cluster(painter: &egui::Painter, rect: Rect) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum BasicBadge {
     None,
     Pro,
@@ -945,6 +951,7 @@ enum BasicBadge {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum BasicRight {
     None,
     ResetAndKeyframe,
@@ -1525,6 +1532,7 @@ const VIDEO_REMOVE_BG_SECTIONS: [VideoBasicSectionSpec; 3] = [
 ];
 
 /// Exact CapCut 9.9 `Video > Basic` collapsible section stack below `Transform`.
+#[cfg(test)]
 const VIDEO_BASIC_SECTIONS: [VideoBasicSectionSpec; 17] = [
     VideoBasicSectionSpec { label: "Blend", default_checked: true, has_help: false, badge: BasicBadge::None, has_caret: true, right: BasicRight::ResetAndKeyframe },
     VideoBasicSectionSpec { label: "Stabilize", default_checked: false, has_help: false, badge: BasicBadge::Pro, has_caret: true, right: BasicRight::None },

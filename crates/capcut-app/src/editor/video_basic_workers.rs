@@ -1,0 +1,1261 @@
+//! Real non-blocking background workers & disk persistence for CapCut 10.0's `Video > Basic`
+//! Inspector:
+//! - Content-addressed FFmpeg effect cache (`Stabilize` 2-pass `vidstab`, `Enhance quality`,
+//!   `Reduce image noise`, `Optical flow` `minterpolate`, `Remove flickers` `deflicker`,
+//!   `Motion blur` `tmix`, `AI remove` `delogo`, `AI expand` blurred aspect canvas, `AI remix`
+//!   local style filter) with real-time `-progress pipe:1` percent reporting.
+//! - Pure-Rust CV `Auto reframe` saliency tracker -> smooth `Scale` & `Position X/Y` keyframes.
+//! - Pure-Rust CV `Camera tracking` template tracker -> subject-locked `Position X/Y` keyframes.
+//! - Windows SAPI TTS `.wav` generator for `Lip sync` (`Audio Track` placement + optional
+//!   background sound mute; neural mouth re-animation is honestly noted as cloud-only).
+//! - Win32 image picker for `Canvas > Brand`.
+//! - `%LOCALAPPDATA%\AlurStudio\User Data\Config\relight_presets.json` persistence for `Relight`.
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::mpsc;
+
+use capcut_core::editor::{
+    ImportedMediaAsset, MediaAssetKind, VideoEnhanceQualityLevel, VideoOpticalFlowFps,
+    VideoReduceNoiseLevel, VideoStabilizeLevel,
+};
+use media::hidden_command;
+#[cfg(not(test))]
+use ::timeline::{parse_relight_presets_json, serialize_relight_presets_json};
+use ::timeline::{
+    RelightPresetRecord, TimelineClip, analyze_saliency_centers_luma, detect_local_ai_remix_style,
+    target_aspect_for_ai_expand_idx, target_aspect_for_auto_reframe_idx,
+    track_template_sequence_luma,
+};
+
+use crate::video_transform_ui::VideoBasicAction;
+
+use super::media_context_menu::pick_single_file_win32;
+use super::*;
+
+/// Async events delivered from `Video > Basic` background workers back to the UI thread.
+pub enum VideoFxAsyncEvent {
+    ProcessedClipProgress {
+        clip_id: u64,
+        label: String,
+        pct: u8,
+    },
+    ProcessedClipReady {
+        clip_id: u64,
+        sig: u64,
+        path: PathBuf,
+        label: String,
+        is_photo: bool,
+    },
+    ProcessedClipFailed {
+        clip_id: u64,
+        sig: u64,
+        message: String,
+    },
+    AutoReframeDone {
+        clip_id: u64,
+        scale_pct: f32,
+        keyframes: Vec<(f64, f32, f32)>,
+        target_ratio_label: Option<String>,
+    },
+    CameraTrackingDone {
+        clip_id: u64,
+        scale_pct: f32,
+        keyframes: Vec<(f64, f32, f32)>,
+    },
+    LipSyncAudioReady {
+        clip_id: u64,
+        asset: Result<ImportedMediaAsset, String>,
+        keep_bg_sound: bool,
+    },
+    CanvasBrandImagePicked {
+        clip_id: u64,
+        path: PathBuf,
+    },
+}
+
+/// Deterministic FFmpeg processing plan for a clip's active heavy `Video > Basic` effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct VideoFxFfmpegPlan {
+    pub needs_vidstab: bool,
+    pub vidstab_smoothing: u32,
+    pub vidstab_zoom: i32,
+    pub vf_chain: Vec<String>,
+    pub ai_expand_dims: Option<(u32, u32)>,
+    pub label: String,
+}
+
+impl VideoFxFfmpegPlan {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.needs_vidstab && self.vf_chain.is_empty() && self.ai_expand_dims.is_none()
+    }
+}
+
+/// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Cache\VideoBasic`.
+#[must_use]
+pub(super) fn video_basic_cache_dir() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("AlurStudio")
+        .join("User Data")
+        .join("Cache")
+        .join("VideoBasic")
+}
+
+/// Resolves `%LOCALAPPDATA%\AlurStudio\User Data\Config\relight_presets.json`.
+#[cfg(not(test))]
+#[must_use]
+fn relight_presets_config_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("AlurStudio")
+        .join("User Data")
+        .join("Config")
+        .join("relight_presets.json")
+}
+
+/// Lazily loads saved user `Relight` presets once from disk.
+pub(super) fn ensure_relight_presets_loaded(ui_state: &mut EditorUiState) {
+    if ui_state.relight_presets_loaded {
+        return;
+    }
+    ui_state.relight_presets_loaded = true;
+    #[cfg(not(test))]
+    {
+        let path = relight_presets_config_path();
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            ui_state.relight_saved_presets = parse_relight_presets_json(&raw);
+        }
+    }
+}
+
+/// Persists `ui_state.relight_saved_presets` to `relight_presets.json`.
+fn persist_relight_presets(presets: &[RelightPresetRecord]) {
+    #[cfg(not(test))]
+    {
+        let path = relight_presets_config_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let json = serialize_relight_presets_json(presets);
+        let _ = std::fs::write(path, json);
+    }
+    #[cfg(test)]
+    let _ = presets;
+}
+
+pub(super) fn ensure_video_fx_async_sender(
+    ui_state: &mut EditorUiState,
+) -> mpsc::Sender<VideoFxAsyncEvent> {
+    if let Some(ref tx) = ui_state.video_fx_async_tx {
+        return tx.clone();
+    }
+    let (tx, rx) = mpsc::channel();
+    ui_state.video_fx_async_tx = Some(tx.clone());
+    ui_state.video_fx_async_rx = Some(rx);
+    tx
+}
+
+/// Resolves the effective media path for `clip` in Player / Playback / Export:
+/// returns the content-addressed cached `.mp4` if a heavy FFmpeg `Video > Basic` effect
+/// has finished processing for this clip's current signature, otherwise returns `asset.path`.
+#[must_use]
+pub(super) fn resolve_clip_effective_video_path(
+    clip: &TimelineClip,
+    asset: &ImportedMediaAsset,
+    ui_state: &EditorUiState,
+) -> String {
+    if let Some(sig) = clip.video_fx_processing_signature(&asset.path)
+        && let Some(cached) = ui_state.video_fx_cache.get(&(clip.id, sig))
+        && cached.is_file()
+    {
+        return cached.to_string_lossy().into_owned();
+    }
+    asset.path.clone()
+}
+
+/// Builds the deterministic FFmpeg filter plan for all active heavy `Video > Basic` effects on `clip`.
+#[must_use]
+pub(super) fn build_video_fx_ffmpeg_plan(
+    clip: &TimelineClip,
+    src_w: u32,
+    src_h: u32,
+    is_photo: bool,
+) -> Option<VideoFxFfmpegPlan> {
+    let q = &clip.quick_tools;
+    let fx = &clip.meta.basic_fx;
+    let mut labels: Vec<&'static str> = Vec::new();
+    let mut vf_chain: Vec<String> = Vec::new();
+    let mut needs_vidstab = false;
+    let mut vidstab_smoothing = 10u32;
+    let mut vidstab_zoom = 4i32;
+
+    if q.stabilize && !is_photo {
+        needs_vidstab = true;
+        (vidstab_smoothing, vidstab_zoom) = match q.stabilize_level {
+            VideoStabilizeLevel::Recommended => (10, 4),
+            VideoStabilizeLevel::MinimumCut => (6, 0),
+            VideoStabilizeLevel::MostStable => (24, 8),
+        };
+        labels.push("Stabilizing");
+    }
+
+    if q.enhance_quality {
+        let f = match q.enhance_quality_level {
+            VideoEnhanceQualityLevel::Hd => {
+                "hqdn3d=1.5:1.5:3:3,unsharp=5:5:0.75:3:3:0.3,eq=contrast=1.04:saturation=1.05"
+            }
+            VideoEnhanceQualityLevel::Uhd => {
+                "hqdn3d=2:1.5:4:3,unsharp=5:5:1.25:5:5:0.5,eq=contrast=1.07:saturation=1.08"
+            }
+            VideoEnhanceQualityLevel::AiHd => {
+                "hqdn3d=2.5:2:5:4,unsharp=7:7:1.5:5:5:0.6,eq=contrast=1.09:saturation=1.10"
+            }
+        };
+        vf_chain.push(f.to_owned());
+        labels.push("Enhancing");
+    }
+
+    if q.reduce_image_noise {
+        let f = match q.reduce_image_noise_level {
+            VideoReduceNoiseLevel::Weak => "hqdn3d=3:2:5:4",
+            VideoReduceNoiseLevel::Strong => "hqdn3d=8:6:10:8",
+        };
+        vf_chain.push(f.to_owned());
+        labels.push("Denoising");
+    }
+
+    if fx.remove_flickers_enabled && !is_photo {
+        let mode = if fx.remove_flickers_mode_idx == 1 {
+            "gm"
+        } else {
+            "am"
+        };
+        let size = match fx.remove_flickers_level_idx {
+            0 => 5,
+            2 => 15,
+            _ => 9,
+        };
+        vf_chain.push(format!("deflicker=mode={mode}:size={size}"));
+        labels.push("Deflickering");
+    }
+
+    if fx.motion_blur_enabled && !is_photo {
+        let speed_boost = match fx.motion_blur_speed_idx {
+            0 => 0u32,
+            1 => 1,
+            2 => 2,
+            _ => 3,
+        };
+        let strength = (fx.motion_blur_blur.max(0.0) + fx.motion_blur_blend.max(0.0)).round() as u32;
+        let frames = ((strength / 36) + 2 + speed_boost).clamp(2, 7);
+        let weights: Vec<String> = match fx.motion_blur_dir_idx {
+            1 => (0..frames).map(|i| (frames - i).to_string()).collect(), // Forward
+            2 => (1..=frames).map(|i| i.to_string()).collect(),           // Backward
+            _ => {
+                let mid = (frames as f32 - 1.0) * 0.5;
+                (0..frames)
+                    .map(|i| {
+                        let dist = ((i as f32) - mid).abs();
+                        ((frames as f32 - dist).max(1.0).round() as u32).to_string()
+                    })
+                    .collect()
+            }
+        };
+        vf_chain.push(format!(
+            "tmix=frames={frames}:weights='{}'",
+            weights.join(" ")
+        ));
+        labels.push("Motion blur");
+    }
+
+    if q.optical_flow && !is_photo {
+        let fps = match q.optical_flow_fps {
+            VideoOpticalFlowFps::Fps30 => 30,
+            VideoOpticalFlowFps::Fps50 => 50,
+            VideoOpticalFlowFps::Fps60 => 60,
+        };
+        vf_chain.push(format!(
+            "minterpolate=fps={fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
+        ));
+        labels.push("Optical flow");
+    }
+
+    if fx.ai_remove_enabled && fx.ai_remove_applied && !fx.ai_remove_strokes.is_empty() {
+        let w_px = src_w.max(16) as f32;
+        let h_px = src_h.max(16) as f32;
+        let mut min_x = 1.0_f32;
+        let mut min_y = 1.0_f32;
+        let mut max_x = 0.0_f32;
+        let mut max_y = 0.0_f32;
+        for st in &fx.ai_remove_strokes {
+            let r = st.radius_norm.clamp(0.01, 0.25);
+            min_x = min_x.min(st.x_norm - r);
+            min_y = min_y.min(st.y_norm - r);
+            max_x = max_x.max(st.x_norm + r);
+            max_y = max_y.max(st.y_norm + r);
+        }
+        let max_w = src_w.saturating_sub(4).max(4);
+        let max_h = src_h.saturating_sub(4).max(4);
+        let x = ((min_x * w_px).floor() as i32).clamp(2, (src_w as i32 - 6).max(2)) as u32;
+        let y = ((min_y * h_px).floor() as i32).clamp(2, (src_h as i32 - 6).max(2)) as u32;
+        let bw = (((max_x - min_x) * w_px).ceil() as u32)
+            .clamp(4, src_w.saturating_sub(x + 2).max(4))
+            .min(max_w);
+        let bh = (((max_y - min_y) * h_px).ceil() as u32)
+            .clamp(4, src_h.saturating_sub(y + 2).max(4))
+            .min(max_h);
+        if x + bw < src_w && y + bh < src_h {
+            vf_chain.push(format!("delogo=x={x}:y={y}:w={bw}:h={bh}"));
+            labels.push("AI remove");
+        }
+    }
+
+    if fx.ai_remix_enabled
+        && let Some(ref style) = fx.ai_remix_local_style
+    {
+        let filter = match style.as_str() {
+            "bw" => "hue=s=0,eq=contrast=1.12",
+            "vintage" => {
+                "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,eq=contrast=1.05"
+            }
+            "neon" => "eq=saturation=1.45:contrast=1.12,colorbalance=bs=0.18:rm=0.14",
+            "warm" => "colorbalance=rs=0.12:gs=0.04:bs=-0.10",
+            "cool" => "colorbalance=rs=-0.10:bs=0.14",
+            "cinematic" => {
+                "eq=contrast=1.14:saturation=0.92,colorbalance=rs=-0.04:bs=0.06:rh=0.08:bh=-0.05"
+            }
+            "vivid" => "eq=saturation=1.32:contrast=1.08:brightness=0.04",
+            "dreamy" => "gblur=sigma=1.2,eq=brightness=0.05:saturation=1.10",
+            _ => "eq=contrast=1.06:saturation=1.08",
+        };
+        vf_chain.push(filter.to_owned());
+        labels.push("AI remix");
+    }
+
+    let mut ai_expand_dims = None;
+    if fx.ai_expand_enabled
+        && fx.ai_expand_applied
+        && let Some(target_ratio) = target_aspect_for_ai_expand_idx(fx.ai_expand_aspect_idx)
+    {
+        let sw = src_w.max(64) as f32;
+        let sh = src_h.max(64) as f32;
+        let src_ratio = sw / sh;
+        let (mut ew, mut eh) = if target_ratio > src_ratio {
+            ((sh * target_ratio).round() as u32, src_h.max(64))
+        } else {
+            (src_w.max(64), (sw / target_ratio).round() as u32)
+        };
+        // Keep dimensions even and within 1920px for fast local encoding.
+        let max_edge = ew.max(eh);
+        if max_edge > 1920 {
+            let s = 1920.0 / (max_edge as f32);
+            ew = ((ew as f32) * s).round() as u32;
+            eh = ((eh as f32) * s).round() as u32;
+        }
+        ew = (ew & !1).max(64);
+        eh = (eh & !1).max(64);
+        ai_expand_dims = Some((ew, eh));
+        labels.push("AI expand");
+    }
+
+    let plan = VideoFxFfmpegPlan {
+        needs_vidstab,
+        vidstab_smoothing,
+        vidstab_zoom,
+        vf_chain,
+        ai_expand_dims,
+        label: labels.first().copied().unwrap_or("Processing").to_owned(),
+    };
+    if plan.is_empty() { None } else { Some(plan) }
+}
+
+/// Ensures the background FFmpeg cache worker is triggered for `clip` if its active heavy
+/// effects have a non-cached processing signature.
+pub(super) fn trigger_video_fx_processing_for_clip(
+    clip: &TimelineClip,
+    asset: &ImportedMediaAsset,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+) {
+    let Some(sig) = clip.video_fx_processing_signature(&asset.path) else {
+        ui_state.video_fx_progress.remove(&clip.id);
+        return;
+    };
+    if !Path::new(&asset.path).is_file() {
+        return;
+    }
+    if ui_state.video_fx_cache.contains_key(&(clip.id, sig))
+        || ui_state.video_fx_in_flight.contains(&(clip.id, sig))
+    {
+        return;
+    }
+    let is_photo = asset.kind == MediaAssetKind::Photo;
+    let Some(plan) = build_video_fx_ffmpeg_plan(clip, asset.width, asset.height, is_photo) else {
+        return;
+    };
+
+    let dir = video_basic_cache_dir();
+    let ext = if is_photo { "png" } else { "mp4" };
+    let out_path = dir.join(format!("fx_{sig:016x}.{ext}"));
+    if out_path.is_file() && std::fs::metadata(&out_path).is_ok_and(|m| m.len() > 256) {
+        ui_state.video_fx_cache.insert((clip.id, sig), out_path.clone());
+        if is_photo {
+            load_processed_photo_texture(ctx, ui_state, clip.id, sig, &out_path);
+        }
+        ui_state.timeline_clip_still_keys.remove(&clip.id);
+        ui_state.timeline_clip_fast_scrub_keys.remove(&clip.id);
+        ui_state.timeline_still_key = None;
+        ui_state.timeline_seek_dirty = true;
+        return;
+    }
+
+    ui_state.video_fx_in_flight.insert((clip.id, sig));
+    ui_state
+        .video_fx_progress
+        .insert(clip.id, (plan.label.clone(), 1));
+
+    let tx = ensure_video_fx_async_sender(ui_state);
+    let clip_id = clip.id;
+    let src_path = asset.path.clone();
+    let total_secs = asset.duration_secs.max(0.2);
+    let ctx_clone = ctx.clone();
+
+    std::thread::spawn(move || {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let _ = tx.send(VideoFxAsyncEvent::ProcessedClipFailed {
+                clip_id,
+                sig,
+                message: format!("Cannot create cache folder: {e}"),
+            });
+            ctx_clone.request_repaint();
+            return;
+        }
+
+        let mut filters = Vec::new();
+        let trf_name = format!("stab_{sig:016x}.trf");
+        if plan.needs_vidstab {
+            let pass1 = hidden_command("ffmpeg")
+                .current_dir(&dir)
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    &src_path,
+                    "-vf",
+                    &format!("vidstabdetect=shakiness=6:accuracy=9:result={trf_name}"),
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .output();
+            if pass1.is_ok_and(|o| o.status.success()) && dir.join(&trf_name).is_file() {
+                filters.push(format!(
+                    "vidstabtransform=input={trf_name}:smoothing={}:zoom={}:interpol=bicubic",
+                    plan.vidstab_smoothing, plan.vidstab_zoom
+                ));
+            } else {
+                filters.push("deshake".to_owned());
+            }
+            let _ = tx.send(VideoFxAsyncEvent::ProcessedClipProgress {
+                clip_id,
+                label: plan.label.clone(),
+                pct: 35,
+            });
+            ctx_clone.request_repaint();
+        }
+        filters.extend(plan.vf_chain.iter().cloned());
+
+        let tmp_path = dir.join(format!("fx_{sig:016x}.tmp.{ext}"));
+        let mut args: Vec<String> = vec![
+            "-y".to_owned(),
+            "-v".to_owned(),
+            "error".to_owned(),
+            "-progress".to_owned(),
+            "pipe:1".to_owned(),
+            "-nostats".to_owned(),
+            "-i".to_owned(),
+            src_path.clone(),
+        ];
+
+        if let Some((ew, eh)) = plan.ai_expand_dims {
+            let pre = if filters.is_empty() {
+                String::new()
+            } else {
+                format!("{},", filters.join(","))
+            };
+            let fc = format!(
+                "[0:v]{pre}split=2[bg][fg];\
+                 [bg]scale={ew}:{eh}:force_original_aspect_ratio=increase,crop={ew}:{eh},gblur=sigma=24[bgb];\
+                 [bgb][fg]overlay=(W-w)/2:(H-h)/2[vout]"
+            );
+            args.extend([
+                "-filter_complex".to_owned(),
+                fc,
+                "-map".to_owned(),
+                "[vout]".to_owned(),
+            ]);
+            if !is_photo {
+                args.extend(["-map".to_owned(), "0:a?".to_owned()]);
+            }
+        } else if !filters.is_empty() {
+            args.extend(["-vf".to_owned(), filters.join(",")]);
+        }
+
+        if is_photo {
+            args.extend(["-frames:v".to_owned(), "1".to_owned()]);
+        } else {
+            args.extend([
+                "-c:v".to_owned(),
+                "libx264".to_owned(),
+                "-preset".to_owned(),
+                "veryfast".to_owned(),
+                "-crf".to_owned(),
+                "20".to_owned(),
+                "-pix_fmt".to_owned(),
+                "yuv420p".to_owned(),
+                "-c:a".to_owned(),
+                "copy".to_owned(),
+            ]);
+        }
+        args.push(tmp_path.to_string_lossy().into_owned());
+
+        let spawn_res = hidden_command("ffmpeg")
+            .current_dir(&dir)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+
+        let ok = match spawn_res {
+            Ok(mut child) => {
+                let mut last_pct = if plan.needs_vidstab { 35u8 } else { 1u8 };
+                if let Some(stdout) = child.stdout.take() {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if let Some(us_str) = line.strip_prefix("out_time_us=")
+                            && let Ok(us) = us_str.trim().parse::<u64>()
+                        {
+                            let frac = ((us as f64) / 1_000_000.0 / total_secs).clamp(0.0, 1.0);
+                            let pct = if plan.needs_vidstab {
+                                (35.0 + frac * 64.0).round() as u8
+                            } else {
+                                (frac * 99.0).round() as u8
+                            }
+                            .clamp(1, 99);
+                            if pct >= last_pct + 2 {
+                                last_pct = pct;
+                                let _ = tx.send(VideoFxAsyncEvent::ProcessedClipProgress {
+                                    clip_id,
+                                    label: plan.label.clone(),
+                                    pct,
+                                });
+                                ctx_clone.request_repaint();
+                            }
+                        }
+                    }
+                }
+                child
+                    .wait_with_output()
+                    .is_ok_and(|o| o.status.success() && tmp_path.is_file())
+            }
+            Err(_) => false,
+        };
+
+        let _ = std::fs::remove_file(dir.join(&trf_name));
+        if ok && std::fs::rename(&tmp_path, &out_path).is_ok() {
+            let _ = tx.send(VideoFxAsyncEvent::ProcessedClipReady {
+                clip_id,
+                sig,
+                path: out_path,
+                label: plan.label,
+                is_photo,
+            });
+        } else {
+            let _ = std::fs::remove_file(&tmp_path);
+            let _ = tx.send(VideoFxAsyncEvent::ProcessedClipFailed {
+                clip_id,
+                sig,
+                message: format!("FFmpeg {} failed", plan.label),
+            });
+        }
+        ctx_clone.request_repaint();
+    });
+}
+
+fn load_processed_photo_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    sig: u64,
+    path: &Path,
+) {
+    if let Some(frame) = media::decode_video_frame_at(path, 0.0, None) {
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+        let tex = ctx.load_texture(
+            format!("ed_vfx_photo_{clip_id}_{sig:016x}"),
+            color_img,
+            egui::TextureOptions::LINEAR,
+        );
+        ui_state.video_fx_photo_textures.insert((clip_id, sig), tex);
+    }
+}
+
+/// Extracts raw grayscale frames `(width × height)` from a video file using FFmpeg.
+fn extract_grayscale_frames(
+    src_path: &str,
+    trim_in: f64,
+    dur: f64,
+    fps: f32,
+    w: usize,
+    h: usize,
+) -> Vec<Vec<u8>> {
+    let vf = format!("fps={fps:.2},scale={w}:{h},format=gray");
+    let out = hidden_command("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-ss",
+            &format!("{:.3}", trim_in.max(0.0)),
+            "-t",
+            &format!("{:.3}", dur.clamp(0.25, 180.0)),
+            "-i",
+            src_path,
+            "-an",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output();
+    let Ok(output) = out else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let frame_len = w * h;
+    if frame_len == 0 {
+        return Vec::new();
+    }
+    output
+        .stdout
+        .chunks_exact(frame_len)
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// Spawns real local CV `Auto reframe` worker using FFmpeg grayscale extraction +
+/// pure-Rust edge/motion saliency analysis (`timeline::analyze_saliency_centers_luma`).
+#[allow(clippy::too_many_arguments)]
+fn spawn_auto_reframe_worker(
+    clip_id: u64,
+    src_path: String,
+    src_w: u32,
+    src_h: u32,
+    trim_in: f64,
+    dur: f64,
+    ratio_idx: usize,
+    stab_idx: usize,
+    speed_idx: usize,
+    tx: mpsc::Sender<VideoFxAsyncEvent>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        let _ = tx.send(VideoFxAsyncEvent::ProcessedClipProgress {
+            clip_id,
+            label: "Auto reframing".to_owned(),
+            pct: 15,
+        });
+        ctx.request_repaint();
+
+        const W: usize = 96;
+        const H: usize = 54;
+        const FPS: f32 = 1.0;
+        let frames = extract_grayscale_frames(&src_path, trim_in, dur, FPS, W, H);
+        let centers = if frames.is_empty() {
+            vec![(0.5, 0.5)]
+        } else {
+            analyze_saliency_centers_luma(&frames, W, H, stab_idx, speed_idx)
+        };
+
+        let sw = src_w.max(64) as f32;
+        let sh = src_h.max(64) as f32;
+        let src_ratio = sw / sh;
+        let target_ratio_opt = target_aspect_for_auto_reframe_idx(ratio_idx);
+        let (target_ratio, ratio_label) = match (ratio_idx, target_ratio_opt) {
+            (1, Some(r)) => (r, Some("16:9".to_owned())),
+            (2, Some(r)) => (r, Some("4:3".to_owned())),
+            (3, Some(r)) => (r, Some("2:1".to_owned())),
+            (4, Some(r)) => (r, Some("1:1".to_owned())),
+            (5, Some(r)) => (r, Some("3:4".to_owned())),
+            (6, Some(r)) => (r, Some("9:16".to_owned())),
+            (7, Some(r)) => (r, Some("1.85:1".to_owned())),
+            (8, Some(r)) => (r, Some("2.35:1".to_owned())),
+            _ => (src_ratio, None),
+        };
+
+        // Scale up so the reframed source covers the target aspect canvas cleanly.
+        let cover_mul = if target_ratio < src_ratio {
+            (src_ratio / target_ratio).clamp(1.0, 3.0)
+        } else {
+            (target_ratio / src_ratio).clamp(1.0, 3.0)
+        };
+        let scale_pct = (cover_mul * 100.0).clamp(100.0, 300.0);
+        let max_pan_x = ((cover_mul - 1.0) * 0.5 * sw).max(0.0);
+        let max_pan_y = ((cover_mul - 1.0) * 0.5 * sh).max(0.0);
+
+        let step = if centers.len() > 1 {
+            dur / ((centers.len() - 1) as f64)
+        } else {
+            0.0
+        };
+        let keyframes: Vec<(f64, f32, f32)> = centers
+            .into_iter()
+            .enumerate()
+            .map(|(i, (cx, cy))| {
+                let t = (i as f64) * step;
+                let px = (-(cx - 0.5) * sw * cover_mul).clamp(-max_pan_x, max_pan_x);
+                let py = (-(cy - 0.5) * sh * cover_mul).clamp(-max_pan_y, max_pan_y);
+                (t, px, py)
+            })
+            .collect();
+
+        let _ = tx.send(VideoFxAsyncEvent::AutoReframeDone {
+            clip_id,
+            scale_pct,
+            keyframes,
+            target_ratio_label: ratio_label,
+        });
+        ctx.request_repaint();
+    });
+}
+
+/// Spawns real local CV `Camera tracking` worker using FFmpeg 4fps grayscale extraction +
+/// pure-Rust SAD template tracker (`timeline::track_template_sequence_luma`).
+#[allow(clippy::too_many_arguments)]
+fn spawn_camera_tracking_worker(
+    clip_id: u64,
+    src_path: String,
+    src_w: u32,
+    src_h: u32,
+    trim_in: f64,
+    dur: f64,
+    roi: [f32; 4],
+    fit_canvas: bool,
+    tx: mpsc::Sender<VideoFxAsyncEvent>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        let _ = tx.send(VideoFxAsyncEvent::ProcessedClipProgress {
+            clip_id,
+            label: "Tracking".to_owned(),
+            pct: 15,
+        });
+        ctx.request_repaint();
+
+        const W: usize = 128;
+        const H: usize = 72;
+        const FPS: f32 = 4.0;
+        let frames = extract_grayscale_frames(&src_path, trim_in, dur, FPS, W, H);
+        let tracked = if frames.is_empty() {
+            vec![(roi[0], roi[1])]
+        } else {
+            track_template_sequence_luma(&frames, W, H, roi)
+        };
+
+        let sw = src_w.max(64) as f32;
+        let sh = src_h.max(64) as f32;
+        let scale_mul = if fit_canvas { 1.24 } else { 1.0 };
+        let scale_pct = scale_mul * 100.0;
+        let max_pan_x = if fit_canvas {
+            (scale_mul - 1.0) * 0.5 * sw
+        } else {
+            sw * 0.45
+        };
+        let max_pan_y = if fit_canvas {
+            (scale_mul - 1.0) * 0.5 * sh
+        } else {
+            sh * 0.45
+        };
+
+        let step = if tracked.len() > 1 {
+            dur / ((tracked.len() - 1) as f64)
+        } else {
+            0.0
+        };
+        let keyframes: Vec<(f64, f32, f32)> = tracked
+            .into_iter()
+            .enumerate()
+            .map(|(i, (cx, cy))| {
+                let t = (i as f64) * step;
+                let px = (-(cx - 0.5) * sw * scale_mul).clamp(-max_pan_x, max_pan_x);
+                let py = (-(cy - 0.5) * sh * scale_mul).clamp(-max_pan_y, max_pan_y);
+                (t, px, py)
+            })
+            .collect();
+
+        let _ = tx.send(VideoFxAsyncEvent::CameraTrackingDone {
+            clip_id,
+            scale_pct,
+            keyframes,
+        });
+        ctx.request_repaint();
+    });
+}
+
+/// Spawns real local Windows SAPI TTS synthesis for `Lip sync` (places synthesized `.wav`
+/// onto the Audio Track aligned to the selected clip).
+fn spawn_lip_sync_tts_worker(
+    clip_id: u64,
+    text: String,
+    voice_idx: usize,
+    keep_bg_sound: bool,
+    tx: mpsc::Sender<VideoFxAsyncEvent>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base
+            .join("AlurStudio")
+            .join("User Data")
+            .join("Cache")
+            .join("GeneratedAudio");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            let _ = tx.send(VideoFxAsyncEvent::LipSyncAudioReady {
+                clip_id,
+                asset: Err(format!("Cannot create audio folder: {e}")),
+                keep_bg_sound,
+            });
+            ctx.request_repaint();
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let out_path = dir.join(format!("lipsync_tts_{clip_id}_{stamp}.wav"));
+        let safe_text = text.replace('\'', "''");
+        let safe_path = out_path.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            "Add-Type -AssemblyName System.Speech; \
+             $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
+             $voices = $s.GetInstalledVoices(); \
+             if ($voices.Count -gt 0) {{ $s.SelectVoice($voices[{voice_idx} % $voices.Count].VoiceInfo.Name) }}; \
+             $s.SetOutputToWaveFile('{safe_path}'); \
+             $s.Speak('{safe_text}'); \
+             $s.Dispose()"
+        );
+        let ok = hidden_command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+            .output()
+            .is_ok_and(|o| o.status.success() && out_path.is_file());
+
+        let asset = if ok {
+            let (raw_dur, _, _, _) = media::probe_with_ffprobe(&out_path);
+            let file_name = out_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("lipsync_tts.wav")
+                .to_owned();
+            Ok(ImportedMediaAsset {
+                id: 0,
+                path: out_path.to_string_lossy().replace('\\', "/"),
+                file_name,
+                kind: MediaAssetKind::Audio,
+                duration_secs: if raw_dur > 0.1 { raw_dur } else { 2.5 },
+                width: 0,
+                height: 0,
+                fps: 30.0,
+                created_at_unix_ms: 0,
+            })
+        } else {
+            Err("Windows SAPI TTS synthesis failed".to_owned())
+        };
+        let _ = tx.send(VideoFxAsyncEvent::LipSyncAudioReady {
+            clip_id,
+            asset,
+            keep_bg_sound,
+        });
+        ctx.request_repaint();
+    });
+}
+
+/// Spawns Win32 image file picker for `Canvas > Brand`.
+fn spawn_pick_canvas_brand_image_worker(
+    clip_id: u64,
+    tx: mpsc::Sender<VideoFxAsyncEvent>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        let picked = pick_single_file_win32(
+            "Choose Brand Background Image",
+            "Image files (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All files (*.*)\0*.*\0\0",
+        );
+        if let Some(path) = picked {
+            let _ = tx.send(VideoFxAsyncEvent::CanvasBrandImagePicked { clip_id, path });
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// Handles a `VideoBasicAction` emitted from the `Video > Basic` Inspector UI.
+pub(super) fn handle_video_basic_action(
+    action: VideoBasicAction,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    ctx: &egui::Context,
+    now: f64,
+) {
+    ensure_relight_presets_loaded(ui_state);
+    match action {
+        VideoBasicAction::RefreshFxCache => {
+            let target_ids = state.selected_timeline_clip_ids_effective();
+            for cid in target_ids {
+                if let Some(clip) = state.timeline_clips.iter().find(|c| c.id == cid).cloned()
+                    && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+                {
+                    trigger_video_fx_processing_for_clip(&clip, &asset, ui_state, ctx);
+                }
+            }
+            ui_state.timeline_still_key = None;
+            ui_state.timeline_seek_dirty = true;
+            if state.is_playing {
+                start_timeline_playback_engine(state, ui_state, ctx);
+            }
+        }
+        VideoBasicAction::RunAiRemove => {
+            if let Some(clip) = state.selected_timeline_clip().cloned() {
+                if clip.meta.basic_fx.ai_remove_strokes.is_empty() {
+                    ui_state.show_toast(
+                        "Paint over an object in the Player first using the brush",
+                        now,
+                    );
+                    return;
+                }
+                let _ = state.mutate_selected_basic_fx(true, |fx| {
+                    fx.ai_remove_enabled = true;
+                    fx.ai_remove_applied = true;
+                });
+                if let Some(updated) = state.selected_timeline_clip().cloned()
+                    && let Some(asset) = state.media_by_id(updated.media_id).cloned()
+                {
+                    trigger_video_fx_processing_for_clip(&updated, &asset, ui_state, ctx);
+                    ui_state.show_toast("Running local FFmpeg object removal...", now);
+                }
+            }
+        }
+        VideoBasicAction::RunAiExpand => {
+            if let Some(clip) = state.selected_timeline_clip().cloned() {
+                if clip.meta.basic_fx.ai_expand_aspect_idx == 0 {
+                    ui_state.show_toast(
+                        "Choose a target Aspect ratio (e.g. 16:9 or 9:16) to expand",
+                        now,
+                    );
+                    return;
+                }
+                let _ = state.mutate_selected_basic_fx(true, |fx| {
+                    fx.ai_expand_enabled = true;
+                    fx.ai_expand_applied = true;
+                });
+                if let Some(updated) = state.selected_timeline_clip().cloned()
+                    && let Some(asset) = state.media_by_id(updated.media_id).cloned()
+                {
+                    trigger_video_fx_processing_for_clip(&updated, &asset, ui_state, ctx);
+                    ui_state.show_toast("Expanding canvas with local FFmpeg...", now);
+                }
+            }
+        }
+        VideoBasicAction::RunAiRemix => {
+            if let Some(clip) = state.selected_timeline_clip().cloned() {
+                let prompt = clip.meta.basic_fx.ai_remix_prompt.trim().to_owned();
+                if prompt.is_empty() {
+                    ui_state.show_toast("Enter a style prompt (e.g. cinematic, vintage, neon, b&w)", now);
+                    return;
+                }
+                if let Some(style) = detect_local_ai_remix_style(&prompt) {
+                    let _ = state.mutate_selected_basic_fx(true, |fx| {
+                        fx.ai_remix_enabled = true;
+                        fx.ai_remix_local_style = Some(style.to_owned());
+                    });
+                    if let Some(updated) = state.selected_timeline_clip().cloned()
+                        && let Some(asset) = state.media_by_id(updated.media_id).cloned()
+                    {
+                        trigger_video_fx_processing_for_clip(&updated, &asset, ui_state, ctx);
+                        ui_state.show_toast(
+                            format!("Applying local AI remix style: {style}"),
+                            now,
+                        );
+                    }
+                } else {
+                    ui_state.show_toast(
+                        "Local style supports: b&w, vintage, neon, warm, cool, cinematic, vivid, dreamy (generative object edit requires cloud AI)",
+                        now,
+                    );
+                }
+            }
+        }
+        VideoBasicAction::RunLipSync => {
+            if let Some(clip) = state.selected_timeline_clip().cloned() {
+                let fx = &clip.meta.basic_fx;
+                let text = if fx.lip_sync_tab == 0 {
+                    fx.lip_sync_text.trim().to_owned()
+                } else {
+                    "Audio lip sync ready".to_owned()
+                };
+                if text.is_empty() {
+                    ui_state.show_toast("Enter speech text for Lip sync TTS", now);
+                    return;
+                }
+                let _ = state.mutate_selected_basic_fx(true, |f| f.lip_sync_enabled = true);
+                let tx = ensure_video_fx_async_sender(ui_state);
+                spawn_lip_sync_tts_worker(
+                    clip.id,
+                    text,
+                    fx.lip_sync_voice_idx,
+                    fx.lip_sync_keep_bg_sound,
+                    tx,
+                    ctx.clone(),
+                );
+                ui_state.show_toast("Synthesizing Lip sync voiceover audio...", now);
+            }
+        }
+        VideoBasicAction::SaveRelightPreset => {
+            if let Some(fx) = state.selected_basic_fx() {
+                let next_num = ui_state.relight_saved_presets.len() + 1;
+                let rec = RelightPresetRecord::from_light(
+                    format!("Custom {next_num}"),
+                    &fx.active_relight_light(),
+                );
+                ui_state.relight_saved_presets.push(rec);
+                persist_relight_presets(&ui_state.relight_saved_presets);
+                ui_state.show_toast(format!("Saved Relight preset: Custom {next_num}"), now);
+            }
+        }
+        VideoBasicAction::RunAutoReframe => {
+            if let Some(clip) = state.selected_timeline_clip().cloned()
+                && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+            {
+                if asset.kind != MediaAssetKind::Video || !Path::new(&asset.path).is_file() {
+                    ui_state.show_toast("Select an online video clip for Auto reframe", now);
+                    return;
+                }
+                let fx = clip.meta.basic_fx.clone();
+                let tx = ensure_video_fx_async_sender(ui_state);
+                spawn_auto_reframe_worker(
+                    clip.id,
+                    asset.path,
+                    asset.width,
+                    asset.height,
+                    clip.trim_in_secs,
+                    clip.duration_secs(),
+                    fx.auto_reframe_ratio_idx,
+                    fx.auto_reframe_stab_idx,
+                    fx.auto_reframe_speed_idx,
+                    tx,
+                    ctx.clone(),
+                );
+                ui_state.show_toast("Analyzing subject motion for Auto reframe...", now);
+            }
+        }
+        VideoBasicAction::RunCameraTracking => {
+            if let Some(clip) = state.selected_timeline_clip().cloned()
+                && let Some(asset) = state.media_by_id(clip.media_id).cloned()
+            {
+                if asset.kind != MediaAssetKind::Video || !Path::new(&asset.path).is_file() {
+                    ui_state.show_toast("Select an online video clip for Camera tracking", now);
+                    return;
+                }
+                let fx = clip.meta.basic_fx.clone();
+                let tx = ensure_video_fx_async_sender(ui_state);
+                spawn_camera_tracking_worker(
+                    clip.id,
+                    asset.path,
+                    asset.width,
+                    asset.height,
+                    clip.trim_in_secs,
+                    clip.duration_secs(),
+                    fx.camera_tracking_roi,
+                    true,
+                    tx,
+                    ctx.clone(),
+                );
+                ui_state.show_toast("Tracking target in video frames...", now);
+            }
+        }
+        VideoBasicAction::PickCanvasBrandImage => {
+            if let Some(clip_id) = state.selected_timeline_clip_id {
+                let tx = ensure_video_fx_async_sender(ui_state);
+                spawn_pick_canvas_brand_image_worker(clip_id, tx, ctx.clone());
+            }
+        }
+    }
+}
+
+/// Polls completed `Video > Basic` background jobs on the UI thread.
+pub(super) fn poll_video_basic_async(
+    ui: &egui::Ui,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) {
+    ensure_relight_presets_loaded(ui_state);
+    let mut events = Vec::new();
+    if let Some(ref rx) = ui_state.video_fx_async_rx {
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+    }
+    if events.is_empty() {
+        return;
+    }
+    let now = ui.input(|i| i.time);
+    for ev in events {
+        match ev {
+            VideoFxAsyncEvent::ProcessedClipProgress {
+                clip_id,
+                label,
+                pct,
+            } => {
+                ui_state.video_fx_progress.insert(clip_id, (label, pct));
+            }
+            VideoFxAsyncEvent::ProcessedClipReady {
+                clip_id,
+                sig,
+                path,
+                label,
+                is_photo,
+            } => {
+                ui_state.video_fx_in_flight.remove(&(clip_id, sig));
+                ui_state.video_fx_progress.remove(&clip_id);
+                ui_state.video_fx_cache.insert((clip_id, sig), path.clone());
+                if is_photo {
+                    load_processed_photo_texture(ui.ctx(), ui_state, clip_id, sig, &path);
+                }
+                ui_state.timeline_clip_still_keys.remove(&clip_id);
+                ui_state.timeline_clip_fast_scrub_keys.remove(&clip_id);
+                ui_state.timeline_still_key = None;
+                ui_state.timeline_seek_dirty = true;
+                if state.is_playing {
+                    start_timeline_playback_engine(state, ui_state, ui.ctx());
+                }
+                ui_state.show_toast(format!("{label} applied"), now);
+            }
+            VideoFxAsyncEvent::ProcessedClipFailed {
+                clip_id,
+                sig,
+                message,
+            } => {
+                ui_state.video_fx_in_flight.remove(&(clip_id, sig));
+                ui_state.video_fx_progress.remove(&clip_id);
+                ui_state.show_toast(message, now);
+            }
+            VideoFxAsyncEvent::AutoReframeDone {
+                clip_id,
+                scale_pct,
+                keyframes,
+                target_ratio_label,
+            } => {
+                ui_state.video_fx_progress.remove(&clip_id);
+                let kf_count = keyframes.len();
+                if state.apply_auto_reframe_result(
+                    clip_id,
+                    scale_pct,
+                    keyframes,
+                    target_ratio_label.as_deref(),
+                ) {
+                    if target_ratio_label.is_some() {
+                        state.details.resolution = "Adapted".to_owned();
+                    }
+                    ui_state.timeline_still_key = None;
+                    ui_state.timeline_seek_dirty = true;
+                    ui_state.show_toast(
+                        format!("Auto reframe applied ({kf_count} tracking keyframes)"),
+                        now,
+                    );
+                }
+            }
+            VideoFxAsyncEvent::CameraTrackingDone {
+                clip_id,
+                scale_pct,
+                keyframes,
+            } => {
+                ui_state.video_fx_progress.remove(&clip_id);
+                let kf_count = keyframes.len();
+                if state.apply_camera_tracking_result(clip_id, scale_pct, keyframes) {
+                    ui_state.timeline_still_key = None;
+                    ui_state.timeline_seek_dirty = true;
+                    ui_state.show_toast(
+                        format!("Camera tracking applied ({kf_count} keyframes)"),
+                        now,
+                    );
+                }
+            }
+            VideoFxAsyncEvent::LipSyncAudioReady {
+                clip_id,
+                asset,
+                keep_bg_sound,
+            } => match asset {
+                Ok(probed) => {
+                    let anchor_start = state
+                        .timeline_clips
+                        .iter()
+                        .find(|c| c.id == clip_id)
+                        .map_or(state.timeline_playhead_secs, |c| c.start_secs);
+                    let (media_id, _) = state.upsert_imported_media(
+                        probed.path,
+                        probed.file_name,
+                        probed.kind,
+                        probed.duration_secs,
+                        probed.width,
+                        probed.height,
+                        probed.fps,
+                        media_import::local_time_hms(),
+                    );
+                    state.timeline_undo_stack.push(state.timeline_clips.clone());
+                    state.timeline_redo_stack.clear();
+                    if !keep_bg_sound
+                        && let Some(c) = state.timeline_clips.iter_mut().find(|c| c.id == clip_id)
+                    {
+                        c.volume_db = VOLUME_DB_MIN;
+                    }
+                    let _ = state.add_media_to_timeline_on_track(
+                        media_id,
+                        0.0,
+                        1.0,
+                        audio_track_index(0),
+                        anchor_start,
+                        false,
+                        media_import::local_time_hms(),
+                    );
+                    sync_track_live_audio(state, ui_state);
+                    ui_state.show_toast(
+                        "Lip sync voiceover placed on Audio Track (neural video mouth re-animation requires cloud AI)",
+                        now,
+                    );
+                }
+                Err(msg) => {
+                    ui_state.show_toast(msg, now);
+                }
+            },
+            VideoFxAsyncEvent::CanvasBrandImagePicked { clip_id, path } => {
+                let path_str = path.to_string_lossy().replace('\\', "/");
+                let prev_sel = state.selected_timeline_clip_id;
+                state.selected_timeline_clip_id = Some(clip_id);
+                let _ = state.mutate_selected_basic_fx(true, |fx| {
+                    fx.canvas_enabled = true;
+                    fx.canvas_mode_idx = 4; // Brand backgrounds
+                    fx.canvas_brand_image_path = Some(path_str.clone());
+                });
+                state.selected_timeline_clip_id = prev_sel;
+                ui_state.show_toast("Canvas brand image applied", now);
+            }
+        }
+    }
+}

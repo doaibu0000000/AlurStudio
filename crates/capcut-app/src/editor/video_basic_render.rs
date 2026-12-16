@@ -1,0 +1,776 @@
+//! Live Player rendering & interactive gizmos for CapCut 10.0's `Video > Basic` effects:
+//! - `Canvas` backgrounds (`Blur`, `Color`, `Pattern` procedural textures, `Brand` image)
+//! - `Blend` per-pixel real compositing across all 11 CapCut blend modes
+//! - `Relight` multi-light (`Point` / `Directional`) keyframed vertex-colored lighting mesh
+//! - Interactive Player gizmos: `AI remove` brush/eraser strokes, `Camera tracking` target ROI
+//!   box, and draggable `Relight` light position handle.
+
+use std::path::Path;
+
+use capcut_core::editor::VideoBlendMode;
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Mesh, Pos2, Rect, Stroke, StrokeKind, Vec2,
+    epaint::Vertex,
+};
+use ::timeline::{
+    AiRemoveBrushStroke, EditorWorkspaceState, RelightKeyframeField, TimelineClip,
+    effective_relight_lights_at,
+};
+
+use super::*;
+
+/// Computes aspect-fill cover UV rect for painting a texture `(tex_w, tex_h)` into `dest`
+/// without stretching.
+#[must_use]
+fn cover_uv_for_rect(tex_w: f32, tex_h: f32, dest: Rect) -> Rect {
+    if tex_w <= 0.0 || tex_h <= 0.0 || !dest.is_positive() {
+        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    }
+    let src_ar = tex_w / tex_h;
+    let dst_ar = dest.width() / dest.height();
+    if src_ar > dst_ar {
+        let keep = (dst_ar / src_ar).clamp(0.05, 1.0);
+        let pad = (1.0 - keep) * 0.5;
+        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
+    } else {
+        let keep = (src_ar / dst_ar).clamp(0.05, 1.0);
+        let pad = (1.0 - keep) * 0.5;
+        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
+    }
+}
+
+/// Lazily builds a crisp 192×192 procedural `Canvas > Pattern` texture matching CapCut's 8 presets.
+fn ensure_canvas_pattern_texture<'a>(
+    ctx: &egui::Context,
+    ui_state: &'a mut EditorUiState,
+    pattern_idx: usize,
+) -> &'a egui::TextureHandle {
+    let idx = pattern_idx.min(7);
+    ui_state
+        .canvas_pattern_textures
+        .entry(idx)
+        .or_insert_with(|| {
+            const SZ: usize = 192;
+            let mut pixels = vec![Color32::BLACK; SZ * SZ];
+            for y in 0..SZ {
+                let ny = (y as f32) / (SZ as f32);
+                for x in 0..SZ {
+                    let nx = (x as f32) / (SZ as f32);
+                    let col = match idx {
+                        // 0: Dark grid
+                        0 => {
+                            let gx = x % 24 == 0;
+                            let gy = y % 24 == 0;
+                            if gx || gy {
+                                Color32::from_rgb(0x36, 0x3A, 0x42)
+                            } else {
+                                Color32::from_rgb(0x1E, 0x20, 0x25)
+                            }
+                        }
+                        // 1: Cyan waves
+                        1 => {
+                            let wave = ((nx * 2.0 * std::f32::consts::TAU
+                                + (ny * std::f32::consts::TAU).sin() * 1.4)
+                                .sin()
+                                * 0.5
+                                + 0.5)
+                                .clamp(0.0, 1.0);
+                            let r = (10.0 + wave * 18.0) as u8;
+                            let g = (48.0 + wave * 128.0) as u8;
+                            let b = (68.0 + wave * 145.0) as u8;
+                            Color32::from_rgb(r, g, b)
+                        }
+                        // 2: Warm sunset gradient
+                        2 => {
+                            let t = (ny * 0.8 + nx * 0.2).clamp(0.0, 1.0);
+                            let r = (242.0 - t * 140.0) as u8;
+                            let g = (114.0 - t * 72.0) as u8;
+                            let b = (82.0 + t * 58.0) as u8;
+                            Color32::from_rgb(r, g, b)
+                        }
+                        // 3: Polka dots
+                        3 => {
+                            let cx = ((x % 24) as f32) - 12.0;
+                            let cy = ((y % 24) as f32) - 12.0;
+                            if cx * cx + cy * cy <= 20.0 {
+                                Color32::from_rgb(0xF0, 0xD2, 0xA8)
+                            } else {
+                                Color32::from_rgb(0x28, 0x24, 0x36)
+                            }
+                        }
+                        // 4: Neon mesh
+                        4 => {
+                            let rx = (nx * std::f32::consts::TAU).cos() * 0.5 + 0.5;
+                            let gy = (ny * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                            let r = (48.0 + rx * 170.0) as u8;
+                            let g = (24.0 + gy * 92.0) as u8;
+                            let b = (118.0 + (1.0 - rx) * 120.0) as u8;
+                            Color32::from_rgb(r, g, b)
+                        }
+                        // 5: Diagonal stripes
+                        5 => {
+                            let stripe = ((x + y) / 14) % 2 == 0;
+                            if stripe {
+                                Color32::from_rgb(0x32, 0x34, 0x3C)
+                            } else {
+                                Color32::from_rgb(0x23, 0x25, 0x2B)
+                            }
+                        }
+                        // 6: Soft bokeh
+                        6 => {
+                            let mut acc = 0.0_f32;
+                            let centers = [
+                                (0.22, 0.28, 0.16),
+                                (0.74, 0.22, 0.14),
+                                (0.50, 0.58, 0.20),
+                                (0.18, 0.78, 0.13),
+                                (0.82, 0.74, 0.17),
+                            ];
+                            for (bx, by, br) in centers {
+                                let d = ((nx - bx).hypot(ny - by) / br).clamp(0.0, 1.0);
+                                acc += (1.0 - d).powf(2.0) * 0.55;
+                            }
+                            let a = acc.clamp(0.0, 1.0);
+                            Color32::from_rgb(
+                                (24.0 + a * 180.0) as u8,
+                                (26.0 + a * 145.0) as u8,
+                                (44.0 + a * 190.0) as u8,
+                            )
+                        }
+                        // 7: Paper grain
+                        _ => {
+                            let h = ((x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663)) & 0x1F)
+                                as i32
+                                - 16;
+                            let base = (224 + h / 2).clamp(180, 245) as u8;
+                            Color32::from_rgb(base, base.saturating_sub(6), base.saturating_sub(18))
+                        }
+                    };
+                    pixels[y * SZ + x] = col;
+                }
+            }
+            let img = egui::ColorImage::new([SZ, SZ], pixels);
+            ctx.load_texture(
+                format!("ed_canvas_pat_{idx}"),
+                img,
+                egui::TextureOptions::LINEAR,
+            )
+        })
+}
+
+/// Lazily loads a user-selected `Canvas > Brand` background image from disk.
+fn ensure_canvas_brand_texture<'a>(
+    ctx: &egui::Context,
+    ui_state: &'a mut EditorUiState,
+    path: &str,
+) -> Option<&'a egui::TextureHandle> {
+    if !ui_state.canvas_brand_textures.contains_key(path) {
+        if !Path::new(path).is_file() {
+            return None;
+        }
+        let frame = ::media::decode_video_frame_at(Path::new(path), 0.0, None)?;
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(frame.dimensions(), &frame.rgba);
+        let tex = ctx.load_texture(
+            format!("ed_canvas_brand_{}", path.len()),
+            color_img,
+            egui::TextureOptions::LINEAR,
+        );
+        ui_state.canvas_brand_textures.insert(path.to_owned(), tex);
+    }
+    ui_state.canvas_brand_textures.get(path)
+}
+
+/// Paints CapCut 10.0 `Video > Basic > Canvas` (`None` / `Blur` / `Color` / `Pattern` / `Brand`)
+/// behind the clip inside `base_rect`.
+pub(super) fn paint_clip_canvas_background(
+    ctx: &egui::Context,
+    clip_painter: &egui::Painter,
+    clip: &TimelineClip,
+    clip_tex: Option<&egui::TextureHandle>,
+    base_rect: Rect,
+    ui_state: &mut EditorUiState,
+) {
+    let fx = &clip.meta.basic_fx;
+    if !fx.canvas_enabled || !base_rect.is_positive() {
+        return;
+    }
+    match fx.canvas_mode_idx {
+        // 0: None
+        0 => {}
+        // 1: Blur (live GPU multi-tap blurred cover backdrop scaling with CapCut's 4 blur steps)
+        1 => {
+            if let Some(tex) = clip_tex {
+                let ts = tex.resolution_vec2();
+                let cov_uv = cover_uv_for_rect(ts.x, ts.y, base_rect);
+                let radius = match fx.canvas_blur_idx {
+                    0 => 4.0_f32,
+                    1 => 10.0_f32,
+                    2 => 18.0_f32,
+                    _ => 28.0_f32,
+                };
+                // Base pass + 8 radial offset passes create a smooth live blur at 0ms CPU overhead.
+                clip_painter.image(tex.id(), base_rect, cov_uv, Color32::from_gray(205));
+                let offsets = [
+                    (-1.0, 0.0),
+                    (1.0, 0.0),
+                    (0.0, -1.0),
+                    (0.0, 1.0),
+                    (-0.707, -0.707),
+                    (0.707, -0.707),
+                    (-0.707, 0.707),
+                    (0.707, 0.707),
+                ];
+                let tap_tint = Color32::from_white_alpha(64);
+                for (ox, oy) in offsets {
+                    let shifted = base_rect.translate(Vec2::new(ox * radius, oy * radius));
+                    clip_painter.image(tex.id(), shifted, cov_uv, tap_tint);
+                }
+                clip_painter.rect_filled(
+                    base_rect,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                );
+            }
+        }
+        // 2: Color solid fill
+        2 => {
+            let [r, g, b] = fx.canvas_color_rgb;
+            clip_painter.rect_filled(base_rect, CornerRadius::ZERO, Color32::from_rgb(r, g, b));
+        }
+        // 3: Pattern
+        3 => {
+            let pat_idx = fx.canvas_pattern_idx;
+            let tex_id = ensure_canvas_pattern_texture(ctx, ui_state, pat_idx).id();
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            clip_painter.image(tex_id, base_rect, uv, Color32::WHITE);
+        }
+        // 4: Brand custom image
+        _ => {
+            if let Some(ref path) = fx.canvas_brand_image_path
+                && let Some(tex) = ensure_canvas_brand_texture(ctx, ui_state, path)
+            {
+                let ts = tex.resolution_vec2();
+                let cov_uv = cover_uv_for_rect(ts.x, ts.y, base_rect);
+                clip_painter.image(tex.id(), base_rect, cov_uv, Color32::WHITE);
+            }
+        }
+    }
+}
+
+/// Evaluates real per-pixel CapCut `Blend` compositing (`VideoBlendMode::blend_channel`) for
+/// non-`Default` blend modes in the Player, caching the blended texture per frame key.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_blended_clip_texture(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    clip_id: u64,
+    src_img: &egui::ColorImage,
+    base_img: Option<&egui::ColorImage>,
+    base_solid: Color32,
+    mode: VideoBlendMode,
+    opacity: f32,
+    frame_sig: u64,
+) -> egui::TextureId {
+    let op_byte = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let key = (
+        clip_id,
+        frame_sig
+            ^ ((mode as u64) << 56)
+            ^ (u64::from(op_byte) << 48)
+            ^ (u64::from(base_solid.r()) << 16)
+            ^ (u64::from(base_solid.g()) << 8)
+            ^ u64::from(base_solid.b()),
+    );
+    if let Some((cached_cid, cached_key, ref tex)) = ui_state.blend_composite_cache
+        && cached_cid == clip_id
+        && cached_key == key
+    {
+        return tex.id();
+    }
+
+    let sw = src_img.resolution()[0].max(1);
+    let sh = src_img.resolution()[1].max(1);
+    let src_px = src_img.pixels();
+    // Keep live software blend responsive (`<= 480px` wide).
+    let step = (sw / 480).max(1);
+    let dw = (sw / step).max(1);
+    let dh = (sh / step).max(1);
+    let op = opacity.clamp(0.0, 1.0);
+    let mut out_pixels = Vec::with_capacity(dw * dh);
+
+    let br_s = f32::from(base_solid.r()) / 255.0;
+    let bg_s = f32::from(base_solid.g()) / 255.0;
+    let bb_s = f32::from(base_solid.b()) / 255.0;
+
+    for y in 0..dh {
+        let sy = (y * step).min(sh - 1);
+        for x in 0..dw {
+            let sx = (x * step).min(sw - 1);
+            let sp = src_px[sy * sw + sx];
+            let (br, bg, bb) = if let Some(bimg) = base_img {
+                let bw = bimg.resolution()[0].max(1);
+                let bh = bimg.resolution()[1].max(1);
+                let bx = (x * bw / dw).min(bw - 1);
+                let by = (y * bh / dh).min(bh - 1);
+                let bp = bimg.pixels()[by * bw + bx];
+                (
+                    f32::from(bp.r()) / 255.0,
+                    f32::from(bp.g()) / 255.0,
+                    f32::from(bp.b()) / 255.0,
+                )
+            } else {
+                (br_s, bg_s, bb_s)
+            };
+            let sr = f32::from(sp.r()) / 255.0;
+            let sg = f32::from(sp.g()) / 255.0;
+            let sb = f32::from(sp.b()) / 255.0;
+            let sa = (f32::from(sp.a()) / 255.0) * op;
+
+            let rr = VideoBlendMode::blend_channel(br, sr, mode);
+            let rg = VideoBlendMode::blend_channel(bg, sg, mode);
+            let rb = VideoBlendMode::blend_channel(bb, sb, mode);
+
+            let fr = (br + (rr - br) * sa).clamp(0.0, 1.0);
+            let fg = (bg + (rg - bg) * sa).clamp(0.0, 1.0);
+            let fb = (bb + (rb - bb) * sa).clamp(0.0, 1.0);
+            out_pixels.push(Color32::from_rgba_unmultiplied(
+                (fr * 255.0).round() as u8,
+                (fg * 255.0).round() as u8,
+                (fb * 255.0).round() as u8,
+                255,
+            ));
+        }
+    }
+
+    let blended = egui::ColorImage::new([dw, dh], out_pixels);
+    match ui_state.blend_composite_cache {
+        Some((ref mut cid, ref mut ckey, ref mut tex)) => {
+            *cid = clip_id;
+            *ckey = key;
+            tex.set(blended, egui::TextureOptions::LINEAR);
+            tex.id()
+        }
+        None => {
+            let tex = ctx.load_texture(
+                "ed_blend_composite",
+                blended,
+                egui::TextureOptions::LINEAR,
+            );
+            let id = tex.id();
+            ui_state.blend_composite_cache = Some((clip_id, key, tex));
+            id
+        }
+    }
+}
+
+/// Paints real keyframed `Video > Basic > Relight` radial/directional lights over `eff_draw_rect`.
+pub(super) fn paint_clip_relight_overlay(
+    ui: &egui::Ui,
+    clip: &TimelineClip,
+    sample_secs: f64,
+    eff_draw_rect: Rect,
+    visible_canvas_clip: Rect,
+) {
+    let lights = effective_relight_lights_at(clip, sample_secs);
+    if lights.is_empty() {
+        return;
+    }
+    let clip_rect = eff_draw_rect.intersect(visible_canvas_clip);
+    if !clip_rect.is_positive() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(clip_rect);
+    let diag = eff_draw_rect.width().hypot(eff_draw_rect.height()).max(20.0);
+
+    for light in lights {
+        let inten = (light.intensity / 100.0).clamp(0.0, 1.0);
+        if inten <= 0.005 {
+            continue;
+        }
+        let center = Pos2::new(
+            eff_draw_rect.center().x + (light.pos_x / 1000.0) * eff_draw_rect.width() * 0.5,
+            eff_draw_rect.center().y - (light.pos_y / 1000.0) * eff_draw_rect.height() * 0.5,
+        );
+        let dist_mul = 0.6 + (light.distance / 100.0) * 0.9;
+        let rad = (diag * (0.14 + (light.radius / 100.0) * 0.62) * dist_mul).max(16.0);
+        let [r, g, b] = light.color_rgb;
+        let core_alpha = (inten * 150.0).clamp(0.0, 185.0).round() as u8;
+        let hl = (light.highlights / 100.0).clamp(0.0, 1.0);
+
+        if light.type_idx == 1 {
+            // Directional light beam sweeping from `center` across `eff_draw_rect.center()`.
+            let dir = (eff_draw_rect.center() - center).normalized();
+            let dir = if dir.length_sq() < 1e-4 {
+                Vec2::new(0.0, 1.0)
+            } else {
+                dir
+            };
+            let perp = Vec2::new(-dir.y, dir.x);
+            let spread = rad * 0.85;
+            let beam_len = diag * (0.65 + (light.radius / 100.0) * 0.65);
+            let p_end = center + dir * beam_len;
+            let mut mesh = Mesh::default();
+            let c0 = Color32::from_rgba_unmultiplied(r, g, b, core_alpha);
+            let c1 = Color32::from_rgba_unmultiplied(r, g, b, 0);
+            mesh.vertices.push(Vertex { pos: center - perp * (spread * 0.35), uv: Pos2::ZERO, color: c0 });
+            mesh.vertices.push(Vertex { pos: center + perp * (spread * 0.35), uv: Pos2::ZERO, color: c0 });
+            mesh.vertices.push(Vertex { pos: p_end + perp * spread, uv: Pos2::ZERO, color: c1 });
+            mesh.vertices.push(Vertex { pos: p_end - perp * spread, uv: Pos2::ZERO, color: c1 });
+            mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            painter.add(egui::Shape::mesh(mesh));
+        } else {
+            // Point radial light falloff mesh (32-segment smooth fan).
+            paint_radial_glow_mesh(&painter, center, rad, Color32::from_rgba_unmultiplied(r, g, b, core_alpha));
+            if hl > 0.05 {
+                let hr = (r as f32 + (255.0 - r as f32) * 0.55) as u8;
+                let hg = (g as f32 + (255.0 - g as f32) * 0.55) as u8;
+                let hb = (b as f32 + (255.0 - b as f32) * 0.55) as u8;
+                let ha = (inten * hl * 115.0).clamp(0.0, 130.0).round() as u8;
+                paint_radial_glow_mesh(
+                    &painter,
+                    center,
+                    rad * 0.42,
+                    Color32::from_rgba_unmultiplied(hr, hg, hb, ha),
+                );
+            }
+        }
+    }
+}
+
+fn paint_radial_glow_mesh(painter: &egui::Painter, center: Pos2, radius: f32, center_color: Color32) {
+    const SEGS: usize = 32;
+    let edge_color = Color32::from_rgba_unmultiplied(
+        center_color.r(),
+        center_color.g(),
+        center_color.b(),
+        0,
+    );
+    let mut mesh = Mesh::default();
+    mesh.vertices.push(Vertex {
+        pos: center,
+        uv: Pos2::ZERO,
+        color: center_color,
+    });
+    for i in 0..=SEGS {
+        let ang = (i as f32) / (SEGS as f32) * std::f32::consts::TAU;
+        let p = Pos2::new(center.x + ang.cos() * radius, center.y + ang.sin() * radius);
+        mesh.vertices.push(Vertex {
+            pos: p,
+            uv: Pos2::ZERO,
+            color: edge_color,
+        });
+    }
+    for i in 1..=SEGS {
+        mesh.indices.extend_from_slice(&[0, i as u32, (i + 1) as u32]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Processes interactive Player canvas input for active expanded `Video > Basic` gizmos
+/// (`AI remove` brush/eraser, `Camera tracking` ROI drag/resize, `Relight` light handle drag)
+/// BEFORE standard `EditControl` transform drag so they never fight each other.
+/// Returns `true` if a `Video > Basic` gizmo captured or owns the current pointer interaction.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn update_player_basic_fx_interaction(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    base_rect: Rect,
+    canvas_w: f32,
+    canvas_h: f32,
+    sample_secs: f64,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+) -> bool {
+    let Some(clip) = state.selected_timeline_clip().cloned() else {
+        ui_state.basic_fx_gizmo_drag = None;
+        return false;
+    };
+    if state.is_track_locked(clip.track_index)
+        || sample_secs < clip.start_secs
+        || sample_secs > clip.end_secs()
+    {
+        ui_state.basic_fx_gizmo_drag = None;
+        return false;
+    }
+
+    let fx = &clip.meta.basic_fx;
+    let (_, _, draw_rect, _) =
+        resolve_clip_edit_layout(state, &clip, sample_secs, base_rect, canvas_w, canvas_h);
+    if !draw_rect.is_positive() {
+        return false;
+    }
+    let (ptr_pos, primary_pressed, primary_down) = ui.input(|i| {
+        (
+            i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()),
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+        )
+    });
+    if !primary_down {
+        ui_state.basic_fx_gizmo_drag = None;
+    }
+    let Some(pos) = ptr_pos else {
+        return false;
+    };
+    if !canvas_rect.contains(pos) && ui_state.basic_fx_gizmo_drag.is_none() {
+        return false;
+    }
+
+    // 1. `AI remove` interactive brush / eraser inside `draw_rect` when expanded & enabled.
+    if fx.ai_remove_enabled && state.ai_remove_expanded {
+        if draw_rect.contains(pos) {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        let dragging = matches!(ui_state.basic_fx_gizmo_drag, Some(BasicFxGizmoDrag::AiRemoveBrush));
+        if (primary_pressed && draw_rect.contains(pos)) || (dragging && primary_down) {
+            let push_undo = primary_pressed;
+            ui_state.basic_fx_gizmo_drag = Some(BasicFxGizmoDrag::AiRemoveBrush);
+            let nx = ((pos.x - draw_rect.min.x) / draw_rect.width()).clamp(0.0, 1.0);
+            let ny = ((pos.y - draw_rect.min.y) / draw_rect.height()).clamp(0.0, 1.0);
+            let radius_norm = (0.015 + (fx.ai_remove_size / 100.0) * 0.085).clamp(0.015, 0.12);
+            let is_eraser = fx.ai_remove_tool == 2;
+            let _ = state.mutate_selected_basic_fx(push_undo, |f| {
+                f.ai_remove_applied = false;
+                if is_eraser {
+                    f.ai_remove_strokes.retain(|st| {
+                        (st.x_norm - nx).hypot(st.y_norm - ny) > (radius_norm + st.radius_norm) * 0.75
+                    });
+                } else {
+                    let too_close = f.ai_remove_strokes.last().is_some_and(|st| {
+                        (st.x_norm - nx).hypot(st.y_norm - ny) < 0.008
+                    });
+                    if !too_close && f.ai_remove_strokes.len() < 400 {
+                        f.ai_remove_strokes.push(AiRemoveBrushStroke {
+                            x_norm: nx,
+                            y_norm: ny,
+                            radius_norm,
+                        });
+                    }
+                }
+            });
+            return true;
+        }
+        if draw_rect.contains(pos) {
+            return true;
+        }
+    }
+
+    // 2. `Camera tracking` draggable/resizable cyan ROI box when expanded & enabled.
+    if fx.camera_tracking_enabled && state.camera_tracking_expanded {
+        let roi = fx.camera_tracking_roi;
+        let roi_rect = Rect::from_center_size(
+            Pos2::new(
+                draw_rect.min.x + roi[0] * draw_rect.width(),
+                draw_rect.min.y + roi[1] * draw_rect.height(),
+            ),
+            Vec2::new(
+                (roi[2] * draw_rect.width()).max(18.0),
+                (roi[3] * draw_rect.height()).max(18.0),
+            ),
+        );
+        let br_handle = Rect::from_center_size(roi_rect.max, Vec2::splat(16.0));
+        if br_handle.contains(pos) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
+        } else if roi_rect.contains(pos) {
+            ui.ctx().set_cursor_icon(CursorIcon::Move);
+        }
+
+        if primary_pressed && br_handle.contains(pos) {
+            ui_state.basic_fx_gizmo_drag = Some(BasicFxGizmoDrag::CameraRoiResize);
+            let _ = state.mutate_selected_basic_fx(true, |_| {});
+            return true;
+        } else if primary_pressed && roi_rect.contains(pos) {
+            ui_state.basic_fx_gizmo_drag = Some(BasicFxGizmoDrag::CameraRoiMove {
+                offset: roi_rect.center() - pos,
+            });
+            let _ = state.mutate_selected_basic_fx(true, |_| {});
+            return true;
+        }
+
+        if primary_down {
+            match ui_state.basic_fx_gizmo_drag {
+                Some(BasicFxGizmoDrag::CameraRoiMove { offset }) => {
+                    let nc = pos + offset;
+                    let cx = ((nc.x - draw_rect.min.x) / draw_rect.width()).clamp(0.08, 0.92);
+                    let cy = ((nc.y - draw_rect.min.y) / draw_rect.height()).clamp(0.08, 0.92);
+                    let _ = state.mutate_selected_basic_fx(false, |f| {
+                        f.camera_tracking_roi[0] = cx;
+                        f.camera_tracking_roi[1] = cy;
+                    });
+                    return true;
+                }
+                Some(BasicFxGizmoDrag::CameraRoiResize) => {
+                    let half_w = ((pos.x - roi_rect.center().x).abs() / draw_rect.width())
+                        .clamp(0.05, 0.45);
+                    let half_h = ((pos.y - roi_rect.center().y).abs() / draw_rect.height())
+                        .clamp(0.05, 0.45);
+                    let _ = state.mutate_selected_basic_fx(false, |f| {
+                        f.camera_tracking_roi[2] = (half_w * 2.0).clamp(0.10, 0.90);
+                        f.camera_tracking_roi[3] = (half_h * 2.0).clamp(0.10, 0.90);
+                    });
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 3. `Relight` draggable light position gizmo when expanded & enabled.
+    if fx.relight_enabled && state.relight_expanded && !fx.relight_lights.is_empty() {
+        let active_idx = fx.relight_light_idx.min(fx.relight_lights.len() - 1);
+        let lights = effective_relight_lights_at(&clip, sample_secs);
+        if let Some(lt) = lights.get(active_idx) {
+            let lpos = Pos2::new(
+                draw_rect.center().x + (lt.pos_x / 1000.0) * draw_rect.width() * 0.5,
+                draw_rect.center().y - (lt.pos_y / 1000.0) * draw_rect.height() * 0.5,
+            );
+            let hit = Rect::from_center_size(lpos, Vec2::splat(26.0));
+            if hit.contains(pos) {
+                ui.ctx().set_cursor_icon(CursorIcon::Move);
+            }
+            if primary_pressed && hit.contains(pos) {
+                ui_state.basic_fx_gizmo_drag = Some(BasicFxGizmoDrag::RelightLight(active_idx));
+                let _ = state.mutate_selected_basic_fx(true, |_| {});
+                return true;
+            }
+            if primary_down
+                && matches!(ui_state.basic_fx_gizmo_drag, Some(BasicFxGizmoDrag::RelightLight(_)))
+            {
+                let px = (((pos.x - draw_rect.center().x) / (draw_rect.width() * 0.5)) * 1000.0)
+                    .clamp(-2000.0, 2000.0);
+                let py = ((-(pos.y - draw_rect.center().y) / (draw_rect.height() * 0.5)) * 1000.0)
+                    .clamp(-2000.0, 2000.0);
+                let _ = state.set_selected_relight_value(
+                    RelightKeyframeField::Position,
+                    px,
+                    Some(py),
+                    false,
+                );
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Paints interactive Player overlays for active expanded `Video > Basic` tools (`AI remove`
+/// strokes & brush cursor, `Camera tracking` cyan ROI target frame, `Relight` light handle).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_player_basic_fx_overlays(
+    ui: &egui::Ui,
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    canvas_w: f32,
+    canvas_h: f32,
+    sample_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let Some(clip) = state.selected_timeline_clip() else {
+        return;
+    };
+    if sample_secs < clip.start_secs || sample_secs > clip.end_secs() {
+        return;
+    }
+    let fx = &clip.meta.basic_fx;
+    let (_, _, draw_rect, _) =
+        resolve_clip_edit_layout(state, clip, sample_secs, base_rect, canvas_w, canvas_h);
+    if !draw_rect.is_positive() {
+        return;
+    }
+
+    // 1. `AI remove` painted mask strokes & live brush ring
+    if fx.ai_remove_enabled && state.ai_remove_expanded {
+        let min_dim = draw_rect.width().min(draw_rect.height());
+        for st in &fx.ai_remove_strokes {
+            let c = Pos2::new(
+                draw_rect.min.x + st.x_norm * draw_rect.width(),
+                draw_rect.min.y + st.y_norm * draw_rect.height(),
+            );
+            let r = (st.radius_norm * min_dim).max(4.0);
+            canvas_painter.circle_filled(
+                c,
+                r,
+                Color32::from_rgba_unmultiplied(0xFF, 0x42, 0x5E, 96),
+            );
+        }
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+            && draw_rect.contains(pos)
+        {
+            let r_norm = (0.015 + (fx.ai_remove_size / 100.0) * 0.085).clamp(0.015, 0.12);
+            let r = (r_norm * min_dim).max(5.0);
+            let col = if fx.ai_remove_tool == 2 {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0xFF, 0x55, 0x6E)
+            };
+            canvas_painter.circle_stroke(pos, r, Stroke::new(1.5, col));
+        }
+    }
+
+    // 2. `Camera tracking` target ROI cyan rectangle + corner resize handle
+    if fx.camera_tracking_enabled && state.camera_tracking_expanded {
+        let roi = fx.camera_tracking_roi;
+        let roi_rect = Rect::from_center_size(
+            Pos2::new(
+                draw_rect.min.x + roi[0] * draw_rect.width(),
+                draw_rect.min.y + roi[1] * draw_rect.height(),
+            ),
+            Vec2::new(
+                (roi[2] * draw_rect.width()).max(18.0),
+                (roi[3] * draw_rect.height()).max(18.0),
+            ),
+        );
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        canvas_painter.rect_filled(
+            roi_rect,
+            CornerRadius::same(2),
+            Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 24),
+        );
+        canvas_painter.rect_stroke(
+            roi_rect,
+            CornerRadius::same(2),
+            Stroke::new(1.5, cyan),
+            StrokeKind::Inside,
+        );
+        // Bottom-right resize knob
+        canvas_painter.circle_filled(roi_rect.max, 5.0, cyan);
+        canvas_painter.circle_stroke(roi_rect.max, 5.0, Stroke::new(1.2, Color32::WHITE));
+        let tag_r = Rect::from_min_size(
+            Pos2::new(roi_rect.min.x, (roi_rect.min.y - 18.0).max(draw_rect.min.y)),
+            Vec2::new(56.0, 16.0),
+        );
+        canvas_painter.rect_filled(tag_r, CornerRadius::same(3), cyan);
+        cleartype_text.paint_center_w(
+            ui,
+            tag_r.center().round(),
+            "Track ROI",
+            9.5,
+            CtWeight::SemiBold,
+            Color32::from_rgb(0x10, 0x10, 0x12),
+            cyan,
+        );
+    }
+
+    // 3. `Relight` light position gizmo circle
+    if fx.relight_enabled && state.relight_expanded && !fx.relight_lights.is_empty() {
+        let active_idx = fx.relight_light_idx.min(fx.relight_lights.len() - 1);
+        let lights = effective_relight_lights_at(clip, sample_secs);
+        if let Some(lt) = lights.get(active_idx) {
+            let lpos = Pos2::new(
+                draw_rect.center().x + (lt.pos_x / 1000.0) * draw_rect.width() * 0.5,
+                draw_rect.center().y - (lt.pos_y / 1000.0) * draw_rect.height() * 0.5,
+            );
+            let [r, g, b] = lt.color_rgb;
+            let lcol = Color32::from_rgb(r, g, b);
+            canvas_painter.circle_stroke(
+                lpos,
+                16.0,
+                Stroke::new(1.2, Color32::from_rgba_unmultiplied(r, g, b, 180)),
+            );
+            canvas_painter.circle_filled(lpos, 7.0, lcol);
+            canvas_painter.circle_stroke(lpos, 7.0, Stroke::new(1.5, Color32::WHITE));
+        }
+    }
+}
