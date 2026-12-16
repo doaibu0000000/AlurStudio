@@ -278,6 +278,12 @@ pub(super) const TIMELINE_OVERLAY_CLIP_H: f32 = 50.0;
 pub(super) const TIMELINE_AUDIO_CLIP_H: f32 = 48.0;
 pub(super) const TIMELINE_SEGMENT_V_GAP: f32 = 1.0;
 pub(super) const TIMELINE_TRACK_GAP: f32 = 2.0;
+/// CapCut 10.0 Caption/Text track lane (`MainTimeLineTrackBase.qml` + `VECreator.dll` REA):
+/// `24px` track lane = `22px` terracotta caption bar + `1px` top/bottom `TIMELINE_SEGMENT_V_GAP`,
+/// separated from adjacent caption lanes and the topmost video track by `TIMELINE_TRACK_GAP = 2px`
+/// (`26px` pitch, `4px` total dark clearance between caption pill bottom and video clip top).
+pub(super) const TIMELINE_CAPTION_BAR_H: f32 = 22.0;
+pub(super) const TIMELINE_CAPTION_LANE_H: f32 = TIMELINE_CAPTION_BAR_H + TIMELINE_SEGMENT_V_GAP * 2.0;
 pub(super) const TIMELINE_DRAG_GHOST_H: f32 = 50.0;
 pub(super) const TIMELINE_UPPER_RESERVED_AREA: f32 = 47.0;
 pub(super) const TIMELINE_LOWER_RESERVED_AREA: f32 = 52.0;
@@ -453,9 +459,10 @@ pub(super) fn compute_timeline_track_stack_with_heights(
 }
 
 /// Same as [`compute_timeline_track_stack_with_heights`], additionally reserving vertical space
-/// above the topmost video/overlay track for `caption_lane_count` stacked caption tracks (`30px`
-/// per lane + `6px` bottom gap, matching `compute_caption_lane_y`) so multi-track caption stacks
-/// (`media_1797386001344_a43a2a03.png`) never clip under the Timeline ruler and scroll smoothly.
+/// above the topmost video/overlay track for `caption_lane_count` stacked caption tracks (`24px`
+/// lane + `2px` `TIMELINE_TRACK_GAP` = `26px` per lane, matching `compute_caption_lane_y`) so
+/// multi-track caption stacks (`media_1797386001344_a43a2a03.png`) never clip under the Timeline
+/// ruler and scroll smoothly.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compute_timeline_track_stack_with_heights_and_captions(
     panel_rect: Rect,
@@ -482,11 +489,8 @@ pub(super) fn compute_timeline_track_stack_with_heights_and_captions(
         .iter()
         .map(|m| m.overlay_track_height_px() + TIMELINE_TRACK_GAP)
         .sum();
-    let caption_total_h: f32 = if caption_lane_count > 0 {
-        (caption_lane_count as f32) * 30.0 + 6.0
-    } else {
-        0.0
-    };
+    let caption_total_h: f32 =
+        (caption_lane_count as f32) * (TIMELINE_CAPTION_LANE_H + TIMELINE_TRACK_GAP);
     let audio_total_h: f32 = audio_heights
         .iter()
         .map(|m| m.audio_track_height_px() + TIMELINE_TRACK_GAP)

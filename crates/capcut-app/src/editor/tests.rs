@@ -9097,6 +9097,19 @@ fn capcut_10_caption_multitrack_layout_drag_target_and_player_wrap_width_reflow(
         top_lane_top >= vp_top + 20.0,
         "lane 2 top ({top_lane_top}) must sit cleanly below ruler ({vp_top}) with room to insert lane 3"
     );
+    // Exact CapCut 10.0 pixel spacing (`media_1797389057559_8fc5c713.png` &
+    // `media_1797386001344_a43a2a03.png`): `24px` caption lane (`22px` bar + `1px` top/bottom),
+    // `2px` `TIMELINE_TRACK_GAP` between lane 0 and Main Track (and between stacked caption lanes),
+    // yielding `26px` pitch and exact `4px` clearance between caption pill bottom and video clip top!
+    let (l0_top, l0_bot, l0_bar_top, l0_bar_h) = compute_caption_lane_y(stack3.main.lane.min.y, 0);
+    let (l1_top, l1_bot, _, _) = compute_caption_lane_y(stack3.main.lane.min.y, 1);
+    assert_eq!(l0_bot - l0_top, 24.0);
+    assert_eq!(l0_bar_h, 22.0);
+    assert_eq!(l0_bar_top - l0_top, 1.0);
+    assert_eq!(stack3.main.lane.min.y - l0_bot, 2.0);
+    assert_eq!(l0_top - l1_bot, 2.0);
+    assert_eq!(l0_top - l1_top, 26.0);
+    assert_eq!(stack3.main_clip_min_y - (l0_bar_top + l0_bar_h), 4.0);
 
     // 2. Dragging a caption upward above lane 0 targets `InsertLane { insert_lane: 1 }` and
     // snaps horizontally to `0.0s` (`media_1797385984829_6ce7008e.png`).
