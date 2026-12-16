@@ -5586,16 +5586,16 @@ pub(super) fn show_track_fold_menu_popup(
 }
 
 /// Computes the vertical lane bounds `(lane_top, lane_bottom, bar_top, bar_h)` for a caption lane
-/// positioned directly above `video_top_y` (`MainTimeLine.qml` caption/text track geometry).
+/// positioned directly above `video_top_y` (`MainTimeLineTrackBase.qml` + `VECreator.dll` REA:
+/// `24px` lane = `22px` bar + `1px` top/bottom `TIMELINE_SEGMENT_V_GAP`, separated from the
+/// topmost video track and sibling caption lanes by `TIMELINE_TRACK_GAP = 2px` -> `26px` pitch).
 #[must_use]
 pub(super) fn compute_caption_lane_y(video_top_y: f32, lane_index: usize) -> (f32, f32, f32, f32) {
-    const LANE_H: f32 = 26.0;
-    const BAR_H: f32 = 22.0;
-    const LANE_GAP: f32 = 4.0;
-    let lane_bottom = (video_top_y - 6.0 - (lane_index as f32) * (LANE_H + LANE_GAP)).round();
-    let lane_top = (lane_bottom - LANE_H).round();
-    let bar_top = (lane_top + (LANE_H - BAR_H) * 0.5).round();
-    (lane_top, lane_bottom, bar_top, BAR_H)
+    let pitch = TIMELINE_CAPTION_LANE_H + TIMELINE_TRACK_GAP;
+    let lane_bottom = (video_top_y - TIMELINE_TRACK_GAP - (lane_index as f32) * pitch).round();
+    let lane_top = (lane_bottom - TIMELINE_CAPTION_LANE_H).round();
+    let bar_top = (lane_top + TIMELINE_SEGMENT_V_GAP).round();
+    (lane_top, lane_bottom, bar_top, TIMELINE_CAPTION_BAR_H)
 }
 
 /// Computes the exact pixel `Rect` of a caption bar matching CapCut 10.0 (`media_1797351516677_3e540011.png`):
@@ -5809,7 +5809,7 @@ pub(super) fn compute_caption_drag_target(
         // Dragged above the topmost caption lane: insert a brand-new stacked caption track on top!
         TimelineCaptionDragTarget::InsertLane {
             insert_lane: lanes,
-            insert_line_y: (top_lane_top - 2.0).round(),
+            insert_line_y: (top_lane_top - TIMELINE_TRACK_GAP * 0.5).round(),
             snap_line_x,
         }
     } else {
@@ -5817,7 +5817,7 @@ pub(super) fn compute_caption_drag_target(
         let mut inserted: Option<TimelineCaptionDragTarget> = None;
         for lane in 1..lanes {
             let (below_top, _, _, _) = compute_caption_lane_y(video_top_y, lane - 1);
-            let seam_y = (below_top - 2.0).round();
+            let seam_y = (below_top - TIMELINE_TRACK_GAP * 0.5).round();
             if (cur_cy - seam_y).abs() <= 4.0 {
                 inserted = Some(TimelineCaptionDragTarget::InsertLane {
                     insert_lane: lane,
@@ -5998,13 +5998,38 @@ fn render_timeline_caption_tracks(
         );
         let vis_lane = compute_track_lane_canvas_rect(origin_x, lane_rect, canvas_clip);
         if vis_lane.is_positive() {
-            let lane_bg = if highlighted_lane == Some(lane) {
-                Color32::from_rgb(0x2E, 0x2E, 0x32)
+            let lane_has_sel = state
+                .caption_clips
+                .iter()
+                .any(|c| c.lane_index == lane && state.is_caption_clip_selected(c.id));
+            let lane_highlighted = highlighted_lane == Some(lane) || lane_has_sel;
+            let lane_bg = if lane_highlighted {
+                Color32::from_rgb(0x2E, 0x2E, 0x2E)
             } else {
-                Color32::from_rgb(0x26, 0x26, 0x28)
+                Color32::from_rgb(0x28, 0x28, 0x28)
             };
             ui.painter()
                 .rect_filled(vis_lane, CornerRadius::ZERO, lane_bg);
+            if lane_highlighted {
+                let line_col = Color32::from_rgb(0x33, 0x33, 0x33);
+                if lane_top >= canvas_clip.min.y {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(vis_lane.min, Vec2::new(vis_lane.width(), 1.0)),
+                        CornerRadius::ZERO,
+                        line_col,
+                    );
+                }
+                if lane_bottom <= canvas_clip.max.y {
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(vis_lane.min.x, lane_bottom - 1.0),
+                            Vec2::new(vis_lane.width(), 1.0),
+                        ),
+                        CornerRadius::ZERO,
+                        line_col,
+                    );
+                }
+            }
         }
 
         // Left track header matching `frame_032.png` / `frame_038.png`: monochrome `TI` icon + Lock SVG + Eye SVG.
