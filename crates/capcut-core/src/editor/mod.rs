@@ -124,4 +124,24 @@ mod tests {
         assert!(FilterTreeChild::NewYear.category_accent_rgb().is_some());
         assert!(FilterTreeChild::New.category_accent_rgb().is_some());
     }
+
+    #[test]
+    fn templates_tab_tree_groups_and_children_match_capcut_10() {
+        assert_eq!(TemplateTreeGroup::ALL.len(), 2);
+        assert!(!TemplateTreeGroup::Yours.has_children());
+        assert!(TemplateTreeGroup::Templates.has_children());
+        assert_eq!(TemplateTreeGroup::Templates.children().len(), 23);
+        assert_eq!(
+            TemplateTreeSelection::default(),
+            TemplateTreeSelection::Category(TemplateTreeChild::ForYou)
+        );
+        assert_eq!(TemplateTreeSelection::default().display_label(), "For you");
+        assert_eq!(TemplateTreeSelection::Yours.group(), TemplateTreeGroup::Yours);
+        assert_eq!(TemplateTreeChild::Spark.badge_tag(), Some("✨"));
+        assert_eq!(TemplateTreeChild::Seedance2.badge_tag(), Some("🔥"));
+        assert_eq!(TemplateTreeChild::KehidupanSehariHari.label(), "Kehidupan sehari-hari");
+        assert_eq!(TemplateTreeChild::Pasangan.label(), "pasangan");
+        assert_eq!(TemplateTreeChild::Olahraga.label(), "olahraga");
+        assert_eq!(TemplateTreeChild::Anime.label(), "Anime");
+    }
 }
