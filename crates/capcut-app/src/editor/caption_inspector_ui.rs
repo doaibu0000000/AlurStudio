@@ -19,6 +19,7 @@ use eframe::egui::{
 };
 use timeline::{
     caption_word_time_span, CaptionCaseMode, CaptionTextAlignment, EditorWorkspaceState,
+    TEXT_PRESET_STYLES, TextPresetStyleSpec,
 };
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
@@ -1627,6 +1628,37 @@ fn show_caption_text_tab(
             }
             y += align_h + 14.0;
 
+            // 9. `Preset style` 7-column collapsible card grid (`⊘` Clear + 22 CapCut style presets).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x37, 0x37, 0x37),
+            );
+            y += 12.0;
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, (y + 8.0).round()),
+                "Preset style",
+                11.5,
+                CtWeight::Regular,
+                lbl_fg,
+                panel_bg,
+            );
+            y += 22.0;
+
+            let (preset_grid_h, picked_preset) = paint_preset_style_grid(
+                ui,
+                Pos2::new(left_x, y),
+                inner_w,
+                cur_style.preset_style_index,
+                scroll_rect,
+            );
+            if let Some(opt_idx) = picked_preset {
+                cur_style.apply_preset_style(opt_idx);
+                style_changed = true;
+            }
+            y += preset_grid_h + 12.0;
+
             content_height = y - (scroll_rect.min.y - scroll_y);
         });
 
@@ -2836,6 +2868,184 @@ fn paint_alignment_bar(
         }
     }
     selected
+}
+
+/// Paints the 7-column collapsible `Preset style` thumbnail grid (`⊘` clear + 22 `TEXT_PRESET_STYLES`
+/// cards) matching CapCut 10.0 (`Basic` Inspector) and returns `(height_consumed, Option<Option<usize>>)`
+/// when a tile is clicked.
+fn paint_preset_style_grid(
+    ui: &mut egui::Ui,
+    origin: Pos2,
+    inner_w: f32,
+    active_index: Option<usize>,
+    clip_bounds: Rect,
+) -> (f32, Option<Option<usize>>) {
+    let expand_id = egui::Id::NULL.with("ed_cap_preset_styles_expanded");
+    let mut expanded = ui.ctx().data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false);
+
+    const COLS: usize = 7;
+    let total_items = 1 + TEXT_PRESET_STYLES.len(); // 23 cards (`⊘` + 22 styled cards)
+    let visible_items = if expanded { total_items } else { (COLS * 2).min(total_items) };
+    let rows = visible_items.div_ceil(COLS);
+
+    let gap_x = 6.0_f32;
+    let gap_y = 7.0_f32;
+    let card_w = ((inner_w - 6.0 * gap_x - 2.0) / (COLS as f32))
+        .floor()
+        .clamp(28.0, 44.0);
+    let card_h = 34.0_f32;
+    let mut picked: Option<Option<usize>> = None;
+
+    for idx in 0..visible_items {
+        let r = idx / COLS;
+        let c = idx % COLS;
+        let cr = Rect::from_min_size(
+            Pos2::new(
+                (origin.x + (c as f32) * (card_w + gap_x)).round(),
+                (origin.y + (r as f32) * (card_h + gap_y)).round(),
+            ),
+            Vec2::new(card_w, card_h),
+        );
+        let vis = cr.intersect(clip_bounds);
+        let resp = if vis.is_positive() {
+            ui.interact(vis, egui::Id::NULL.with(("ed_cap_preset_tile", idx)), Sense::click())
+        } else {
+            continue;
+        };
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        if idx == 0 {
+            let selected = active_index.is_none();
+            let card_bg = Color32::from_rgb(0x2A, 0x2A, 0x2E);
+            ui.painter().rect_filled(cr, CornerRadius::same(6), card_bg);
+            let center = cr.center();
+            let rad = 8.0;
+            let icon_col = Color32::from_rgb(0x98, 0x98, 0xA2);
+            ui.painter().circle_stroke(center, rad, Stroke::new(1.4, icon_col));
+            let d = rad * 0.707;
+            ui.painter().line_segment(
+                [Pos2::new(center.x - d, center.y - d), Pos2::new(center.x + d, center.y + d)],
+                Stroke::new(1.4, icon_col),
+            );
+            let border = if selected {
+                Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN))
+            } else if resp.hovered() {
+                Stroke::new(1.2, Color32::from_rgb(0x88, 0x88, 0x92))
+            } else {
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42))
+            };
+            ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
+            if resp.clicked() {
+                picked = Some(None);
+            }
+        } else {
+            let spec_idx = idx - 1;
+            let spec = &TEXT_PRESET_STYLES[spec_idx];
+            let selected = active_index == Some(spec_idx);
+            paint_preset_style_thumbnail_aa(ui, cr, spec, selected, resp.hovered());
+            if resp.clicked() {
+                picked = Some(Some(spec_idx));
+            }
+        }
+    }
+
+    let grid_h = (rows as f32) * card_h + ((rows.saturating_sub(1)) as f32) * gap_y;
+    let tog_h = 18.0_f32;
+    if total_items > COLS * 2 {
+        let tog_r = Rect::from_min_size(
+            Pos2::new(origin.x, origin.y + grid_h + 4.0),
+            Vec2::new(inner_w, tog_h),
+        );
+        let vis_tog = tog_r.intersect(clip_bounds);
+        if vis_tog.is_positive() {
+            let tr = ui.interact(vis_tog, egui::Id::NULL.with("ed_cap_preset_tog"), Sense::click());
+            let col = if tr.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0x9A, 0x9A, 0xA4)
+            };
+            paint_chevron(ui.painter(), tog_r.center(), expanded, col);
+            if tr.clicked() {
+                expanded = !expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(expand_id, expanded));
+            }
+        }
+        (grid_h + 4.0 + tog_h, picked)
+    } else {
+        (grid_h, picked)
+    }
+}
+
+fn paint_preset_style_thumbnail_aa(
+    ui: &mut egui::Ui,
+    cr: Rect,
+    spec: &TextPresetStyleSpec,
+    selected: bool,
+    hovered: bool,
+) {
+    let [crgba_r, crgba_g, crgba_b, crgba_a] = spec.card_bg_rgba;
+    let card_bg = Color32::from_rgba_unmultiplied(crgba_r, crgba_g, crgba_b, crgba_a);
+    ui.painter().rect_filled(cr, CornerRadius::same(6), card_bg);
+
+    let font_id = egui::FontId::new(15.5, egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into()));
+    let fill_col = Color32::from_rgba_unmultiplied(
+        spec.fill_rgba[0],
+        spec.fill_rgba[1],
+        spec.fill_rgba[2],
+        spec.fill_rgba[3],
+    );
+    let fg_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id.clone(), fill_col);
+    let pos = Pos2::new(
+        (cr.center().x - fg_gal.size().x * 0.5).round(),
+        (cr.center().y - fg_gal.size().y * 0.5).round(),
+    );
+
+    if let Some((sh_rgba, _, _, _)) = spec.shadow_rgba {
+        let sh_col = Color32::from_rgba_unmultiplied(sh_rgba[0], sh_rgba[1], sh_rgba[2], sh_rgba[3]);
+        let sh_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id.clone(), sh_col);
+        ui.painter()
+            .galley(pos + Vec2::new(2.0, 2.0), sh_gal, Color32::TRANSPARENT);
+    }
+    if let Some((gl_rgba, _, _)) = spec.glow_rgba {
+        let gl_col = Color32::from_rgba_unmultiplied(gl_rgba[0], gl_rgba[1], gl_rgba[2], 95);
+        let gl_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id.clone(), gl_col);
+        for (dx, dy) in [(-1.8, 0.0), (1.8, 0.0), (0.0, -1.8), (0.0, 1.8)] {
+            ui.painter()
+                .galley(pos + Vec2::new(dx, dy), gl_gal.clone(), Color32::TRANSPARENT);
+        }
+    }
+    if let Some((st_rgba, _)) = spec.stroke_rgba {
+        let st_col = Color32::from_rgba_unmultiplied(st_rgba[0], st_rgba[1], st_rgba[2], st_rgba[3]);
+        let st_gal = ui.painter().layout_no_wrap("Aa".to_owned(), font_id, st_col);
+        for (dx, dy) in [
+            (-1.2, 0.0),
+            (1.2, 0.0),
+            (0.0, -1.2),
+            (0.0, 1.2),
+            (-0.9, -0.9),
+            (0.9, -0.9),
+            (-0.9, 0.9),
+            (0.9, 0.9),
+        ] {
+            ui.painter()
+                .galley(pos + Vec2::new(dx, dy), st_gal.clone(), Color32::TRANSPARENT);
+        }
+    }
+    ui.painter().galley(pos, fg_gal, Color32::TRANSPARENT);
+
+    let border = if selected {
+        Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN))
+    } else if hovered {
+        Stroke::new(1.2, Color32::from_rgb(0x90, 0x90, 0x9A))
+    } else {
+        Stroke::NONE
+    };
+    if border != Stroke::NONE {
+        ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
+    }
 }
 
 fn format_mm_ss(secs: f64) -> String {
