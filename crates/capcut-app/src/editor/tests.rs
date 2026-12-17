@@ -12046,3 +12046,77 @@ fn capcut_10_text_bubble_all_vector_artwork_shapes_render_cleanly() {
     out.textures_delta.clear();
     assert!(!out.shapes.is_empty(), "all 23 BubbleShapeKind variants must emit vector shapes cleanly");
 }
+
+#[test]
+fn capcut_10_text_bubble_player_canvas_renders_and_rotates_cleanly() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextBubblePlayer", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let mut raw_plain = egui::RawInput::default();
+    raw_plain.screen_rect = Some(player_rect);
+    let mut out_plain = ctx.run_ui(raw_plain, |ui| {
+        show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    fn count_shape_matches(shape: &egui::Shape, pred: &dyn Fn(&egui::Shape) -> bool) -> usize {
+        let self_hit = usize::from(pred(shape));
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                self_hit
+                    + shapes
+                        .iter()
+                        .map(|inner| count_shape_matches(inner, pred))
+                        .sum::<usize>()
+            }
+            _ => self_hit,
+        }
+    }
+
+    let count_meshes = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+        shapes
+            .iter()
+            .map(|s| count_shape_matches(&s.shape, &|sh| matches!(sh, egui::Shape::Mesh(_))))
+            .sum()
+    };
+    let count_paths = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+        shapes
+            .iter()
+            .map(|s| count_shape_matches(&s.shape, &|sh| matches!(sh, egui::Shape::Path(_))))
+            .sum()
+    };
+
+    out_plain.textures_delta.clear();
+    let plain_meshes = count_meshes(&out_plain.shapes);
+    let plain_paths = count_paths(&out_plain.shapes);
+
+    // Apply `SpikyBurst` (`BAM Starburst`, idx 6) + rotation `15°` and verify extra vector shapes render around text.
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.apply_bubble_style(Some(6));
+        ts.rotation_deg = 15.0;
+        clip.rotation_deg = Some(15.0);
+    }
+    let effective_bubble_idx = st
+        .selected_text_clip()
+        .map(|c| c.effective_style(&st.caption_style).bubble_style_index);
+    assert_eq!(effective_bubble_idx, Some(Some(6)));
+
+    let mut raw_bubble = egui::RawInput::default();
+    raw_bubble.screen_rect = Some(player_rect);
+    let mut out_bubble = ctx.run_ui(raw_bubble, |ui| {
+        show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out_bubble.textures_delta.clear();
+    let bubble_meshes = count_meshes(&out_bubble.shapes);
+    let bubble_paths = count_paths(&out_bubble.shapes);
+    assert!(
+        bubble_meshes > plain_meshes && bubble_paths > plain_paths,
+        "active SpikyBurst Bubble overlay must emit Mesh + Path vector geometry behind player text (plain meshes={plain_meshes}, bubble meshes={bubble_meshes}; plain paths={plain_paths}, bubble paths={bubble_paths})"
+    );
+}
