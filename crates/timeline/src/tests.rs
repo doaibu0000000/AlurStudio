@@ -3559,4 +3559,30 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(ws_tts.custom_tts_voices[0].id, cid);
     assert!(ws_tts.remove_custom_tts_voice(&cid));
     assert!(ws_tts.custom_tts_voices.is_empty());
+
+    // `Text > AI avatars` domain catalog categories, Frame modes, Background palettes, and `CaptionStyle` slots.
+    assert_eq!(AI_AVATAR_CATEGORIES.len(), 21);
+    assert_eq!(AI_AVATAR_CATEGORIES[0], AiAvatarCategory::MyAvatars);
+    assert_eq!(AI_AVATAR_CATEGORIES[20], AiAvatarCategory::Casual);
+    assert_eq!(AiAvatarFrameMode::ALL.len(), 4);
+    assert!(AI_AVATAR_BG_COLORS.len() >= 48);
+    assert!(AI_AVATAR_BG_IMAGES.len() >= 6);
+    assert!(AI_AVATAR_PRESETS.len() >= 12);
+    let leo = find_ai_avatar("leo_student_3d").expect("Leo-Student preset in catalog");
+    assert!(leo.is_stylized && leo.has_glasses);
+    assert!(find_ai_avatar_bg_image("bg_cozy_lamp").is_some());
+
+    let mut av_style = CaptionStyle::default();
+    assert!(av_style.ai_avatar_id.is_none());
+    av_style.set_ai_avatar(Some("leo_student_3d"));
+    av_style.ai_avatar_frame = AiAvatarFrameMode::HalfBody;
+    av_style.ai_avatar_bg = AiAvatarBackground::PresetImage("bg_white_loft".to_owned());
+    assert_eq!(av_style.ai_avatar_id.as_deref(), Some("leo_student_3d"));
+    av_style.set_custom_ai_avatar(Some("custom_av_1"));
+    assert!(av_style.ai_avatar_id.is_none());
+    assert_eq!(av_style.ai_avatar_custom_id.as_deref(), Some("custom_av_1"));
+    av_style.reset_ai_avatar();
+    assert!(av_style.ai_avatar_id.is_none() && av_style.ai_avatar_custom_id.is_none());
+    assert_eq!(av_style.ai_avatar_frame, AiAvatarFrameMode::FullBody);
+    assert_eq!(av_style.ai_avatar_bg, AiAvatarBackground::None);
 }
