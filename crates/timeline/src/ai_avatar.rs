@@ -482,3 +482,15 @@ pub fn find_ai_avatar(avatar_id: &str) -> Option<&'static AiAvatarPresetSpec> {
 pub fn find_ai_avatar_bg_image(img_id: &str) -> Option<&'static AiAvatarBgImageSpec> {
     AI_AVATAR_BG_IMAGES.iter().find(|b| b.id == img_id)
 }
+
+/// Filters built-in `AI_AVATAR_PRESETS` matching `category` (`MyAvatars` renders custom avatars instead).
+#[must_use]
+pub fn filter_ai_avatars_by_category(category: AiAvatarCategory) -> Vec<&'static AiAvatarPresetSpec> {
+    if category == AiAvatarCategory::MyAvatars {
+        return Vec::new();
+    }
+    AI_AVATAR_PRESETS
+        .iter()
+        .filter(|preset| preset.categories.contains(&category))
+        .collect()
+}
