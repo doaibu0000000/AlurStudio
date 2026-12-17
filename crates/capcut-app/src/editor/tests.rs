@@ -17017,6 +17017,105 @@ fn capcut_10_audio_sound_effects_library_filter_and_audition_works() {
 }
 
 #[test]
+fn capcut_10_audio_seed_generator_showcase_model_and_history_works() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioSeed", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::Generate,
+        capcut_core::editor::AudioTreeChild::AudioGenerator,
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let right_x = panel_rect.max.x - 12.0;
+    let top_y = panel_rect.min.y + 42.0 + 10.0;
+    let body_top = top_y + 38.0;
+
+    // 1. Click `⊞ Showcase` -> fills prompt with showcase text.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(right_x - 32.0, body_top + 10.0));
+    let ast1 = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert!(ast1.as_ref().is_some_and(|s| !s.seed_prompt.is_empty()));
+
+    // 2. Click `✦ Generate` -> deducts credit cost, records history, and inserts WAV onto Audio track.
+    let gen_pos = Pos2::new(right_x - 46.0, panel_rect.max.y - 22.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, gen_pos);
+    assert_eq!(st.generated_audio_history.len(), 1);
+    assert_eq!(st.timeline_clips.len(), 1);
+
+    // 3. Switch to `History` tab -> delete entry returns history to empty.
+    let hist_tab_pos = Pos2::new(right_x - 60.0, top_y + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, hist_tab_pos);
+    let del_pos = Pos2::new(right_x - 14.0, body_top + 28.0 + 25.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, del_pos);
+    assert!(st.generated_audio_history.is_empty());
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);

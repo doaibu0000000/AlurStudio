@@ -16,14 +16,15 @@ use eframe::egui::{
 };
 use timeline::{
     AudioLibraryKind, AudioLibraryTrackSpec, EditorWorkspaceState, MUSIC_TRACK_CATALOG,
-    SOUND_EFFECT_CATALOG, filter_audio_catalog,
+    SEED_AUDIO_SHOWCASE_PROMPTS, SOUND_EFFECT_CATALOG, SeedAudioModel, filter_audio_catalog,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use crate::media_playback::VideoPlaybackEngine;
 
-use super::text_effects_ui::paint_star_glyph;
+use super::caption_inspector_ui::paint_cyan_switch;
+use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph};
 use super::text_yours_ui::{
     paint_brand_hex_settings_glyph, paint_brand_kit_no_access_modal,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
@@ -40,6 +41,14 @@ pub(super) enum AudioFavoritesSubTab {
     Music,
     SoundEffects,
     TikTokSounds,
+}
+
+/// Active sub-tab inside `Audio > Generate > Audio generator` (`Generate | History`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum SeedAudioSubTab {
+    #[default]
+    Generate,
+    History,
 }
 
 /// Filter & scroll state shared by Music and Sound effects catalog browsers.
@@ -61,6 +70,15 @@ pub(super) struct AudioLibraryUiState {
     pub tiktok_refresh_count: u32,
     pub music_browser: AudioCatalogFilterState,
     pub sfx_browser: AudioCatalogFilterState,
+    pub seed_tab: SeedAudioSubTab,
+    pub seed_prompt: String,
+    pub seed_model: SeedAudioModel,
+    pub seed_model_menu_open: bool,
+    pub seed_reference_video: bool,
+    pub seed_showcase_idx: usize,
+    pub seed_form_scroll_y: f32,
+    pub seed_history_scroll_y: f32,
+    pub seed_history_refresh_count: u32,
     pub import_scroll_y: f32,
     pub brand_music_refresh_count: u32,
     pub no_access_modal_open: bool,
@@ -564,6 +582,19 @@ pub(super) fn show_audio_panel_content(
                 ui_state,
                 cleartype_text,
                 panel_bg,
+                now,
+            );
+        }
+        AudioTreeSelection::GroupChild(AudioTreeGroup::Generate, AudioTreeChild::AudioGenerator) => {
+            show_audio_seed_generator_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
                 now,
             );
         }
@@ -1682,4 +1713,789 @@ fn show_audio_brand_music_panel(
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
+}
+
+fn synthesize_seed_audio_wav(
+    entry_idx: u64,
+    prompt: &str,
+    model: SeedAudioModel,
+) -> Option<(String, f64)> {
+    let wav_path = audio_cache_dir().join(format!("seed_audio_{entry_idx}.wav"));
+    let dur = match model {
+        SeedAudioModel::SeedAudio1_0 => 4.5,
+        SeedAudioModel::SeedAudio1_5 => 6.0,
+    };
+    let sr = 44_100u32;
+    let total = (dur * f64::from(sr)).round() as usize;
+    let lower = prompt.to_ascii_lowercase();
+    let f0: f32 = if lower.contains("subway") || lower.contains("tense") || lower.contains("dark") {
+        110.0
+    } else if lower.contains("guitar") || lower.contains("morning") || lower.contains("warm") {
+        261.63
+    } else {
+        196.0
+    };
+    let third = if lower.contains("tense") || lower.contains("dark") {
+        f0 * 1.189
+    } else {
+        f0 * 1.25
+    };
+    let mut samples = Vec::with_capacity(total);
+    for i in 0..total {
+        let t = (i as f32) / (sr as f32);
+        let fade_in = (t / 0.08).min(1.0);
+        let fade_out = (((dur as f32) - t) / 0.12).clamp(0.0, 1.0);
+        let mod_lfo = 0.72 + 0.28 * (std::f32::consts::TAU * 1.5 * t).sin();
+        let sig = ((std::f32::consts::TAU * f0 * t).sin() * 0.42
+            + (std::f32::consts::TAU * third * t).sin() * 0.28
+            + (std::f32::consts::TAU * (f0 * 1.5) * t).sin() * 0.22)
+            * mod_lfo;
+        let amp = (sig * fade_in * fade_out * 11_000.0).clamp(-32_000.0, 32_000.0) as i16;
+        samples.push(amp);
+    }
+    if write_pcm16_mono_wav(&wav_path, sr, &samples) {
+        Some((wav_path.to_string_lossy().replace('\\', "/"), dur))
+    } else {
+        None
+    }
+}
+
+fn paint_seed_model_equalizer_badge(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(0x18, 0x26, 0x32));
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    let heights = [9.0_f32, 16.0, 12.0, 7.0];
+    let total_w = 4.0 * 3.0 + 3.0 * 2.0;
+    let start_x = rect.center().x - total_w * 0.5;
+    let bot_y = rect.center().y + 8.0;
+    for (i, &h) in heights.iter().enumerate() {
+        let bx = start_x + (i as f32) * 5.0;
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(bx, bot_y - h), Vec2::new(3.0, h)),
+            CornerRadius::same(1),
+            cyan,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_audio_seed_generator_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let inner_w = (right_x - left_x).max(120.0);
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = audio_library_ui_state_id();
+    let mut ast = ui
+        .ctx()
+        .data(|d| d.get_temp::<AudioLibraryUiState>(st_id))
+        .unwrap_or_default();
+
+    // Segmented `Generate | History` bar (`f_020.png`).
+    let seg_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(inner_w, 28.0));
+    ui.painter()
+        .rect_filled(seg_r, CornerRadius::same(6), Color32::from_rgb(0x21, 0x21, 0x25));
+    let half_w = (inner_w * 0.5).floor();
+    for (idx, (tab, label, id_salt)) in [
+        (SeedAudioSubTab::Generate, "Generate", "ed_aud_seed_tab_gen"),
+        (SeedAudioSubTab::History, "History", "ed_aud_seed_tab_hist"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tr = Rect::from_min_size(
+            Pos2::new(left_x + (idx as f32) * half_w + 2.0, top_y + 2.0),
+            Vec2::new(half_w - 4.0, 24.0),
+        );
+        let resp = ui.interact(tr, egui::Id::NULL.with(id_salt), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let active = ast.seed_tab == tab;
+        let tbg = if active {
+            Color32::from_rgb(0x36, 0x36, 0x3D)
+        } else {
+            Color32::from_rgb(0x21, 0x21, 0x25)
+        };
+        if active {
+            ui.painter().rect_filled(tr, CornerRadius::same(5), tbg);
+        }
+        cleartype_text.paint_center_w(
+            ui,
+            tr.center(),
+            label,
+            11.5,
+            if active { CtWeight::SemiBold } else { CtWeight::Regular },
+            if active { Color32::WHITE } else { Color32::from_rgb(0xA4, 0xA4, 0xB0) },
+            tbg,
+        );
+        if resp.clicked() {
+            ast.seed_tab = tab;
+            ast.seed_model_menu_open = false;
+        }
+    }
+
+    let body_top = (top_y + 38.0).round();
+    match ast.seed_tab {
+        SeedAudioSubTab::Generate => {
+            paint_seed_generate_body(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(left_x, body_top),
+                    Pos2::new(right_x, content_rect.max.y),
+                ),
+                &mut ast,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
+        SeedAudioSubTab::History => {
+            paint_seed_history_body(
+                ui,
+                Rect::from_min_max(
+                    Pos2::new(left_x, body_top),
+                    Pos2::new(right_x, content_rect.max.y - 6.0),
+                ),
+                &mut ast,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_seed_generate_body(
+    ui: &mut egui::Ui,
+    area_r: Rect,
+    ast: &mut AudioLibraryUiState,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let footer_h = 44.0_f32;
+    let form_r = Rect::from_min_max(
+        area_r.min,
+        Pos2::new(area_r.max.x, (area_r.max.y - footer_h).max(area_r.min.y + 60.0)),
+    );
+    let footer_r = Rect::from_min_max(
+        Pos2::new(area_r.min.x, form_r.max.y),
+        area_r.max,
+    );
+
+    let form_total_h = 260.0_f32;
+    update_grid_scroll(ui, form_r, form_total_h, &mut ast.seed_form_scroll_y);
+
+    let mut model_trigger_r = Rect::NOTHING;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(form_r), |ui| {
+        ui.set_clip_rect(form_r);
+        let left_x = form_r.min.x;
+        let right_x = form_r.max.x;
+        let inner_w = form_r.width().max(120.0);
+        let mut y = (form_r.min.y - ast.seed_form_scroll_y).round();
+
+        // `Prompt` + `Showcase`.
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, y + 10.0),
+            "Prompt",
+            11.5,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            panel_bg,
+        );
+        let show_r = Rect::from_min_size(Pos2::new((right_x - 76.0).round(), y), Vec2::new(76.0, 20.0));
+        let show_resp = ui.interact(
+            show_r.intersect(form_r),
+            egui::Id::NULL.with("ed_aud_seed_showcase_btn"),
+            Sense::click(),
+        );
+        if show_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let show_col = if show_resp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0xB8, 0xB8, 0xC4)
+        };
+        let show_w = cleartype_text.measure_width(ui, "⊞ Showcase", 11.0, CtWeight::Regular, show_col, panel_bg);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((show_r.max.x - show_w).round(), show_r.center().y),
+            "⊞ Showcase",
+            11.0,
+            CtWeight::Regular,
+            show_col,
+            panel_bg,
+        );
+        if show_resp.clicked() && !SEED_AUDIO_SHOWCASE_PROMPTS.is_empty() {
+            let idx = ast.seed_showcase_idx % SEED_AUDIO_SHOWCASE_PROMPTS.len();
+            ast.seed_prompt = SEED_AUDIO_SHOWCASE_PROMPTS[idx].to_owned();
+            ast.seed_showcase_idx = ast.seed_showcase_idx.wrapping_add(1);
+        }
+        y += 26.0;
+
+        // Multiline Prompt textarea (`f_020.png`).
+        let box_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 102.0));
+        let box_bg = Color32::from_rgb(0x25, 0x25, 0x29);
+        ui.painter().rect(
+            box_r,
+            CornerRadius::same(6),
+            box_bg,
+            Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3A)),
+            StrokeKind::Inside,
+        );
+        if ast.seed_prompt.is_empty() {
+            let hint_col = Color32::from_rgb(0x74, 0x76, 0x7C);
+            for (li, line) in [
+                "Describe the ambient sound, music, character's tone,",
+                "dialogue, and more.",
+                "Example: Empty subway platform at night, tense synth",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let line_disp = fit_label_ellipsis(
+                    ui,
+                    cleartype_text,
+                    line,
+                    10.5,
+                    CtWeight::Regular,
+                    hint_col,
+                    box_bg,
+                    (inner_w - 20.0).max(40.0),
+                );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(box_r.min.x + 10.0, box_r.min.y + 16.0 + (li as f32) * 16.0),
+                    &line_disp,
+                    10.5,
+                    CtWeight::Regular,
+                    hint_col,
+                    box_bg,
+                );
+            }
+        }
+        let edit_r = box_r.shrink(8.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+            let mut visuals = ui.style().visuals.clone();
+            visuals.extreme_bg_color = Color32::TRANSPARENT;
+            visuals.selection.stroke = Stroke::NONE;
+            *ui.visuals_mut() = visuals;
+            ui.add_sized(
+                edit_r.size(),
+                egui::TextEdit::multiline(&mut ast.seed_prompt)
+                    .id_salt("ed_aud_seed_prompt_input")
+                    .font(FontId::new(11.0, FontFamily::Proportional))
+                    .text_color(Color32::WHITE)
+                    .frame(egui::Frame::NONE),
+            );
+        });
+        y += 114.0;
+
+        // `Model` selector (`f_021.png` / `f_022.png`).
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, y + 10.0),
+            "Model",
+            11.5,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            panel_bg,
+        );
+        y += 24.0;
+        let mod_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 54.0));
+        model_trigger_r = mod_r;
+        let mod_resp = ui.interact(
+            mod_r.intersect(form_r),
+            egui::Id::NULL.with("ed_aud_seed_model_btn"),
+            Sense::click(),
+        );
+        if mod_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let mod_bg = if mod_resp.hovered() || ast.seed_model_menu_open {
+            Color32::from_rgb(0x32, 0x32, 0x37)
+        } else {
+            Color32::from_rgb(0x2A, 0x2A, 0x2E)
+        };
+        ui.painter().rect_filled(mod_r, CornerRadius::same(6), mod_bg);
+        paint_seed_model_equalizer_badge(
+            ui.painter(),
+            Rect::from_min_size(Pos2::new(mod_r.min.x + 10.0, mod_r.min.y + 10.0), Vec2::splat(34.0)),
+        );
+        let title_x = mod_r.min.x + 54.0;
+        let m_lbl = ast.seed_model.label();
+        let mw = cleartype_text.measure_width(ui, m_lbl, 11.5, CtWeight::SemiBold, Color32::WHITE, mod_bg);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(title_x, mod_r.min.y + 18.0),
+            m_lbl,
+            11.5,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            mod_bg,
+        );
+        ui.painter().image(
+            editor_icons.proj_vip_diamond.id(),
+            Rect::from_min_size(
+                Pos2::new((title_x + mw + 6.0).round(), (mod_r.min.y + 12.0).round()),
+                Vec2::splat(11.0),
+            ),
+            uv,
+            Color32::WHITE,
+        );
+        let desc_disp = fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            ast.seed_model.description(),
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x98, 0x98, 0xA4),
+            mod_bg,
+            (mod_r.max.x - title_x - 24.0).max(40.0),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(title_x, mod_r.min.y + 36.0),
+            &desc_disp,
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x98, 0x98, 0xA4),
+            mod_bg,
+        );
+        paint_drawer_chevron(
+            ui.painter(),
+            Pos2::new(mod_r.max.x - 14.0, mod_r.center().y),
+            ast.seed_model_menu_open,
+            Color32::from_rgb(0xB8, 0xB8, 0xC4),
+        );
+        if mod_resp.clicked() {
+            ast.seed_model_menu_open = !ast.seed_model_menu_open;
+        }
+        y += 66.0;
+
+        // `Reference video` switch row (`f_021.png`).
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, y + 12.0),
+            "Reference video ⓘ",
+            11.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xE0, 0xE0, 0xE8),
+            panel_bg,
+        );
+        let sw_r = Rect::from_min_size(Pos2::new((right_x - 36.0).round(), y + 3.0), Vec2::new(36.0, 18.0));
+        if sw_r.intersect(form_r).is_positive()
+            && paint_cyan_switch(ui, sw_r, "ed_aud_seed_ref_video_sw", ast.seed_reference_video)
+        {
+            ast.seed_reference_video = !ast.seed_reference_video;
+        }
+    });
+
+    // Bottom sticky footer: `Credit cost` + `✦ Generate` (`f_020.png`).
+    ui.painter().line_segment(
+        [Pos2::new(footer_r.min.x, footer_r.min.y), Pos2::new(footer_r.max.x, footer_r.min.y)],
+        Stroke::new(1.0, Color32::from_rgb(0x2E, 0x2E, 0x32)),
+    );
+    let gen_r = Rect::from_min_size(
+        Pos2::new((footer_r.max.x - 94.0).round(), (footer_r.center().y - 14.0).round()),
+        Vec2::new(94.0, 28.0),
+    );
+    let cost_lbl = format!("Credit cost: {}", ast.seed_model.credit_cost());
+    let cost_col = Color32::from_rgb(0x9C, 0x9C, 0xA6);
+    let cost_w = cleartype_text.measure_width(ui, &cost_lbl, 10.5, CtWeight::Regular, cost_col, panel_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((gen_r.min.x - 10.0 - cost_w).round(), footer_r.center().y),
+        &cost_lbl,
+        10.5,
+        CtWeight::Regular,
+        cost_col,
+        panel_bg,
+    );
+    let has_prompt = !ast.seed_prompt.trim().is_empty();
+    let gen_resp = ui.interact(gen_r, egui::Id::NULL.with("ed_aud_seed_generate_btn"), Sense::click());
+    if gen_resp.hovered() && has_prompt {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let gen_bg = if !has_prompt {
+        Color32::from_rgb(0x24, 0x52, 0x56)
+    } else if gen_resp.hovered() {
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        rgb(EditorPalette::BRAND_CYAN)
+    };
+    let gen_fg = if has_prompt {
+        Color32::from_rgb(0x0B, 0x16, 0x18)
+    } else {
+        Color32::from_rgb(0x6D, 0x92, 0x96)
+    };
+    ui.painter().rect_filled(gen_r, CornerRadius::same(6), gen_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        gen_r.center(),
+        "✦ Generate",
+        11.5,
+        CtWeight::SemiBold,
+        gen_fg,
+        gen_bg,
+    );
+    if gen_resp.clicked() {
+        if !has_prompt {
+            ui_state.show_toast("Enter a prompt to generate audio", now);
+        } else {
+            let prompt = ast.seed_prompt.trim().to_owned();
+            let short_title = if prompt.chars().count() > 28 {
+                let s: String = prompt.chars().take(25).collect();
+                format!("{s}...")
+            } else {
+                prompt.clone()
+            };
+            let idx = state.next_generated_audio_id;
+            if let Some((wav_path, dur)) = synthesize_seed_audio_wav(idx, &prompt, ast.seed_model) {
+                let ts = media_import::local_time_hms();
+                let cost = ast.seed_model.credit_cost();
+                state.credits_balance = state.credits_balance.saturating_sub(cost);
+                state.add_generated_audio_entry(
+                    prompt,
+                    short_title.clone(),
+                    ast.seed_model,
+                    ast.seed_reference_video,
+                    dur,
+                    wav_path.clone(),
+                    ts,
+                );
+                add_audio_file_to_timeline_track(
+                    state,
+                    ui_state,
+                    wav_path,
+                    format!("{short_title}.wav"),
+                    dur,
+                    &short_title,
+                    now,
+                );
+            }
+        }
+    }
+
+    if ast.seed_model_menu_open && model_trigger_r.is_positive() {
+        let pop_w = model_trigger_r.width().max(240.0);
+        let pop_h = 124.0_f32;
+        let pop_r = Rect::from_min_size(
+            Pos2::new(model_trigger_r.min.x, model_trigger_r.max.y + 4.0),
+            Vec2::new(pop_w, pop_h),
+        );
+        let pop_bg = Color32::from_rgb(0x28, 0x28, 0x2D);
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        egui::Area::new(egui::Id::NULL.with("ed_aud_seed_model_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pop_r.min)
+            .show(ui.ctx(), |ui| {
+                ui.painter().rect(
+                    pop_r,
+                    CornerRadius::same(8),
+                    pop_bg,
+                    Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                    StrokeKind::Inside,
+                );
+                for (midx, &model) in SeedAudioModel::ALL.iter().enumerate() {
+                    let row_r = Rect::from_min_size(
+                        Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (midx as f32) * 56.0),
+                        Vec2::new(pop_w - 12.0, 52.0),
+                    );
+                    let resp = ui.interact(
+                        row_r,
+                        egui::Id::NULL.with(("ed_aud_seed_model_opt", midx)),
+                        Sense::click(),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let selected = ast.seed_model == model;
+                    let rbg = if resp.hovered() {
+                        Color32::from_rgb(0x34, 0x34, 0x3B)
+                    } else {
+                        pop_bg
+                    };
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row_r, CornerRadius::same(6), rbg);
+                    }
+                    if selected {
+                        let cx = row_r.min.x + 12.0;
+                        let cy = row_r.center().y;
+                        ui.painter().line_segment(
+                            [Pos2::new(cx - 3.0, cy), Pos2::new(cx - 0.5, cy + 3.0)],
+                            Stroke::new(1.6, cyan),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(cx - 0.5, cy + 3.0), Pos2::new(cx + 4.0, cy - 3.0)],
+                            Stroke::new(1.6, cyan),
+                        );
+                    }
+                    paint_seed_model_equalizer_badge(
+                        ui.painter(),
+                        Rect::from_min_size(
+                            Pos2::new(row_r.min.x + 24.0, row_r.min.y + 10.0),
+                            Vec2::splat(32.0),
+                        ),
+                    );
+                    let tx = row_r.min.x + 64.0;
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(tx, row_r.min.y + 16.0),
+                        model.label(),
+                        11.0,
+                        if selected { CtWeight::SemiBold } else { CtWeight::Medium },
+                        if selected { cyan } else { Color32::WHITE },
+                        rbg,
+                    );
+                    let d_disp = fit_label_ellipsis(
+                        ui,
+                        cleartype_text,
+                        model.description(),
+                        9.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x98, 0x98, 0xA4),
+                        rbg,
+                        (row_r.max.x - tx - 8.0).max(40.0),
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(tx, row_r.min.y + 34.0),
+                        &d_disp,
+                        9.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x98, 0x98, 0xA4),
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        ast.seed_model = model;
+                        ast.seed_model_menu_open = false;
+                    }
+                }
+            });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_seed_history_body(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    ast: &mut AudioLibraryUiState,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body_r.min.x, body_r.min.y + 10.0),
+        "Generated in the last 30 days",
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0xB8, 0xB8, 0xC4),
+        panel_bg,
+    );
+    let ref_r = Rect::from_min_size(
+        Pos2::new((body_r.max.x - 20.0).round(), body_r.min.y),
+        Vec2::splat(20.0),
+    );
+    let ref_resp = ui.interact(ref_r, egui::Id::NULL.with("ed_aud_seed_hist_refresh"), Sense::click());
+    if ref_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    paint_refresh_circle_glyph(
+        ui.painter(),
+        ref_r.center(),
+        if ref_resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xBC, 0xBC, 0xC6)
+        },
+    );
+    if ref_resp.clicked() {
+        ast.seed_history_refresh_count += 1;
+        ui_state.show_toast("History refreshed", now);
+    }
+
+    let list_r = Rect::from_min_max(
+        Pos2::new(body_r.min.x, body_r.min.y + 28.0),
+        body_r.max,
+    );
+    let entries = state.generated_audio_history.clone();
+    if entries.is_empty() {
+        cleartype_text.paint_center_w(
+            ui,
+            list_r.center(),
+            "Your generated audio will appear here",
+            11.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x78, 0x78, 0x82),
+            panel_bg,
+        );
+        return;
+    }
+
+    let row_pitch = 56.0_f32;
+    let total_h = (entries.len() as f32) * row_pitch + 6.0;
+    update_grid_scroll(ui, list_r, total_h, &mut ast.seed_history_scroll_y);
+
+    let mut add_entry: Option<(String, String, f64)> = None;
+    let mut del_id: Option<String> = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list_r), |ui| {
+        ui.set_clip_rect(list_r);
+        let mut ry = (list_r.min.y - ast.seed_history_scroll_y).round();
+        let rw = list_r.width().max(120.0);
+        for (idx, entry) in entries.iter().enumerate() {
+            let rr = Rect::from_min_size(Pos2::new(list_r.min.x, ry), Vec2::new(rw, 50.0));
+            let del_r = Rect::from_min_size(
+                Pos2::new((rr.max.x - 24.0).round(), (rr.center().y - 10.0).round()),
+                Vec2::splat(20.0),
+            );
+            let add_r = Rect::from_min_size(
+                Pos2::new((del_r.min.x - 26.0).round(), (rr.center().y - 10.0).round()),
+                Vec2::splat(20.0),
+            );
+            let row_resp = ui.interact(
+                rr.intersect(list_r),
+                egui::Id::NULL.with(("ed_aud_seed_hist_row", idx)),
+                Sense::click(),
+            );
+            let add_resp = ui.interact(
+                add_r.intersect(list_r),
+                egui::Id::NULL.with(("ed_aud_seed_hist_add", idx)),
+                Sense::click(),
+            );
+            let del_resp = ui.interact(
+                del_r.intersect(list_r),
+                egui::Id::NULL.with(("ed_aud_seed_hist_del", idx)),
+                Sense::click(),
+            );
+            let hovered = row_resp.hovered() || add_resp.hovered() || del_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let rbg = if hovered {
+                Color32::from_rgb(0x2F, 0x2F, 0x35)
+            } else {
+                Color32::from_rgb(0x25, 0x25, 0x2A)
+            };
+            ui.painter().rect_filled(rr, CornerRadius::same(6), rbg);
+            paint_seed_model_equalizer_badge(
+                ui.painter(),
+                Rect::from_min_size(Pos2::new(rr.min.x + 8.0, rr.min.y + 8.0), Vec2::splat(34.0)),
+            );
+            let tx = rr.min.x + 50.0;
+            let max_w = (add_r.min.x - tx - 6.0).max(40.0);
+            let t_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                &entry.title,
+                11.0,
+                CtWeight::Medium,
+                Color32::WHITE,
+                rbg,
+                max_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, rr.min.y + 16.0),
+                &t_disp,
+                11.0,
+                CtWeight::Medium,
+                Color32::WHITE,
+                rbg,
+            );
+            let sub = format!("{} · {}", entry.model.label(), entry.created_label);
+            let s_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                &sub,
+                9.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x90, 0x90, 0x9C),
+                rbg,
+                max_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, rr.min.y + 34.0),
+                &s_disp,
+                9.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x90, 0x90, 0x9C),
+                rbg,
+            );
+
+            let bcol = if add_resp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().circle_filled(add_r.center(), 9.0, bcol);
+            ui.painter()
+                .image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+
+            let dc = del_r.center();
+            let dst = Stroke::new(
+                1.4,
+                if del_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0x94, 0x94, 0xA0) },
+            );
+            ui.painter()
+                .line_segment([Pos2::new(dc.x - 3.5, dc.y - 3.5), Pos2::new(dc.x + 3.5, dc.y + 3.5)], dst);
+            ui.painter()
+                .line_segment([Pos2::new(dc.x + 3.5, dc.y - 3.5), Pos2::new(dc.x - 3.5, dc.y + 3.5)], dst);
+
+            if add_resp.clicked() || row_resp.double_clicked() {
+                add_entry = Some((entry.wav_path.clone(), entry.title.clone(), entry.duration_secs));
+            } else if del_resp.clicked() {
+                del_id = Some(entry.id.clone());
+            }
+            ry += row_pitch;
+        }
+    });
+
+    if let Some((path, title, dur)) = add_entry {
+        add_audio_file_to_timeline_track(
+            state,
+            ui_state,
+            path,
+            format!("{title}.wav"),
+            dur,
+            &title,
+            now,
+        );
+    } else if let Some(id) = del_id {
+        state.remove_generated_audio_entry(&id);
+    }
 }
