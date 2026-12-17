@@ -42,6 +42,7 @@ mod auto_captions_engine;
 mod caption_inspector_ui;
 mod captions_panel_ui;
 mod effects_panel_ui;
+mod filters_panel_ui;
 mod font_catalog;
 mod media_context_menu;
 mod media_generate_ui;
@@ -541,6 +542,7 @@ pub struct EditorUiState {
     pub sticker_tree_scroll_y: f32,
     pub effects_tree_scroll_y: f32,
     pub transition_tree_scroll_y: f32,
+    pub filter_tree_scroll_y: f32,
     pub default_text_card_selected: bool,
     pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
