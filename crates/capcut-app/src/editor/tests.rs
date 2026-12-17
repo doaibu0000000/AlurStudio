@@ -12532,3 +12532,44 @@ fn capcut_10_text_effects_player_canvas_renders_and_rotates_cleanly() {
         "active GoldSparkle Text Effect must emit extra Text outline/glow layers and diamond sparkle Paths (plain texts={plain_texts}, fx texts={fx_texts}; plain paths={plain_paths}, fx paths={fx_paths})"
     );
 }
+
+#[test]
+fn capcut_10_text_effects_and_bubble_save_preset_roundtrip_to_my_presets() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextPresetRoundtrip", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid1 = st.add_default_text_clip(0.0, 3.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.apply_bubble_style(Some(6));
+        ts.apply_text_effect(Some(1));
+    }
+    let saved = st.save_selected_text_preset().expect("Save preset must succeed");
+    assert_eq!(saved, "Preset 1");
+    assert_eq!(st.text_presets[0].style.bubble_style_index, Some(6));
+    assert_eq!(st.text_presets[0].style.text_effect_index, Some(1));
+
+    // Render `Text > Yours > My presets` and verify saved Bubble + Text Effect preview shapes render cleanly.
+    st.active_media_tab = MediaMainTab::Text;
+    st.selected_text_nav =
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+    let media_rect = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(340.0, 360.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+    let mut out = ctx.run_ui(raw, |ui| {
+        show_media_panel(
+            ui,
+            media_rect,
+            &mut st,
+            &mut ui_st,
+            &icons,
+            &mut ct,
+        );
+    });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty(), "My presets must render preview shapes for saved Bubble + Text Effect");
+}

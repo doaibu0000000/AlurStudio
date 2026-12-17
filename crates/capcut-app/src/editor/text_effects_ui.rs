@@ -930,19 +930,42 @@ pub(super) fn paint_text_effect_art(painter: &egui::Painter, cr: Rect, spec: &Te
         egui::FontFamily::Proportional,
     );
     let plan = text_effect_render_plan(spec, 1.0, 1.0);
-    for pass in &plan.passes {
-        if pass.ring_radius > 0.05 {
-            paint_text_ring(painter, center + pass.offset, &font, "ART", pass.ring_radius, pass.color);
-        } else {
-            paint_text_offset(painter, center, pass.offset, &font, "ART", pass.color);
-        }
-    }
-    painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, plan.fill_color);
-
     let half_w = (cr.width() * 0.28).max(12.0);
     let half_h = (cr.height() * 0.19).max(9.0);
+    paint_centered_text_with_effect_plan(painter, center, Vec2::new(half_w, half_h), &font, "ART", &plan);
+}
+
+/// Paints `text` centered at `center` using all passes and ornaments from `plan`.
+pub(super) fn paint_centered_text_with_effect_plan(
+    painter: &egui::Painter,
+    center: Pos2,
+    half_extents: Vec2,
+    font: &egui::FontId,
+    text: &str,
+    plan: &TextEffectRenderPlan,
+) {
+    for pass in &plan.passes {
+        if pass.ring_radius > 0.05 {
+            paint_text_ring(
+                painter,
+                center + pass.offset,
+                font,
+                text,
+                pass.ring_radius,
+                pass.color,
+            );
+        } else {
+            paint_text_offset(painter, center, pass.offset, font, text, pass.color);
+        }
+    }
+    painter.text(center, egui::Align2::CENTER_CENTER, text, font.clone(), plan.fill_color);
+
     for orn in &plan.ornaments {
-        let pos = center + Vec2::new(orn.norm_offset.x * half_w, orn.norm_offset.y * half_h);
+        let pos = center
+            + Vec2::new(
+                orn.norm_offset.x * half_extents.x,
+                orn.norm_offset.y * half_extents.y,
+            );
         if orn.is_star {
             paint_diamond_sparkle(painter, pos, orn.size, orn.color);
         } else {
