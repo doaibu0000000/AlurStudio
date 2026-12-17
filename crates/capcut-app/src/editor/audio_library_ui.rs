@@ -1,36 +1,222 @@
 //! CapCut 10.0 Panel 1 `Audio` tab (`MediaMainTab::Audio`):
 //! Left navigation tree (`Import`, `Yours`, `Generate [Seed Audio]`, `Music`,
-//! `Sound effects`, `Copyright`) and right-hand view modules.
+//! `Sound effects`, `Copyright`), right-hand views, procedural WAV synthesis,
+//! and real-time audio audition.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use capcut_core::editor::{
-    AudioTreeChild, AudioTreeGroup, AudioTreeSelection, EditorPalette, MediaAssetKind,
+    AudioTreeChild, AudioTreeGroup, AudioTreeSelection, EditorPalette, ImportedMediaAsset,
+    MediaAssetKind,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
     Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{
+    AudioLibraryKind, AudioLibraryTrackSpec, EditorWorkspaceState, MUSIC_TRACK_CATALOG,
+    SOUND_EFFECT_CATALOG,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+use crate::media_playback::VideoPlaybackEngine;
 
+use super::text_effects_ui::paint_star_glyph;
 use super::text_yours_ui::{
-    paint_brand_hex_settings_glyph, paint_brand_kit_no_access_modal, paint_refresh_circle_glyph,
+    paint_brand_hex_settings_glyph, paint_brand_kit_no_access_modal,
+    paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
+    paint_favorites_empty_with_cta, paint_pill_tab, paint_refresh_circle_glyph,
     update_grid_scroll,
 };
+use super::tts_worker::paint_audition_equalizer;
 use super::{media_import, paint_small_chevron, EditorIconTextures, EditorUiState};
+
+/// Active sub-tab inside `Audio > Yours > Favorites` (`Music | Sound effects | TikTok sounds`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum AudioFavoritesSubTab {
+    #[default]
+    Music,
+    SoundEffects,
+    TikTokSounds,
+}
 
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Audio` tab.
 #[derive(Clone, Default)]
 pub(super) struct AudioLibraryUiState {
+    pub fav_tab: AudioFavoritesSubTab,
+    pub commercial_only: bool,
+    pub filter_popup_open: bool,
+    pub fav_scroll_y: f32,
+    pub tiktok_refresh_count: u32,
     pub import_scroll_y: f32,
     pub brand_music_refresh_count: u32,
     pub no_access_modal_open: bool,
+    pub preview_playing_id: Option<String>,
 }
 
 /// Temp storage ID for `AudioLibraryUiState` (used by editor & deterministic UI tests).
 pub(super) fn audio_library_ui_state_id() -> egui::Id {
     egui::Id::NULL.with("ed_audio_library_ui_state")
+}
+
+#[derive(Default)]
+struct AudioAuditionRuntime {
+    generation: u64,
+    active_track_id: Option<String>,
+    player: Option<VideoPlaybackEngine>,
+    ready_wav: Option<(u64, String, String, f64)>,
+}
+
+fn audio_audition_runtime(ctx: &egui::Context) -> Arc<Mutex<AudioAuditionRuntime>> {
+    let key = egui::Id::NULL.with("ed_audio_audition_runtime_arc");
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(key, || Arc::new(Mutex::new(AudioAuditionRuntime::default())))
+            .clone()
+    })
+}
+
+fn audio_cache_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("alurstudio_audio_cache");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Writes a mono 44.1 kHz 16-bit PCM WAV file for deterministic preview & timeline audio playback.
+pub(super) fn write_pcm16_mono_wav(path: &Path, sample_rate: u32, samples: &[i16]) -> bool {
+    let data_bytes = (samples.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+    buf.extend_from_slice(b"RIFF");
+    buf.extend_from_slice(&riff_size.to_le_bytes());
+    buf.extend_from_slice(b"WAVE");
+    buf.extend_from_slice(b"fmt ");
+    buf.extend_from_slice(&16u32.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    buf.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    buf.extend_from_slice(&sample_rate.to_le_bytes());
+    buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    buf.extend_from_slice(&16u16.to_le_bytes());
+    buf.extend_from_slice(b"data");
+    buf.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples {
+        buf.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(path, &buf).is_ok()
+}
+
+/// Synthesizes or retrieves a cached real PCM WAV file representing `spec`.
+pub(super) fn ensure_catalog_audio_wav(spec: &AudioLibraryTrackSpec) -> Option<(String, f64)> {
+    let wav_path = audio_cache_dir().join(format!("{}.wav", spec.id));
+    let render_secs = spec.duration_secs.clamp(1.2, 16.0);
+    if !wav_path.is_file() {
+        let sr = 44_100u32;
+        let total = (render_secs * f64::from(sr)).round() as usize;
+        let mut samples = Vec::with_capacity(total);
+        let beat_hz = f32::from(spec.tempo_bpm.max(60)) / 60.0;
+        let f0 = spec.base_freq_hz.max(80.0);
+        for i in 0..total {
+            let t = (i as f32) / (sr as f32);
+            let fade_in = (t / 0.04).min(1.0);
+            let fade_out = (((render_secs as f32) - t) / 0.08).clamp(0.0, 1.0);
+            let val = match spec.kind {
+                AudioLibraryKind::Music => {
+                    let chord = (std::f32::consts::TAU * f0 * t).sin() * 0.36
+                        + (std::f32::consts::TAU * (f0 * 1.25) * t).sin() * 0.24
+                        + (std::f32::consts::TAU * (f0 * 1.5) * t).sin() * 0.20;
+                    let pulse = 0.65 + 0.35 * (std::f32::consts::TAU * beat_hz * t).sin();
+                    chord * pulse
+                }
+                AudioLibraryKind::SoundEffect => {
+                    let env = (-t * 2.8).exp();
+                    let sweep = f0 * (1.0 + 0.25 * (-t * 4.0).exp());
+                    ((std::f32::consts::TAU * sweep * t).sin() * 0.6
+                        + (std::f32::consts::TAU * (sweep * 2.0) * t).sin() * 0.25)
+                        * env
+                }
+            };
+            let amp = (val * fade_in * fade_out * 11_500.0).clamp(-32_000.0, 32_000.0) as i16;
+            samples.push(amp);
+        }
+        if !write_pcm16_mono_wav(&wav_path, sr, &samples) {
+            return None;
+        }
+    }
+    Some((wav_path.to_string_lossy().replace('\\', "/"), render_secs))
+}
+
+fn toggle_catalog_track_audition(ctx: &egui::Context, spec: &AudioLibraryTrackSpec) {
+    let arc = audio_audition_runtime(ctx);
+    let epoch = {
+        let Ok(mut rt) = arc.lock() else {
+            return;
+        };
+        if let Some(mut prev) = rt.player.take() {
+            prev.stop_nonblocking();
+        }
+        let was_same = rt.active_track_id.as_deref() == Some(spec.id);
+        rt.generation += 1;
+        rt.ready_wav = None;
+        if was_same {
+            rt.active_track_id = None;
+            return;
+        }
+        rt.active_track_id = Some(spec.id.to_owned());
+        rt.generation
+    };
+
+    let spec_copy = *spec;
+    let ctx_clone = ctx.clone();
+    std::thread::spawn(move || {
+        if let Some((path_str, dur)) = ensure_catalog_audio_wav(&spec_copy) {
+            if let Ok(mut rt) = arc.lock() {
+                if rt.generation == epoch {
+                    rt.ready_wav = Some((epoch, spec_copy.id.to_owned(), path_str, dur));
+                }
+            }
+        } else if let Ok(mut rt) = arc.lock() {
+            if rt.generation == epoch {
+                rt.active_track_id = None;
+            }
+        }
+        ctx_clone.request_repaint();
+    });
+}
+
+fn poll_audio_track_audition(ctx: &egui::Context) -> Option<String> {
+    let arc = audio_audition_runtime(ctx);
+    let Ok(mut rt) = arc.lock() else {
+        return None;
+    };
+    if let Some((epoch, tid, path, dur)) = rt.ready_wav.take() {
+        if rt.generation == epoch {
+            if let Some(mut prev) = rt.player.take() {
+                prev.stop_nonblocking();
+            }
+            let asset = ImportedMediaAsset {
+                id: epoch,
+                path,
+                file_name: format!("{tid}.wav"),
+                kind: MediaAssetKind::Audio,
+                duration_secs: dur,
+                width: 0,
+                height: 0,
+                fps: 30.0,
+                created_at_unix_ms: 0,
+            };
+            rt.player = Some(VideoPlaybackEngine::start(&asset, 0.0, (16, 16), ctx.clone()));
+            rt.active_track_id = Some(tid);
+        }
+    }
+    if rt.player.as_ref().is_some_and(|p| p.poll().finished) {
+        if let Some(mut p) = rt.player.take() {
+            p.stop_nonblocking();
+        }
+        rt.active_track_id = None;
+    }
+    rt.active_track_id.clone()
 }
 
 fn fit_label_ellipsis(
@@ -81,7 +267,7 @@ pub(super) fn add_audio_file_to_timeline_track(
             state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
             ui_state.timeline_scroll_x = 0.0;
         }
-        let peaks = audio::extract_audio_waveform_peaks(std::path::Path::new(&path));
+        let peaks = audio::extract_audio_waveform_peaks(Path::new(&path));
         if !peaks.is_empty() {
             ui_state.media_waveforms.insert(mid, peaks);
         }
@@ -202,7 +388,6 @@ pub(super) fn show_audio_left_tree(
                 );
             }
 
-            // Cyan `Seed Audio` badge anchored at top-right of `Generate` (`f_003.png`, `f_020.png`).
             if let Some(badge_txt) = group.badge_text() {
                 let badge = Rect::from_min_size(
                     Pos2::new(
@@ -325,9 +510,30 @@ pub(super) fn show_audio_panel_content(
     uv: Rect,
     now: f64,
 ) {
+    let active_preview = poll_audio_track_audition(ui.ctx());
+    let st_id = audio_library_ui_state_id();
+    ui.ctx().data_mut(|d| {
+        let mut ast = d.get_temp::<AudioLibraryUiState>(st_id).unwrap_or_default();
+        ast.preview_playing_id = active_preview;
+        d.insert_temp(st_id, ast);
+    });
+
     match state.selected_audio_nav {
         AudioTreeSelection::Import => {
             show_audio_import_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
+        AudioTreeSelection::GroupChild(AudioTreeGroup::Yours, AudioTreeChild::Favorites) => {
+            show_audio_yours_favorites_panel(
                 ui,
                 content_rect,
                 state,
@@ -400,7 +606,6 @@ fn show_audio_import_panel(
     let card_w = (right_x - left_x).max(120.0);
     let top_y = (content_rect.min.y + 12.0).round();
 
-    // Extract audio hero card (`f_005.png`).
     let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, 86.0));
     let card_bg = Color32::from_rgb(0x2B, 0x2B, 0x2F);
     ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
@@ -471,7 +676,6 @@ fn show_audio_import_panel(
         media_import::open_media_file_dialog_async(tx, ui.ctx().clone(), existing_keys);
     }
 
-    // List locally imported audio assets below card for 1-click insertion onto Audio Track.
     let audio_assets: Vec<_> = state
         .imported_media
         .iter()
@@ -601,6 +805,508 @@ fn show_audio_import_panel(
     ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn show_audio_yours_favorites_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = audio_library_ui_state_id();
+    let mut ast = ui
+        .ctx()
+        .data(|d| d.get_temp::<AudioLibraryUiState>(st_id))
+        .unwrap_or_default();
+
+    let pills = [
+        (AudioFavoritesSubTab::Music, "Music", "ed_aud_fav_tab_music"),
+        (
+            AudioFavoritesSubTab::SoundEffects,
+            "Sound effects",
+            "ed_aud_fav_tab_sfx",
+        ),
+        (
+            AudioFavoritesSubTab::TikTokSounds,
+            "TikTok sounds",
+            "ed_aud_fav_tab_tiktok",
+        ),
+    ];
+    let mut cursor_x = left_x;
+    for (tab, label, id_salt) in pills {
+        let w = (cleartype_text.measure_width(ui, label, 11.0, CtWeight::SemiBold, Color32::WHITE, panel_bg)
+            + 16.0)
+            .ceil();
+        let pr = Rect::from_min_size(Pos2::new(cursor_x, top_y), Vec2::new(w, 24.0));
+        let resp = ui.interact(pr, egui::Id::NULL.with(id_salt), Sense::click());
+        paint_pill_tab(ui, pr, label, ast.fav_tab == tab, resp.hovered(), cleartype_text);
+        if resp.clicked() {
+            ast.fav_tab = tab;
+            ast.filter_popup_open = false;
+        }
+        cursor_x = pr.max.x + 6.0;
+    }
+
+    let mut flt_anchor: Option<Rect> = None;
+    if ast.fav_tab == AudioFavoritesSubTab::TikTokSounds {
+        let ref_r = Rect::from_min_size(Pos2::new((right_x - 24.0).round(), top_y), Vec2::splat(24.0));
+        let ref_resp = ui.interact(ref_r, egui::Id::NULL.with("ed_aud_tiktok_refresh_btn"), Sense::click());
+        if ref_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint_refresh_circle_glyph(
+            ui.painter(),
+            ref_r.center(),
+            if ref_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0xBC, 0xBC, 0xC6)
+            },
+        );
+        if ref_resp.clicked() {
+            ast.tiktok_refresh_count += 1;
+            ui_state.show_toast("TikTok sounds refreshed", now);
+        }
+    } else {
+        flt_anchor = Some(paint_commercial_filter_button_with_flag(
+            ui,
+            right_x,
+            top_y,
+            ast.commercial_only,
+            &mut ast.filter_popup_open,
+            "ed_aud_fav_filter_btn",
+        ));
+    }
+
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 34.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 90.0)),
+    );
+
+    match ast.fav_tab {
+        AudioFavoritesSubTab::Music => {
+            let items: Vec<&'static AudioLibraryTrackSpec> = MUSIC_TRACK_CATALOG
+                .iter()
+                .filter(|t| {
+                    state.is_audio_music_favorite(t.id)
+                        && (!ast.commercial_only || t.commercial_free)
+                })
+                .collect();
+            if items.is_empty() {
+                if paint_favorites_empty_with_cta(
+                    ui,
+                    body_r,
+                    cleartype_text,
+                    panel_bg,
+                    "Go to Music",
+                    "ed_aud_fav_go_music",
+                ) {
+                    state.select_audio_child(AudioTreeGroup::Music, AudioTreeChild::MusicVlog);
+                }
+            } else {
+                paint_audio_track_rows(
+                    ui,
+                    body_r,
+                    &items,
+                    state,
+                    ui_state,
+                    editor_icons,
+                    cleartype_text,
+                    panel_bg,
+                    uv,
+                    now,
+                    &mut ast.fav_scroll_y,
+                    ast.preview_playing_id.as_deref(),
+                    "ed_aud_fav_mus_row",
+                );
+            }
+        }
+        AudioFavoritesSubTab::SoundEffects => {
+            let items: Vec<&'static AudioLibraryTrackSpec> = SOUND_EFFECT_CATALOG
+                .iter()
+                .filter(|t| {
+                    state.is_audio_sfx_favorite(t.id)
+                        && (!ast.commercial_only || t.commercial_free)
+                })
+                .collect();
+            if items.is_empty() {
+                if paint_favorites_empty_with_cta(
+                    ui,
+                    body_r,
+                    cleartype_text,
+                    panel_bg,
+                    "Go to Sound effects",
+                    "ed_aud_fav_go_sfx",
+                ) {
+                    state.select_audio_child(
+                        AudioTreeGroup::SoundEffects,
+                        AudioTreeChild::SfxTrending,
+                    );
+                }
+            } else {
+                paint_audio_track_rows(
+                    ui,
+                    body_r,
+                    &items,
+                    state,
+                    ui_state,
+                    editor_icons,
+                    cleartype_text,
+                    panel_bg,
+                    uv,
+                    now,
+                    &mut ast.fav_scroll_y,
+                    ast.preview_playing_id.as_deref(),
+                    "ed_aud_fav_sfx_row",
+                );
+            }
+        }
+        AudioFavoritesSubTab::TikTokSounds => {
+            paint_tiktok_link_account_card(ui, body_r, ui_state, cleartype_text, now);
+        }
+    }
+
+    if ast.filter_popup_open {
+        if let Some(anchor) = flt_anchor {
+            paint_commercial_filter_popup(
+                ui.ctx(),
+                anchor,
+                &mut ast.commercial_only,
+                &mut ast.filter_popup_open,
+                cleartype_text,
+                "ed_aud_fav_filter_popup",
+            );
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
+}
+
+fn paint_tiktok_link_account_card(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    now: f64,
+) {
+    let card_r = Rect::from_min_size(body_r.min, Vec2::new(body_r.width(), 92.0));
+    let card_bg = Color32::from_rgb(0x2B, 0x2B, 0x2F);
+    ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 14.0, card_r.min.y + 28.0),
+        "TikTok sounds",
+        13.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        card_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 14.0, card_r.min.y + 50.0),
+        "Sign in to view your favorite TikTok",
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0x9C, 0x9C, 0xA6),
+        card_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 14.0, card_r.min.y + 65.0),
+        "sounds.",
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0x9C, 0x9C, 0xA6),
+        card_bg,
+    );
+
+    let btn_r = Rect::from_min_size(
+        Pos2::new((card_r.max.x - 102.0).round(), (card_r.center().y - 14.0).round()),
+        Vec2::new(88.0, 28.0),
+    );
+    let btn_resp = ui.interact(btn_r, egui::Id::NULL.with("ed_aud_tiktok_link_btn"), Sense::click());
+    if btn_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let btn_bg = if btn_resp.hovered() {
+        Color32::from_rgb(0x4A, 0x4A, 0x52)
+    } else {
+        Color32::from_rgb(0x3B, 0x3B, 0x40)
+    };
+    ui.painter().rect_filled(btn_r, CornerRadius::same(6), btn_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        btn_r.center(),
+        "Link account",
+        11.0,
+        CtWeight::Medium,
+        Color32::WHITE,
+        btn_bg,
+    );
+    if btn_resp.clicked() {
+        ui_state.show_toast("Sign in to link your TikTok account", now);
+    }
+}
+
+/// Shared track row painter used across `Audio > Yours > Favorites`, `Audio > Music`,
+/// and `Audio > Sound effects` (`f_003.png`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_audio_track_rows(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[&'static AudioLibraryTrackSpec],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    playing_id: Option<&str>,
+    id_salt: &'static str,
+) {
+    let row_h = 54.0_f32;
+    let row_pitch = 58.0_f32;
+    let total_h = (items.len() as f32) * row_pitch + 6.0;
+    update_grid_scroll(ui, body_r, total_h, scroll_y);
+
+    let mut toggle_fav: Option<&'static AudioLibraryTrackSpec> = None;
+    let mut audition_spec: Option<&'static AudioLibraryTrackSpec> = None;
+    let mut insert_spec: Option<&'static AudioLibraryTrackSpec> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+        ui.set_clip_rect(body_r);
+        let mut ry = (body_r.min.y - *scroll_y).round();
+        let row_w = body_r.width().max(120.0);
+
+        for (idx, &spec) in items.iter().enumerate() {
+            let rr = Rect::from_min_size(Pos2::new(body_r.min.x, ry), Vec2::new(row_w, row_h));
+            let star_r = Rect::from_min_size(
+                Pos2::new((rr.max.x - 54.0).round(), (rr.center().y - 11.0).round()),
+                Vec2::splat(22.0),
+            );
+            let act_r = Rect::from_min_size(
+                Pos2::new((rr.max.x - 28.0).round(), (rr.center().y - 11.0).round()),
+                Vec2::splat(22.0),
+            );
+            let row_resp = ui.interact(
+                rr.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "row", idx)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "star", idx)),
+                Sense::click(),
+            );
+            let act_resp = ui.interact(
+                act_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "act", idx)),
+                Sense::click(),
+            );
+            let is_playing = playing_id == Some(spec.id);
+            let hovered = row_resp.hovered() || star_resp.hovered() || act_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let rbg = if is_playing {
+                Color32::from_rgb(0x2A, 0x33, 0x38)
+            } else if hovered {
+                Color32::from_rgb(0x2F, 0x2F, 0x34)
+            } else {
+                Color32::from_rgb(0x25, 0x25, 0x29)
+            };
+            ui.painter().rect_filled(rr, CornerRadius::same(6), rbg);
+
+            // Album artwork / SFX tile (`40×40`).
+            let art_r = Rect::from_min_size(Pos2::new(rr.min.x + 7.0, rr.min.y + 7.0), Vec2::splat(40.0));
+            let [ar, ag, ab] = spec.art_rgb;
+            let [cr, cg, cb] = spec.accent_rgb;
+            let art_col = Color32::from_rgb(ar, ag, ab);
+            let acc_col = Color32::from_rgb(cr, cg, cb);
+            ui.painter().rect_filled(art_r, CornerRadius::same(5), art_col);
+            match spec.kind {
+                AudioLibraryKind::Music => {
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(art_r.min.x, art_r.center().y + 4.0),
+                            art_r.max,
+                        ),
+                        CornerRadius::same(3),
+                        Color32::from_rgba_unmultiplied(cr, cg, cb, 145),
+                    );
+                }
+                AudioLibraryKind::SoundEffect => {
+                    ui.painter().text(
+                        art_r.center(),
+                        Align2::CENTER_CENTER,
+                        "♪",
+                        FontId::new(16.0, FontFamily::Proportional),
+                        acc_col,
+                    );
+                }
+            }
+            if is_playing {
+                paint_audition_equalizer(ui.painter(), art_r, now, rgb(EditorPalette::BRAND_CYAN));
+            }
+            if spec.pro {
+                ui.painter().image(
+                    editor_icons.proj_vip_diamond.id(),
+                    Rect::from_min_size(art_r.min + Vec2::splat(2.0), Vec2::splat(11.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+
+            let text_x = art_r.max.x + 10.0;
+            let max_txt_w = (star_r.min.x - text_x - 6.0).max(40.0);
+            let title_col = if is_playing {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                Color32::WHITE
+            };
+            let t_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                spec.title,
+                11.5,
+                CtWeight::Medium,
+                title_col,
+                rbg,
+                max_txt_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(text_x, rr.min.y + 18.0),
+                &t_disp,
+                11.5,
+                CtWeight::Medium,
+                title_col,
+                rbg,
+            );
+            let sub = format!("{} · {}", spec.artist, spec.duration_label);
+            let s_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                &sub,
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x92, 0x92, 0x9C),
+                rbg,
+                max_txt_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(text_x, rr.min.y + 36.0),
+                &s_disp,
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x92, 0x92, 0x9C),
+                rbg,
+            );
+
+            let is_fav = match spec.kind {
+                AudioLibraryKind::Music => state.is_audio_music_favorite(spec.id),
+                AudioLibraryKind::SoundEffect => state.is_audio_sfx_favorite(spec.id),
+            };
+            let star_bg = if star_resp.hovered() {
+                Color32::from_rgb(0x3A, 0x3A, 0x42)
+            } else {
+                Color32::from_rgb(0x2F, 0x2F, 0x35)
+            };
+            ui.painter().circle_filled(star_r.center(), 10.0, star_bg);
+            paint_star_glyph(
+                ui.painter(),
+                star_r.center(),
+                5.5,
+                if is_fav {
+                    Color32::from_rgb(0xFF, 0xC8, 0x3D)
+                } else {
+                    Color32::from_rgb(0xB8, 0xB8, 0xC4)
+                },
+                is_fav,
+            );
+
+            let downloaded = state.is_audio_downloaded(spec.id);
+            if downloaded || hovered {
+                let bcol = if act_resp.hovered() {
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().circle_filled(act_r.center(), 9.5, bcol);
+                ui.painter()
+                    .image(editor_icons.media_card_add.id(), act_r, uv, Color32::WHITE);
+            } else {
+                // Download tray outline `[⬇]` matching `f_003.png`.
+                let dc = act_r.center();
+                let dst = Stroke::new(1.4, Color32::from_rgb(0xB8, 0xB8, 0xC4));
+                ui.painter().circle_stroke(dc, 9.0, dst);
+                ui.painter().line_segment(
+                    [Pos2::new(dc.x, dc.y - 4.0), Pos2::new(dc.x, dc.y + 3.0)],
+                    dst,
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(dc.x - 3.0, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.5)],
+                    dst,
+                );
+                ui.painter().line_segment(
+                    [Pos2::new(dc.x + 3.0, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.5)],
+                    dst,
+                );
+            }
+
+            if star_resp.clicked() {
+                toggle_fav = Some(spec);
+            } else if act_resp.clicked() || row_resp.double_clicked() {
+                insert_spec = Some(spec);
+            } else if row_resp.clicked() {
+                audition_spec = Some(spec);
+            }
+
+            ry += row_pitch;
+        }
+    });
+
+    let _ = panel_bg;
+    if let Some(spec) = toggle_fav {
+        match spec.kind {
+            AudioLibraryKind::Music => {
+                state.toggle_favorite_audio_music(spec.id);
+            }
+            AudioLibraryKind::SoundEffect => {
+                state.toggle_favorite_audio_sfx(spec.id);
+            }
+        }
+    } else if let Some(spec) = audition_spec {
+        toggle_catalog_track_audition(ui.ctx(), spec);
+    } else if let Some(spec) = insert_spec {
+        state.mark_audio_downloaded(spec.id);
+        if let Some((path, dur)) = ensure_catalog_audio_wav(spec) {
+            let fname = format!("{}.wav", spec.title);
+            add_audio_file_to_timeline_track(
+                state,
+                ui_state,
+                path,
+                fname,
+                dur,
+                spec.title,
+                now,
+            );
+        }
+    }
+}
+
 fn show_audio_brand_music_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
@@ -668,7 +1374,6 @@ fn show_audio_brand_music_panel(
         ast.no_access_modal_open = true;
     }
 
-    // Empty state wallet/brand folder icon + message (`f_018.png`).
     let cx = content_rect.center().x.round();
     let cy = (content_rect.center().y + 4.0).round();
     let icon_col = Color32::from_rgb(0x5C, 0x5C, 0x64);
