@@ -57,6 +57,7 @@ pub(super) fn show_caption_inspector_panel(
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let now = ui.input(|i| i.time);
+    let _ = super::tts_worker::poll_generate_tts_speech(ui.ctx(), state, ui_state, now);
     let panel_bg = rgb(EditorPalette::PANEL_BG);
     let header_bg = rgb(EditorPalette::PANEL_HEADER_BG);
     let (header_rect, body_rect) =

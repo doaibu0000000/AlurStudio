@@ -26,8 +26,9 @@ use super::text_effects_ui::{
     paint_search_loupe, paint_star_glyph,
 };
 use super::tts_worker::{
-    paint_audition_equalizer, poll_voice_audition, resolve_audition_sample_text,
-    start_voice_audition, stop_voice_audition,
+    paint_audition_equalizer, poll_generate_tts_speech, poll_voice_audition,
+    resolve_audition_sample_text, start_generate_tts_speech, start_voice_audition,
+    stop_voice_audition,
 };
 use super::EditorUiState;
 
@@ -88,7 +89,7 @@ pub(super) fn show_caption_tts_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
-    _ui_state: &mut EditorUiState,
+    ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     now: f64,
@@ -100,7 +101,8 @@ pub(super) fn show_caption_tts_tab(
     let inner_w = (right_x - left_x).max(160.0);
 
     let playing_voice_id = poll_voice_audition(ui.ctx());
-    if playing_voice_id.is_some() {
+    let generating_tts = poll_generate_tts_speech(ui.ctx(), state, ui_state, now);
+    if playing_voice_id.is_some() || generating_tts {
         ui.ctx().request_repaint();
     }
 
@@ -532,7 +534,19 @@ pub(super) fn show_caption_tts_tab(
     }
 
     // Footer separator + `Generate speech` button (`full_001.png`).
-    paint_tts_footer_bar(ui, footer_rect, left_x, right_x, state, cleartype_text, panel_bg, is_text);
+    paint_tts_footer_bar(
+        ui,
+        footer_rect,
+        left_x,
+        right_x,
+        state,
+        ui_state,
+        cleartype_text,
+        panel_bg,
+        now,
+        generating_tts,
+        is_text,
+    );
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, tts_st));
 }
@@ -1295,8 +1309,11 @@ fn paint_tts_footer_bar(
     _left_x: f32,
     right_x: f32,
     state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
+    now: f64,
+    generating: bool,
     is_text: bool,
 ) {
     ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
@@ -1315,7 +1332,8 @@ fn paint_tts_footer_bar(
         egui::Id::NULL.with("ed_tts_generate_speech_btn"),
         Sense::click(),
     );
-    let bg = if has_voice {
+    let enabled = has_voice && !generating;
+    let bg = if enabled {
         if resp.hovered() {
             rgb(EditorPalette::BRAND_CYAN_HOVER)
         } else {
@@ -1324,23 +1342,26 @@ fn paint_tts_footer_bar(
     } else {
         Color32::from_rgb(0x1E, 0x3C, 0x3F)
     };
-    if has_voice && resp.hovered() {
+    if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     ui.painter().rect_filled(btn_r, CornerRadius::same(6), bg);
     cleartype_text.paint_center_w(
         ui,
         btn_r.center(),
-        "Generate speech",
+        if generating { "Generating..." } else { "Generate speech" },
         11.0,
         CtWeight::SemiBold,
-        if has_voice {
+        if enabled {
             Color32::from_rgb(0x0E, 0x16, 0x18)
         } else {
             Color32::from_rgb(0x5B, 0x7A, 0x7E)
         },
         bg,
     );
+    if enabled && resp.clicked() {
+        start_generate_tts_speech(ui.ctx(), state, ui_state, is_text, now);
+    }
 }
 
 /// Renders CapCut 10.0 `Text to speech` Filter popover (`full_157.png`, `full_170.png`):

@@ -291,12 +291,210 @@ pub(super) fn paint_audition_equalizer(
 }
 
 /// Resolves synthesis voice tuning for either a built-in voice ID or custom voice ID.
-#[allow(dead_code)]
 #[must_use]
-pub(super) fn resolve_voice_params(voice_id: Option<&str>) -> (TtsGenderFilter, i8, f32) {
-    if let Some(v) = voice_id.and_then(find_tts_voice) {
-        (v.gender, v.sapi_rate, v.pitch_ratio)
+pub(super) fn resolve_tts_profile(
+    state: &EditorWorkspaceState,
+    is_text: bool,
+) -> Option<(String, TtsGenderFilter, i8, f32)> {
+    let style = if is_text {
+        state
+            .selected_text_clip()
+            .map(|c| c.effective_style(&state.caption_style))?
     } else {
-        (TtsGenderFilter::All, 0, 1.0)
+        &state.caption_style
+    };
+    if let Some(vid) = style.tts_voice_id.as_deref() {
+        let v = find_tts_voice(vid)?;
+        return Some((v.name.to_owned(), v.gender, v.sapi_rate, v.pitch_ratio));
     }
+    if let Some(cid) = style.tts_custom_voice_id.as_deref() {
+        let label = state
+            .custom_tts_voices
+            .iter()
+            .find(|cv| cv.id == cid)
+            .map_or_else(|| "Custom voice".to_owned(), |cv| cv.name.clone());
+        return Some((label, TtsGenderFilter::All, 0, 1.0));
+    }
+    None
+}
+
+pub(super) struct TtsGenerateOutcome {
+    pub clip_id: u64,
+    pub is_text: bool,
+    pub voice_label: String,
+    pub start_secs: f64,
+    pub wav_path: Option<String>,
+    pub file_name: String,
+    pub duration_secs: f64,
+    pub waveform_peaks: Vec<f32>,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+struct TtsGenerateJobState {
+    in_flight: bool,
+    finished: Option<TtsGenerateOutcome>,
+}
+
+fn tts_generate_job_handle(ctx: &egui::Context) -> Arc<Mutex<TtsGenerateJobState>> {
+    let id = egui::Id::NULL.with("ed_tts_generate_speech_job_arc");
+    ctx.data(|d| d.get_temp::<Arc<Mutex<TtsGenerateJobState>>>(id))
+        .unwrap_or_else(|| {
+            let arc = Arc::new(Mutex::new(TtsGenerateJobState::default()));
+            ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+            arc
+        })
+}
+
+/// Resolves target text/caption `(clip_id, start_secs, spoken_text)` for `Generate speech`.
+fn resolve_generate_target(state: &EditorWorkspaceState, is_text: bool) -> Option<(u64, f64, String)> {
+    if is_text {
+        let clip = state.selected_text_clip()?;
+        return Some((clip.id, clip.start_secs, clip.text.trim().to_owned()));
+    }
+    if let Some(cid) = state.selected_caption_clip_id {
+        if let Some(clip) = state.caption_clips.iter().find(|c| c.id == cid && !c.is_text_overlay()) {
+            return Some((clip.id, clip.start_secs, clip.text.trim().to_owned()));
+        }
+    }
+    state
+        .caption_clips
+        .iter()
+        .find(|c| !c.is_text_overlay())
+        .map(|clip| (clip.id, clip.start_secs, clip.text.trim().to_owned()))
+}
+
+/// Spawns non-blocking Windows SAPI + FFmpeg speech generation for the active text/caption clip.
+pub(super) fn start_generate_tts_speech(
+    ctx: &egui::Context,
+    state: &EditorWorkspaceState,
+    ui_state: &mut super::EditorUiState,
+    is_text: bool,
+    now: f64,
+) {
+    let Some((voice_label, gender, rate, pitch)) = resolve_tts_profile(state, is_text) else {
+        ui_state.show_toast("Select a voice before generating speech", now);
+        return;
+    };
+    let Some((clip_id, start_secs, spoken_text)) = resolve_generate_target(state, is_text) else {
+        ui_state.show_toast("Select a text or caption clip first", now);
+        return;
+    };
+    if spoken_text.is_empty() {
+        ui_state.show_toast("Enter text before generating speech", now);
+        return;
+    }
+
+    let arc = tts_generate_job_handle(ctx);
+    {
+        let Ok(mut guard) = arc.lock() else {
+            return;
+        };
+        if guard.in_flight {
+            return;
+        }
+        guard.in_flight = true;
+        guard.finished = None;
+    }
+
+    stop_voice_audition(ctx);
+    ui_state.show_toast(format!("Generating speech ({voice_label})..."), now);
+    let ctx_clone = ctx.clone();
+
+    std::thread::spawn(move || {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let file_name = format!("tts_{clip_id}_{stamp}.wav");
+        let out_path = tts_cache_dir().join(&file_name);
+        let outcome = match synthesize_tts_wav_blocking(&spoken_text, &out_path, gender, rate, pitch) {
+            Ok(dur) => {
+                let peaks = audio::extract_audio_waveform_peaks(&out_path);
+                TtsGenerateOutcome {
+                    clip_id,
+                    is_text,
+                    voice_label,
+                    start_secs,
+                    wav_path: Some(out_path.to_string_lossy().replace('\\', "/")),
+                    file_name,
+                    duration_secs: dur,
+                    waveform_peaks: peaks,
+                    error: None,
+                }
+            }
+            Err(err) => TtsGenerateOutcome {
+                clip_id,
+                is_text,
+                voice_label,
+                start_secs,
+                wav_path: None,
+                file_name,
+                duration_secs: 0.0,
+                waveform_peaks: Vec::new(),
+                error: Some(err),
+            },
+        };
+        if let Ok(mut guard) = arc.lock() {
+            guard.in_flight = false;
+            guard.finished = Some(outcome);
+        }
+        ctx_clone.request_repaint();
+    });
+}
+
+/// Polls completed `Generate speech` synthesis and inserts the WAV + waveform onto Audio Track.
+pub(super) fn poll_generate_tts_speech(
+    ctx: &egui::Context,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut super::EditorUiState,
+    now: f64,
+) -> bool {
+    let arc = tts_generate_job_handle(ctx);
+    let (in_flight, done) = {
+        let Ok(mut guard) = arc.lock() else {
+            return false;
+        };
+        (guard.in_flight, guard.finished.take())
+    };
+    if let Some(res) = done {
+        if let Some(err) = res.error {
+            ui_state.show_toast(err, now);
+        } else if let Some(path) = res.wav_path {
+            let was_empty = state.timeline_clips.is_empty();
+            let ts = media::local_time_hms();
+            if let Some((vo_mid, vo_cid)) = state.add_recorded_voiceover(
+                path,
+                res.file_name,
+                res.duration_secs,
+                res.start_secs,
+                ts,
+            ) {
+                if was_empty {
+                    let (vp_w, left_m) = ui_state.timeline_viewport_metrics();
+                    state.zoom_for_first_clip_in_empty_timeline(vp_w, left_m);
+                    ui_state.timeline_scroll_x = 0.0;
+                }
+                if !res.waveform_peaks.is_empty() {
+                    ui_state.media_waveforms.insert(vo_mid, res.waveform_peaks);
+                }
+                if res.is_text {
+                    if let Some(clip) = state.caption_clips.iter_mut().find(|c| c.id == res.clip_id) {
+                        let st = clip
+                            .text_style
+                            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                        st.tts_audio_clip_id = Some(vo_cid);
+                    }
+                } else {
+                    state.caption_style.tts_audio_clip_id = Some(vo_cid);
+                }
+                super::sync_track_live_audio(state, ui_state);
+                ui_state.reset_player_cache();
+                ui_state.show_toast(
+                    format!("Speech added to timeline ({})", res.voice_label),
+                    now,
+                );
+            }
+        }
+    }
+    in_flight
 }
