@@ -21103,3 +21103,221 @@ fn capcut_10_templates_live_player_stage_preview_renders_work() {
     assert!(out_after.shapes.is_empty());
     out_after.textures_delta.clear();
 }
+
+#[test]
+fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
+    use capcut_core::editor::{
+        TemplateClipsFilter, TemplateDurationFilter, TemplateOrientationFilter, TemplateTreeChild,
+        TemplateTreeGroup, TemplateTreeSelection,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TplFullE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Templates;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 460.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(
+        st.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::ForYou)
+    );
+    assert!(!st.is_template_group_expanded(TemplateTreeGroup::Yours));
+    assert!(st.is_template_group_expanded(TemplateTreeGroup::Templates));
+
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body = Rect::from_min_max(
+        Pos2::new(body_min_x, body_min_y),
+        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+    );
+    let row1_y = body_min_y + 28.0 + 10.0;
+    let row2_y = row1_y + 32.0;
+    let grid_top = (row2_y + 24.0 + 14.0 + 14.0).round();
+    let card_w = (((body.width() - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
+    let card_h = (card_w * 1.48).round();
+
+    // 1. Star `Cute Cat Beat` (col 1, row 0) in `For you`.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(body_min_x + (card_w + 12.0) + card_w - 13.0, grid_top + 13.0),
+    );
+    assert!(st.is_template_saved("tpl_cute_cat_beat"));
+
+    // 2. Navigate `Anime` -> filter Orientation (`Portrait`), Clips (`1`), Duration (`0-15s`) -> apply `Miku Portrait Pop`.
+    st.select_template_child(TemplateTreeChild::Anime);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.25, vec![]);
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, Pos2::new(body_min_x + 40.0, row1_y + 12.0));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(body_min_x + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 2.0 * 28.0 + 13.0),
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 12.0),
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 1.0 * 28.0 + 13.0),
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(body_min_x + 40.0, row2_y + 12.0));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(body_min_x + 40.0, row2_y + 24.0 + 4.0 + 6.0 + 1.0 * 28.0 + 13.0),
+    );
+
+    let tpl_ui = ctx
+        .data(|d| d.get_temp::<super::templates_panel_ui::TemplatesUiState>(super::templates_panel_ui::templates_ui_state_id()))
+        .unwrap();
+    assert_eq!(tpl_ui.orientation, TemplateOrientationFilter::Portrait);
+    assert_eq!(tpl_ui.clips, TemplateClipsFilter::One);
+    assert_eq!(tpl_ui.duration, TemplateDurationFilter::Sec0To15);
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(
+        st.timeline_clips[0].active_effect_badges(),
+        vec!["Miku Portrait Pop"]
+    );
+
+    // 3. Visit `Yours`, unstar `Cute Cat Beat`, verify `"View templates"` CTA resets back to `For you`.
+    st.click_template_group(TemplateTreeGroup::Yours);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        Pos2::new(body_min_x + card_w - 13.0, body_min_y + 30.0 + 13.0),
+    );
+    assert!(!st.is_template_saved("tpl_cute_cat_beat"));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.2,
+        Pos2::new(body.center().x + 80.0, body.center().y + 6.0),
+    );
+    assert_eq!(
+        st.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::ForYou)
+    );
+
+    // 4. Reset filters, apply `EPIC TRANSITION` (+6 slots = 7 total), verify Player overlay & Undo/Redo!
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            super::templates_panel_ui::templates_ui_state_id(),
+            super::templates_panel_ui::TemplatesUiState::default(),
+        );
+    });
+    st.apply_template_to_timeline("tpl_epic_transition", 11.0, "12:00:05".to_owned())
+        .expect("applied EPIC TRANSITION");
+    assert_eq!(st.timeline_clips.len(), 7);
+
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_tpl = egui::RawInput::default();
+    raw_tpl.screen_rect = Some(screen);
+    let mut out_tpl = ctx.run_ui(raw_tpl, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::templates_panel_ui::paint_player_active_template_overlay(
+            ui, &p, base_rect, 12.0, &st, &mut ct,
+        );
+    });
+    assert!(!out_tpl.shapes.is_empty());
+    out_tpl.textures_delta.clear();
+
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(st.redo_timeline());
+    assert_eq!(st.timeline_clips.len(), 7);
+}
