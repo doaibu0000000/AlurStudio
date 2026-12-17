@@ -21582,3 +21582,90 @@ fn capcut_10_ai_avatar_photo_and_video_to_avatar_views_work() {
     assert!(st.ai_avatar_notice_accepted);
     assert_eq!(st.custom_ai_avatars[1].source, ::timeline::CustomAiAvatarSource::Video);
 }
+
+#[test]
+fn capcut_10_ai_avatar_fashion_model_studio_view_works() {
+    use capcut_core::editor::AiAvatarTreeItem;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AvFashion", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::AiAvatar;
+    st.selected_ai_avatar_tool = AiAvatarTreeItem::FashionModel;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 420.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
+    let col_w = ((body_w - 10.0) * 0.5).clamp(80.0, 140.0);
+    let grid_top = panel_rect.min.y + 51.0 + 12.0 + 50.0 + 28.0 + 12.0;
+
+    // Select second card (`Urban Streetwear`) and generate Fashion Model onto timeline.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(body_min_x + col_w + 20.0, grid_top + 20.0));
+    let cta_y = (panel_rect.max.y - 12.0 - 32.0).max(grid_top + 2.0 * 94.0 + 8.0) + 15.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, Pos2::new(body_min_x + body_w * 0.5, cta_y));
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(
+        st.timeline_clips[0].active_effect_badges(),
+        vec!["Fashion: Urban Streetwear"]
+    );
+}
