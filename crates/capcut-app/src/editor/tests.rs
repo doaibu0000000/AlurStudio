@@ -12911,3 +12911,144 @@ fn capcut_10_text_animation_player_canvas_animates_typewriter_fade_and_swing() {
     let l_out = render_at(3.95, &mut st, &mut ui_st, &mut ct);
     assert!(l_out[0].anim_frame.alpha_mul < 0.3, "Out fade should dim text near clip end");
 }
+
+#[test]
+fn capcut_10_text_animation_caption_tab_search_filter_and_preset_roundtrip() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CaptionAnimE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    // Add a regular Caption clip and select `Captions | Text | Animation` (`tab = 2`).
+    st.caption_clips.push(::timeline::CaptionClip {
+        id: 77,
+        kind: ::timeline::TextOverlayKind::Caption,
+        text_style: None,
+        lane_index: 0,
+        start_secs: 0.0,
+        end_secs: 3.0,
+        text: "Halo CapCut".to_owned(),
+        bilingual_text: None,
+        filler_words: Vec::new(),
+        filler_word_indices: Vec::new(),
+        spoken_language: "Auto detect".to_owned(),
+        hidden: false,
+        pos_offset_norm: None,
+        scale: None,
+        fixed_width_norm: None,
+        rotation_deg: None,
+    });
+    st.select_single_caption_clip(77);
+    st.caption_inspector_tab = 2; // Top `Animation` tab on Caption Inspector.
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 520.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let sub_bar_y = (body_top + 12.0).round() + 12.0;
+    let seg_w = inner_w / 3.0;
+    let search_bottom = (body_top + 12.0).round() + 24.0 + 10.0 + 28.0;
+    let grid_top = (search_bottom + 12.0 + 22.0 + 12.0).round();
+    let gap = 8.0;
+    let card_w = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
+    let card_h = (card_w * 0.80).round().max(38.0);
+
+    // 1. Switch to `Out` subtab and select first non-None `Out` card (`out_fade_out`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + seg_w * 1.5, sub_bar_y));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        Pos2::new((left_x + card_w + gap + card_w * 0.5).round(), grid_top + card_h * 0.5),
+    );
+    assert_eq!(st.caption_style.out_anim_id.as_deref(), Some("out_fade_out"));
+
+    // 2. Switch to `Loop` subtab and search `"wave"`, then verify card (0, 0) applies `loop_wave` onto `caption_style`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + seg_w * 2.5, sub_bar_y));
+    let search_c = Pos2::new(left_x + inner_w * 0.5, (body_top + 12.0).round() + 24.0 + 10.0 + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, search_c);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, vec![egui::Event::Text("wave".to_owned())]);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        Pos2::new((left_x + card_w * 0.5).round(), grid_top + card_h * 0.5),
+    );
+    assert_eq!(st.caption_style.loop_anim_id.as_deref(), Some("loop_wave"));
+
+    // 3. `Save as preset` copies `out_anim_id` and `loop_anim_id` cleanly into `text_presets`!
+    let saved = st.save_selected_text_preset().unwrap();
+    assert_eq!(saved, "Preset 1");
+    assert_eq!(st.text_presets[0].style.out_anim_id.as_deref(), Some("out_fade_out"));
+    assert_eq!(st.text_presets[0].style.loop_anim_id.as_deref(), Some("loop_wave"));
+}
