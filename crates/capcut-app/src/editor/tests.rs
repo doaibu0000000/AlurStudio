@@ -15988,3 +15988,140 @@ fn capcut_10_text_yours_favorites_tabs_and_filter_menu_work() {
     assert!(after.commercial_only);
     assert!(!after.filter_popup_open);
 }
+
+#[test]
+fn capcut_10_text_yours_favorites_empty_links_and_starred_grids_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursEmptyAndGrid", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 320.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 10.0).round();
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 32.0).round()),
+        Pos2::new(right_x, (panel_rect.max.y - 6.0).max(top_y + 80.0)),
+    );
+    let cy = body_r.center().y.round();
+
+    // 1. Empty `Effects` -> click `"View text effects"` link -> jumps to `TextEffects / EffectsTrending`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(body_r.center().x + 88.0, cy + 6.0));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending)
+    );
+
+    // 2. Return to `Favorites`, switch to `Text template`, click `"View text templates"` -> jumps to `TemplateTrending`.
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::Favorites);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(left_x + 92.0, top_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(body_r.center().x + 92.0, cy + 6.0));
+    assert_eq!(
+        st.selected_text_nav,
+        TextTreeSelection::GroupChild(TextTreeGroup::TextTemplate, TextTreeChild::TemplateTrending)
+    );
+
+    // 3. Star a Commercial effect (`trend_inferno_ember`, idx 2) & non-Commercial effect (`trend_gold_sparkle`, idx 0).
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::Favorites);
+    st.toggle_favorite_text_effect("trend_gold_sparkle");
+    st.toggle_favorite_text_effect("trend_inferno_ember");
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 30.0, top_y + 12.0));
+    let card0_min = Pos2::new(left_x + 1.0, body_r.min.y + 4.0);
+    // Single-click card 0 -> applies `trend_gold_sparkle` (idx 0).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(card0_min.x + 36.0, card0_min.y + 36.0));
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .text_effect_index,
+        Some(0)
+    );
+
+    // Enable `Commercial` filter -> now card 0 becomes `trend_inferno_ember` (idx 2).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(right_x - 19.0, top_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(right_x - 60.0, top_y + 24.0 + 4.0 + 6.0 + 27.0 + 13.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(card0_min.x + 36.0, card0_min.y + 36.0));
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .text_effect_index,
+        Some(2)
+    );
+
+    // Star a template (`tpl_headline_pop`) -> switch to `Text template` tab -> click `+` adds 2nd clip.
+    st.toggle_favorite_text_template("tpl_headline_pop");
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(left_x + 92.0, top_y + 12.0));
+    let add_btn = Pos2::new(card0_min.x + 86.0 - 13.0, card0_min.y + 86.0 - 13.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, add_btn);
+    assert_eq!(st.caption_clips.len(), 2);
+    assert_eq!(st.selected_text_clip().unwrap().text, "BIG STORY");
+
+    // Unstar `tpl_headline_pop` directly via `★` button -> removed from favorites cleanly.
+    let star_btn = Pos2::new(card0_min.x + 86.0 - 11.0, card0_min.y + 11.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, star_btn);
+    assert!(!st.is_text_template_favorite("tpl_headline_pop"));
+}
