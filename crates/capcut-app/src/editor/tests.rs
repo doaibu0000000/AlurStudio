@@ -12386,6 +12386,7 @@ fn capcut_10_text_effects_category_pills_grid_selection_star_and_clear_work() {
     );
     let star2 = Pos2::new(card2.max.x - 31.0 + 6.5, card2.max.y - 16.0 + 6.5);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, star2);
+    assert!(st.is_text_effect_favorite(::timeline::TEXT_EFFECT_PRESETS[1].id));
 
     let fav_btn = Pos2::new(left_x + 14.0, bar_top + 11.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, fav_btn);
