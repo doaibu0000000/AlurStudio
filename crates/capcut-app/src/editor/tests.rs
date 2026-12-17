@@ -18676,3 +18676,118 @@ fn capcut_10_effects_video_browser_search_commercial_filter_and_apply_work() {
         vec!["Halo Blur".to_owned(), "Colorize B&W".to_owned()]
     );
 }
+
+#[test]
+fn capcut_10_effects_body_browser_categories_filter_and_apply_work() {
+    use capcut_core::editor::{EffectsTreeChild, EffectsTreeGroup};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EffectsBody", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Effects;
+    st.select_effects_child(EffectsTreeGroup::BodyEffects, EffectsTreeChild::BodySelfie);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_max_x = panel_rect.max.x - 15.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let header_top = body_min_y + 28.0 + 8.0;
+    let grid_top = header_top + 30.0;
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+
+    // 1. Toggle Commercial filter under `Body effects > Selfie` -> only `<3 Love` remains; apply it!
+    let flt_btn = Pos2::new(body_max_x - 19.0, header_top + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, flt_btn);
+    let flt_anchor = Rect::from_min_size(Pos2::new((body_max_x - 38.0).round(), header_top), Vec2::new(38.0, 24.0));
+    let comm_row = Pos2::new(flt_anchor.max.x - 66.0, flt_anchor.max.y + 4.0 + 30.0 + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, comm_row);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["<3 Love".to_owned()]);
+
+    // 2. Switch to `Body effects > Image`, search `"Man 4"` and apply onto same selected clip!
+    st.select_effects_child(EffectsTreeGroup::BodyEffects, EffectsTreeChild::BodyImage);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 14.0));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![egui::Event::Text("Man 4".to_owned())]);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.65,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+    );
+    assert_eq!(
+        st.timeline_clips[0].meta.active_effects,
+        vec!["<3 Love".to_owned(), "Man 4".to_owned()]
+    );
+}
