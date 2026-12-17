@@ -20313,3 +20313,264 @@ fn capcut_10_filters_live_player_color_grade_renders_work() {
     assert!(out_removed.shapes.is_empty());
     out_removed.textures_delta.clear();
 }
+
+#[test]
+fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
+    use capcut_core::editor::{FilterTreeChild, FilterTreeGroup, FilterTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltFullE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st
+        .add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned())
+        .unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(
+        st.selected_filter_nav,
+        FilterTreeSelection::Category(FilterTreeChild::Featured)
+    );
+
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_max_x = panel_rect.max.x - 15.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body = Rect::from_min_max(
+        Pos2::new(body_min_x, body_min_y),
+        Pos2::new(body_max_x, panel_rect.max.y - 12.0),
+    );
+    let grid_top = (body_min_y + 28.0 + 18.0 + 14.0).round();
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+
+    // 1. Star `Low-Key Stark` (col 2, row 0) & apply `Aqua Film` (col 0, row 0) onto `c1`.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(
+            body_min_x + 2.0 * (card_w + 10.0) + card_w - 13.0,
+            grid_top + 13.0,
+        ),
+    );
+    assert!(st.is_filter_favorite("flt_low_key_stark"));
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+    );
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Aqua Film")
+    );
+
+    // 2. Navigate `Flash`, toggle Commercial filter popup inline with search bar, apply `Latte Flash`.
+    st.select_filter_child(FilterTreeChild::Flash);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
+    let flt_top_y = body_min_y + 2.0;
+    let flt_btn = Pos2::new(body_max_x - 19.0, flt_top_y + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, flt_btn);
+    let flt_anchor = Rect::from_min_size(
+        Pos2::new((body_max_x - 38.0).round(), flt_top_y),
+        Vec2::new(38.0, 24.0),
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        Pos2::new(flt_anchor.max.x - 66.0, flt_anchor.max.y + 4.0 + 30.0 + 14.0),
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+    );
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Latte Flash")
+    );
+
+    // 3. Visit `Favorites`, unstar `Low-Key Stark`, verify empty CTA jumps back to `Featured`.
+    st.click_filter_group(FilterTreeGroup::Favorites);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    let fav_list_top = body.min.y + 30.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(body_min_x + card_w - 13.0, fav_list_top + 13.0),
+    );
+    assert!(!st.is_filter_favorite("flt_low_key_stark"));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        Pos2::new(body.center().x + 80.0, body.center().y + 6.0),
+    );
+    assert_eq!(
+        st.selected_filter_nav,
+        FilterTreeSelection::Category(FilterTreeChild::Featured)
+    );
+
+    // 4. Render live Player color-grade overlay + adjust intensity + Undo/Redo filter state.
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_flt = egui::RawInput::default();
+    raw_flt.screen_rect = Some(screen);
+    let mut out_flt = ctx.run_ui(raw_flt, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::filters_panel_ui::paint_player_active_filter_overlay(
+            ui, &p, base_rect, 1.0, &st, &mut ct,
+        );
+    });
+    assert!(!out_flt.shapes.is_empty());
+    out_flt.textures_delta.clear();
+
+    assert!(st.set_clip_filter_intensity(c1, 42.0));
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.intensity_pct),
+        Some(42.0)
+    );
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| (f.title.as_str(), f.intensity_pct)),
+        Some(("Latte Flash", 70.0))
+    );
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Aqua Film")
+    );
+    assert!(st.redo_timeline());
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Latte Flash")
+    );
+}
