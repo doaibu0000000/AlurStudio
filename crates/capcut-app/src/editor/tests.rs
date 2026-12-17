@@ -11024,3 +11024,171 @@ fn font_catalog_loads_windows_ttf_bytes_into_egui_and_player_resolver() {
     assert_eq!(resolve_caption_font_family("Segoe UI", false), egui::FontFamily::Proportional);
     assert_eq!(resolve_caption_font_family("Consolas", false), egui::FontFamily::Monospace);
 }
+
+#[test]
+fn capcut_10_text_basic_sticky_editor_color_spacing_and_alignment_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextStickyColorAlign", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Match typical compact Inspector height (`330px`) so `Color`/`Character`/`Alignment` require scrolling,
+    // while keeping sticky `Default text` pinned cleanly above `scroll_rect`.
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 330.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+
+    // 1. Scroll `Text > Basic` downward to reveal `Color`, `Character`/`Line`, and `Alignment`.
+    let scroll_pt = Pos2::new(panel_rect.center().x, panel_rect.min.y + 240.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        vec![
+            egui::Event::PointerMoved(scroll_pt),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -220.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    assert!(scroll_val > 60.0, "Basic inspector must scroll down (got {scroll_val})");
+
+    // Sticky `Default text` box at top MUST remain interactive even when scrolled down!
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let sticky_edit_pt = Pos2::new(panel_rect.min.x + 36.0, divider_y + 1.0 + 9.0 + 20.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, sticky_edit_pt);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.25,
+        vec![egui::Event::Text(" Sticky".to_owned())],
+    );
+    assert!(st.selected_text_clip().unwrap().text.contains("Sticky"));
+
+    // 2. Scroll to bottom (`scroll_val = 200`), click `Color` swatch, pick Yellow `[255, 230, 0, 255]`,
+    //    increment `Character` + `Line`, and select `Alignment::Left` + `VerticalCenter`.
+    let content_base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_val;
+    // Row order after `y += 20`: Font (38) + Font size (51) + Pattern (38) + Case (38) = +165.
+    let color_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 11.0;
+    let ctrl_x = panel_rect.min.x + 12.0 + 104.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(ctrl_x + 28.0, color_y));
+    let color_pop = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
+        .unwrap_or(Rect::NOTHING);
+    assert!(color_pop.is_positive(), "Color swatch click must open palette popover");
+    // Swatch 3 (Yellow `#FFE600`) is column 3, row 0 in popup grid (`x0 = min.x + 10, cell = 22, gap = 5`).
+    let yellow_pt = Pos2::new(color_pop.min.x + 10.0 + 3.0 * 27.0 + 11.0, color_pop.min.y + 26.0 + 11.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, yellow_pt);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).color_rgba,
+        [255, 230, 0, 255]
+    );
+
+    // Character & Line steppers (`+1` each) and Alignment (`Left` cell 0 + `VerticalCenter` cell 4).
+    let left_x = panel_rect.min.x + 12.0;
+    let right_x = panel_rect.max.x - 12.0;
+    let inner_w = right_x - left_x;
+    let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
+    let spacing_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 5.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(half_mid - 8.0, spacing_y));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(right_x - 8.0, spacing_y));
+    let align_y = content_base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 12.0;
+    let align_w = right_x - ctrl_x;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 10.0, align_y));
+    let ts_after = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!((ts_after.char_spacing - 1.0).abs() < 1e-5);
+    assert!((ts_after.line_spacing - 1.0).abs() < 1e-5);
+    assert_eq!(ts_after.alignment, ::timeline::CaptionTextAlignment::Left);
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.8,
+        Pos2::new(ctrl_x + align_w * (4.5 / 6.0), align_y),
+    );
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .alignment,
+        ::timeline::CaptionTextAlignment::VerticalCenter
+    );
+}
