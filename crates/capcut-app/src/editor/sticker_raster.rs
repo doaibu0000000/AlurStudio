@@ -12,7 +12,7 @@ use crate::app::rgb;
 use super::{media_import, EditorUiState};
 
 fn sticker_cache_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("alurstudio_sticker_cache");
+    let dir = std::env::temp_dir().join("alurstudio_sticker_cache_v2");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -193,6 +193,7 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
     let col = [accent[0], accent[1], accent[2], 255];
     let white = [255, 255, 255, 255];
     let dark = [28, 28, 34, 255];
+    let gold = [246, 206, 76, 255];
 
     match motif {
         StickerVisualMotif::ShapeOutline(shape) => {
@@ -272,11 +273,184 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
             c.fill_circle(cx, cy - s * 0.04, s * 0.22, col);
             c.fill_circle(cx, cy - s * 0.26, s * 0.07, [238, 48, 72, 255]);
         }
-        _ => {
-            c.fill_circle(cx, cy, s * 0.30, col);
-            c.fill_circle(cx - s * 0.09, cy - s * 0.05, s * 0.04, dark);
-            c.fill_circle(cx + s * 0.09, cy - s * 0.05, s * 0.04, dark);
-            c.stroke_circle(cx, cy, s * 0.32, s * 0.02, white);
+        StickerVisualMotif::SmpteColorBars => {
+            let stripes = [
+                [232, 232, 236, 255],
+                [242, 214, 48, 255],
+                [46, 224, 232, 255],
+                [68, 222, 74, 255],
+                [232, 64, 222, 255],
+                [234, 54, 56, 255],
+                [56, 78, 238, 255],
+            ];
+            let x0 = s * 0.14;
+            let y0 = s * 0.22;
+            let w = s * 0.72 / stripes.len() as f32;
+            for (i, sc) in stripes.into_iter().enumerate() {
+                let sx = x0 + (i as f32) * w;
+                c.fill_rect(sx, y0, sx + w, s * 0.64, sc);
+            }
+            c.fill_rect(x0, s * 0.64, x0 + s * 0.36, s * 0.78, [28, 38, 124, 255]);
+            c.fill_rect(x0 + s * 0.36, s * 0.64, s * 0.86, s * 0.78, [138, 42, 168, 255]);
+        }
+        StickerVisualMotif::CatHeartHands => {
+            c.fill_circle(cx, cy - s * 0.04, s * 0.24, white);
+            c.draw_segment(cx - s * 0.18, cy - s * 0.12, cx - s * 0.15, cy - s * 0.32, s * 0.04, [236, 48, 62, 255]);
+            c.draw_segment(cx + s * 0.18, cy - s * 0.12, cx + s * 0.15, cy - s * 0.32, s * 0.04, [236, 48, 62, 255]);
+            c.fill_circle(cx - s * 0.08, cy - s * 0.06, s * 0.03, dark);
+            c.fill_circle(cx + s * 0.08, cy - s * 0.06, s * 0.03, dark);
+            c.fill_circle(cx - s * 0.13, cy + s * 0.20, s * 0.10, [248, 212, 178, 255]);
+            c.fill_circle(cx + s * 0.13, cy + s * 0.20, s * 0.10, [248, 212, 178, 255]);
+        }
+        StickerVisualMotif::RedCalloutLoop => {
+            let red = [242, 44, 54, 255];
+            let sw = s * 0.032;
+            for i in 0..24 {
+                let a0 = (i as f32 / 24.0) * std::f32::consts::TAU;
+                let a1 = ((i + 1) as f32 / 24.0) * std::f32::consts::TAU;
+                c.draw_segment(
+                    cx + s * 0.32 * a0.cos(),
+                    cy + s * 0.20 * a0.sin(),
+                    cx + s * 0.32 * a1.cos(),
+                    cy + s * 0.20 * a1.sin(),
+                    sw,
+                    red,
+                );
+            }
+            c.draw_segment(s * 0.20, s * 0.18, s * 0.42, s * 0.38, sw, red);
+            c.draw_segment(s * 0.32, s * 0.38, s * 0.42, s * 0.38, sw, red);
+            c.draw_segment(s * 0.42, s * 0.28, s * 0.42, s * 0.38, sw, red);
+        }
+        StickerVisualMotif::ScribbleHeart => {
+            let sw = s * 0.035;
+            c.stroke_circle(cx - s * 0.13, cy - s * 0.08, s * 0.14, sw, col);
+            c.stroke_circle(cx + s * 0.13, cy - s * 0.08, s * 0.14, sw, col);
+            c.draw_segment(cx - s * 0.26, cy - s * 0.02, cx, cy + s * 0.28, sw, col);
+            c.draw_segment(cx + s * 0.26, cy - s * 0.02, cx, cy + s * 0.28, sw, col);
+            c.draw_segment(cx - s * 0.16, cy + s * 0.04, cx + s * 0.16, cy - s * 0.02, sw * 0.8, col);
+        }
+        StickerVisualMotif::CherryBlossom => {
+            for i in 0..5 {
+                let a = (i as f32) * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+                c.fill_circle(cx + a.cos() * s * 0.17, cy + a.sin() * s * 0.17, s * 0.15, [248, 174, 206, 255]);
+                c.fill_circle(cx + a.cos() * s * 0.11, cy + a.sin() * s * 0.11, s * 0.08, [240, 108, 162, 255]);
+            }
+            c.fill_circle(cx, cy, s * 0.08, [252, 224, 96, 255]);
+        }
+        StickerVisualMotif::EmojiChef => {
+            c.fill_circle(cx, cy + s * 0.08, s * 0.24, col);
+            for dx in [-s * 0.11, 0.0, s * 0.11] {
+                c.fill_circle(cx + dx, cy - s * 0.19, s * 0.10, white);
+            }
+            c.fill_rect(cx - s * 0.18, cy - s * 0.14, cx + s * 0.18, cy - s * 0.06, white);
+            c.draw_segment(cx - s * 0.12, cy + s * 0.03, cx - s * 0.04, cy + s * 0.03, s * 0.02, dark);
+            c.draw_segment(cx + s * 0.04, cy + s * 0.03, cx + s * 0.12, cy + s * 0.03, s * 0.02, dark);
+            c.fill_circle(cx + s * 0.16, cy + s * 0.24, s * 0.08, col);
+        }
+        StickerVisualMotif::NeonSubscribe | StickerVisualMotif::ShopNowTag => {
+            c.fill_rect(s * 0.14, cy - s * 0.14, s * 0.86, cy + s * 0.14, col);
+            c.fill_circle(s * 0.26, cy, s * 0.06, white);
+            c.fill_rect(s * 0.36, cy - s * 0.03, s * 0.78, cy + s * 0.03, white);
+        }
+        StickerVisualMotif::GiftRibbon => {
+            c.fill_rect(s * 0.22, s * 0.30, s * 0.78, s * 0.78, col);
+            c.fill_rect(cx - s * 0.04, s * 0.30, cx + s * 0.04, s * 0.78, gold);
+            c.fill_rect(s * 0.22, cy - s * 0.02, s * 0.78, cy + s * 0.06, gold);
+            c.stroke_circle(cx - s * 0.10, s * 0.24, s * 0.08, s * 0.025, gold);
+            c.stroke_circle(cx + s * 0.10, s * 0.24, s * 0.08, s * 0.025, gold);
+        }
+        StickerVisualMotif::SantaHat => {
+            c.draw_segment(cx, s * 0.20, s * 0.26, s * 0.64, s * 0.10, col);
+            c.draw_segment(cx, s * 0.20, s * 0.74, s * 0.64, s * 0.10, col);
+            c.fill_rect(s * 0.20, s * 0.62, s * 0.80, s * 0.76, white);
+            c.fill_circle(s * 0.66, s * 0.22, s * 0.07, white);
+        }
+        StickerVisualMotif::CandleGlow => {
+            c.fill_circle(cx, cy - s * 0.16, s * 0.14, [248, 198, 72, 110]);
+            c.fill_rect(cx - s * 0.11, cy - s * 0.04, cx + s * 0.11, cy + s * 0.30, [246, 238, 224, 255]);
+            c.fill_circle(cx, cy - s * 0.15, s * 0.065, col);
+        }
+        StickerVisualMotif::Snowflake => {
+            for i in 0..3 {
+                let a = (i as f32) * std::f32::consts::PI / 3.0;
+                let dx = a.cos() * s * 0.30;
+                let dy = a.sin() * s * 0.30;
+                c.draw_segment(cx - dx, cy - dy, cx + dx, cy + dy, s * 0.03, col);
+            }
+            c.fill_circle(cx, cy, s * 0.06, col);
+        }
+        StickerVisualMotif::WeatherSun => {
+            c.fill_circle(cx, cy, s * 0.19, col);
+            for i in 0..8 {
+                let a = (i as f32) * std::f32::consts::TAU / 8.0;
+                c.draw_segment(
+                    cx + a.cos() * s * 0.24,
+                    cy + a.sin() * s * 0.24,
+                    cx + a.cos() * s * 0.34,
+                    cy + a.sin() * s * 0.34,
+                    s * 0.024,
+                    col,
+                );
+            }
+            c.fill_rect(cx - s * 0.12, cy - s * 0.04, cx - s * 0.02, cy + s * 0.04, dark);
+            c.fill_rect(cx + s * 0.02, cy - s * 0.04, cx + s * 0.12, cy + s * 0.04, dark);
+        }
+        StickerVisualMotif::WeatherCloud => {
+            c.fill_circle(cx - s * 0.14, cy + s * 0.04, s * 0.14, col);
+            c.fill_circle(cx, cy - s * 0.05, s * 0.17, col);
+            c.fill_circle(cx + s * 0.14, cy + s * 0.04, s * 0.13, col);
+            c.fill_rect(cx - s * 0.18, cy + s * 0.03, cx + s * 0.18, cy + s * 0.18, col);
+        }
+        StickerVisualMotif::AnimalPuppy | StickerVisualMotif::AnimalCat => {
+            c.fill_circle(cx - s * 0.22, cy - s * 0.08, s * 0.10, col);
+            c.fill_circle(cx + s * 0.22, cy - s * 0.08, s * 0.10, col);
+            c.fill_circle(cx, cy, s * 0.24, col);
+            c.fill_circle(cx - s * 0.09, cy - s * 0.03, s * 0.035, dark);
+            c.fill_circle(cx + s * 0.09, cy - s * 0.03, s * 0.035, dark);
+            c.fill_circle(cx, cy + s * 0.04, s * 0.04, [242, 114, 146, 255]);
+        }
+        StickerVisualMotif::PandaWave => {
+            c.fill_circle(cx - s * 0.20, cy - s * 0.18, s * 0.09, dark);
+            c.fill_circle(cx + s * 0.20, cy - s * 0.18, s * 0.09, dark);
+            c.fill_circle(cx, cy, s * 0.24, col);
+            c.fill_circle(cx - s * 0.09, cy - s * 0.03, s * 0.06, dark);
+            c.fill_circle(cx + s * 0.09, cy - s * 0.03, s * 0.06, dark);
+            c.fill_circle(cx + s * 0.26, cy + s * 0.08, s * 0.07, dark);
+        }
+        StickerVisualMotif::PixelCandy => {
+            let bs = s * 0.11;
+            for step in 0..5 {
+                let bx = cx - s * 0.22 + (step as f32) * s * 0.09;
+                let by = cy + s * 0.18 - (step as f32) * s * 0.09;
+                c.fill_rect(bx, by, bx + bs, by + bs, if step % 2 == 0 { col } else { white });
+            }
+        }
+        StickerVisualMotif::MusicNote => {
+            c.fill_circle(cx - s * 0.14, cy + s * 0.16, s * 0.085, col);
+            c.fill_circle(cx + s * 0.14, cy + s * 0.11, s * 0.085, col);
+            c.draw_segment(cx - s * 0.08, cy + s * 0.16, cx - s * 0.08, cy - s * 0.20, s * 0.035, col);
+            c.draw_segment(cx + s * 0.20, cy + s * 0.11, cx + s * 0.20, cy - s * 0.24, s * 0.035, col);
+            c.draw_segment(cx - s * 0.08, cy - s * 0.20, cx + s * 0.20, cy - s * 0.24, s * 0.045, col);
+        }
+        StickerVisualMotif::SpeechBubble => {
+            c.fill_rect(s * 0.20, s * 0.28, s * 0.80, s * 0.64, col);
+            c.draw_segment(s * 0.32, s * 0.64, s * 0.26, s * 0.78, s * 0.045, col);
+            for dx in [-s * 0.14, 0.0, s * 0.14] {
+                c.fill_circle(cx + dx, cy - s * 0.04, s * 0.038, dark);
+            }
+        }
+        StickerVisualMotif::FilmFrame => {
+            let sw = s * 0.03;
+            c.draw_segment(s * 0.20, s * 0.26, s * 0.80, s * 0.26, sw, col);
+            c.draw_segment(s * 0.80, s * 0.26, s * 0.80, s * 0.74, sw, col);
+            c.draw_segment(s * 0.80, s * 0.74, s * 0.20, s * 0.74, sw, col);
+            c.draw_segment(s * 0.20, s * 0.74, s * 0.20, s * 0.26, sw, col);
+            c.stroke_circle(cx, cy, s * 0.14, sw * 0.7, col);
+        }
+        StickerVisualMotif::SparkleFrame => {
+            c.fill_rect(s * 0.24, s * 0.18, s * 0.76, s * 0.82, white);
+            c.fill_rect(s * 0.28, s * 0.22, s * 0.72, s * 0.68, [36, 118, 136, 255]);
+            c.fill_circle(s * 0.70, s * 0.22, s * 0.07, gold);
         }
     }
     c.px
