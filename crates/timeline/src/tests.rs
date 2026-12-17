@@ -4168,3 +4168,37 @@ fn full_filter_catalog_covers_all_32_categories_and_search_works() {
         Some("Cold Thriller")
     );
 }
+
+#[test]
+fn clip_active_filter_meta_inherits_across_split_and_emits_badge() {
+    let mut clip = crate::clip::TimelineClip {
+        id: 1,
+        media_id: 1,
+        track_index: 0,
+        start_secs: 0.0,
+        trim_in_secs: 0.0,
+        trim_out_secs: 4.0,
+        transform: capcut_core::editor::VideoTransform::default(),
+        transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+        blend: capcut_core::editor::VideoBlendSettings::default(),
+        volume_db: 0.0,
+        disabled: false,
+        quick_tools: crate::clip::ClipQuickTools::default(),
+        meta: crate::clip::ClipExtendedMeta::default(),
+    };
+    assert!(!clip.has_active_effects());
+
+    clip.meta.active_filter = Some(crate::clip::ClipFilterSpec {
+        preset_id: "flt_aqua_film".to_owned(),
+        title: "Aqua Film".to_owned(),
+        intensity_pct: 75.0,
+    });
+    assert!(clip.has_active_effects());
+    assert!(clip.active_effect_badges().contains(&"Aqua Film"));
+
+    let split_meta = clip.meta.clone_for_split();
+    assert_eq!(
+        split_meta.active_filter.as_ref().map(|f| f.title.as_str()),
+        Some("Aqua Film")
+    );
+}
