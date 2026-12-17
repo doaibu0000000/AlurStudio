@@ -4273,3 +4273,38 @@ fn filters_workspace_navigation_favorites_apply_intensity_and_undo_work() {
         .active_filter
         .is_some());
 }
+
+#[test]
+fn primary_template_catalog_covers_for_you_through_velocity() {
+    use capcut_core::editor::{
+        TemplateClipsFilter, TemplateDurationFilter, TemplateOrientationFilter, TemplateTreeChild,
+    };
+
+    let covered = [
+        TemplateTreeChild::ForYou,
+        TemplateTreeChild::Spark,
+        TemplateTreeChild::Seedance2,
+        TemplateTreeChild::Selfie,
+        TemplateTreeChild::KehidupanSehariHari,
+        TemplateTreeChild::Travel,
+        TemplateTreeChild::LirikIrama,
+        TemplateTreeChild::Pro,
+        TemplateTreeChild::Velocity,
+    ];
+    for cat in covered {
+        assert!(
+            TEMPLATE_CATALOG_PRIMARY
+                .iter()
+                .any(|item| item.matches_filters(
+                    Some(cat),
+                    "",
+                    TemplateOrientationFilter::All,
+                    TemplateClipsFilter::NoLimit,
+                    TemplateDurationFilter::NoLimit,
+                )),
+            "missing template category {cat:?}"
+        );
+    }
+    assert_eq!(TEMPLATE_CATALOG_PRIMARY[0].title, "EPIC TRANSITION");
+    assert!(TEMPLATE_CATALOG_PRIMARY[0].featured);
+}
