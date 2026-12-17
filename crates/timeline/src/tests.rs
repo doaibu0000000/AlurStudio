@@ -3988,3 +3988,36 @@ fn transition_catalog_covers_all_18_categories_and_search_matches_capcut_10() {
         Some("Pisces Card")
     );
 }
+
+#[test]
+fn clip_in_transition_meta_and_normalized_progress_window_work() {
+    let mut clip = crate::clip::TimelineClip {
+        id: 1,
+        media_id: 1,
+        track_index: 0,
+        start_secs: 2.0,
+        trim_in_secs: 0.0,
+        trim_out_secs: 4.0,
+        transform: capcut_core::editor::VideoTransform::default(),
+        transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+        blend: capcut_core::editor::VideoBlendSettings::default(),
+        volume_db: 0.0,
+        disabled: false,
+        quick_tools: crate::clip::ClipQuickTools::default(),
+        meta: crate::clip::ClipExtendedMeta::default(),
+    };
+    assert!(!clip.has_active_effects());
+    assert!(clip.transition_progress_at(2.1).is_none());
+
+    clip.meta.in_transition = Some(crate::clip::ClipTransitionSpec {
+        preset_id: "tr_card_spin".to_owned(),
+        title: "Card Spin".to_owned(),
+        duration_secs: 0.8,
+    });
+    assert!(clip.has_active_effects());
+    let (tr, t0) = clip.transition_progress_at(2.4).expect("inside transition window");
+    assert_eq!(tr.title, "Card Spin");
+    assert!((t0 - 0.5).abs() < 1e-4);
+    assert!(clip.transition_progress_at(3.5).is_none());
+    assert!(clip.meta.clone_for_split().in_transition.is_none());
+}
