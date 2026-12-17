@@ -13488,3 +13488,100 @@ fn capcut_10_text_tracking_start_worker_applies_keyframes_and_status() {
     assert!(ts.tracking_applied, "Start tracking must commit keyframes and set tracking_applied");
     assert!(ts.tracking_keyframes.len() >= 4, "Start tracking must emit multiple tracking keyframes");
 }
+
+#[test]
+fn capcut_10_text_tracking_player_canvas_follows_tracked_target() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTrackingFollow", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_motion_tracking_mode(::timeline::TextTrackingMode::MotionTracking);
+        ts.tracking_scale_enabled = true;
+        ts.apply_motion_tracking_keyframes(vec![
+            ::timeline::TextMotionTrackKeyframe {
+                time_secs: 0.0,
+                pos_offset_norm: [0.0, 0.0],
+                scale_mul: 1.0,
+            },
+            ::timeline::TextMotionTrackKeyframe {
+                time_secs: 3.0,
+                pos_offset_norm: [0.20, -0.10],
+                scale_mul: 1.40,
+            },
+        ]);
+    }
+
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let render_at = |t: f64, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        st.timeline_playhead_secs = t;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut layouts = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+            layouts = super::player::resolve_active_caption_box_layouts(
+                ui.painter(),
+                player_rect,
+                t,
+                st,
+            );
+        });
+        out.textures_delta.clear();
+        layouts
+    };
+
+    let l0 = render_at(0.0, &mut st, &mut ui_st, &mut ct);
+    let l15 = render_at(1.5, &mut st, &mut ui_st, &mut ct);
+    let l30 = render_at(3.0, &mut st, &mut ui_st, &mut ct);
+    assert_eq!(l0.len(), 1);
+    let r0 = l0[0].draw_rect;
+    let r15 = l15[0].draw_rect;
+    let r30 = l30[0].draw_rect;
+    assert!(
+        (r15.center().x - (r0.center().x + 64.0)).abs() <= 2.5,
+        "midpoint tracking X must move ~+64px (r0={:?}, r15={:?})",
+        r0.center(),
+        r15.center()
+    );
+    assert!(
+        (r15.center().y - (r0.center().y - 18.0)).abs() <= 2.5,
+        "midpoint tracking Y must move ~-18px (r0={:?}, r15={:?})",
+        r0.center(),
+        r15.center()
+    );
+    assert!(
+        (r30.center().x - (r0.center().x + 128.0)).abs() <= 2.5,
+        "end tracking X must move ~+128px (r0={:?}, r30={:?})",
+        r0.center(),
+        r30.center()
+    );
+    assert!(
+        r30.width() > r0.width() * 1.25,
+        "tracking_scale_enabled=true must enlarge text box width (r0_w={}, r30_w={})",
+        r0.width(),
+        r30.width()
+    );
+
+    if let Some(clip) = st.selected_text_clip_mut() {
+        if let Some(ref mut ts) = clip.text_style {
+            ts.tracking_scale_enabled = false;
+        }
+    }
+    let l30_no_scale = render_at(3.0, &mut st, &mut ui_st, &mut ct);
+    let r30_ns = l30_no_scale[0].draw_rect;
+    assert!(
+        (r30_ns.center().x - r30.center().x).abs() <= 2.0,
+        "disabling Scale must preserve position follow"
+    );
+    assert!(
+        (r30_ns.width() - r0.width()).abs() <= 2.0,
+        "disabling Scale must revert box width back to unscaled size"
+    );
+}
