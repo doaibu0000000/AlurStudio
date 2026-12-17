@@ -2241,6 +2241,17 @@ pub const TEXT_ANIMATION_PRESETS: &[TextAnimationSpec] = &[
         default_duration_secs: 0.8,
     },
     TextAnimationSpec {
+        id: "in_liquid_strands",
+        name: "Liquid Strands",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::LiquidDrop,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "liquid strands drip melt fluid reveal",
+        accent_rgba: [255, 118, 72, 255],
+        default_duration_secs: 0.7,
+    },
+    TextAnimationSpec {
         id: "in_funny_pop_in",
         name: "Funny Pop-In",
         kind: TextAnimationKind::In,

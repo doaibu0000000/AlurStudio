@@ -877,8 +877,79 @@ pub(super) fn paint_text_animation_art(
             painter.text(center, egui::Align2::CENTER_CENTER, "ABC1~", font, Color32::WHITE);
             paint_diamond_sparkle(painter, center + Vec2::new(14.0, -6.0), 3.6, accent);
         }
-        _ => {
-            painter.text(center + Vec2::new(1.2, 1.2), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+        TextAnimationMotion::RadarPulse => {
+            painter.circle_stroke(center, 11.0, Stroke::new(1.1, soft));
+            painter.circle_stroke(center, 16.5, Stroke::new(0.9, mist));
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, accent);
+        }
+        TextAnimationMotion::FlickerGlow => {
+            painter.rect_filled(
+                Rect::from_center_size(center, Vec2::new(cr.width() * 0.72, 14.0)),
+                CornerRadius::same(6),
+                mist,
+            );
+            painter.text(center + Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, accent);
+        }
+        TextAnimationMotion::FireBurn => {
+            for (dx, dy, rad) in [(-14.0, -9.0, 1.5), (-2.0, -11.0, 1.8), (11.0, -8.5, 1.4)] {
+                painter.circle_filled(center + Vec2::new(dx, dy), rad, accent);
+            }
+            painter.text(center + Vec2::new(0.0, 1.2), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), accent);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::ScanlineWarp => {
+            painter.line_segment(
+                [Pos2::new(center.x + 2.0, center.y - 10.0), Pos2::new(center.x + 2.0, center.y + 10.0)],
+                Stroke::new(1.4, accent),
+            );
+            painter.text(
+                Pos2::new(center.x - 8.0, center.y),
+                egui::Align2::CENTER_CENTER,
+                "AB|",
+                font,
+                Color32::WHITE,
+            );
+        }
+        TextAnimationMotion::HeartBurst => {
+            for (dx, dy, rad) in [(-14.0, -9.0, 2.2), (12.0, -8.0, 2.0), (-8.0, -11.0, 1.6), (4.0, -10.0, 1.8)] {
+                painter.circle_filled(center + Vec2::new(dx, dy), rad, accent);
+            }
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::SlideLeft
+        | TextAnimationMotion::SlideRight
+        | TextAnimationMotion::SlideUp
+        | TextAnimationMotion::SlideDown
+        | TextAnimationMotion::LiquidDrop => {
+            let trail = match spec.motion {
+                TextAnimationMotion::SlideLeft => Vec2::new(6.0, 0.0),
+                TextAnimationMotion::SlideRight => Vec2::new(-6.0, 0.0),
+                TextAnimationMotion::SlideUp => Vec2::new(0.0, 5.0),
+                _ => Vec2::new(0.0, -5.0),
+            };
+            painter.text(center + trail, egui::Align2::CENTER_CENTER, "ABC123", font.clone(), mist);
+            painter.text(center + trail * 0.5, egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::SwingTilt => {
+            painter.line_segment(
+                [Pos2::new(center.x, center.y - 12.0), center],
+                Stroke::new(0.9, mist),
+            );
+            painter.circle_filled(Pos2::new(center.x, center.y - 12.0), 1.6, accent);
+            painter.text(center + Vec2::new(0.0, 2.0), egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::FloatDrift => {
+            painter.line_segment(
+                [center + Vec2::new(-16.0, 9.0), center + Vec2::new(16.0, 9.0)],
+                Stroke::new(1.2, soft),
+            );
+            painter.text(center + Vec2::new(0.0, -2.5), egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::OrbitSpin => {
+            painter.circle_stroke(center, 14.5, Stroke::new(1.0, soft));
+            painter.circle_filled(center + Vec2::new(14.5, 0.0), 2.0, accent);
             painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
         }
     }
