@@ -22050,3 +22050,36 @@ fn capcut_10_sticker_card_artwork_renders_every_motif_cleanly() {
     assert!(out.shapes.len() >= motifs.len() * 2);
     out.textures_delta.clear();
 }
+
+#[test]
+fn capcut_10_sticker_rgba_rasterizer_produces_distinct_pngs_across_motifs() {
+    let smpte = super::sticker_raster::ensure_sticker_png(
+        "test_pr6_smpte",
+        ::timeline::StickerVisualMotif::SmpteColorBars,
+        [0, 214, 230],
+    )
+    .expect("smpte png");
+    let blossom = super::sticker_raster::ensure_sticker_png(
+        "test_pr6_blossom",
+        ::timeline::StickerVisualMotif::CherryBlossom,
+        [248, 152, 194],
+    )
+    .expect("blossom png");
+    let chef = super::sticker_raster::ensure_sticker_png(
+        "test_pr6_chef",
+        ::timeline::StickerVisualMotif::EmojiChef,
+        [250, 206, 58],
+    )
+    .expect("chef png");
+
+    let b1 = std::fs::read(&smpte.0).unwrap();
+    let b2 = std::fs::read(&blossom.0).unwrap();
+    let b3 = std::fs::read(&chef.0).unwrap();
+    assert!(b1.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_ne!(b1, b2);
+    assert_ne!(b2, b3);
+    assert_ne!(b1, b3);
+    let _ = std::fs::remove_file(&smpte.0);
+    let _ = std::fs::remove_file(&blossom.0);
+    let _ = std::fs::remove_file(&chef.0);
+}
