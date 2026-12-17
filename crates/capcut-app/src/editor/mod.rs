@@ -65,6 +65,7 @@ mod timeline_context_workers;
 mod timeline_layout;
 mod timeline_toolbar;
 mod titlebar;
+mod transitions_panel_ui;
 mod video_basic_render;
 mod video_basic_workers;
 #[cfg(test)]
@@ -539,6 +540,7 @@ pub struct EditorUiState {
     pub audio_tree_scroll_y: f32,
     pub sticker_tree_scroll_y: f32,
     pub effects_tree_scroll_y: f32,
+    pub transition_tree_scroll_y: f32,
     pub default_text_card_selected: bool,
     pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
