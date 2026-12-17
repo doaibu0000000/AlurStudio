@@ -2036,12 +2036,14 @@ pub(super) fn resolve_active_caption_box_layouts(
             playhead_secs,
             style,
         );
-        let scale = (clip.effective_scale(style) * anim_frame.scale_mul)
+        let (track_off, track_scale) =
+            ::timeline::evaluate_text_motion_tracking(style, playhead_secs);
+        let scale = (clip.effective_scale(style) * anim_frame.scale_mul * track_scale)
             .clamp(::timeline::CAPTION_SCALE_MIN * 0.4, ::timeline::CAPTION_SCALE_MAX * 1.6);
         let base_pos = clip.effective_pos_offset(style);
         let pos_offset_norm = [
-            base_pos[0] + anim_frame.offset_norm[0],
-            base_pos[1] + anim_frame.offset_norm[1],
+            base_pos[0] + anim_frame.offset_norm[0] + track_off[0],
+            base_pos[1] + anim_frame.offset_norm[1] + track_off[1],
         ];
         let fixed_width_norm = clip.effective_fixed_width_norm(style);
         let rotation_deg = clip.effective_rotation_deg(style) + anim_frame.rotation_delta_deg;
