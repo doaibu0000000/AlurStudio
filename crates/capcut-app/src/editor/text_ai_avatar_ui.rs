@@ -15,8 +15,8 @@ use eframe::egui::{
 use timeline::{
     AI_AVATAR_BG_COLORS, AI_AVATAR_BG_IMAGES, AI_AVATAR_CATEGORIES, AI_AVATAR_PRESETS,
     AiAvatarBackground, AiAvatarBgImageSpec, AiAvatarCategory, AiAvatarFrameMode,
-    AiAvatarPresetSpec, CustomAiAvatarSource, EditorWorkspaceState, filter_ai_avatars_by_category,
-    find_ai_avatar,
+    AiAvatarPresetSpec, CustomAiAvatarSource, EditorWorkspaceState, TEXT_TO_SPEECH_VOICES,
+    filter_ai_avatars_by_category, find_ai_avatar, find_ai_avatar_bg_image, find_tts_voice,
 };
 
 use crate::app::rgb;
@@ -57,6 +57,7 @@ pub(super) struct TextAiAvatarUiState {
     pub video_wizard_path: String,
     pub downloaded_ids: HashSet<String>,
     pub grid_scroll_y: f32,
+    pub speech_scroll_y: f32,
 }
 
 impl Default for TextAiAvatarUiState {
@@ -83,6 +84,7 @@ impl Default for TextAiAvatarUiState {
             video_wizard_path: String::new(),
             downloaded_ids: HashSet::new(),
             grid_scroll_y: 0.0,
+            speech_scroll_y: 0.0,
         }
     }
 }
@@ -98,10 +100,10 @@ pub(super) fn show_caption_ai_avatar_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
-    _ui_state: &mut EditorUiState,
+    ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
-    _now: f64,
+    now: f64,
 ) {
     let pad_x = 14.0;
     let left_x = (body_rect.min.x + pad_x).round();
@@ -149,6 +151,7 @@ pub(super) fn show_caption_ai_avatar_tab(
     if s2_resp.clicked() {
         av_st.step = AiAvatarWizardStep::AddSpeech;
         av_st.category_drawer_open = false;
+        ensure_selected_avatar_voice(state);
     }
 
     let sep_y = (step_y + 28.0).round();
@@ -363,32 +366,76 @@ pub(super) fn show_caption_ai_avatar_tab(
             av_st.grid_scroll_y = av_st.grid_scroll_y.clamp(0.0, max_s);
         }
     } else {
-        cleartype_text.paint_left_center_w(
+        let step2_vp = Rect::from_min_max(
+            Pos2::new(left_x, content_top),
+            Pos2::new(right_x, (footer_rect.min.y - 6.0).max(content_top + 40.0)),
+        );
+        paint_step2_add_speech_section(
             ui,
-            Pos2::new(left_x, content_top + 10.0),
-            "Speech script & voice",
-            11.5,
-            CtWeight::SemiBold,
-            Color32::WHITE,
+            step2_vp,
+            state,
+            &mut av_st,
+            cleartype_text,
             panel_bg,
         );
     }
 
-    // Bottom footer separator + cyan CTA (`Next` / `Generate`, `ins_001.png`).
+    // Bottom footer separator + navigation / cyan CTA (`Next` / `Back` + `Generate`, `ins_001.png`).
     ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
     ui.painter().line_segment(
         [footer_rect.min, Pos2::new(footer_rect.max.x, footer_rect.min.y)],
         Stroke::new(1.0, Color32::from_rgb(0x2C, 0x2C, 0x30)),
     );
+    let is_step1 = av_st.step == AiAvatarWizardStep::ChooseAvatar;
+    let generating = super::tts_worker::is_generate_tts_in_flight(ui.ctx());
+    let cta_w = if is_step1 {
+        68.0
+    } else if generating {
+        92.0
+    } else {
+        76.0
+    };
     let cta_r = Rect::from_min_size(
-        Pos2::new((right_x - 68.0).round(), (footer_rect.center().y - 13.0).round()),
-        Vec2::new(68.0, 26.0),
+        Pos2::new((right_x - cta_w).round(), (footer_rect.center().y - 13.0).round()),
+        Vec2::new(cta_w, 26.0),
     );
+    if !is_step1 {
+        let back_r = Rect::from_min_size(
+            Pos2::new((cta_r.min.x - 76.0).round(), cta_r.min.y),
+            Vec2::new(68.0, 26.0),
+        );
+        let back_resp = ui.interact(back_r, egui::Id::NULL.with("ed_av_footer_back"), Sense::click());
+        if back_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let back_bg = if back_resp.hovered() {
+            Color32::from_rgb(0x3D, 0x3D, 0x44)
+        } else {
+            Color32::from_rgb(0x2F, 0x2F, 0x35)
+        };
+        ui.painter().rect_filled(back_r, CornerRadius::same(6), back_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            back_r.center(),
+            "Back",
+            11.0,
+            CtWeight::SemiBold,
+            Color32::from_rgb(0xE0, 0xE0, 0xE8),
+            back_bg,
+        );
+        if back_resp.clicked() {
+            av_st.step = AiAvatarWizardStep::ChooseAvatar;
+        }
+    }
+
     let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_footer_cta"), Sense::click());
-    if cta_resp.hovered() {
+    let cta_enabled = is_step1 || !generating;
+    if cta_enabled && cta_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let cta_bg = if cta_resp.hovered() {
+    let cta_bg = if !cta_enabled {
+        Color32::from_rgb(0x1E, 0x3C, 0x3F)
+    } else if cta_resp.hovered() {
         rgb(EditorPalette::BRAND_CYAN_HOVER)
     } else {
         cyan
@@ -397,15 +444,37 @@ pub(super) fn show_caption_ai_avatar_tab(
     cleartype_text.paint_center_w(
         ui,
         cta_r.center(),
-        if av_st.step == AiAvatarWizardStep::ChooseAvatar { "Next" } else { "Generate" },
+        if is_step1 {
+            "Next"
+        } else if generating {
+            "Generating..."
+        } else {
+            "Generate"
+        },
         11.0,
         CtWeight::SemiBold,
-        Color32::from_rgb(0x0E, 0x16, 0x18),
+        if cta_enabled {
+            Color32::from_rgb(0x0E, 0x16, 0x18)
+        } else {
+            Color32::from_rgb(0x6C, 0x86, 0x8A)
+        },
         cta_bg,
     );
-    if cta_resp.clicked() && av_st.step == AiAvatarWizardStep::ChooseAvatar {
-        av_st.step = AiAvatarWizardStep::AddSpeech;
-        av_st.category_drawer_open = false;
+    if cta_enabled && cta_resp.clicked() {
+        if is_step1 {
+            av_st.step = AiAvatarWizardStep::AddSpeech;
+            av_st.category_drawer_open = false;
+            ensure_selected_avatar_voice(state);
+        } else {
+            ensure_selected_avatar_voice(state);
+            if let Some(clip) = state.selected_text_clip_mut() {
+                let st = clip
+                    .text_style
+                    .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                st.ai_avatar_applied = true;
+            }
+            super::tts_worker::start_generate_tts_speech(ui.ctx(), state, ui_state, true, now);
+        }
     }
 
     if av_st.notice_modal_open {
@@ -1680,21 +1749,22 @@ fn paint_custom_bg_color_popover(
         });
 }
 
-/// Paints a studio interior backdrop artwork (used inside `Background > Images` and Player).
-pub(super) fn paint_bg_image_thumbnail(
+/// Paints a studio interior backdrop artwork inside `rect` with configurable corner rounding.
+pub(super) fn paint_bg_image_rect(
     painter: &egui::Painter,
     rect: Rect,
     spec: &AiAvatarBgImageSpec,
+    corner: CornerRadius,
 ) {
     let wall = Color32::from_rgb(spec.wall_rgb[0], spec.wall_rgb[1], spec.wall_rgb[2]);
     let accent = Color32::from_rgb(spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2]);
     let floor = Color32::from_rgb(spec.floor_rgb[0], spec.floor_rgb[1], spec.floor_rgb[2]);
-    painter.rect_filled(rect, CornerRadius::same(7), wall);
+    painter.rect_filled(rect, corner, wall);
     let floor_r = Rect::from_min_max(
         Pos2::new(rect.min.x, rect.min.y + rect.height() * 0.68),
         rect.max,
     );
-    painter.rect_filled(floor_r, CornerRadius::same(4), floor);
+    painter.rect_filled(floor_r, corner, floor);
     let win_r = Rect::from_min_size(
         Pos2::new(rect.min.x + rect.width() * 0.14, rect.min.y + rect.height() * 0.14),
         Vec2::new(rect.width() * 0.34, rect.height() * 0.42),
@@ -1705,6 +1775,15 @@ pub(super) fn paint_bg_image_thumbnail(
         Vec2::new(rect.width() * 0.32, rect.height() * 0.24),
     );
     painter.rect_filled(desk_r, CornerRadius::same(3), floor);
+}
+
+/// Paints a studio interior backdrop thumbnail inside `Background > Images` cards.
+pub(super) fn paint_bg_image_thumbnail(
+    painter: &egui::Painter,
+    rect: Rect,
+    spec: &AiAvatarBgImageSpec,
+) {
+    paint_bg_image_rect(painter, rect, spec, CornerRadius::same(7));
 }
 
 #[derive(Default)]
@@ -2465,17 +2544,75 @@ fn paint_create_video_avatar_wizard_modal(
                                 .text_color(Color32::WHITE),
                         );
                     });
+                    let c_chk_r = Rect::from_min_size(Pos2::new(bx0, body_top + 112.0), Vec2::splat(16.0));
+                    let c_chk_resp = ui.interact(
+                        c_chk_r,
+                        egui::Id::NULL.with("ed_av_vwiz_consent_chk"),
+                        Sense::click(),
+                    );
+                    if c_chk_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().rect_filled(
+                        c_chk_r,
+                        CornerRadius::same(4),
+                        if av_st.video_wizard_consent_checked {
+                            cyan
+                        } else {
+                            Color32::from_rgb(0x28, 0x28, 0x2E)
+                        },
+                    );
+                    ui.painter().rect_stroke(
+                        c_chk_r,
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, if av_st.video_wizard_consent_checked { cyan } else { Color32::from_rgb(0x55, 0x55, 0x62) }),
+                        StrokeKind::Inside,
+                    );
+                    if av_st.video_wizard_consent_checked {
+                        let tc = c_chk_r.center();
+                        ui.painter().line_segment(
+                            [Pos2::new(tc.x - 3.5, tc.y), Pos2::new(tc.x - 1.0, tc.y + 3.0)],
+                            Stroke::new(1.6, Color32::from_rgb(0x0E, 0x16, 0x18)),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(tc.x - 1.0, tc.y + 3.0), Pos2::new(tc.x + 4.0, tc.y - 3.0)],
+                            Stroke::new(1.6, Color32::from_rgb(0x0E, 0x16, 0x18)),
+                        );
+                    }
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(c_chk_r.max.x + 8.0, c_chk_r.center().y),
+                        "I confirm speaker voice & likeness authorization for this custom avatar.",
+                        10.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xB4, 0xB4, 0xBE),
+                        mbg,
+                    );
+                    if c_chk_resp.clicked() {
+                        av_st.video_wizard_consent_checked = !av_st.video_wizard_consent_checked;
+                    }
+
                     let back_r = Rect::from_min_size(Pos2::new(bx1 - 160.0, footer_y + 4.0), Vec2::new(72.0, 28.0));
                     let next_r = Rect::from_min_size(Pos2::new(bx1 - 76.0, footer_y + 4.0), Vec2::new(76.0, 28.0));
                     let back_resp = ui.interact(back_r, egui::Id::NULL.with("ed_av_vwiz_back1"), Sense::click());
                     let next_resp = ui.interact(next_r, egui::Id::NULL.with("ed_av_vwiz_next1"), Sense::click());
+                    let consent_ok = av_st.video_wizard_consent_checked;
                     ui.painter().rect_filled(back_r, CornerRadius::same(6), Color32::from_rgb(0x36, 0x36, 0x3C));
                     cleartype_text.paint_center_w(ui, back_r.center(), "Back", 11.0, CtWeight::SemiBold, Color32::WHITE, Color32::from_rgb(0x36, 0x36, 0x3C));
-                    ui.painter().rect_filled(next_r, CornerRadius::same(6), cyan);
-                    cleartype_text.paint_center_w(ui, next_r.center(), "Next", 11.0, CtWeight::SemiBold, Color32::from_rgb(0x0E, 0x16, 0x18), cyan);
+                    let nbg = if consent_ok { cyan } else { Color32::from_rgb(0x2B, 0x4A, 0x4F) };
+                    ui.painter().rect_filled(next_r, CornerRadius::same(6), nbg);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        next_r.center(),
+                        "Next",
+                        11.0,
+                        CtWeight::SemiBold,
+                        if consent_ok { Color32::from_rgb(0x0E, 0x16, 0x18) } else { Color32::from_rgb(0x6C, 0x86, 0x8A) },
+                        nbg,
+                    );
                     if back_resp.clicked() {
                         av_st.video_wizard_step = 0;
-                    } else if next_resp.clicked() {
+                    } else if consent_ok && next_resp.clicked() {
                         av_st.video_wizard_step = 2;
                     }
                 }
@@ -2534,4 +2671,479 @@ fn paint_create_video_avatar_wizard_modal(
                 av_st.video_wizard_step = 0;
             }
         });
+}
+
+fn custom_avatar_fallback_spec() -> AiAvatarPresetSpec {
+    AiAvatarPresetSpec {
+        id: "custom_avatar",
+        name: "Custom Avatar",
+        bg_rgb: [0x2A, 0x35, 0x48],
+        skin_rgb: [0xD9, 0xA4, 0x82],
+        hair_rgb: [0x24, 0x22, 0x2A],
+        outfit_rgb: [0x38, 0x62, 0x7E],
+        has_glasses: false,
+        has_hijab: false,
+        is_stylized: false,
+        female: false,
+        default_voice_id: "adam_narration",
+        categories: &[],
+    }
+}
+
+fn resolve_ai_avatar_default_voice(preset_id: Option<&str>) -> &'static str {
+    if let Some(pid) = preset_id {
+        if let Some(preset) = find_ai_avatar(pid) {
+            if let Some(v) = find_tts_voice(preset.default_voice_id) {
+                return v.id;
+            }
+        }
+    }
+    TEXT_TO_SPEECH_VOICES
+        .first()
+        .map_or("adam_narration", |v| v.id)
+}
+
+fn ensure_selected_avatar_voice(state: &mut EditorWorkspaceState) {
+    if let Some(clip) = state.selected_text_clip_mut() {
+        let st = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        if st.tts_voice_id.is_none() && st.tts_custom_voice_id.is_none() {
+            let vid = resolve_ai_avatar_default_voice(st.ai_avatar_id.as_deref());
+            st.set_tts_voice(Some(vid));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_step2_add_speech_section(
+    ui: &mut egui::Ui,
+    vp: Rect,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) {
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    ensure_selected_avatar_voice(state);
+
+    let style_snap = state
+        .selected_text_clip()
+        .map(|c| c.effective_style(&state.caption_style));
+    let active_preset = style_snap
+        .as_ref()
+        .and_then(|s| s.ai_avatar_id.as_deref())
+        .and_then(find_ai_avatar);
+    let active_custom = style_snap
+        .as_ref()
+        .and_then(|s| s.ai_avatar_custom_id.as_deref())
+        .and_then(|cid| state.custom_ai_avatars.iter().find(|c| c.id == cid))
+        .cloned();
+    let frame_mode = style_snap
+        .as_ref()
+        .map_or(AiAvatarFrameMode::HalfBody, |s| s.ai_avatar_frame);
+    let active_voice_id = style_snap.as_ref().and_then(|s| s.tts_voice_id.clone());
+
+    // 1. Selected AI avatar summary pill (`Change` -> back to Step 1).
+    let card_r = Rect::from_min_size(vp.min, Vec2::new(vp.width(), 48.0));
+    let card_bg = Color32::from_rgb(0x23, 0x23, 0x27);
+    ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+    let thumb_r = Rect::from_min_size(Pos2::new(card_r.min.x + 6.0, card_r.min.y + 6.0), Vec2::splat(36.0));
+    if let Some(p) = active_preset {
+        paint_avatar_portrait(ui.painter(), thumb_r, p, false);
+    } else if active_custom.is_some() {
+        paint_avatar_portrait(ui.painter(), thumb_r, &custom_avatar_fallback_spec(), false);
+    } else {
+        ui.painter().rect_filled(thumb_r, CornerRadius::same(6), Color32::from_rgb(0x2E, 0x2E, 0x34));
+    }
+    let title = active_preset
+        .map(|p| p.name.to_owned())
+        .or_else(|| active_custom.as_ref().map(|c| c.name.clone()))
+        .unwrap_or_else(|| "No avatar selected".to_owned());
+    let title_disp = truncate_label(ui, cleartype_text, &title, 11.5, (vp.width() - 120.0).max(40.0), card_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(thumb_r.max.x + 10.0, card_r.min.y + 16.0),
+        &title_disp,
+        11.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        card_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(thumb_r.max.x + 10.0, card_r.min.y + 32.0),
+        &format!("Frame: {}", frame_mode.label()),
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x9E, 0x9E, 0xA8),
+        card_bg,
+    );
+    let chg_r = Rect::from_min_size(
+        Pos2::new(card_r.max.x - 62.0, card_r.center().y - 11.0),
+        Vec2::new(54.0, 22.0),
+    );
+    let chg_resp = ui.interact(chg_r, egui::Id::NULL.with("ed_av_step2_change"), Sense::click());
+    if chg_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let chg_bg = if chg_resp.hovered() {
+        Color32::from_rgb(0x3A, 0x3A, 0x40)
+    } else {
+        Color32::from_rgb(0x2F, 0x2F, 0x35)
+    };
+    ui.painter().rect_filled(chg_r, CornerRadius::same(5), chg_bg);
+    cleartype_text.paint_center_w(ui, chg_r.center(), "Change", 10.0, CtWeight::SemiBold, cyan, chg_bg);
+    if chg_resp.clicked() {
+        av_st.step = AiAvatarWizardStep::ChooseAvatar;
+    }
+
+    // 2. Speech script editor synced to the selected Text clip (`clip.text`).
+    let mut y = card_r.max.y + 12.0;
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(vp.min.x, y + 7.0),
+        "Speech script",
+        11.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        panel_bg,
+    );
+    let mut script_buf = state
+        .selected_text_clip()
+        .map(|c| c.text.clone())
+        .unwrap_or_default();
+    let count_lbl = format!("{}/500", script_buf.chars().count().min(500));
+    let count_w = cleartype_text.measure_width(
+        ui,
+        &count_lbl,
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x88, 0x88, 0x92),
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(vp.max.x - count_w, y + 7.0),
+        &count_lbl,
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0x88, 0x88, 0x92),
+        panel_bg,
+    );
+    y += 20.0;
+
+    let script_box = Rect::from_min_size(Pos2::new(vp.min.x, y), Vec2::new(vp.width(), 82.0));
+    let box_bg = Color32::from_rgb(0x25, 0x25, 0x29);
+    ui.painter().rect_filled(script_box, CornerRadius::same(7), box_bg);
+    ui.painter().rect_stroke(
+        script_box,
+        CornerRadius::same(7),
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3D)),
+        StrokeKind::Inside,
+    );
+    if let Some(clip) = state.selected_text_clip_mut() {
+        let ed_r = script_box.shrink2(Vec2::new(8.0, 6.0));
+        let mut changed = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(ed_r), |ui| {
+            let out = ui.add_sized(
+                ed_r.size(),
+                egui::TextEdit::multiline(&mut script_buf)
+                    .id(egui::Id::NULL.with("ed_av_step2_script"))
+                    .frame(egui::Frame::NONE)
+                    .hint_text("Enter speech script for AI avatar...")
+                    .font(FontId::new(11.0, FontFamily::Proportional))
+                    .text_color(Color32::WHITE),
+            );
+            changed = out.changed();
+        });
+        if changed {
+            if script_buf.chars().count() > 500 {
+                script_buf = script_buf.chars().take(500).collect();
+            }
+            clip.text = script_buf;
+        }
+    } else {
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(script_box.min.x + 10.0, script_box.center().y),
+            "Select a text clip on timeline to edit speech",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x88, 0x88, 0x92),
+            box_bg,
+        );
+    }
+
+    // 3. Voice selector list powered by `TEXT_TO_SPEECH_VOICES`.
+    y = script_box.max.y + 12.0;
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(vp.min.x, y + 7.0),
+        "Voice",
+        11.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        panel_bg,
+    );
+    let active_voice_lbl = active_voice_id
+        .as_deref()
+        .and_then(find_tts_voice)
+        .map_or("Default", |v| v.name);
+    let v_lbl_w = cleartype_text.measure_width(ui, active_voice_lbl, 10.5, CtWeight::SemiBold, cyan, panel_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(vp.max.x - v_lbl_w, y + 7.0),
+        active_voice_lbl,
+        10.5,
+        CtWeight::SemiBold,
+        cyan,
+        panel_bg,
+    );
+    y += 22.0;
+
+    let voice_vp = Rect::from_min_max(Pos2::new(vp.min.x, y), vp.max);
+    if !voice_vp.is_positive() {
+        return;
+    }
+    let row_h = 30.0_f32;
+    let row_gap = 4.0_f32;
+    let total_vh = (TEXT_TO_SPEECH_VOICES.len() as f32) * (row_h + row_gap);
+    let max_vs = (total_vh - voice_vp.height()).max(0.0);
+    if ui.rect_contains_pointer(voice_vp) {
+        let wy = ui.input(|i| i.smooth_scroll_delta.y);
+        if wy.abs() > 0.1 {
+            av_st.speech_scroll_y = (av_st.speech_scroll_y - wy * 0.85).clamp(0.0, max_vs);
+        }
+    }
+    av_st.speech_scroll_y = av_st.speech_scroll_y.clamp(0.0, max_vs);
+
+    let mut picked_voice_id: Option<&'static str> = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(voice_vp), |ui| {
+        ui.set_clip_rect(voice_vp);
+        for (idx, voice) in TEXT_TO_SPEECH_VOICES.iter().enumerate() {
+            let ry = (voice_vp.min.y - av_st.speech_scroll_y + (idx as f32) * (row_h + row_gap)).round();
+            let row_r = Rect::from_min_size(Pos2::new(voice_vp.min.x, ry), Vec2::new(voice_vp.width(), row_h));
+            if row_r.max.y < voice_vp.min.y || row_r.min.y > voice_vp.max.y {
+                continue;
+            }
+            let resp = ui.interact(
+                row_r.intersect(voice_vp),
+                egui::Id::NULL.with(("ed_av_step2_voice", idx)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let selected = active_voice_id.as_deref() == Some(voice.id);
+            let rbg = if selected {
+                Color32::from_rgb(0x28, 0x34, 0x38)
+            } else if resp.hovered() {
+                Color32::from_rgb(0x2C, 0x2C, 0x32)
+            } else {
+                Color32::from_rgb(0x23, 0x23, 0x27)
+            };
+            ui.painter().rect_filled(row_r, CornerRadius::same(6), rbg);
+            if selected {
+                ui.painter().rect_stroke(
+                    row_r,
+                    CornerRadius::same(6),
+                    Stroke::new(1.5, cyan),
+                    StrokeKind::Inside,
+                );
+            }
+            let dot_col = Color32::from_rgb(voice.avatar_rgb[0], voice.avatar_rgb[1], voice.avatar_rgb[2]);
+            ui.painter().circle_filled(Pos2::new(row_r.min.x + 14.0, row_r.center().y), 6.0, dot_col);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(row_r.min.x + 26.0, row_r.center().y),
+                voice.name,
+                10.8,
+                if selected { CtWeight::SemiBold } else { CtWeight::Regular },
+                Color32::WHITE,
+                rbg,
+            );
+            let tag = if voice.subtitle.is_empty() { voice.language } else { voice.subtitle };
+            let tag_w = cleartype_text.measure_width(ui, tag, 9.5, CtWeight::Regular, Color32::from_rgb(0x88, 0x88, 0x92), rbg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(row_r.max.x - tag_w - 10.0, row_r.center().y),
+                tag,
+                9.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x88, 0x88, 0x92),
+                rbg,
+            );
+            if resp.clicked() {
+                picked_voice_id = Some(voice.id);
+            }
+        }
+    });
+    if let Some(vid) = picked_voice_id {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.set_tts_voice(Some(vid));
+        }
+    }
+}
+
+/// Resolved live Player AI Avatar composition layout for `playhead_secs`.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PlayerAiAvatarOverlayLayout {
+    pub clip_id: u64,
+    pub frame_rect: Rect,
+    pub avatar_rect: Rect,
+    pub circle_clip: bool,
+    pub frame_mode: AiAvatarFrameMode,
+    pub bg: AiAvatarBackground,
+    pub preset_id: Option<String>,
+    pub custom_avatar_id: Option<String>,
+    pub custom_avatar_name: Option<String>,
+    pub applied: bool,
+}
+
+/// Resolves the active AI Avatar clip layout at `playhead_secs` inside `frame_rect`.
+#[must_use]
+pub(super) fn resolve_player_ai_avatar_layout(
+    frame_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+) -> Option<PlayerAiAvatarOverlayLayout> {
+    if !frame_rect.is_positive() {
+        return None;
+    }
+    let mut active_text_clips: Vec<&::timeline::CaptionClip> = state
+        .active_captions_at(playhead_secs)
+        .into_iter()
+        .filter(|c| c.is_text_overlay())
+        .collect();
+    if active_text_clips.is_empty() {
+        return None;
+    }
+    // Prefer currently selected active clip when it has an AI avatar assigned.
+    if let Some(sel_id) = state.selected_caption_clip_id {
+        if let Some(pos) = active_text_clips.iter().position(|c| c.id == sel_id) {
+            let sel = active_text_clips.remove(pos);
+            active_text_clips.insert(0, sel);
+        }
+    }
+    let (clip, style) = active_text_clips.into_iter().find_map(|c| {
+        let st = c.effective_style(&state.caption_style);
+        if st.ai_avatar_id.is_some() || st.ai_avatar_custom_id.is_some() {
+            Some((c, st))
+        } else {
+            None
+        }
+    })?;
+
+    let fw = frame_rect.width();
+    let fh = frame_rect.height();
+    let cx = frame_rect.center().x;
+    let (avatar_rect, circle_clip) = match style.ai_avatar_frame {
+        AiAvatarFrameMode::FullBody => {
+            let h = (fh * 0.94).max(24.0);
+            let w = (h * 0.56).min(fw * 0.85);
+            let r = Rect::from_min_size(Pos2::new(cx - w * 0.5, frame_rect.max.y - h), Vec2::new(w, h));
+            (r, false)
+        }
+        AiAvatarFrameMode::HalfBody => {
+            let h = (fh * 1.18).max(28.0);
+            let w = (h * 0.62).min(fw * 0.92);
+            let r = Rect::from_min_size(
+                Pos2::new(cx - w * 0.5, frame_rect.min.y + fh * 0.08),
+                Vec2::new(w, h),
+            );
+            (r, false)
+        }
+        AiAvatarFrameMode::CloseUp => {
+            let h = (fh * 1.55).max(32.0);
+            let w = (h * 0.68).min(fw * 0.96);
+            let r = Rect::from_min_size(
+                Pos2::new(cx - w * 0.5, frame_rect.min.y - fh * 0.08),
+                Vec2::new(w, h),
+            );
+            (r, false)
+        }
+        AiAvatarFrameMode::CircleFrame => {
+            let diam = (fw.min(fh) * 0.54).clamp(48.0, 260.0);
+            let center = if matches!(style.ai_avatar_bg, AiAvatarBackground::None) {
+                Pos2::new(frame_rect.max.x - diam * 0.5 - fw * 0.06, frame_rect.max.y - diam * 0.5 - fh * 0.06)
+            } else {
+                frame_rect.center()
+            };
+            (Rect::from_center_size(center, Vec2::splat(diam)), true)
+        }
+    };
+    let custom_name = style
+        .ai_avatar_custom_id
+        .as_deref()
+        .and_then(|cid| state.custom_ai_avatars.iter().find(|c| c.id == cid))
+        .map(|c| c.name.clone());
+
+    Some(PlayerAiAvatarOverlayLayout {
+        clip_id: clip.id,
+        frame_rect,
+        avatar_rect,
+        circle_clip,
+        frame_mode: style.ai_avatar_frame,
+        bg: style.ai_avatar_bg.clone(),
+        preset_id: style.ai_avatar_id.clone(),
+        custom_avatar_id: style.ai_avatar_custom_id.clone(),
+        custom_avatar_name: custom_name,
+        applied: style.ai_avatar_applied,
+    })
+}
+
+/// Composites the active AI Avatar background and presenter framing directly into the Player canvas.
+pub(super) fn paint_player_ai_avatar_overlay(
+    painter: &egui::Painter,
+    frame_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+) {
+    let Some(layout) = resolve_player_ai_avatar_layout(frame_rect, playhead_secs, state) else {
+        return;
+    };
+    let clip_painter = painter.with_clip_rect(layout.frame_rect);
+
+    match &layout.bg {
+        AiAvatarBackground::None => {}
+        AiAvatarBackground::SolidColor(rgba) => {
+            let c = Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]);
+            clip_painter.rect_filled(layout.frame_rect, CornerRadius::ZERO, c);
+        }
+        AiAvatarBackground::PresetImage(id) => {
+            if let Some(spec) = find_ai_avatar_bg_image(id) {
+                paint_bg_image_rect(&clip_painter, layout.frame_rect, spec, CornerRadius::ZERO);
+            }
+        }
+        AiAvatarBackground::CustomImage(_) => {
+            clip_painter.rect_filled(layout.frame_rect, CornerRadius::ZERO, Color32::from_rgb(0x28, 0x38, 0x48));
+        }
+    }
+
+    let custom_spec = custom_avatar_fallback_spec();
+    let preset_ref = layout
+        .preset_id
+        .as_deref()
+        .and_then(find_ai_avatar)
+        .unwrap_or(&custom_spec);
+
+    if layout.circle_clip {
+        let diam = layout.avatar_rect.width().min(layout.avatar_rect.height());
+        let center = layout.avatar_rect.center();
+        let med_bg = Color32::from_rgb(preset_ref.bg_rgb[0], preset_ref.bg_rgb[1], preset_ref.bg_rgb[2]);
+        clip_painter.circle_filled(center, diam * 0.5, med_bg);
+        let inscribed = Rect::from_center_size(center, Vec2::splat(diam * 0.68));
+        paint_avatar_portrait(&clip_painter.with_clip_rect(inscribed), inscribed, preset_ref, true);
+        clip_painter.circle_stroke(
+            center,
+            diam * 0.5,
+            Stroke::new(2.0, Color32::from_rgb(0xE8, 0xEA, 0xEE)),
+        );
+    } else {
+        paint_avatar_portrait(&clip_painter, layout.avatar_rect, preset_ref, true);
+    }
 }

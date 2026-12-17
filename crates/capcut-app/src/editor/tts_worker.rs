@@ -346,6 +346,12 @@ fn tts_generate_job_handle(ctx: &egui::Context) -> Arc<Mutex<TtsGenerateJobState
         })
 }
 
+/// Returns `true` when non-blocking speech WAV synthesis is currently running.
+pub(super) fn is_generate_tts_in_flight(ctx: &egui::Context) -> bool {
+    let arc = tts_generate_job_handle(ctx);
+    arc.lock().map_or(false, |guard| guard.in_flight)
+}
+
 /// Resolves target text/caption `(clip_id, start_secs, spoken_text)` for `Generate speech`.
 fn resolve_generate_target(state: &EditorWorkspaceState, is_text: bool) -> Option<(u64, f64, String)> {
     if is_text {
