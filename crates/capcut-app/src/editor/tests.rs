@@ -10488,6 +10488,27 @@ fn capcut_10_text_inspector_tabs_subtabs_and_cyan_save_preset_match_screenshot()
     let tracking_pt = Pos2::new(panel_rect.min.x + 170.0, panel_rect.min.y + 20.0);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(tracking_pt));
     assert_eq!(st.text_inspector_tab, 2, "3rd header tab for Text clip must be Tracking");
+
+    // Click right-edge `>` scroll chevron pill -> scrolls right to reveal `AI avatars [◆]` and shows `<` pill.
+    let scroll_r_pt = Pos2::new(panel_rect.max.x - 11.0, panel_rect.min.y + 20.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, click_at(scroll_r_pt));
+    let tab_scroll_after_r = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_insp_tab_scroll", true))))
+        .unwrap_or(0.0);
+    assert!(tab_scroll_after_r > 5.0, "Clicking `>` must scroll header tabs right (got {tab_scroll_after_r})");
+
+    // Click `AI avatars` tab now visible at the right end of the scrolled header.
+    let ai_avatars_pt = Pos2::new(panel_rect.max.x - 45.0, panel_rect.min.y + 20.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, click_at(ai_avatars_pt));
+    assert_eq!(st.text_inspector_tab, 4, "5th header tab must be AI avatars");
+
+    // Click left-edge `<` scroll chevron pill -> scrolls header tabs back to `0.0`.
+    let scroll_l_pt = Pos2::new(panel_rect.min.x + 11.0, panel_rect.min.y + 20.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, click_at(scroll_l_pt));
+    let tab_scroll_after_l = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_insp_tab_scroll", true))))
+        .unwrap_or(-1.0);
+    assert!(tab_scroll_after_l.abs() < 1e-4, "Clicking `<` must scroll back to 0.0");
 }
 
 #[test]
