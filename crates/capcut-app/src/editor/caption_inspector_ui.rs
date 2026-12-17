@@ -1207,13 +1207,20 @@ fn show_caption_text_tab(
         let mut cur_style = if is_text {
             state
                 .selected_text_clip()
-                .map(|c| c.effective_style(&state.caption_style).clone())
+                .map(|c| {
+                    let mut st = c.effective_style(&state.caption_style).clone();
+                    st.pos_offset_norm = c.effective_pos_offset(&state.caption_style);
+                    st.scale = c.effective_scale(&state.caption_style);
+                    st.rotation_deg = c.effective_rotation_deg(&state.caption_style);
+                    st
+                })
                 .unwrap_or_else(::timeline::CaptionClip::default_text_style)
         } else {
             state.caption_style.clone()
         };
         let max_font_size: f32 = if is_text { 300.0 } else { 36.0 };
         let mut style_changed = false;
+        let mut transform_changed = false;
         let mut content_height = 0.0_f32;
         let mut color_anchor_rect = Rect::NOTHING;
 
@@ -1659,6 +1666,213 @@ fn show_caption_text_tab(
             }
             y += preset_grid_h + 12.0;
 
+            // 10. `Transform` collapsible section (`Scale`, `Uniform scale`, `Position X/Y`, `Plane rotation`, Canvas Snap Bar).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x37, 0x37, 0x37),
+            );
+            y += 10.0;
+            let tf_exp_id = egui::Id::NULL.with("ed_cap_tf_expanded");
+            let mut tf_expanded = ui.ctx().data(|d| d.get_temp::<bool>(tf_exp_id)).unwrap_or(true);
+            let hdr_act = paint_collapsible_section_header(
+                ui,
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 22.0)),
+                "ed_cap_tf_hdr",
+                "Transform",
+                None,
+                tf_expanded,
+                true,
+                cleartype_text,
+                panel_bg,
+            );
+            if hdr_act.toggled_expand {
+                tf_expanded = !tf_expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(tf_exp_id, tf_expanded));
+            }
+            if hdr_act.reset_clicked {
+                cur_style.reset_transform();
+                style_changed = true;
+                transform_changed = true;
+            }
+            y += 26.0;
+
+            if tf_expanded {
+                let scale_pct = (cur_style.scale * 100.0).round() as i32;
+                if let Some(new_pct) = paint_slider_num_stepper_kf(
+                    ui,
+                    left_x,
+                    right_x,
+                    y,
+                    "ed_cap_tf_scale",
+                    "Scale",
+                    scale_pct,
+                    20,
+                    500,
+                    "%",
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    box_dark_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                ) {
+                    cur_style.scale = (new_pct as f32) / 100.0;
+                    if cur_style.uniform_scale {
+                        cur_style.scale_x = cur_style.scale;
+                        cur_style.scale_y = cur_style.scale;
+                    }
+                    style_changed = true;
+                    transform_changed = true;
+                }
+                y += 42.0;
+
+                if !cur_style.uniform_scale {
+                    let sx_pct = (cur_style.scale_x * 100.0).round() as i32;
+                    if let Some(new_x) = paint_slider_num_stepper_kf(
+                        ui,
+                        left_x,
+                        right_x,
+                        y,
+                        "ed_cap_tf_sx",
+                        "Scale X",
+                        sx_pct,
+                        20,
+                        500,
+                        "%",
+                        cleartype_text,
+                        lbl_fg,
+                        panel_bg,
+                        box_dark_bg,
+                        ctrl_fill,
+                        ctrl_hover,
+                    ) {
+                        cur_style.scale_x = (new_x as f32) / 100.0;
+                        cur_style.scale = (cur_style.scale_x + cur_style.scale_y) * 0.5;
+                        style_changed = true;
+                        transform_changed = true;
+                    }
+                    y += 42.0;
+                    let sy_pct = (cur_style.scale_y * 100.0).round() as i32;
+                    if let Some(new_y) = paint_slider_num_stepper_kf(
+                        ui,
+                        left_x,
+                        right_x,
+                        y,
+                        "ed_cap_tf_sy",
+                        "Scale Y",
+                        sy_pct,
+                        20,
+                        500,
+                        "%",
+                        cleartype_text,
+                        lbl_fg,
+                        panel_bg,
+                        box_dark_bg,
+                        ctrl_fill,
+                        ctrl_hover,
+                    ) {
+                        cur_style.scale_y = (new_y as f32) / 100.0;
+                        cur_style.scale = (cur_style.scale_x + cur_style.scale_y) * 0.5;
+                        style_changed = true;
+                        transform_changed = true;
+                    }
+                    y += 42.0;
+                }
+
+                // `Uniform scale` switch row.
+                let us_cy = (y + 11.0).round();
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(left_x, us_cy),
+                    "Uniform scale",
+                    11.5,
+                    CtWeight::Regular,
+                    lbl_fg,
+                    panel_bg,
+                );
+                let sw_r = Rect::from_min_size(Pos2::new(right_x - 36.0, y + 2.0), Vec2::new(36.0, 18.0));
+                if paint_cyan_switch(ui, sw_r, "ed_cap_tf_unif", cur_style.uniform_scale) {
+                    cur_style.uniform_scale = !cur_style.uniform_scale;
+                    if cur_style.uniform_scale {
+                        cur_style.scale_x = cur_style.scale;
+                        cur_style.scale_y = cur_style.scale;
+                    }
+                    style_changed = true;
+                    transform_changed = true;
+                }
+                y += 32.0;
+
+                // `Position` `X` / `Y` + `< ◇ >` row.
+                let pos_x_val = (cur_style.pos_offset_norm[0] * 1000.0).round() as i32;
+                let pos_y_val = (-cur_style.pos_offset_norm[1] * 1000.0).round() as i32;
+                let (nx_opt, ny_opt) = paint_position_xy_row(
+                    ui,
+                    left_x,
+                    ctrl_x,
+                    right_x,
+                    y,
+                    pos_x_val,
+                    pos_y_val,
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    box_dark_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                );
+                if let Some(nx) = nx_opt {
+                    cur_style.pos_offset_norm[0] = (nx as f32 / 1000.0).clamp(-0.60, 0.60);
+                    style_changed = true;
+                    transform_changed = true;
+                }
+                if let Some(ny) = ny_opt {
+                    cur_style.pos_offset_norm[1] = -(ny as f32 / 1000.0).clamp(-0.85, 0.55);
+                    style_changed = true;
+                    transform_changed = true;
+                }
+                y += 34.0;
+
+                // `Plane rotation` box + stepper + circular dial + `< ◇ >` row.
+                if let Some(new_deg) = paint_plane_rotation_row(
+                    ui,
+                    left_x,
+                    ctrl_x,
+                    right_x,
+                    y,
+                    cur_style.rotation_deg,
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    box_dark_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                ) {
+                    cur_style.rotation_deg = new_deg;
+                    style_changed = true;
+                    transform_changed = true;
+                }
+                y += 34.0;
+
+                // 8-button Canvas Align / Snap Bar (`Left | Center H | Right | Top | Middle V | Bottom | Dist H | Dist V`).
+                let snap_bar = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 24.0));
+                if let Some(snap_idx) = paint_canvas_snap_bar(ui, snap_bar, ctrl_fill, ctrl_hover) {
+                    let y_mid = if is_text { 0.0 } else { -0.268 };
+                    match snap_idx {
+                        0 => cur_style.pos_offset_norm[0] = -0.36,
+                        1 => cur_style.pos_offset_norm[0] = 0.0,
+                        2 => cur_style.pos_offset_norm[0] = 0.36,
+                        3 => cur_style.pos_offset_norm[1] = if is_text { -0.38 } else { -0.68 },
+                        4 => cur_style.pos_offset_norm[1] = y_mid,
+                        5 => cur_style.pos_offset_norm[1] = if is_text { 0.38 } else { 0.0 },
+                        _ => {}
+                    }
+                    style_changed = true;
+                    transform_changed = true;
+                }
+                y += 36.0;
+            }
+
             content_height = y - (scroll_rect.min.y - scroll_y);
         });
 
@@ -1730,9 +1944,23 @@ fn show_caption_text_tab(
         if style_changed {
             if is_text {
                 if let Some(clip) = state.selected_text_clip_mut() {
+                    if transform_changed {
+                        clip.pos_offset_norm = Some(cur_style.pos_offset_norm);
+                        clip.scale = Some(cur_style.scale);
+                        clip.rotation_deg = Some(cur_style.rotation_deg);
+                    }
                     clip.text_style = Some(cur_style);
                 }
             } else {
+                if transform_changed {
+                    for clip in &mut state.caption_clips {
+                        if !clip.is_text_overlay() && cur_style.apply_to_all {
+                            clip.pos_offset_norm = None;
+                            clip.scale = None;
+                            clip.rotation_deg = None;
+                        }
+                    }
+                }
                 state.caption_style = cur_style;
             }
         }
@@ -3046,6 +3274,489 @@ fn paint_preset_style_thumbnail_aa(
     if border != Stroke::NONE {
         ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
     }
+}
+
+struct SectionHeaderAction {
+    toggled_enable: bool,
+    toggled_expand: bool,
+    reset_clicked: bool,
+}
+
+/// Paints a collapsible CapCut 10.0 Inspector section header (`[✓] Label ▴/▾`, optional `↺` reset,
+/// and `< ◇ >` keyframe cluster on the right).
+#[allow(clippy::too_many_arguments)]
+fn paint_collapsible_section_header(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    label: &str,
+    enabled_check: Option<bool>,
+    expanded: bool,
+    show_reset: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) -> SectionHeaderAction {
+    let mut act = SectionHeaderAction {
+        toggled_enable: false,
+        toggled_expand: false,
+        reset_clicked: false,
+    };
+    let mut text_x = rect.min.x;
+    let cy = rect.center().y.round();
+
+    if let Some(is_on) = enabled_check {
+        let chk_r = Rect::from_min_size(Pos2::new(rect.min.x, (cy - 7.0).round()), Vec2::splat(14.0));
+        let chk_resp = ui.interact(chk_r.expand(2.0), egui::Id::NULL.with((id_salt, "chk")), Sense::click());
+        if chk_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if is_on {
+            ui.painter().rect_filled(chk_r, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+            let c = chk_r.center();
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 3.2, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.8)],
+                Stroke::new(1.5, Color32::WHITE),
+            );
+            ui.painter().line_segment(
+                [Pos2::new(c.x - 0.6, c.y + 2.8), Pos2::new(c.x + 3.6, c.y - 2.2)],
+                Stroke::new(1.5, Color32::WHITE),
+            );
+        } else {
+            ui.painter().rect_filled(
+                chk_r,
+                CornerRadius::same(3),
+                if chk_resp.hovered() {
+                    Color32::from_rgb(0x52, 0x52, 0x58)
+                } else {
+                    Color32::from_rgb(0x46, 0x46, 0x4C)
+                },
+            );
+        }
+        if chk_resp.clicked() {
+            act.toggled_enable = true;
+        }
+        text_x += 22.0;
+    }
+
+    let lbl_w = cleartype_text.measure_width(ui, label, 11.5, CtWeight::Medium, Color32::WHITE, panel_bg);
+    let hdr_hit = Rect::from_min_max(
+        Pos2::new(text_x, rect.min.y),
+        Pos2::new((text_x + lbl_w + 18.0).min(rect.max.x - 70.0), rect.max.y),
+    );
+    let hdr_resp = ui.interact(hdr_hit, egui::Id::NULL.with((id_salt, "exp")), Sense::click());
+    let fg = if hdr_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xDC, 0xDC, 0xE4)
+    };
+    cleartype_text.paint_left_center_w(ui, Pos2::new(text_x, cy), label, 11.5, CtWeight::Medium, fg, panel_bg);
+    paint_chevron(ui.painter(), Pos2::new(text_x + lbl_w + 10.0, cy), expanded, fg);
+    if hdr_resp.clicked() {
+        act.toggled_expand = true;
+    }
+
+    paint_keyframe_cluster(ui, rect.max.x, cy, &format!("{id_salt}_kf"), false);
+    if show_reset {
+        let rst_pos = Pos2::new(rect.max.x - 48.0, cy);
+        if paint_reset_circle_arrow(ui, rst_pos, egui::Id::NULL.with((id_salt, "rst"))) {
+            act.reset_clicked = true;
+        }
+    }
+    act
+}
+
+/// Paints CapCut 10.0's compact `↺` circular reset arrow button.
+fn paint_reset_circle_arrow(ui: &mut egui::Ui, center: Pos2, id: egui::Id) -> bool {
+    let hit = Rect::from_center_size(center, Vec2::splat(16.0));
+    let resp = ui.interact(hit, id, Sense::click());
+    let col = if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0x8E, 0x8E, 0x98)
+    };
+    let r = 4.6_f32;
+    let steps = 14;
+    let mut arc_pts = Vec::with_capacity(steps + 1);
+    let a0 = -2.2_f32;
+    let a1 = 2.6_f32;
+    for i in 0..=steps {
+        let t = (i as f32) / (steps as f32);
+        let a = a0 + (a1 - a0) * t;
+        arc_pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
+    }
+    ui.painter().add(egui::Shape::line(arc_pts, Stroke::new(1.25, col)));
+    let tip = Pos2::new(center.x + r * a0.cos(), center.y + r * a0.sin());
+    ui.painter().line_segment([tip, Pos2::new(tip.x + 2.8, tip.y - 0.5)], Stroke::new(1.25, col));
+    ui.painter().line_segment([tip, Pos2::new(tip.x - 0.6, tip.y + 2.8)], Stroke::new(1.25, col));
+    resp.clicked()
+}
+
+/// Paints a stacked CapCut 10.0 row with top label, slider, `#1C1C1C` value+stepper, and `< ◇ >`.
+#[allow(clippy::too_many_arguments)]
+fn paint_slider_num_stepper_kf(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    right_x: f32,
+    y: f32,
+    id_salt: &str,
+    label: &str,
+    value: i32,
+    min: i32,
+    max: i32,
+    suffix: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    lbl_fg: Color32,
+    panel_bg: Color32,
+    box_dark_bg: Color32,
+    ctrl_fill: Color32,
+    ctrl_hover: Color32,
+) -> Option<i32> {
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, (y + 5.0).round()),
+        label,
+        11.0,
+        CtWeight::Regular,
+        lbl_fg,
+        panel_bg,
+    );
+    let sy = y + 14.0;
+    let row_h = 22.0;
+    let num_w = 50.0;
+    let step_w = 16.0;
+    let step_gap = 3.0;
+    let kf_w = 38.0;
+    let box_total_w = num_w + step_gap + step_w;
+    let slider_r = Rect::from_min_size(
+        Pos2::new(left_x, sy),
+        Vec2::new((right_x - left_x - box_total_w - kf_w - 12.0).max(52.0), row_h),
+    );
+
+    let mut updated: Option<i32> = None;
+    let sl_resp = ui.interact(slider_r, egui::Id::NULL.with((id_salt, "sl")), Sense::click_and_drag());
+    if sl_resp.hovered() || sl_resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let thumb_r = 6.0_f32;
+    let span = (slider_r.width() - thumb_r * 2.0).max(1.0);
+    if (sl_resp.clicked() || sl_resp.dragged())
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let t = ((pos.x - (slider_r.min.x + thumb_r)) / span).clamp(0.0, 1.0);
+        let cand = (min as f32 + t * ((max - min) as f32)).round() as i32;
+        if cand != value {
+            updated = Some(cand.clamp(min, max));
+        }
+    }
+    let cy = slider_r.center().y.round();
+    let norm = (((updated.unwrap_or(value) - min) as f32) / ((max - min).max(1) as f32)).clamp(0.0, 1.0);
+    let tx = (slider_r.min.x + thumb_r + norm * span).round();
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(slider_r.min.x, cy - 1.0), Vec2::new(slider_r.width(), 2.0)),
+        CornerRadius::same(1),
+        Color32::from_rgb(0x40, 0x40, 0x40),
+    );
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(slider_r.min.x, cy - 1.0), Vec2::new((tx - slider_r.min.x).max(0.0), 2.0)),
+        CornerRadius::same(1),
+        Color32::WHITE,
+    );
+    ui.painter().circle_filled(Pos2::new(tx, cy), thumb_r, Color32::WHITE);
+
+    let box_r = Rect::from_min_size(
+        Pos2::new(right_x - kf_w - box_total_w, sy),
+        Vec2::new(box_total_w, row_h),
+    );
+    if let Some(v) = paint_compact_int_stepper(
+        ui,
+        box_r,
+        id_salt,
+        updated.unwrap_or(value),
+        min,
+        max,
+        suffix,
+        box_dark_bg,
+        ctrl_fill,
+        ctrl_hover,
+    ) {
+        updated = Some(v);
+    }
+    paint_keyframe_cluster(ui, right_x, cy, &format!("{id_salt}_kf"), false);
+    updated
+}
+
+/// Paints a `#00C1CD` cyan pill switch (`36×18`, returning `true` when clicked).
+fn paint_cyan_switch(ui: &mut egui::Ui, rect: Rect, id_salt: &str, on: bool) -> bool {
+    let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let track_col = if on {
+        rgb(EditorPalette::BRAND_CYAN)
+    } else if resp.hovered() {
+        Color32::from_rgb(0x52, 0x52, 0x5A)
+    } else {
+        Color32::from_rgb(0x44, 0x44, 0x4C)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(9), track_col);
+    let thumb_x = if on {
+        rect.max.x - 9.0
+    } else {
+        rect.min.x + 9.0
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(thumb_x, rect.center().y), 6.5, Color32::WHITE);
+    resp.clicked()
+}
+
+/// Paints `Position` row with side-by-side `X` & `Y` numeric steppers and `< ◇ >` keyframes.
+#[allow(clippy::too_many_arguments)]
+fn paint_position_xy_row(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    ctrl_x: f32,
+    right_x: f32,
+    y: f32,
+    pos_x: i32,
+    pos_y: i32,
+    cleartype_text: &mut ClearTypeTextCache,
+    lbl_fg: Color32,
+    panel_bg: Color32,
+    box_dark_bg: Color32,
+    ctrl_fill: Color32,
+    ctrl_hover: Color32,
+) -> (Option<i32>, Option<i32>) {
+    let row_h = 22.0;
+    let cy = (y + row_h * 0.5).round();
+    cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cy), "Position", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
+    let kf_w = 38.0;
+    let avail = (right_x - kf_w - (ctrl_x - 16.0)).max(130.0);
+    let half_w = ((avail - 6.0) * 0.5).floor();
+    let x0 = (ctrl_x - 16.0).round();
+
+    let rx = Rect::from_min_size(Pos2::new(x0, y), Vec2::new(half_w, row_h));
+    let nx = paint_compact_int_stepper(
+        ui,
+        rx,
+        "ed_cap_tf_px",
+        pos_x,
+        -1000,
+        1000,
+        "",
+        box_dark_bg,
+        ctrl_fill,
+        ctrl_hover,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(rx.min.x + 5.0, cy),
+        "X",
+        10.0,
+        CtWeight::Medium,
+        Color32::from_rgb(0x78, 0x78, 0x84),
+        box_dark_bg,
+    );
+
+    let ry = Rect::from_min_size(Pos2::new(rx.max.x + 6.0, y), Vec2::new(half_w, row_h));
+    let ny = paint_compact_int_stepper(
+        ui,
+        ry,
+        "ed_cap_tf_py",
+        pos_y,
+        -1000,
+        1000,
+        "",
+        box_dark_bg,
+        ctrl_fill,
+        ctrl_hover,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(ry.min.x + 5.0, cy),
+        "Y",
+        10.0,
+        CtWeight::Medium,
+        Color32::from_rgb(0x78, 0x78, 0x84),
+        box_dark_bg,
+    );
+    paint_keyframe_cluster(ui, right_x, cy, "ed_cap_tf_pos_kf", false);
+    (nx, ny)
+}
+
+/// Paints `Plane rotation` degree stepper + interactive circular dial knob + `< ◇ >` keyframes.
+#[allow(clippy::too_many_arguments)]
+fn paint_plane_rotation_row(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    ctrl_x: f32,
+    right_x: f32,
+    y: f32,
+    rotation_deg: f32,
+    cleartype_text: &mut ClearTypeTextCache,
+    lbl_fg: Color32,
+    panel_bg: Color32,
+    box_dark_bg: Color32,
+    ctrl_fill: Color32,
+    ctrl_hover: Color32,
+) -> Option<f32> {
+    let row_h = 22.0;
+    let cy = (y + row_h * 0.5).round();
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, cy),
+        "Plane rotation",
+        11.5,
+        CtWeight::Regular,
+        lbl_fg,
+        panel_bg,
+    );
+    let mut updated: Option<f32> = None;
+    let deg_box = Rect::from_min_size(Pos2::new((ctrl_x - 16.0).round(), y), Vec2::new(82.0, row_h));
+    if let Some(v) = paint_compact_int_stepper(
+        ui,
+        deg_box,
+        "ed_cap_tf_rot",
+        rotation_deg.round() as i32,
+        -180,
+        180,
+        "°",
+        box_dark_bg,
+        ctrl_fill,
+        ctrl_hover,
+    ) {
+        updated = Some(v as f32);
+    }
+
+    // Circular interactive rotation dial knob.
+    let knob_c = Pos2::new((deg_box.max.x + 28.0).round(), cy);
+    let knob_r = 9.0_f32;
+    let knob_hit = Rect::from_center_size(knob_c, Vec2::splat(22.0));
+    let kresp = ui.interact(knob_hit, egui::Id::NULL.with("ed_cap_tf_rot_knob"), Sense::click_and_drag());
+    if kresp.hovered() || kresp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if (kresp.clicked() || kresp.dragged())
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let dv = pos - knob_c;
+        if dv.length() >= 1.5 {
+            updated = Some(dv.y.atan2(dv.x).to_degrees().round().clamp(-180.0, 180.0));
+        }
+    }
+    ui.painter().circle(
+        knob_c,
+        knob_r,
+        box_dark_bg,
+        Stroke::new(1.2, Color32::from_rgb(0x46, 0x46, 0x4E)),
+    );
+    let rad = updated.unwrap_or(rotation_deg).to_radians();
+    let rim = Pos2::new(knob_c.x + (knob_r - 2.5) * rad.cos(), knob_c.y + (knob_r - 2.5) * rad.sin());
+    ui.painter().line_segment([knob_c, rim], Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)));
+    ui.painter().circle_filled(rim, 1.8, Color32::WHITE);
+
+    paint_keyframe_cluster(ui, right_x, cy, "ed_cap_tf_rot_kf", false);
+    updated
+}
+
+/// Paints CapCut 10.0's 8-button Canvas Align / Snap Bar (`Left | Center H | Right | Top | Middle V | Bottom | Dist`).
+fn paint_canvas_snap_bar(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    bg: Color32,
+    hover_bg: Color32,
+) -> Option<usize> {
+    ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+    let cell_w = rect.width() / 8.0;
+    let mut picked: Option<usize> = None;
+
+    for i in 0..8 {
+        let cr = Rect::from_min_max(
+            Pos2::new((rect.min.x + (i as f32) * cell_w).round(), rect.min.y),
+            Pos2::new(
+                if i == 7 {
+                    rect.max.x
+                } else {
+                    (rect.min.x + ((i + 1) as f32) * cell_w).round()
+                },
+                rect.max.y,
+            ),
+        );
+        let enabled = i < 6;
+        let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_snap_btn", i)), Sense::click());
+        if enabled && resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(cr, CornerRadius::same(3), hover_bg);
+        }
+        if i == 6 {
+            ui.painter().line_segment(
+                [Pos2::new(cr.min.x, rect.min.y + 4.0), Pos2::new(cr.min.x, rect.max.y - 4.0)],
+                Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56)),
+            );
+        }
+        let col = if !enabled {
+            Color32::from_rgb(0x5E, 0x5E, 0x66)
+        } else if resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xC6, 0xC6, 0xCE)
+        };
+        let st = Stroke::new(1.3, col);
+        let c = cr.center();
+        match i {
+            0 => {
+                // Align Left
+                ui.painter().line_segment([Pos2::new(c.x - 5.0, c.y - 5.0), Pos2::new(c.x - 5.0, c.y + 5.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y - 2.0), Pos2::new(c.x + 4.0, c.y - 2.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y + 2.0), Pos2::new(c.x + 2.0, c.y + 2.0)], st);
+            }
+            1 => {
+                // Align Center H
+                ui.painter().line_segment([Pos2::new(c.x, c.y - 5.5), Pos2::new(c.x, c.y + 5.5)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x + 4.5, c.y - 2.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 2.8, c.y + 2.0), Pos2::new(c.x + 2.8, c.y + 2.0)], st);
+            }
+            2 => {
+                // Align Right
+                ui.painter().line_segment([Pos2::new(c.x + 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y + 5.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 4.0, c.y - 2.0), Pos2::new(c.x + 3.0, c.y - 2.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y + 2.0), Pos2::new(c.x + 3.0, c.y + 2.0)], st);
+            }
+            3 => {
+                // Align Top
+                ui.painter().line_segment([Pos2::new(c.x - 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y - 5.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y - 3.0), Pos2::new(c.x - 2.0, c.y + 4.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x + 2.0, c.y - 3.0), Pos2::new(c.x + 2.0, c.y + 2.0)], st);
+            }
+            4 => {
+                // Align Middle V
+                ui.painter().line_segment([Pos2::new(c.x - 5.5, c.y), Pos2::new(c.x + 5.5, c.y)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y - 4.5), Pos2::new(c.x - 2.0, c.y + 4.5)], st);
+                ui.painter().line_segment([Pos2::new(c.x + 2.0, c.y - 2.8), Pos2::new(c.x + 2.0, c.y + 2.8)], st);
+            }
+            5 => {
+                // Align Bottom
+                ui.painter().line_segment([Pos2::new(c.x - 5.0, c.y + 5.0), Pos2::new(c.x + 5.0, c.y + 5.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 2.0, c.y - 4.0), Pos2::new(c.x - 2.0, c.y + 3.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x + 2.0, c.y - 2.0), Pos2::new(c.x + 2.0, c.y + 3.0)], st);
+            }
+            6 => {
+                ui.painter().line_segment([Pos2::new(c.x - 4.0, c.y - 4.5), Pos2::new(c.x - 4.0, c.y + 4.5)], st);
+                ui.painter().line_segment([Pos2::new(c.x, c.y - 3.0), Pos2::new(c.x, c.y + 3.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x + 4.0, c.y - 4.5), Pos2::new(c.x + 4.0, c.y + 4.5)], st);
+            }
+            _ => {
+                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y - 4.0), Pos2::new(c.x + 4.5, c.y - 4.0)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)], st);
+                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.0), Pos2::new(c.x + 4.5, c.y + 4.0)], st);
+            }
+        }
+        if enabled && resp.clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
 }
 
 fn format_mm_ss(secs: f64) -> String {
