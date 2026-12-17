@@ -10,7 +10,7 @@ use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{EditorWorkspaceState, TEXT_BUBBLE_PRESETS, TextBubbleSpec};
+use timeline::{BubbleShapeKind, EditorWorkspaceState, TEXT_BUBBLE_PRESETS, TextBubbleSpec};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -398,32 +398,30 @@ fn paint_bubble_card_preview(
     let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3F);
     ui.painter().rect_filled(cr, CornerRadius::same(6), card_bg);
 
-    let fill = Color32::from_rgba_unmultiplied(
-        spec.fill_rgba[0],
-        spec.fill_rgba[1],
-        spec.fill_rgba[2],
-        spec.fill_rgba[3],
-    );
-    let acc = Color32::from_rgba_unmultiplied(
-        spec.accent_rgba[0],
-        spec.accent_rgba[1],
-        spec.accent_rgba[2],
-        spec.accent_rgba[3],
-    );
+    let inner = match spec.shape {
+        BubbleShapeKind::WashiTape
+        | BubbleShapeKind::HighlightRibbon
+        | BubbleShapeKind::GradientBar
+        | BubbleShapeKind::StickyBanner
+        | BubbleShapeKind::ArrowBanner => cr.shrink2(Vec2::new(6.0, 20.0)),
+        BubbleShapeKind::BrushUnderline | BubbleShapeKind::BracketCallout => {
+            cr.shrink2(Vec2::new(7.0, 16.0))
+        }
+        _ => cr.shrink2(Vec2::new(8.0, 10.0)),
+    };
+    paint_bubble_shape(ui.painter(), inner, spec, 0.0, inner.center(), 1.0);
+
     let txt_col = Color32::from_rgba_unmultiplied(
         spec.text_rgba[0],
         spec.text_rgba[1],
         spec.text_rgba[2],
         spec.text_rgba[3],
     );
-    let inner = cr.shrink2(Vec2::new(9.0, 12.0));
-    ui.painter().rect(inner, CornerRadius::same(6), fill, Stroke::new(1.2, acc), StrokeKind::Inside);
-
     let gal = ui.painter().layout(
         spec.preview_text.to_owned(),
-        egui::FontId::new(8.5, egui::FontFamily::Proportional),
+        egui::FontId::new(8.2, egui::FontFamily::Proportional),
         txt_col,
-        inner.width() - 4.0,
+        (inner.width() - 6.0).max(20.0),
     );
     let tpos = Pos2::new(
         (inner.center().x - gal.size().x * 0.5).round(),
@@ -444,6 +442,321 @@ fn paint_bubble_card_preview(
     };
     if border != Stroke::NONE {
         ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
+    }
+}
+
+/// Renders one CapCut 10.0 `Text > Bubble` vector shape inside `box_rect`, rotated by
+/// `rotation_deg` around `pivot` and scaled in alpha by `opacity_mul`.
+pub(super) fn paint_bubble_shape(
+    painter: &egui::Painter,
+    box_rect: Rect,
+    spec: &TextBubbleSpec,
+    rotation_deg: f32,
+    pivot: Pos2,
+    opacity_mul: f32,
+) {
+    let mul_a = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
+    let fill = Color32::from_rgba_unmultiplied(
+        spec.fill_rgba[0],
+        spec.fill_rgba[1],
+        spec.fill_rgba[2],
+        mul_a(spec.fill_rgba[3]),
+    );
+    let acc = Color32::from_rgba_unmultiplied(
+        spec.accent_rgba[0],
+        spec.accent_rgba[1],
+        spec.accent_rgba[2],
+        mul_a(spec.accent_rgba[3]),
+    );
+    let stroke_w = (box_rect.height().min(box_rect.width()) * 0.036).clamp(1.1, 2.6);
+    let ang = rotation_deg.to_radians();
+    let (sa, ca) = ang.sin_cos();
+    let is_rot = rotation_deg.abs() >= 1e-4;
+    let xf = |p: Pos2| -> Pos2 {
+        if !is_rot {
+            return p;
+        }
+        let d = p - pivot;
+        Pos2::new(pivot.x + d.x * ca - d.y * sa, pivot.y + d.x * sa + d.y * ca)
+    };
+    let fill_poly = |pts: Vec<Pos2>, bg: Color32, stroke: Stroke| {
+        let mut xpts: Vec<Pos2> = pts.into_iter().map(&xf).collect();
+        if stroke.width > 0.0 && xpts.len() >= 3 {
+            let outline = xpts.clone();
+            painter.add(egui::Shape::convex_polygon(xpts.split_off(0), bg, Stroke::NONE));
+            painter.add(egui::Shape::closed_line(outline, stroke));
+        } else if xpts.len() >= 3 {
+            painter.add(egui::Shape::convex_polygon(xpts, bg, Stroke::NONE));
+        }
+    };
+    let rect_poly = |r: Rect| -> Vec<Pos2> {
+        vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
+    };
+    let rounded_pts = |r: Rect, rad: f32| -> Vec<Pos2> {
+        let rx = rad.min(r.width() * 0.5).min(r.height() * 0.5);
+        if rx < 1.0 {
+            return rect_poly(r);
+        }
+        let mut pts = Vec::with_capacity(20);
+        let corners = [
+            (Pos2::new(r.max.x - rx, r.min.y + rx), -std::f32::consts::FRAC_PI_2, 0.0),
+            (Pos2::new(r.max.x - rx, r.max.y - rx), 0.0, std::f32::consts::FRAC_PI_2),
+            (Pos2::new(r.min.x + rx, r.max.y - rx), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+            (Pos2::new(r.min.x + rx, r.min.y + rx), std::f32::consts::PI, std::f32::consts::PI * 1.5),
+        ];
+        for (cc, a0, a1) in corners {
+            for s in 0..=4 {
+                let a = a0 + (a1 - a0) * (s as f32 / 4.0);
+                pts.push(Pos2::new(cc.x + rx * a.cos(), cc.y + rx * a.sin()));
+            }
+        }
+        pts
+    };
+
+    match spec.shape {
+        BubbleShapeKind::NotepadTorn => {
+            let mut pts = vec![box_rect.left_top(), box_rect.right_top()];
+            let segs = 6usize;
+            for i in (0..=segs).rev() {
+                let t = i as f32 / segs as f32;
+                let x = box_rect.min.x + box_rect.width() * t;
+                let dy = if i % 2 == 1 { -2.5 } else { 0.5 };
+                pts.push(Pos2::new(x, box_rect.max.y + dy));
+            }
+            fill_poly(pts, fill, Stroke::new(stroke_w, acc));
+            let hdr_y = box_rect.min.y + box_rect.height() * 0.20;
+            painter.line_segment(
+                [xf(Pos2::new(box_rect.min.x + 2.0, hdr_y)), xf(Pos2::new(box_rect.max.x - 2.0, hdr_y))],
+                Stroke::new(stroke_w * 0.85, acc),
+            );
+        }
+        BubbleShapeKind::DottedOval | BubbleShapeKind::DottedThought => {
+            let pts = rounded_pts(box_rect, box_rect.height() * 0.44);
+            fill_poly(pts.clone(), fill, Stroke::new(stroke_w, acc));
+            for p in pts.iter().step_by(2) {
+                painter.circle_filled(xf(*p), stroke_w * 0.9, acc);
+            }
+            if matches!(spec.shape, BubbleShapeKind::DottedThought) {
+                let bx = box_rect.left() + box_rect.width() * 0.24;
+                let by = box_rect.bottom();
+                painter.circle_filled(xf(Pos2::new(bx, by + 2.5)), stroke_w * 1.4, fill);
+                painter.circle_filled(xf(Pos2::new(bx - 3.5, by + 5.8)), stroke_w * 0.9, fill);
+            }
+        }
+        BubbleShapeKind::ComicOvalTail => {
+            let pts = rounded_pts(box_rect, box_rect.height() * 0.42);
+            fill_poly(pts, fill, Stroke::new(stroke_w, acc));
+            let tx = box_rect.left() + box_rect.width() * 0.28;
+            let ty = box_rect.bottom();
+            let tail = vec![
+                Pos2::new(tx - 2.0, ty - 1.5),
+                Pos2::new(tx - 7.0, ty + 5.5),
+                Pos2::new(tx + 5.0, ty - 1.5),
+            ];
+            fill_poly(tail, fill, Stroke::new(stroke_w * 0.9, acc));
+        }
+        BubbleShapeKind::FluffyCloud => {
+            let cx = box_rect.center().x;
+            let cy = box_rect.center().y;
+            let rx = box_rect.width() * 0.42;
+            let ry = box_rect.height() * 0.36;
+            fill_poly(rounded_pts(box_rect.shrink2(Vec2::new(4.0, 4.0)), ry), fill, Stroke::new(stroke_w, acc));
+            for (ox, oy, pr) in [
+                (-rx * 0.65, -ry * 0.35, ry * 0.56),
+                (0.0, -ry * 0.62, ry * 0.64),
+                (rx * 0.65, -ry * 0.35, ry * 0.56),
+                (-rx * 0.78, ry * 0.28, ry * 0.48),
+                (rx * 0.78, ry * 0.28, ry * 0.48),
+            ] {
+                painter.circle_filled(xf(Pos2::new(cx + ox, cy + oy)), pr.max(3.5), fill);
+            }
+        }
+        BubbleShapeKind::OvalBurst => {
+            let r_outer = box_rect;
+            let pts = rounded_pts(r_outer, r_outer.height() * 0.48);
+            fill_poly(pts, fill, Stroke::new(stroke_w * 1.4, acc));
+        }
+        BubbleShapeKind::SpikyBurst => {
+            let c = box_rect.center();
+            let rx = box_rect.width() * 0.56;
+            let ry = box_rect.height() * 0.54;
+            let n = 14usize;
+            let mut pts = Vec::with_capacity(n);
+            for i in 0..n {
+                let a = (i as f32) * std::f32::consts::TAU / (n as f32);
+                let s = if i % 2 == 0 { 1.0 } else { 0.72 };
+                pts.push(Pos2::new(c.x + rx * s * a.cos(), c.y + ry * s * a.sin()));
+            }
+            let xpts: Vec<Pos2> = pts.iter().map(|p| xf(*p)).collect();
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(xf(c), fill);
+            for &p in &xpts {
+                mesh.colored_vertex(p, fill);
+            }
+            for i in 0..n as u32 {
+                mesh.add_triangle(0, i + 1, ((i + 1) % (n as u32)) + 1);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+            painter.add(egui::Shape::closed_line(xpts, Stroke::new(stroke_w, acc)));
+        }
+        BubbleShapeKind::ChatPill => {
+            fill_poly(rounded_pts(box_rect, box_rect.height() * 0.48), fill, Stroke::new(stroke_w * 0.85, acc));
+            let dot = xf(Pos2::new(box_rect.max.x - 6.0, box_rect.center().y));
+            painter.circle_filled(dot, (stroke_w * 1.1).clamp(1.5, 3.0), acc);
+        }
+        BubbleShapeKind::WashiTape => {
+            let mut pts = Vec::with_capacity(10);
+            pts.push(Pos2::new(box_rect.min.x + 3.0, box_rect.min.y));
+            pts.push(Pos2::new(box_rect.max.x - 2.0, box_rect.min.y));
+            pts.push(Pos2::new(box_rect.max.x, box_rect.min.y + box_rect.height() * 0.35));
+            pts.push(Pos2::new(box_rect.max.x - 3.5, box_rect.center().y));
+            pts.push(Pos2::new(box_rect.max.x, box_rect.max.y));
+            pts.push(Pos2::new(box_rect.min.x + 2.0, box_rect.max.y));
+            pts.push(Pos2::new(box_rect.min.x - 1.5, box_rect.center().y));
+            fill_poly(pts, fill, Stroke::new(stroke_w * 0.8, acc));
+        }
+        BubbleShapeKind::StickyBanner => {
+            fill_poly(rounded_pts(box_rect, 4.0), fill, Stroke::new(stroke_w * 0.9, acc));
+            let ribbon = Rect::from_min_size(
+                Pos2::new(box_rect.min.x + box_rect.width() * 0.14, box_rect.min.y - 2.5),
+                Vec2::new(box_rect.width() * 0.72, (box_rect.height() * 0.24).clamp(3.0, 9.0)),
+            );
+            fill_poly(rounded_pts(ribbon, 2.0), acc, Stroke::NONE);
+        }
+        BubbleShapeKind::ChecklistPad | BubbleShapeKind::StudyPlanCard => {
+            fill_poly(rounded_pts(box_rect, 5.0), fill, Stroke::new(stroke_w, acc));
+            for line_i in 1..=2 {
+                let ly = box_rect.min.y + box_rect.height() * (0.28 + (line_i as f32) * 0.24);
+                painter.line_segment(
+                    [
+                        xf(Pos2::new(box_rect.min.x + 5.0, ly)),
+                        xf(Pos2::new(box_rect.max.x - 5.0, ly)),
+                    ],
+                    Stroke::new(stroke_w * 0.65, acc),
+                );
+            }
+            if matches!(spec.shape, BubbleShapeKind::StudyPlanCard) {
+                let chk = Rect::from_min_size(
+                    Pos2::new(box_rect.min.x + 5.0, box_rect.center().y - 3.5),
+                    Vec2::splat(7.0),
+                );
+                fill_poly(rect_poly(chk), acc, Stroke::NONE);
+            }
+        }
+        BubbleShapeKind::GiftTag => {
+            let cut = (box_rect.width().min(box_rect.height()) * 0.24).clamp(4.0, 14.0);
+            let pts = vec![
+                Pos2::new(box_rect.min.x + cut, box_rect.min.y),
+                Pos2::new(box_rect.max.x - cut, box_rect.min.y),
+                Pos2::new(box_rect.max.x, box_rect.min.y + cut),
+                box_rect.right_bottom(),
+                box_rect.left_bottom(),
+                Pos2::new(box_rect.min.x, box_rect.min.y + cut),
+            ];
+            fill_poly(pts, fill, Stroke::new(stroke_w, acc));
+            painter.circle_filled(
+                xf(Pos2::new(box_rect.center().x, box_rect.min.y + cut * 0.65)),
+                (cut * 0.28).max(1.8),
+                acc,
+            );
+        }
+        BubbleShapeKind::WarningNote => {
+            fill_poly(rounded_pts(box_rect, 6.0), fill, Stroke::new(stroke_w, acc));
+            let dot_y = box_rect.min.y + 4.5;
+            for dx in [-box_rect.width() * 0.34, box_rect.width() * 0.34] {
+                painter.circle_filled(xf(Pos2::new(box_rect.center().x + dx, dot_y)), 1.8, acc);
+            }
+        }
+        BubbleShapeKind::ChalkHeart => {
+            fill_poly(rounded_pts(box_rect, 8.0), fill, Stroke::new(stroke_w, acc));
+        }
+        BubbleShapeKind::ChalkFrame | BubbleShapeKind::NeonFrame => {
+            fill_poly(rounded_pts(box_rect, 4.0), fill, Stroke::new(stroke_w * 1.15, acc));
+            fill_poly(
+                rounded_pts(box_rect.shrink(3.5), 2.5),
+                Color32::TRANSPARENT,
+                Stroke::new(stroke_w * 0.75, acc),
+            );
+        }
+        BubbleShapeKind::HighlightRibbon => {
+            let skew = (box_rect.height() * 0.28).clamp(4.0, 12.0);
+            let pts = vec![
+                Pos2::new(box_rect.min.x + skew, box_rect.min.y),
+                Pos2::new(box_rect.max.x, box_rect.min.y),
+                Pos2::new(box_rect.max.x - skew, box_rect.max.y),
+                Pos2::new(box_rect.min.x, box_rect.max.y),
+            ];
+            fill_poly(pts, fill, Stroke::NONE);
+        }
+        BubbleShapeKind::ArrowBanner => {
+            let tip = (box_rect.height() * 0.38).clamp(4.0, 14.0);
+            let pts = vec![
+                Pos2::new(box_rect.min.x + tip, box_rect.min.y),
+                Pos2::new(box_rect.max.x - tip, box_rect.min.y),
+                Pos2::new(box_rect.max.x, box_rect.center().y),
+                Pos2::new(box_rect.max.x - tip, box_rect.max.y),
+                Pos2::new(box_rect.min.x + tip, box_rect.max.y),
+                Pos2::new(box_rect.min.x, box_rect.center().y),
+            ];
+            fill_poly(pts, fill, Stroke::new(stroke_w, acc));
+        }
+        BubbleShapeKind::BrushUnderline => {
+            let smear = Rect::from_min_max(
+                Pos2::new(box_rect.min.x + 2.0, box_rect.center().y - box_rect.height() * 0.24),
+                Pos2::new(box_rect.max.x - 2.0, box_rect.center().y + box_rect.height() * 0.24),
+            );
+            fill_poly(rounded_pts(smear, smear.height() * 0.45), fill, Stroke::NONE);
+            let y_arc = box_rect.max.y - 3.0;
+            painter.line_segment(
+                [xf(Pos2::new(box_rect.min.x + 8.0, y_arc)), xf(Pos2::new(box_rect.max.x - 8.0, y_arc))],
+                Stroke::new(stroke_w * 0.9, acc),
+            );
+        }
+        BubbleShapeKind::BracketCallout => {
+            let b = (box_rect.height() * 0.32).clamp(4.0, 12.0);
+            let st = Stroke::new(stroke_w, acc);
+            let lt = box_rect.left_top();
+            let lb = box_rect.left_bottom();
+            let rt = box_rect.right_top();
+            let rb = box_rect.right_bottom();
+            painter.line_segment([xf(Pos2::new(lt.x + b, lt.y)), xf(lt)], st);
+            painter.line_segment([xf(lt), xf(lb)], st);
+            painter.line_segment([xf(lb), xf(Pos2::new(lb.x + b, lb.y))], st);
+            painter.line_segment([xf(Pos2::new(rt.x - b, rt.y)), xf(rt)], st);
+            painter.line_segment([xf(rt), xf(rb)], st);
+            painter.line_segment([xf(rb), xf(Pos2::new(rb.x - b, rb.y))], st);
+        }
+        BubbleShapeKind::PostageStamp => {
+            fill_poly(rounded_pts(box_rect, 2.0), fill, Stroke::new(stroke_w, acc));
+            let steps = 5;
+            for i in 1..steps {
+                let x = box_rect.min.x + box_rect.width() * (i as f32 / steps as f32);
+                painter.circle_filled(xf(Pos2::new(x, box_rect.min.y)), stroke_w * 0.9, acc);
+                painter.circle_filled(xf(Pos2::new(x, box_rect.max.y)), stroke_w * 0.9, acc);
+            }
+        }
+        BubbleShapeKind::GradientBar => {
+            let left_col = Color32::from_rgba_unmultiplied(
+                spec.fill_rgba[0],
+                spec.fill_rgba[1],
+                spec.fill_rgba[2],
+                mul_a(225),
+            );
+            let right_col = Color32::from_rgba_unmultiplied(
+                spec.accent_rgba[0],
+                spec.accent_rgba[1],
+                spec.accent_rgba[2],
+                mul_a(42),
+            );
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(xf(box_rect.left_top()), left_col);
+            mesh.colored_vertex(xf(box_rect.right_top()), right_col);
+            mesh.colored_vertex(xf(box_rect.right_bottom()), right_col);
+            mesh.colored_vertex(xf(box_rect.left_bottom()), left_col);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.add(egui::Shape::mesh(mesh));
+        }
     }
 }
 
