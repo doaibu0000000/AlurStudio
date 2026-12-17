@@ -45,6 +45,7 @@ pub(super) struct TextAiAvatarUiState {
     pub frame_expanded: bool,
     pub bg_expanded: bool,
     pub bg_colors_expanded: bool,
+    pub bg_images_expanded: bool,
     pub bg_custom_color_open: bool,
     pub custom_bg_rgb: [u8; 3],
     pub notice_modal_open: bool,
@@ -72,6 +73,7 @@ impl Default for TextAiAvatarUiState {
             frame_expanded: false,
             bg_expanded: false,
             bg_colors_expanded: false,
+            bg_images_expanded: false,
             bg_custom_color_open: false,
             custom_bg_rgb: [0x2B, 0x8F, 0x9E],
             notice_modal_open: false,
@@ -671,13 +673,20 @@ fn paint_ai_avatar_choose_body(
         2
     };
     let img_card_sz = ((inner_w - 3.0 * 8.0) / 4.0).floor().max(46.0);
-    let img_rows = (AI_AVATAR_BG_IMAGES.len() + 2).div_ceil(4);
+    let all_img_rows = (AI_AVATAR_BG_IMAGES.len() + 2).div_ceil(4);
+    let img_rows = if av_st.bg_images_expanded {
+        all_img_rows
+    } else {
+        all_img_rows.min(2)
+    };
+    let img_more_h = if all_img_rows > 2 { 24.0 } else { 0.0 };
     let bg_h = 26.0
         + if av_st.bg_expanded {
             24.0 + (color_rows as f32) * (sw_size + 6.0)
                 + 24.0
                 + 24.0
                 + (img_rows as f32) * (img_card_sz + 8.0)
+                + img_more_h
         } else {
             6.0
         };
@@ -1432,48 +1441,17 @@ fn paint_background_section(
 
     cur_y += (vis_color_rows as f32) * (sw_size + sw_gap);
 
-    // Centered chevron under Colors (`"Show more"`, `ins_074.png`).
-    let more_r = Rect::from_center_size(Pos2::new(viewport.center().x, cur_y + 9.0), Vec2::new(36.0, 18.0));
-    if more_r.max.y >= viewport.min.y && more_r.min.y <= viewport.max.y {
-        let mresp = ui.interact(
-            more_r.intersect(viewport),
-            egui::Id::NULL.with("ed_av_bg_colors_more"),
-            Sense::click(),
-        );
-        if mresp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            let tip_bg = Color32::from_rgb(0x20, 0x20, 0x23);
-            let tip_r = Rect::from_center_size(Pos2::new(more_r.center().x, more_r.max.y + 11.0), Vec2::new(68.0, 20.0));
-            ui.painter().rect_filled(tip_r, CornerRadius::same(4), tip_bg);
-            ui.painter().rect_stroke(
-                tip_r,
-                CornerRadius::same(4),
-                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x43)),
-                StrokeKind::Inside,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                tip_r.center(),
-                if av_st.bg_colors_expanded { "Show less" } else { "Show more" },
-                10.0,
-                CtWeight::Regular,
-                Color32::WHITE,
-                tip_bg,
-            );
-        }
-        paint_drawer_chevron(
-            ui.painter(),
-            more_r.center(),
-            av_st.bg_colors_expanded,
-            if mresp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xB8, 0xB8, 0xC2) },
-        );
-        if mresp.clicked() {
-            av_st.bg_colors_expanded = !av_st.bg_colors_expanded;
-        }
-    }
-    cur_y += 24.0;
+    // Centered chevron under Colors (`"Show more"` / `"Show less"`, `ins_074.png`).
+    cur_y += paint_expand_more_chevron_row(
+        ui,
+        viewport,
+        cur_y,
+        &mut av_st.bg_colors_expanded,
+        cleartype_text,
+        "ed_av_bg_colors_more",
+    );
 
-    // 2. `Images` sub-section (`ins_082.png`: 4-column studio cards `[⊘]`, `[🖼️+]`, 6 preset interiors).
+    // 2. `Images` sub-section (`f_016.png`, `f_092.png`: 4-column studio cards `[⊘]`, `[🖼️+]`, preset interiors).
     if cur_y + 18.0 >= viewport.min.y && cur_y <= viewport.max.y {
         cleartype_text.paint_left_center_w(
             ui,
@@ -1490,10 +1468,20 @@ fn paint_background_section(
     let img_gap = 8.0_f32;
     let img_sz = ((inner_w - 3.0 * img_gap) / 4.0).floor().max(46.0);
     let img_total = 2 + AI_AVATAR_BG_IMAGES.len();
-    let img_rows = img_total.div_ceil(4);
+    let all_img_rows = img_total.div_ceil(4);
+    let vis_img_rows = if av_st.bg_images_expanded {
+        all_img_rows
+    } else {
+        all_img_rows.min(2)
+    };
+    let visible_slots = if av_st.bg_images_expanded {
+        img_total
+    } else {
+        img_total.min(8)
+    };
     let mut toggle_fav_bg: Option<&'static str> = None;
 
-    for slot in 0..img_total {
+    for slot in 0..visible_slots {
         let col = slot % 4;
         let row = slot / 4;
         let ix = (viewport.min.x + (col as f32) * (img_sz + img_gap)).round();
@@ -1643,7 +1631,66 @@ fn paint_background_section(
         }
     }
 
-    cur_y + (img_rows as f32) * (img_sz + img_gap) + 6.0
+    cur_y += (vis_img_rows as f32) * (img_sz + img_gap);
+    if all_img_rows > 2 {
+        cur_y += paint_expand_more_chevron_row(
+            ui,
+            viewport,
+            cur_y,
+            &mut av_st.bg_images_expanded,
+            cleartype_text,
+            "ed_av_bg_images_more",
+        );
+    }
+    cur_y + 6.0
+}
+
+fn paint_expand_more_chevron_row(
+    ui: &mut egui::Ui,
+    viewport: Rect,
+    cur_y: f32,
+    expanded: &mut bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    salt: &'static str,
+) -> f32 {
+    let more_r = Rect::from_center_size(Pos2::new(viewport.center().x, cur_y + 9.0), Vec2::new(36.0, 18.0));
+    if more_r.max.y >= viewport.min.y && more_r.min.y <= viewport.max.y {
+        let mresp = ui.interact(more_r.intersect(viewport), egui::Id::NULL.with(salt), Sense::click());
+        if mresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            let tip_bg = Color32::from_rgb(0x20, 0x20, 0x23);
+            let tip_r = Rect::from_center_size(
+                Pos2::new(more_r.center().x, more_r.max.y + 11.0),
+                Vec2::new(68.0, 20.0),
+            );
+            ui.painter().rect_filled(tip_r, CornerRadius::same(4), tip_bg);
+            ui.painter().rect_stroke(
+                tip_r,
+                CornerRadius::same(4),
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x43)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                tip_r.center(),
+                if *expanded { "Show less" } else { "Show more" },
+                10.0,
+                CtWeight::Regular,
+                Color32::WHITE,
+                tip_bg,
+            );
+        }
+        paint_drawer_chevron(
+            ui.painter(),
+            more_r.center(),
+            *expanded,
+            if mresp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xB8, 0xB8, 0xC2) },
+        );
+        if mresp.clicked() {
+            *expanded = !*expanded;
+        }
+    }
+    24.0
 }
 
 fn paint_color_wheel_swatch(painter: &egui::Painter, rect: Rect) {

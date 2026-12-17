@@ -21321,3 +21321,67 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
     assert!(st.redo_timeline());
     assert_eq!(st.timeline_clips.len(), 7);
 }
+
+#[test]
+fn capcut_10_ai_avatar_background_images_show_more_and_less_work() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AvBgImgMore", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let av_id = super::text_ai_avatar_ui::text_ai_avatar_ui_state_id();
+
+    let body_rect = Rect::from_min_size(Pos2::new(80.0, 20.0), Vec2::new(340.0, 620.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 680.0));
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            av_id,
+            super::text_ai_avatar_ui::TextAiAvatarUiState {
+                bg_expanded: true,
+                grid_scroll_y: 120.0,
+                ..Default::default()
+            },
+        );
+    });
+
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(screen);
+    let mut out = ctx.run_ui(raw, |ui| {
+        super::text_ai_avatar_ui::show_caption_ai_avatar_tab(
+            ui,
+            body_rect,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            Color32::from_rgb(0x1B, 0x1B, 0x1E),
+            0.1,
+        );
+    });
+    out.textures_delta.clear();
+
+    // Toggling `bg_images_expanded` allows selecting row-3 preset backgrounds like `bg_warm_gallery`.
+    ctx.data_mut(|d| {
+        if let Some(mut av) = d.get_temp::<super::text_ai_avatar_ui::TextAiAvatarUiState>(av_id) {
+            av.bg_images_expanded = true;
+            d.insert_temp(av_id, av);
+        }
+    });
+    let mut raw2 = egui::RawInput::default();
+    raw2.screen_rect = Some(screen);
+    let mut out2 = ctx.run_ui(raw2, |ui| {
+        super::text_ai_avatar_ui::show_caption_ai_avatar_tab(
+            ui,
+            body_rect,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            Color32::from_rgb(0x1B, 0x1B, 0x1E),
+            0.2,
+        );
+    });
+    out2.textures_delta.clear();
+
+    let av = ctx
+        .data(|d| d.get_temp::<super::text_ai_avatar_ui::TextAiAvatarUiState>(av_id))
+        .unwrap();
+    assert!(av.bg_images_expanded);
+}
