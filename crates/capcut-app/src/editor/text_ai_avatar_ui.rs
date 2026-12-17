@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
 };
 use timeline::{
     AI_AVATAR_BG_COLORS, AI_AVATAR_BG_IMAGES, AI_AVATAR_CATEGORIES, AI_AVATAR_PRESETS,
@@ -48,6 +49,12 @@ pub(super) struct TextAiAvatarUiState {
     pub custom_bg_rgb: [u8; 3],
     pub notice_modal_open: bool,
     pub video_wizard_open: bool,
+    pub video_wizard_step: u8,
+    pub video_wizard_terms_accepted: bool,
+    pub video_wizard_consent_checked: bool,
+    pub video_wizard_tutorial_playing: bool,
+    pub video_wizard_avatar_name: String,
+    pub video_wizard_path: String,
     pub downloaded_ids: HashSet<String>,
     pub grid_scroll_y: f32,
 }
@@ -68,6 +75,12 @@ impl Default for TextAiAvatarUiState {
             custom_bg_rgb: [0x2B, 0x8F, 0x9E],
             notice_modal_open: false,
             video_wizard_open: false,
+            video_wizard_step: 0,
+            video_wizard_terms_accepted: false,
+            video_wizard_consent_checked: true,
+            video_wizard_tutorial_playing: false,
+            video_wizard_avatar_name: String::new(),
+            video_wizard_path: String::new(),
             downloaded_ids: HashSet::new(),
             grid_scroll_y: 0.0,
         }
@@ -397,6 +410,9 @@ pub(super) fn show_caption_ai_avatar_tab(
 
     if av_st.notice_modal_open {
         paint_ai_avatar_notice_modal(ui.ctx(), state, &mut av_st, cleartype_text);
+    }
+    if av_st.video_wizard_open {
+        paint_create_video_avatar_wizard_modal(ui.ctx(), state, &mut av_st, cleartype_text);
     }
     poll_custom_photo_avatar_picker(ui.ctx(), state);
 
@@ -2076,6 +2092,446 @@ fn paint_ai_avatar_notice_modal(
                 state.ai_avatar_notice_accepted = true;
                 av_st.notice_modal_open = false;
                 launch_custom_photo_picker(ctx);
+            }
+        });
+}
+
+#[derive(Default)]
+struct CustomVideoPickState {
+    picking: bool,
+    picked: Option<String>,
+}
+
+fn custom_video_pick_handle(ctx: &egui::Context) -> Arc<Mutex<CustomVideoPickState>> {
+    let id = egui::Id::NULL.with("ed_av_custom_video_pick_arc");
+    ctx.data(|d| d.get_temp::<Arc<Mutex<CustomVideoPickState>>>(id))
+        .unwrap_or_else(|| {
+            let arc = Arc::new(Mutex::new(CustomVideoPickState::default()));
+            ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+            arc
+        })
+}
+
+fn paint_create_video_avatar_wizard_modal(
+    ctx: &egui::Context,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let pick_arc = custom_video_pick_handle(ctx);
+    if let Ok(mut g) = pick_arc.lock() {
+        if let Some(p) = g.picked.take() {
+            av_st.video_wizard_path = p;
+            g.picking = false;
+        }
+    }
+
+    const W: f32 = 620.0;
+    const H: f32 = 500.0;
+    let screen = ctx.content_rect();
+    let modal_r = Rect::from_center_size(screen.center(), Vec2::new(W, H));
+    let mbg = Color32::from_rgb(0x1E, 0x1E, 0x22);
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+
+    egui::Area::new(egui::Id::NULL.with("ed_av_video_wizard_modal"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(modal_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(modal_r, CornerRadius::same(10), mbg);
+            ui.painter().rect_stroke(
+                modal_r,
+                CornerRadius::same(10),
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x44)),
+                StrokeKind::Inside,
+            );
+
+            // Top bar: `Create AI avatar` + `[×]` + Stepper `(1) Upload — (2) Consent — (3) Submit` (`modal_full_030.png`).
+            let top_bg = Color32::from_rgb(0x21, 0x2A, 0x30);
+            let hdr_r = Rect::from_min_size(modal_r.min, Vec2::new(W, 44.0));
+            ui.painter().rect_filled(hdr_r, CornerRadius::same(10), top_bg);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(hdr_r.min.x + 18.0, hdr_r.center().y),
+                "Create AI avatar",
+                12.5,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                top_bg,
+            );
+
+            let close_r = Rect::from_center_size(
+                Pos2::new(hdr_r.max.x - 18.0, hdr_r.center().y),
+                Vec2::splat(22.0),
+            );
+            let close_resp = ui.interact(close_r, egui::Id::NULL.with("ed_av_vwiz_close"), Sense::click());
+            if close_resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            cleartype_text.paint_center_w(
+                ui,
+                close_r.center(),
+                "×",
+                16.0,
+                CtWeight::Regular,
+                if close_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xAA, 0xAA, 0xB4) },
+                top_bg,
+            );
+
+            // Center stepper in header.
+            let step_titles = ["Upload", "Consent", "Submit"];
+            let step_x0 = (modal_r.center().x - 148.0).round();
+            for (si, st_name) in step_titles.iter().enumerate() {
+                let bx = step_x0 + (si as f32) * 108.0;
+                let active = usize::from(av_st.video_wizard_step) == si;
+                paint_step_badge(
+                    ui,
+                    cleartype_text,
+                    Pos2::new(bx, hdr_r.center().y - 10.0),
+                    &(si + 1).to_string(),
+                    st_name,
+                    active,
+                    top_bg,
+                );
+                if si < 2 {
+                    ui.painter().line_segment(
+                        [Pos2::new(bx + 76.0, hdr_r.center().y), Pos2::new(bx + 100.0, hdr_r.center().y)],
+                        Stroke::new(1.0, Color32::from_rgb(0x46, 0x4E, 0x56)),
+                    );
+                }
+            }
+
+            let bx0 = modal_r.min.x + 28.0;
+            let bx1 = modal_r.max.x - 28.0;
+            let body_top = hdr_r.max.y + 18.0;
+            let footer_y = modal_r.max.y - 44.0;
+
+            match av_st.video_wizard_step {
+                0 => {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, body_top + 10.0),
+                        "Upload your video",
+                        16.5,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        mbg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, body_top + 32.0),
+                        "Create your AI avatar with a 10s–5m video. Your appearance and voice will be replicated.",
+                        11.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xB6, 0xB6, 0xC0),
+                        mbg,
+                    );
+
+                    // Two columns: Filming Tutorial card (left) + Dashed Drop Zone (right).
+                    let card_top = body_top + 54.0;
+                    let col_w = ((bx1 - bx0 - 20.0) * 0.5).floor();
+                    let col_h = (footer_y - card_top - 22.0).max(180.0);
+
+                    let tut_r = Rect::from_min_size(Pos2::new(bx0, card_top), Vec2::new(col_w, col_h));
+                    ui.painter().rect_filled(tut_r, CornerRadius::same(8), Color32::BLACK);
+                    let thumb_box = Rect::from_center_size(tut_r.center(), Vec2::new(col_w - 16.0, 148.0));
+                    let tut_bg = Color32::from_rgb(0x28, 0x26, 0x3D);
+                    ui.painter().rect_filled(thumb_box, CornerRadius::same(6), tut_bg);
+                    paint_avatar_portrait(
+                        ui.painter(),
+                        Rect::from_min_size(
+                            Pos2::new(thumb_box.max.x - 102.0, thumb_box.min.y + 8.0),
+                            Vec2::new(88.0, 132.0),
+                        ),
+                        &AI_AVATAR_PRESETS[7],
+                        true,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(thumb_box.min.x + 14.0, thumb_box.center().y - 18.0),
+                        "AI Avatar",
+                        13.0,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        tut_bg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(thumb_box.min.x + 14.0, thumb_box.center().y),
+                        "Filming Tutorial",
+                        13.0,
+                        CtWeight::SemiBold,
+                        cyan,
+                        tut_bg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(thumb_box.min.x + 14.0, thumb_box.center().y + 22.0),
+                        if av_st.video_wizard_tutorial_playing {
+                            "Playing Step-by-step Guide..."
+                        } else {
+                            "Step-by-step Guide"
+                        },
+                        10.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xCC, 0xCC, 0xD6),
+                        tut_bg,
+                    );
+                    let play_r = Rect::from_center_size(thumb_box.center(), Vec2::splat(36.0));
+                    let play_resp = ui.interact(play_r, egui::Id::NULL.with("ed_av_tut_play"), Sense::click());
+                    if play_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().circle_filled(play_r.center(), 17.0, Color32::from_rgba_unmultiplied(12, 12, 16, 200));
+                    cleartype_text.paint_center_w(
+                        ui,
+                        play_r.center(),
+                        if av_st.video_wizard_tutorial_playing { "❚❚" } else { "▶" },
+                        12.0,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        Color32::from_rgb(0x0C, 0x0C, 0x10),
+                    );
+                    if play_resp.clicked() {
+                        av_st.video_wizard_tutorial_playing = !av_st.video_wizard_tutorial_playing;
+                    }
+
+                    // Dashed Upload Drop Zone on right (`modal_full_030.png`).
+                    let drop_r = Rect::from_min_size(Pos2::new(bx0 + col_w + 20.0, card_top), Vec2::new(col_w, col_h));
+                    let drop_resp = ui.interact(drop_r, egui::Id::NULL.with("ed_av_vwiz_drop"), Sense::click());
+                    if drop_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let d_bg = if drop_resp.hovered() { Color32::from_rgb(0x27, 0x27, 0x2C) } else { Color32::from_rgb(0x22, 0x22, 0x26) };
+                    ui.painter().rect_filled(drop_r, CornerRadius::same(8), d_bg);
+                    let pts = [drop_r.left_top(), drop_r.right_top(), drop_r.right_bottom(), drop_r.left_bottom(), drop_r.left_top()];
+                    for seg in pts.windows(2) {
+                        ui.painter().add(egui::Shape::dashed_line(seg, Stroke::new(1.0, Color32::from_rgb(0x46, 0x46, 0x4E)), 3.0, 3.0));
+                    }
+                    let plus_c = Pos2::new(drop_r.center().x, drop_r.center().y - 34.0);
+                    ui.painter().circle_filled(plus_c, 16.0, cyan);
+                    cleartype_text.paint_center_w(ui, plus_c, "+", 18.0, CtWeight::SemiBold, Color32::from_rgb(0x0E, 0x16, 0x18), cyan);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        Pos2::new(drop_r.center().x, drop_r.center().y - 4.0),
+                        if av_st.video_wizard_path.is_empty() {
+                            "Drag and drop your video here"
+                        } else {
+                            "Video sample selected"
+                        },
+                        12.0,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        d_bg,
+                    );
+                    let sub_msg = if av_st.video_wizard_path.is_empty() {
+                        "Requirements: MP4/MOV, 10s–5m, 720p–4K, < 1 GB."
+                    } else {
+                        av_st.video_wizard_path.rsplit('/').next().unwrap_or(&av_st.video_wizard_path)
+                    };
+                    cleartype_text.paint_center_w(
+                        ui,
+                        Pos2::new(drop_r.center().x, drop_r.center().y + 18.0),
+                        sub_msg,
+                        10.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0x98, 0x98, 0xA4),
+                        d_bg,
+                    );
+                    if drop_resp.clicked() {
+                        let mut launch = false;
+                        if let Ok(mut g) = pick_arc.lock() {
+                            if !g.picking {
+                                g.picking = true;
+                                launch = true;
+                            }
+                        }
+                        if launch {
+                            let ctx_clone = ctx.clone();
+                            std::thread::spawn(move || {
+                                let picked = super::media_context_menu::pick_single_file_win32(
+                                    "Choose AI Avatar Training Video",
+                                    "Video files (*.mp4;*.mov;*.mkv;*.avi)\0*.mp4;*.mov;*.mkv;*.avi\0All files (*.*)\0*.*\0\0",
+                                );
+                                if let Ok(mut g) = pick_arc.lock() {
+                                    g.picking = false;
+                                    g.picked = picked.map(|p| p.to_string_lossy().replace('\\', "/"));
+                                }
+                                ctx_clone.request_repaint();
+                            });
+                        }
+                    }
+
+                    // Bottom bar: Credits needed / Terms checkbox / Next (`modal_full_030.png`).
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, footer_y - 4.0),
+                        "Credits needed  ✦ 0    •    Credits left: 500",
+                        10.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xB8, 0xB8, 0xC2),
+                        mbg,
+                    );
+                    let chk_r = Rect::from_min_size(Pos2::new(bx0, footer_y + 10.0), Vec2::splat(14.0));
+                    let chk_hit = Rect::from_min_size(Pos2::new(bx0, footer_y + 6.0), Vec2::new(390.0, 22.0));
+                    let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with("ed_av_vwiz_terms_chk"), Sense::click());
+                    if chk_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().rect_filled(
+                        chk_r,
+                        CornerRadius::same(3),
+                        if av_st.video_wizard_terms_accepted { cyan } else { Color32::from_rgb(0x2E, 0x2E, 0x34) },
+                    );
+                    ui.painter().rect_stroke(
+                        chk_r,
+                        CornerRadius::same(3),
+                        Stroke::new(1.0, Color32::from_rgb(0x66, 0x66, 0x72)),
+                        StrokeKind::Inside,
+                    );
+                    if av_st.video_wizard_terms_accepted {
+                        let tc = chk_r.center();
+                        ui.painter().line_segment(
+                            [Pos2::new(tc.x - 3.5, tc.y), Pos2::new(tc.x - 1.0, tc.y + 3.0)],
+                            Stroke::new(1.6, Color32::from_rgb(0x0E, 0x16, 0x18)),
+                        );
+                        ui.painter().line_segment(
+                            [Pos2::new(tc.x - 1.0, tc.y + 3.0), Pos2::new(tc.x + 4.0, tc.y - 3.0)],
+                            Stroke::new(1.6, Color32::from_rgb(0x0E, 0x16, 0x18)),
+                        );
+                    }
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(chk_r.max.x + 8.0, chk_r.center().y),
+                        "I have read and agree to the Terms and Conditions of Custom AI Avatar Feature.",
+                        10.5,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xB4, 0xB4, 0xBE),
+                        mbg,
+                    );
+                    if chk_resp.clicked() {
+                        av_st.video_wizard_terms_accepted = !av_st.video_wizard_terms_accepted;
+                    }
+
+                    let next_r = Rect::from_min_size(Pos2::new(bx1 - 76.0, footer_y + 4.0), Vec2::new(76.0, 28.0));
+                    let next_resp = ui.interact(next_r, egui::Id::NULL.with("ed_av_vwiz_next0"), Sense::click());
+                    let enabled = av_st.video_wizard_terms_accepted;
+                    let nbg = if enabled { cyan } else { Color32::from_rgb(0x2B, 0x4A, 0x4F) };
+                    if enabled && next_resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    ui.painter().rect_filled(next_r, CornerRadius::same(6), nbg);
+                    cleartype_text.paint_center_w(
+                        ui,
+                        next_r.center(),
+                        "Next",
+                        11.0,
+                        CtWeight::SemiBold,
+                        if enabled { Color32::from_rgb(0x0E, 0x16, 0x18) } else { Color32::from_rgb(0x6C, 0x86, 0x8A) },
+                        nbg,
+                    );
+                    if enabled && next_resp.clicked() {
+                        av_st.video_wizard_step = 1;
+                    }
+                }
+                1 => {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, body_top + 12.0),
+                        "Voice & Appearance Consent",
+                        16.0,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        mbg,
+                    );
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, body_top + 38.0),
+                        "Name your custom AI avatar and confirm speaker authorization.",
+                        11.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xB6, 0xB6, 0xC0),
+                        mbg,
+                    );
+                    let inp_r = Rect::from_min_size(Pos2::new(bx0, body_top + 64.0), Vec2::new(320.0, 30.0));
+                    ui.painter().rect_filled(inp_r, CornerRadius::same(6), Color32::from_rgb(0x28, 0x28, 0x2E));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(inp_r.shrink2(Vec2::new(8.0, 4.0))), |ui| {
+                        ui.add_sized(
+                            inp_r.shrink2(Vec2::new(8.0, 4.0)).size(),
+                            egui::TextEdit::singleline(&mut av_st.video_wizard_avatar_name)
+                                .id(egui::Id::NULL.with("ed_av_vwiz_name_inp"))
+                                .frame(egui::Frame::NONE)
+                                .hint_text("My Custom Avatar")
+                                .font(FontId::new(11.5, FontFamily::Proportional))
+                                .text_color(Color32::WHITE),
+                        );
+                    });
+                    let back_r = Rect::from_min_size(Pos2::new(bx1 - 160.0, footer_y + 4.0), Vec2::new(72.0, 28.0));
+                    let next_r = Rect::from_min_size(Pos2::new(bx1 - 76.0, footer_y + 4.0), Vec2::new(76.0, 28.0));
+                    let back_resp = ui.interact(back_r, egui::Id::NULL.with("ed_av_vwiz_back1"), Sense::click());
+                    let next_resp = ui.interact(next_r, egui::Id::NULL.with("ed_av_vwiz_next1"), Sense::click());
+                    ui.painter().rect_filled(back_r, CornerRadius::same(6), Color32::from_rgb(0x36, 0x36, 0x3C));
+                    cleartype_text.paint_center_w(ui, back_r.center(), "Back", 11.0, CtWeight::SemiBold, Color32::WHITE, Color32::from_rgb(0x36, 0x36, 0x3C));
+                    ui.painter().rect_filled(next_r, CornerRadius::same(6), cyan);
+                    cleartype_text.paint_center_w(ui, next_r.center(), "Next", 11.0, CtWeight::SemiBold, Color32::from_rgb(0x0E, 0x16, 0x18), cyan);
+                    if back_resp.clicked() {
+                        av_st.video_wizard_step = 0;
+                    } else if next_resp.clicked() {
+                        av_st.video_wizard_step = 2;
+                    }
+                }
+                _ => {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, body_top + 12.0),
+                        "Submit Custom AI Avatar",
+                        16.0,
+                        CtWeight::SemiBold,
+                        Color32::WHITE,
+                        mbg,
+                    );
+                    let display_name = if av_st.video_wizard_avatar_name.trim().is_empty() {
+                        "Studio Video Avatar"
+                    } else {
+                        av_st.video_wizard_avatar_name.trim()
+                    };
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(bx0, body_top + 48.0),
+                        &format!("Avatar Name: {display_name}   •   Credits: 0"),
+                        12.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xCC, 0xCC, 0xD6),
+                        mbg,
+                    );
+                    let sub_r = Rect::from_min_size(Pos2::new(bx1 - 88.0, footer_y + 4.0), Vec2::new(88.0, 28.0));
+                    let sub_resp = ui.interact(sub_r, egui::Id::NULL.with("ed_av_vwiz_submit"), Sense::click());
+                    ui.painter().rect_filled(sub_r, CornerRadius::same(6), cyan);
+                    cleartype_text.paint_center_w(ui, sub_r.center(), "Submit", 11.0, CtWeight::SemiBold, Color32::from_rgb(0x0E, 0x16, 0x18), cyan);
+                    if sub_resp.clicked() {
+                        let cid = state.add_custom_ai_avatar(
+                            av_st.video_wizard_avatar_name.clone(),
+                            CustomAiAvatarSource::Video,
+                            av_st.video_wizard_path.clone(),
+                            media::local_time_hms(),
+                        );
+                        if let Some(clip) = state.selected_text_clip_mut() {
+                            let st = clip
+                                .text_style
+                                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                            st.set_custom_ai_avatar(Some(&cid));
+                        }
+                        av_st.active_category = AiAvatarCategory::MyAvatars;
+                        av_st.video_wizard_open = false;
+                        av_st.video_wizard_step = 0;
+                        av_st.video_wizard_avatar_name.clear();
+                        av_st.video_wizard_path.clear();
+                    }
+                }
+            }
+
+            if close_resp.clicked() {
+                av_st.video_wizard_open = false;
+                av_st.video_wizard_step = 0;
             }
         });
 }
