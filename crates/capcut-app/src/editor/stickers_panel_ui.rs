@@ -3,7 +3,8 @@
 //! and right-hand view modules.
 
 use capcut_core::editor::{
-    EditorPalette, StickerCategoryAccent, StickerTreeChild, StickerTreeGroup, StickerTreeSelection,
+    EditorPalette, StickerCategoryAccent, StickerPanelMetrics, StickerTreeChild, StickerTreeGroup,
+    StickerTreeSelection,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
@@ -216,7 +217,9 @@ pub(super) fn show_stickers_left_tree(
     }
 
     let sticky_row_top = (tree_rect.max.y - 30.0).round();
-    let shapes_natural_y = (tree_rect.min.y + 15.0 + (shapes_natural_row_idx as f32) * 32.0
+    let shapes_natural_y = (tree_rect.min.y
+        + StickerPanelMetrics::TREE_TOP_PADDING
+        + (shapes_natural_row_idx as f32) * StickerPanelMetrics::TREE_ROW_PITCH
         - ui_state.sticker_tree_scroll_y)
         .round();
     let shapes_docked = shapes_natural_y > sticky_row_top;
@@ -230,7 +233,9 @@ pub(super) fn show_stickers_left_tree(
         ui.set_clip_rect(tree_rect);
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
-        let mut y = (tree_rect.min.y + 15.0 - ui_state.sticker_tree_scroll_y).round();
+        let mut y = (tree_rect.min.y + StickerPanelMetrics::TREE_TOP_PADDING
+            - ui_state.sticker_tree_scroll_y)
+            .round();
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_clip), |ui| {
             ui.set_clip_rect(scroll_clip);
@@ -558,7 +563,7 @@ fn show_stickers_yours_favorites_panel(
     let pad_x = 12.0;
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
-    let top_y = (content_rect.min.y + 10.0).round();
+    let top_y = (content_rect.min.y + StickerPanelMetrics::PANEL_TOP_PADDING).round();
 
     let flt_r = paint_commercial_filter_button_with_flag(
         ui,
@@ -669,7 +674,7 @@ fn show_stickers_category_panel(
     let pad_x = 12.0;
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
-    let top_y = (content_rect.min.y + 10.0).round();
+    let top_y = (content_rect.min.y + StickerPanelMetrics::PANEL_TOP_PADDING).round();
 
     let flt_r = paint_commercial_filter_button_with_flag(
         ui,
@@ -681,7 +686,10 @@ fn show_stickers_category_panel(
     );
     let search_r = Rect::from_min_max(
         Pos2::new(left_x, top_y),
-        Pos2::new((flt_r.min.x - 6.0).max(left_x + 90.0), top_y + 24.0),
+        Pos2::new(
+            (flt_r.min.x - 6.0).max(left_x + 90.0),
+            top_y + StickerPanelMetrics::SEARCH_BOX_HEIGHT,
+        ),
     );
     paint_panel_search_box(
         ui,
@@ -793,7 +801,10 @@ fn show_stickers_shapes_panel(
     now: f64,
 ) {
     let body_r = Rect::from_min_max(
-        Pos2::new((content_rect.min.x + 12.0).round(), (content_rect.min.y + 12.0).round()),
+        Pos2::new(
+            (content_rect.min.x + 12.0).round(),
+            (content_rect.min.y + StickerPanelMetrics::PANEL_TOP_PADDING).round(),
+        ),
         Pos2::new(
             (content_rect.max.x - 12.0).round(),
             (content_rect.max.y - 6.0).max(content_rect.min.y + 90.0),
@@ -833,9 +844,12 @@ fn show_stickers_giphy_panel(
     let pad_x = 12.0;
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
-    let top_y = (content_rect.min.y + 10.0).round();
+    let top_y = (content_rect.min.y + StickerPanelMetrics::PANEL_TOP_PADDING).round();
 
-    let search_r = Rect::from_min_max(Pos2::new(left_x, top_y), Pos2::new(right_x, top_y + 24.0));
+    let search_r = Rect::from_min_max(
+        Pos2::new(left_x, top_y),
+        Pos2::new(right_x, top_y + StickerPanelMetrics::SEARCH_BOX_HEIGHT),
+    );
     paint_panel_search_box(
         ui,
         search_r,
@@ -898,7 +912,7 @@ fn show_stickers_ai_generated_panel(
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
     let card_w = (right_x - left_x).max(160.0);
-    let top_y = (content_rect.min.y + 10.0).round();
+    let top_y = (content_rect.min.y + StickerPanelMetrics::PANEL_TOP_PADDING).round();
 
     let card_h = 204.0_f32;
     let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, card_h));
@@ -1321,10 +1335,10 @@ pub(super) fn paint_sticker_card_grid(
     allow_star: bool,
     id_salt: &'static str,
 ) -> Option<String> {
-    let gap = 10.0_f32;
+    let gap = StickerPanelMetrics::CARD_GAP;
     let cols = 3usize;
     let card_size = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
-        .clamp(68.0, 92.0);
+        .clamp(StickerPanelMetrics::CARD_MIN_SIZE, StickerPanelMetrics::CARD_MAX_SIZE);
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * (card_size + gap) + 6.0;
     update_grid_scroll(ui, body_r, total_h, scroll_y);
@@ -1385,8 +1399,17 @@ pub(super) fn paint_sticker_card_grid(
             let is_selected = selected_id == Some(spec.id);
             let [br, bg_c, bb] = spec.bg_rgb;
             let card_bg = Color32::from_rgb(br, bg_c, bb);
-            ui.painter().rect_filled(cr, CornerRadius::same(8), card_bg);
-            paint_sticker_card_artwork(ui.painter(), cr.shrink(10.0), spec.motif, spec.accent_rgb);
+            ui.painter().rect_filled(
+                cr,
+                CornerRadius::same(StickerPanelMetrics::CARD_CORNER_RADIUS),
+                card_bg,
+            );
+            paint_sticker_card_artwork(
+                ui.painter(),
+                cr.shrink(StickerPanelMetrics::CARD_ART_INSET),
+                spec.motif,
+                spec.accent_rgb,
+            );
 
             if hovered || is_selected {
                 ui.painter().rect_stroke(

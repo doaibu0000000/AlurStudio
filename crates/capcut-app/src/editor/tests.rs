@@ -17598,8 +17598,8 @@ fn capcut_10_stickers_yours_favorites_and_brand_stickers_work() {
     );
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
     let left_x = (content_min_x + 12.0).round();
-    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
-    let body_top = (content_min_y + 42.0).round();
+    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let body_top = (content_min_y + 47.0).round();
     let add_pos = Pos2::new(left_x + card_size - 13.0, body_top + card_size - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, add_pos);
     assert_eq!(st.timeline_clips.len(), 1);
@@ -17698,8 +17698,8 @@ fn capcut_10_stickers_categories_search_filter_and_insert_works() {
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
     let content_min_y = panel_rect.min.y + 42.0;
     let left_x = (content_min_x + 12.0).round();
-    let top_y = (content_min_y + 10.0).round();
-    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+    let top_y = (content_min_y + 15.0).round();
+    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
     let body_top = (top_y + 52.0).round();
 
     // 1. Search "panah", star `stk_panah_neon_arrow`, and insert its generated PNG onto overlay track 1.
@@ -17787,8 +17787,8 @@ fn capcut_10_stickers_shapes_vector_grid_and_overlay_works() {
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
     let content_min_y = panel_rect.min.y + 42.0;
     let left_x = (content_min_x + 12.0).round();
-    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
-    let body_top = (content_min_y + 12.0).round();
+    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let body_top = (content_min_y + 15.0).round();
 
     // Click Circle card `+` (`col=1, row=0`) -> inserts `Circle.png` overlay clip onto track 1.
     let c1_x = (left_x + (card_size + 10.0)).round();
@@ -17874,8 +17874,8 @@ fn capcut_10_stickers_giphy_gifs_and_stickers_search_works() {
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
     let content_min_y = panel_rect.min.y + 42.0;
     let left_x = (content_min_x + 12.0).round();
-    let top_y = (content_min_y + 10.0).round();
-    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+    let top_y = (content_min_y + 15.0).round();
+    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
     let body_top = (top_y + 34.0).round();
 
     // Search "arrow" inside GIPHY Stickers -> inserts `gph_stk_red_arrow` PNG onto overlay track 1.
@@ -17964,7 +17964,7 @@ fn capcut_10_stickers_ai_generated_showcase_adjust_and_generate_works() {
     let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
     let left_x = (content_min_x + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
-    let top_y = (panel_rect.min.y + 42.0 + 10.0).round();
+    let top_y = (panel_rect.min.y + 42.0 + 15.0).round();
 
     // 1. Click `✦ Showcase >` -> fills AI prompt.
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(right_x - 50.0, top_y + 64.0));
@@ -18058,8 +18058,8 @@ fn capcut_10_stickers_tab_full_categories_shapes_giphy_ai_and_favorites_e2e() {
     let content_min_y = panel_rect.min.y + 42.0;
     let left_x = (content_min_x + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
-    let top_y = (content_min_y + 10.0).round();
-    let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+    let top_y = (content_min_y + 15.0).round();
+    let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
 
     // 1. Default `Stickers > Trending`: star first card & insert onto overlay track.
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
@@ -18087,7 +18087,7 @@ fn capcut_10_stickers_tab_full_categories_shapes_giphy_ai_and_favorites_e2e() {
     // 3. `Shapes` leaf: add Square PNG overlay at playhead -> auto-stacks onto overlay track 2!
     st.click_sticker_group(capcut_core::editor::StickerTreeGroup::Shapes);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
-    let shape_body_top = (content_min_y + 12.0).round();
+    let shape_body_top = (content_min_y + 15.0).round();
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, Pos2::new(left_x + card_size - 13.0, shape_body_top + card_size - 13.0));
     assert_eq!(st.timeline_clips.len(), 2);
     assert_eq!(st.timeline_clips[1].track_index, 2);
@@ -22270,7 +22270,7 @@ fn capcut_10_stickers_empty_search_recovery_and_zero_credit_guard_work() {
     let content_min_y = panel_rect.min.y + 42.0;
     let left_x = (content_min_x + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
-    let top_y = (content_min_y + 10.0).round();
+    let top_y = (content_min_y + 15.0).round();
     let body_top = (top_y + 52.0).round();
     let body_bot = (panel_rect.max.y - 6.0).max(top_y + 110.0);
     let cta_pos = Pos2::new((left_x + right_x) * 0.5, (body_top + body_bot) * 0.5 + 12.0);
@@ -22431,8 +22431,8 @@ fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e
     let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
     let left_x = (content_min_x + 12.0).round();
     let right_x = (panel_rect.max.x - 12.0).round();
-    let top_y = (content_min_y + 10.0).round();
-    let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+    let top_y = (content_min_y + 15.0).round();
+    let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
     let body_top = (top_y + 52.0).round();
 
     // 1. Default `Trending` card 1 (`Color Bars Test Card`, col=1, row=0) inserts onto track 1 with label & badge.
