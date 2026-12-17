@@ -1896,6 +1896,74 @@ pub fn text_effects_matching(
         .collect()
 }
 
+/// CapCut 10.0 `Animation` Inspector subtabs (`In | Out | Loop`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAnimationKind {
+    In,
+    Out,
+    Loop,
+}
+
+impl TextAnimationKind {
+    pub const ALL: &[Self] = &[Self::In, Self::Out, Self::Loop];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::In => "In",
+            Self::Out => "Out",
+            Self::Loop => "Loop",
+        }
+    }
+}
+
+/// Visual & motion archetype shared across `In | Out | Loop` cards and live Player evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAnimationMotion {
+    SprayParticle,
+    SmokeReveal,
+    SqueezeFocus,
+    Typewriter,
+    TypewriterCursor,
+    ZoomPop,
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    SlideDown,
+    SlantedOpen,
+    SpaceFlip,
+    WaveMotion,
+    Glitch,
+    RadarPulse,
+    Bounce,
+    StarFlow,
+    FlickerGlow,
+    FireBurn,
+    ScanlineWarp,
+    LiquidDrop,
+    HeartBurst,
+    SwingTilt,
+    FloatDrift,
+    OrbitSpin,
+}
+
+/// Declarative definition for one CapCut 10.0 `Animation` (`In` / `Out` / `Loop`) preset card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextAnimationSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub kind: TextAnimationKind,
+    pub motion: TextAnimationMotion,
+    pub is_pro: bool,
+    pub commercial_free: bool,
+    pub keywords: &'static str,
+    pub accent_rgba: [u8; 4],
+    pub default_duration_secs: f32,
+}
+
+/// Catalog of CapCut 10.0 `Animation` presets across `In`, `Out`, and `Loop` subtabs.
+pub const TEXT_ANIMATION_PRESETS: &[TextAnimationSpec] = &[];
+
 /// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextPresetStyleSpec {
@@ -2149,6 +2217,15 @@ pub struct CaptionStyle {
     pub bubble_style_index: Option<usize>,
     /// Selected index into `TEXT_EFFECT_PRESETS` (`None` = clear `⊘`).
     pub text_effect_index: Option<usize>,
+    /// Selected `In` animation ID (`None` = None `⊘`) + entrance duration (`0.1..=5.0s`).
+    pub in_anim_id: Option<String>,
+    pub in_anim_duration_secs: f32,
+    /// Selected `Out` animation ID (`None` = None `⊘`) + exit duration (`0.1..=5.0s`).
+    pub out_anim_id: Option<String>,
+    pub out_anim_duration_secs: f32,
+    /// Selected `Loop` animation ID (`None` = None `⊘`) + cycle duration (`0.1..=5.0s`).
+    pub loop_anim_id: Option<String>,
+    pub loop_anim_speed_secs: f32,
     /// Normalized offset `(dx, dy)` relative to player frame size for interactive Player drag.
     pub pos_offset_norm: [f32; 2],
     /// Uniform visual scale factor (`1.0` = 100%, modified by Player corner dots `dotRT`/`dotLB`/`dotRB`).
@@ -2212,6 +2289,12 @@ impl Default for CaptionStyle {
             preset_style_index: None,
             bubble_style_index: None,
             text_effect_index: None,
+            in_anim_id: None,
+            in_anim_duration_secs: 0.5,
+            out_anim_id: None,
+            out_anim_duration_secs: 0.5,
+            loop_anim_id: None,
+            loop_anim_speed_secs: 0.8,
             pos_offset_norm: [0.0, 0.0],
             scale: 1.0,
             uniform_scale: true,
@@ -2351,6 +2434,65 @@ impl CaptionStyle {
     /// Clears the active `Text > Effects` preset without altering unrelated properties.
     pub fn reset_text_effect(&mut self) {
         self.text_effect_index = None;
+    }
+
+    /// Sets the active `In` / `Out` / `Loop` animation ID (`None` = `None`) and defaults duration if unset.
+    pub fn apply_text_animation(&mut self, kind: TextAnimationKind, anim_id: Option<&str>) {
+        let valid_spec = anim_id.and_then(|id| {
+            TEXT_ANIMATION_PRESETS
+                .iter()
+                .find(|s| s.id == id && s.kind == kind)
+        });
+        match kind {
+            TextAnimationKind::In => {
+                self.in_anim_id = valid_spec.map(|s| s.id.to_owned());
+                if let Some(s) = valid_spec {
+                    self.in_anim_duration_secs = s.default_duration_secs.clamp(0.1, 5.0);
+                }
+            }
+            TextAnimationKind::Out => {
+                self.out_anim_id = valid_spec.map(|s| s.id.to_owned());
+                if let Some(s) = valid_spec {
+                    self.out_anim_duration_secs = s.default_duration_secs.clamp(0.1, 5.0);
+                }
+            }
+            TextAnimationKind::Loop => {
+                self.loop_anim_id = valid_spec.map(|s| s.id.to_owned());
+                if let Some(s) = valid_spec {
+                    self.loop_anim_speed_secs = s.default_duration_secs.clamp(0.1, 5.0);
+                }
+            }
+        }
+    }
+
+    /// Adjusts `Duration` (`0.1..=5.0s`) for `In`, `Out`, or `Loop` animation.
+    pub fn set_text_animation_duration(&mut self, kind: TextAnimationKind, secs: f32) {
+        let clamped = secs.clamp(0.1, 5.0);
+        match kind {
+            TextAnimationKind::In => self.in_anim_duration_secs = clamped,
+            TextAnimationKind::Out => self.out_anim_duration_secs = clamped,
+            TextAnimationKind::Loop => self.loop_anim_speed_secs = clamped,
+        }
+    }
+
+    /// Returns the selected animation ID for `kind`.
+    #[must_use]
+    pub fn active_text_animation_id(&self, kind: TextAnimationKind) -> Option<&str> {
+        match kind {
+            TextAnimationKind::In => self.in_anim_id.as_deref(),
+            TextAnimationKind::Out => self.out_anim_id.as_deref(),
+            TextAnimationKind::Loop => self.loop_anim_id.as_deref(),
+        }
+    }
+
+    /// Returns the configured duration/speed seconds for `kind`.
+    #[must_use]
+    pub fn text_animation_duration(&self, kind: TextAnimationKind) -> f32 {
+        match kind {
+            TextAnimationKind::In => self.in_anim_duration_secs,
+            TextAnimationKind::Out => self.out_anim_duration_secs,
+            TextAnimationKind::Loop => self.loop_anim_speed_secs,
+        }
     }
 
     pub fn reset_curve(&mut self) {
