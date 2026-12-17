@@ -12861,3 +12861,53 @@ fn capcut_10_text_animation_all_25_motions_and_out_loop_thumbnails_render() {
         "all 70 animation presets across In/Out/Loop must render bespoke ABC123 preview shapes"
     );
 }
+
+#[test]
+fn capcut_10_text_animation_player_canvas_animates_typewriter_fade_and_swing() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAnimPlayer", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.apply_text_animation(::timeline::TextAnimationKind::In, Some("in_typewriter"));
+        ts.set_text_animation_duration(::timeline::TextAnimationKind::In, 1.0);
+        ts.apply_text_animation(::timeline::TextAnimationKind::Out, Some("out_fade_out"));
+        ts.set_text_animation_duration(::timeline::TextAnimationKind::Out, 0.5);
+        ts.apply_text_animation(::timeline::TextAnimationKind::Loop, Some("loop_swing"));
+    }
+
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let render_at = |t: f64, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        st.timeline_playhead_secs = t;
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(player_rect);
+        let mut captured_layouts = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_player_panel(ui, player_rect, st, ui_st, &icons, ct);
+            captured_layouts = super::player::resolve_active_caption_box_layouts(
+                ui.painter(),
+                player_rect,
+                t,
+                st,
+            );
+        });
+        out.textures_delta.clear();
+        captured_layouts
+    };
+
+    let l_in = render_at(0.25, &mut st, &mut ui_st, &mut ct);
+    assert_eq!(l_in.len(), 1);
+    assert!(l_in[0].anim_frame.visible_char_frac < 0.35 && l_in[0].anim_frame.show_typewriter_cursor);
+
+    let l_mid = render_at(1.25, &mut st, &mut ui_st, &mut ct);
+    assert!((l_mid[0].anim_frame.visible_char_frac - 1.0).abs() < 1e-6);
+    assert!(l_mid[0].anim_frame.rotation_delta_deg.abs() > 0.1);
+
+    let l_out = render_at(3.95, &mut st, &mut ui_st, &mut ct);
+    assert!(l_out[0].anim_frame.alpha_mul < 0.3, "Out fade should dim text near clip end");
+}

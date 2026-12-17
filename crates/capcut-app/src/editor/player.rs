@@ -1969,6 +1969,7 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) italic: bool,
     pub(super) char_spacing_px: f32,
     pub(super) style: ::timeline::CaptionStyle,
+    pub(super) anim_frame: ::timeline::TextAnimationFrame,
     pub(super) draw_rect: Rect,
     geom: PlayerEditControlGeometry,
     left_pill_center: Pos2,
@@ -2010,10 +2011,21 @@ pub(super) fn resolve_active_caption_box_layouts(
         );
         let family = resolve_caption_font_family(&style.font_family, style.bold);
 
-        let scale = clip.effective_scale(style);
-        let pos_offset_norm = clip.effective_pos_offset(style);
+        let anim_frame = ::timeline::evaluate_text_animation(
+            clip.start_secs,
+            clip.end_secs,
+            playhead_secs,
+            style,
+        );
+        let scale = (clip.effective_scale(style) * anim_frame.scale_mul)
+            .clamp(::timeline::CAPTION_SCALE_MIN * 0.4, ::timeline::CAPTION_SCALE_MAX * 1.6);
+        let base_pos = clip.effective_pos_offset(style);
+        let pos_offset_norm = [
+            base_pos[0] + anim_frame.offset_norm[0],
+            base_pos[1] + anim_frame.offset_norm[1],
+        ];
         let fixed_width_norm = clip.effective_fixed_width_norm(style);
-        let rotation_deg = clip.effective_rotation_deg(style);
+        let rotation_deg = clip.effective_rotation_deg(style) + anim_frame.rotation_delta_deg;
 
         let scaled_base_px = (raw_base_px * scale).clamp(6.0, 260.0);
         let char_spacing_px = (style.char_spacing * 0.28 * scale).clamp(-18.0, 48.0);
@@ -2208,6 +2220,7 @@ pub(super) fn resolve_active_caption_box_layouts(
             italic: style.italic,
             char_spacing_px,
             style: style.clone(),
+            anim_frame,
             draw_rect,
             geom,
             left_pill_center,
@@ -2785,7 +2798,7 @@ fn paint_player_caption_overlay(
     // 2. Render all active caption & text overlay lines.
     for layout in &layouts {
         let opacity_mul = if layout.style.blend_enabled {
-            (layout.style.opacity / 100.0).clamp(0.0, 1.0)
+            ((layout.style.opacity / 100.0) * layout.anim_frame.alpha_mul).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -2863,9 +2876,15 @@ fn paint_player_caption_overlay(
             }
 
             for (idx, line) in layout.primary_lines.iter().enumerate() {
+                let is_last_line = idx + 1 == layout.primary_lines.len();
+                let revealed = ::timeline::slice_chars_by_fraction(
+                    line,
+                    layout.anim_frame.visible_char_frac,
+                    layout.anim_frame.show_typewriter_cursor && is_last_line,
+                );
                 let sz = paint_centered_caption_line(
                     painter,
-                    line,
+                    &revealed,
                     &layout.font_id,
                     cx,
                     cursor_y,
