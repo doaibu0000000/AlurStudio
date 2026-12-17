@@ -4548,3 +4548,19 @@ fn stickers_catalog_covers_trending_screenshot_and_every_tree_category() {
         );
     }
 }
+
+#[test]
+fn stickers_shapes_and_giphy_use_uniform_capcut_neutral_card_tiles() {
+    let expected = capcut_core::editor::StickerPanelMetrics::CARD_TILE_RGB;
+    for item in STICKER_CATALOG
+        .iter()
+        .chain(SHAPE_CATALOG.iter())
+        .chain(GIPHY_CATALOG.iter())
+    {
+        assert_eq!(
+            item.bg_rgb, expected,
+            "Sticker item {} should use uniform dark tile #2D2D31",
+            item.id
+        );
+    }
+}
