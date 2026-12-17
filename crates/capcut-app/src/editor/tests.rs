@@ -22516,3 +22516,44 @@ fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e
     assert!(st.redo_timeline());
     assert_eq!(st.timeline_clips.len(), 3);
 }
+
+#[test]
+fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut open = false;
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 180.0)));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut out = ctx.run_ui(raw, |ui| {
+        let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(96.0));
+        let star = Rect::from_min_size(Pos2::new(72.0, 94.0), Vec2::splat(18.0));
+        let act = Rect::from_min_size(Pos2::new(94.0, 94.0), Vec2::splat(18.0));
+        super::text_yours_ui::paint_catalog_card_overlay_controls(
+            ui.painter(),
+            card,
+            star,
+            act,
+            &icons,
+            uv,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+        super::text_yours_ui::paint_commercial_filter_button_with_flag(
+            ui,
+            320.0,
+            24.0,
+            false,
+            &mut open,
+            "test_borderless_flt",
+        );
+    });
+    // Circle bg + stroke + 6 arrow/tray segments + VIP diamond + filter funnel/chevron shapes.
+    assert!(out.shapes.len() >= 10);
+    out.textures_delta.clear();
+}
