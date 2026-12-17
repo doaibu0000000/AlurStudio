@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, TemplateItemSpec, TemplateVisualStyle, all_template_presets,
-    filter_templates_catalog,
+    filter_templates_catalog, find_template_preset,
 };
 
 use crate::app::rgb;
@@ -1241,4 +1241,85 @@ fn paint_template_thumbnail(painter: &egui::Painter, rect: Rect, spec: &Template
             Color32::from_rgb(0xE8, 0xEA, 0xEE),
         );
     }
+}
+
+/// Renders active CapCut 10.0 `Templates` frame composition, stylized headline, and
+/// slot indicator pill in the Player preview when a template slot clip is active at `playhead_secs`.
+pub(super) fn paint_player_active_template_overlay(
+    ui: &mut egui::Ui,
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !base_rect.is_positive() {
+        return;
+    }
+    let mut active: Option<(String, u16, u16, String, [u8; 3], [u8; 3])> = None;
+    for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
+        if let Some(tpl) = &clip.meta.active_template {
+            let spec = find_template_preset(&tpl.template_id);
+            let bg = spec.map_or([24, 28, 40], |s| s.bg_rgb);
+            let accent = spec.map_or([0, 224, 240], |s| s.accent_rgb);
+            active = Some((
+                tpl.title.clone(),
+                tpl.slot_index,
+                tpl.total_slots,
+                tpl.overlay_text.clone(),
+                bg,
+                accent,
+            ));
+        }
+    }
+    let Some((title, slot_idx, total_slots, overlay_text, [br, bg_c, bb], [ar, ag, ab])) = active
+    else {
+        return;
+    };
+
+    canvas_painter.rect_filled(
+        base_rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(br, bg_c, bb, 52),
+    );
+    canvas_painter.rect_stroke(
+        base_rect.shrink(4.0),
+        CornerRadius::same(4),
+        Stroke::new(2.0, Color32::from_rgba_unmultiplied(ar, ag, ab, 175)),
+        StrokeKind::Inside,
+    );
+
+    if !overlay_text.is_empty() {
+        let fg = Color32::from_rgb(ar, ag, ab);
+        canvas_painter.text(
+            Pos2::new(base_rect.center().x, base_rect.max.y - 42.0),
+            Align2::CENTER_CENTER,
+            &overlay_text,
+            FontId::new(15.0, FontFamily::Proportional),
+            fg,
+        );
+    }
+
+    let badge = format!("TPL: {} ({slot_idx}/{total_slots})", title);
+    let pill_bg = Color32::from_rgba_unmultiplied(16, 20, 26, 215);
+    let fg = rgb(EditorPalette::BRAND_CYAN);
+    let tw = cleartype_text.measure_width(ui, &badge, 10.0, CtWeight::Medium, fg, pill_bg);
+    let badge_w = (tw + 14.0).min(base_rect.width() - 16.0).max(40.0);
+    let badge_r = Rect::from_min_size(
+        Pos2::new(
+            (base_rect.max.x - badge_w - 8.0).max(base_rect.min.x + 8.0),
+            (base_rect.max.y - 26.0).max(base_rect.min.y + 8.0),
+        ),
+        Vec2::new(badge_w, 18.0),
+    );
+    canvas_painter.rect_filled(badge_r, CornerRadius::same(4), pill_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(badge_r.min.x + 7.0, badge_r.center().y.round()),
+        &badge,
+        10.0,
+        CtWeight::Medium,
+        fg,
+        pill_bg,
+    );
 }

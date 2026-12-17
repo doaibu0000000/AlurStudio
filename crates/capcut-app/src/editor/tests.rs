@@ -21070,3 +21070,36 @@ fn capcut_10_templates_yours_cta_search_and_reset_work() {
     assert_eq!(reset_ui.clips, TemplateClipsFilter::NoLimit);
     assert_eq!(reset_ui.duration, TemplateDurationFilter::NoLimit);
 }
+
+#[test]
+fn capcut_10_templates_live_player_stage_preview_renders_work() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TplPlayer", "C:/Drafts");
+    st.apply_template_to_timeline("tpl_epic_transition", 0.0, "12:00:00".to_owned())
+        .expect("applied template");
+
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_in = egui::RawInput::default();
+    raw_in.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)));
+    let mut out_in = ctx.run_ui(raw_in, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::templates_panel_ui::paint_player_active_template_overlay(
+            ui, &p, base_rect, 1.0, &st, &mut ct,
+        );
+    });
+    assert!(!out_in.shapes.is_empty());
+    out_in.textures_delta.clear();
+
+    // Outside template range -> empty overlay shapes.
+    let mut raw_out = egui::RawInput::default();
+    raw_out.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)));
+    let mut out_after = ctx.run_ui(raw_out, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::templates_panel_ui::paint_player_active_template_overlay(
+            ui, &p, base_rect, 99.0, &st, &mut ct,
+        );
+    });
+    assert!(out_after.shapes.is_empty());
+    out_after.textures_delta.clear();
+}
