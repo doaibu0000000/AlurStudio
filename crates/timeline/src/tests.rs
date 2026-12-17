@@ -3276,4 +3276,19 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     style.curve_strength = 60.0;
     style.reset_curve();
     assert!(!style.curve_enabled && style.curve_strength.abs() < 1e-6);
+
+    // `Text > Bubble` catalog & style application / reset.
+    assert!(TEXT_BUBBLE_PRESETS.len() >= 36);
+    assert!(TEXT_BUBBLE_PRESETS.iter().any(|b| b.commercial_free));
+    assert!(TEXT_BUBBLE_PRESETS.iter().any(|b| !b.commercial_free));
+    assert_eq!(style.bubble_style_index, None);
+    style.apply_bubble_style(Some(3));
+    assert_eq!(style.bubble_style_index, Some(3));
+    assert_eq!(TEXT_BUBBLE_PRESETS[3].shape, BubbleShapeKind::FluffyCloud);
+    style.apply_bubble_style(Some(999));
+    assert_eq!(style.bubble_style_index, None);
+    style.apply_bubble_style(Some(0));
+    assert_eq!(style.bubble_style_index, Some(0));
+    style.reset_bubble();
+    assert_eq!(style.bubble_style_index, None);
 }

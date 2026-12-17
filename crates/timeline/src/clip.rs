@@ -830,6 +830,407 @@ impl CaptionTextAlignment {
     }
 }
 
+/// Visual shape family for a CapCut 10.0 `Text > Bubble` preset card and Player canvas bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BubbleShapeKind {
+    NotepadTorn,
+    DottedOval,
+    ComicOvalTail,
+    FluffyCloud,
+    OvalBurst,
+    DottedThought,
+    SpikyBurst,
+    ChatPill,
+    WashiTape,
+    StickyBanner,
+    ChecklistPad,
+    GiftTag,
+    WarningNote,
+    ChalkHeart,
+    ChalkFrame,
+    HighlightRibbon,
+    ArrowBanner,
+    BrushUnderline,
+    NeonFrame,
+    BracketCallout,
+    PostageStamp,
+    StudyPlanCard,
+    GradientBar,
+}
+
+/// Declarative definition for one CapCut 10.0 `Text > Bubble` card (`0..37` after Clear `⊘`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextBubbleSpec {
+    pub name: &'static str,
+    pub preview_text: &'static str,
+    pub shape: BubbleShapeKind,
+    pub fill_rgba: [u8; 4],
+    pub accent_rgba: [u8; 4],
+    pub text_rgba: [u8; 4],
+    pub commercial_free: bool,
+}
+
+/// All 37 CapCut 10.0 `Text > Bubble` presets matching `vid2_frames` (`Text > Bubble`, `All / Commercial`).
+pub const TEXT_BUBBLE_PRESETS: &[TextBubbleSpec] = &[
+    // Row 0..1 (`f_001.png`)
+    TextBubbleSpec {
+        name: "Diary Note",
+        preview_text: "What a nice day",
+        shape: BubbleShapeKind::NotepadTorn,
+        fill_rgba: [246, 246, 244, 255],
+        accent_rgba: [52, 52, 56, 255],
+        text_rgba: [24, 24, 28, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Dotted Oval",
+        preview_text: "don't worry be happy",
+        shape: BubbleShapeKind::DottedOval,
+        fill_rgba: [248, 248, 250, 255],
+        accent_rgba: [188, 188, 196, 255],
+        text_rgba: [24, 24, 28, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Comic Oval",
+        preview_text: "Just the way you are",
+        shape: BubbleShapeKind::ComicOvalTail,
+        fill_rgba: [250, 250, 252, 255],
+        accent_rgba: [32, 32, 36, 255],
+        text_rgba: [22, 22, 26, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Good Morning Cloud",
+        preview_text: "Good Morning.",
+        shape: BubbleShapeKind::FluffyCloud,
+        fill_rgba: [250, 250, 252, 255],
+        accent_rgba: [48, 48, 54, 255],
+        text_rgba: [24, 24, 28, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Big News Burst",
+        preview_text: "Big News!!",
+        shape: BubbleShapeKind::OvalBurst,
+        fill_rgba: [252, 252, 254, 255],
+        accent_rgba: [148, 148, 156, 255],
+        text_rgba: [24, 24, 28, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "Be Your Best",
+        preview_text: "Be the best",
+        shape: BubbleShapeKind::DottedThought,
+        fill_rgba: [248, 248, 250, 255],
+        accent_rgba: [198, 198, 204, 255],
+        text_rgba: [22, 22, 26, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "BAM Starburst",
+        preview_text: "BAM!!!",
+        shape: BubbleShapeKind::SpikyBurst,
+        fill_rgba: [252, 252, 252, 255],
+        accent_rgba: [34, 34, 38, 255],
+        text_rgba: [18, 18, 22, 255],
+        commercial_free: true,
+    },
+    // Row 2..3 (`f_004.png` / `f_005.png`)
+    TextBubbleSpec {
+        name: "Missing You Chat",
+        preview_text: "Missing you",
+        shape: BubbleShapeKind::ChatPill,
+        fill_rgba: [248, 249, 252, 255],
+        accent_rgba: [120, 128, 144, 255],
+        text_rgba: [36, 40, 48, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Cream Torn Tape",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::WashiTape,
+        fill_rgba: [240, 232, 206, 255],
+        accent_rgba: [164, 150, 118, 255],
+        text_rgba: [34, 30, 24, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Kraft Torn Strip",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::WashiTape,
+        fill_rgba: [196, 158, 124, 255],
+        accent_rgba: [122, 86, 58, 255],
+        text_rgba: [255, 250, 242, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "Sky Sticky Banner",
+        preview_text: "Nice day",
+        shape: BubbleShapeKind::StickyBanner,
+        fill_rgba: [244, 236, 168, 255],
+        accent_rgba: [124, 186, 232, 255],
+        text_rgba: [38, 44, 56, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Checklist Notepad",
+        preview_text: "Notes",
+        shape: BubbleShapeKind::ChecklistPad,
+        fill_rgba: [244, 244, 246, 255],
+        accent_rgba: [180, 184, 192, 255],
+        text_rgba: [30, 32, 36, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Pink Gift Tag",
+        preview_text: "Skirt",
+        shape: BubbleShapeKind::GiftTag,
+        fill_rgba: [232, 134, 168, 255],
+        accent_rgba: [174, 72, 112, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "Yellow Memo Sheet",
+        preview_text: "Memo",
+        shape: BubbleShapeKind::ChecklistPad,
+        fill_rgba: [250, 224, 128, 255],
+        accent_rgba: [232, 132, 54, 255],
+        text_rgba: [34, 28, 20, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Red Note Warning",
+        preview_text: "NOTE:",
+        shape: BubbleShapeKind::WarningNote,
+        fill_rgba: [212, 54, 52, 255],
+        accent_rgba: [255, 212, 58, 255],
+        text_rgba: [255, 224, 88, 255],
+        commercial_free: false,
+    },
+    // Row 4..5 (`f_007.png`)
+    TextBubbleSpec {
+        name: "I'm So Happy Cloud",
+        preview_text: "I'm so happy",
+        shape: BubbleShapeKind::FluffyCloud,
+        fill_rgba: [38, 178, 232, 255],
+        accent_rgba: [255, 110, 132, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Bread Yellow Burst",
+        preview_text: "BREAD",
+        shape: BubbleShapeKind::SpikyBurst,
+        fill_rgba: [248, 224, 24, 255],
+        accent_rgba: [255, 168, 12, 255],
+        text_rgba: [28, 24, 14, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "Faster Neon Wing",
+        preview_text: "FASTER",
+        shape: BubbleShapeKind::ArrowBanner,
+        fill_rgba: [28, 172, 92, 255],
+        accent_rgba: [255, 198, 48, 255],
+        text_rgba: [24, 24, 24, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Happy Splash",
+        preview_text: "HAPPY",
+        shape: BubbleShapeKind::SpikyBurst,
+        fill_rgba: [246, 208, 132, 255],
+        accent_rgba: [232, 116, 44, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "What Brush Blob",
+        preview_text: "WHAT",
+        shape: BubbleShapeKind::OvalBurst,
+        fill_rgba: [252, 212, 24, 255],
+        accent_rgba: [24, 24, 28, 255],
+        text_rgba: [18, 18, 22, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Beautiful Gradient",
+        preview_text: "BEAUTIFUL",
+        shape: BubbleShapeKind::StickyBanner,
+        fill_rgba: [148, 146, 168, 255],
+        accent_rgba: [236, 98, 148, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    // Row 6..7 (`f_008.png` Chalk / Vintage)
+    TextBubbleSpec {
+        name: "Chalk Heart Cloud",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::ChalkHeart,
+        fill_rgba: [34, 36, 40, 255],
+        accent_rgba: [232, 232, 238, 255],
+        text_rgba: [244, 244, 248, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Chalk Oval Star",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::ChalkFrame,
+        fill_rgba: [34, 36, 40, 255],
+        accent_rgba: [245, 210, 68, 255],
+        text_rgba: [244, 244, 248, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Chalk Stitched Box",
+        preview_text: "Your Words",
+        shape: BubbleShapeKind::ChalkFrame,
+        fill_rgba: [34, 36, 40, 255],
+        accent_rgba: [224, 224, 230, 255],
+        text_rgba: [244, 244, 248, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Low Profile Yellow",
+        preview_text: "KEEP LOW-PROFILE",
+        shape: BubbleShapeKind::HighlightRibbon,
+        fill_rgba: [224, 198, 56, 255],
+        accent_rgba: [255, 232, 92, 255],
+        text_rgba: [24, 24, 24, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Yellow Marker Bar",
+        preview_text: "Your Words",
+        shape: BubbleShapeKind::HighlightRibbon,
+        fill_rgba: [238, 216, 48, 255],
+        accent_rgba: [255, 242, 112, 255],
+        text_rgba: [24, 24, 24, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "Nice Day Arrow",
+        preview_text: "NICE DAY",
+        shape: BubbleShapeKind::ArrowBanner,
+        fill_rgba: [236, 128, 162, 255],
+        accent_rgba: [252, 236, 124, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    // Row 8..9 (`f_012.png` Cute / Tutorial / Minimal)
+    TextBubbleSpec {
+        name: "Lilac Brush Cute",
+        preview_text: "Cute",
+        shape: BubbleShapeKind::BrushUnderline,
+        fill_rgba: [152, 124, 196, 255],
+        accent_rgba: [232, 224, 248, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Sky Brush Cute",
+        preview_text: "Cute",
+        shape: BubbleShapeKind::BrushUnderline,
+        fill_rgba: [52, 138, 214, 255],
+        accent_rgba: [132, 204, 255, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Tangerine Brush Cute",
+        preview_text: "Cute",
+        shape: BubbleShapeKind::BrushUnderline,
+        fill_rgba: [236, 128, 36, 255],
+        accent_rgba: [255, 196, 98, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Violet Neon Bracket",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::NeonFrame,
+        fill_rgba: [38, 32, 52, 255],
+        accent_rgba: [188, 92, 255, 255],
+        text_rgba: [248, 236, 255, 255],
+        commercial_free: false,
+    },
+    TextBubbleSpec {
+        name: "Minimal Bracket Tag",
+        preview_text: "DOST COAT",
+        shape: BubbleShapeKind::BracketCallout,
+        fill_rgba: [244, 244, 248, 255],
+        accent_rgba: [150, 154, 166, 255],
+        text_rgba: [24, 26, 30, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Black Hash Badge",
+        preview_text: "#Martin boots",
+        shape: BubbleShapeKind::ChatPill,
+        fill_rgba: [18, 18, 22, 255],
+        accent_rgba: [244, 244, 248, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Shoes Scallop Stamp",
+        preview_text: "SHOES",
+        shape: BubbleShapeKind::PostageStamp,
+        fill_rgba: [246, 246, 248, 255],
+        accent_rgba: [42, 42, 46, 255],
+        text_rgba: [24, 24, 28, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Coral Study Plan",
+        preview_text: "study plan",
+        shape: BubbleShapeKind::StudyPlanCard,
+        fill_rgba: [246, 226, 230, 255],
+        accent_rgba: [228, 72, 92, 255],
+        text_rgba: [52, 28, 34, 255],
+        commercial_free: false,
+    },
+    // Row 10..11 (`f_016.png` / `f_017.png` Lower-third Gradient Bars)
+    TextBubbleSpec {
+        name: "Blue Glow Bar",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::GradientBar,
+        fill_rgba: [24, 92, 238, 255],
+        accent_rgba: [120, 178, 255, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Crimson Glow Bar",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::GradientBar,
+        fill_rgba: [218, 26, 26, 255],
+        accent_rgba: [255, 118, 108, 255],
+        text_rgba: [255, 255, 255, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Silver Fade Bar",
+        preview_text: "Please enter",
+        shape: BubbleShapeKind::GradientBar,
+        fill_rgba: [228, 230, 236, 255],
+        accent_rgba: [108, 110, 118, 255],
+        text_rgba: [22, 22, 26, 255],
+        commercial_free: true,
+    },
+    TextBubbleSpec {
+        name: "Royal Fade Banner",
+        preview_text: "Interview",
+        shape: BubbleShapeKind::GradientBar,
+        fill_rgba: [20, 68, 186, 255],
+        accent_rgba: [38, 42, 62, 255],
+        text_rgba: [245, 248, 255, 255],
+        commercial_free: true,
+    },
+];
+
 /// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextPresetStyleSpec {
@@ -1079,6 +1480,8 @@ pub struct CaptionStyle {
     pub alignment: CaptionTextAlignment,
     /// Selected index into `TEXT_PRESET_STYLES` (`None` = clear `⊘`).
     pub preset_style_index: Option<usize>,
+    /// Selected index into `TEXT_BUBBLE_PRESETS` (`None` = clear `⊘`).
+    pub bubble_style_index: Option<usize>,
     /// Normalized offset `(dx, dy)` relative to player frame size for interactive Player drag.
     pub pos_offset_norm: [f32; 2],
     /// Uniform visual scale factor (`1.0` = 100%, modified by Player corner dots `dotRT`/`dotLB`/`dotRB`).
@@ -1140,6 +1543,7 @@ impl Default for CaptionStyle {
             line_spacing: 0.0,
             alignment: CaptionTextAlignment::Center,
             preset_style_index: None,
+            bubble_style_index: None,
             pos_offset_norm: [0.0, 0.0],
             scale: 1.0,
             uniform_scale: true,
@@ -1258,6 +1662,16 @@ impl CaptionStyle {
         self.shadow_blur = 20.0;
         self.shadow_distance = 12.0;
         self.shadow_angle_deg = -45.0;
+    }
+
+    /// Applies or clears a CapCut 10.0 `Text > Bubble` shape preset (`None` resets to plain text).
+    pub fn apply_bubble_style(&mut self, index: Option<usize>) {
+        self.bubble_style_index =
+            index.and_then(|i| (i < TEXT_BUBBLE_PRESETS.len()).then_some(i));
+    }
+
+    pub fn reset_bubble(&mut self) {
+        self.bubble_style_index = None;
     }
 
     pub fn reset_curve(&mut self) {
