@@ -22718,3 +22718,183 @@ fn capcut_10_stickers_search_box_full_width_cards_and_pro_badge_polish() {
         "Pro sticker cards must render translucent 16x16 diamond badge backing"
     );
 }
+
+#[test]
+fn capcut_10_stickers_capcut_10_parity_trending_filter_brand_and_undo_e2e() {
+    use capcut_core::editor::{StickerPanelMetrics, StickerTreeChild, StickerTreeGroup, StickerTreeSelection};
+    use ::timeline::{filter_sticker_catalog, StickerCatalogKind};
+
+    let trending_all = filter_sticker_catalog(
+        StickerCatalogKind::Sticker,
+        Some(StickerTreeChild::StickersTrending),
+        "",
+        false,
+    );
+    let expected_slots = [
+        ("stk_cat_heart_hands", "Cat Heart Hands", true),
+        ("stk_smpte_color_bars", "Color Bars Test Card", true),
+        ("stk_subscribe_pill", "Subscribe Button", true),
+        ("stk_red_callout_loop", "Red Annotation Loop", true),
+        ("stk_pink_blossom", "Pink Blossom", false),
+        ("stk_chef_kiss", "Chef Kiss Emoji", false),
+        ("stk_surprise_cat", "Surprised Cat", true),
+        ("stk_cute_hamster", "Heart Paws", true),
+        ("stk_scribble_heart", "Scribble Red Heart", true),
+    ];
+    for (idx, &(exp_id, exp_title, exp_pro)) in expected_slots.iter().enumerate() {
+        let item = trending_all[idx];
+        assert_eq!(item.id, exp_id);
+        assert_eq!(item.title, exp_title);
+        assert_eq!(item.pro, exp_pro);
+        assert_eq!(item.bg_rgb, StickerPanelMetrics::CARD_TILE_RGB);
+    }
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickersCapCut10ParityE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.brand_space_name = "doa ibu778 ruang".to_owned();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (content_min_y + StickerPanelMetrics::PANEL_TOP_PADDING).round();
+    let card_size = (((right_x - left_x - 20.0) / 3.0).floor())
+        .clamp(StickerPanelMetrics::CARD_MIN_SIZE, StickerPanelMetrics::CARD_MAX_SIZE);
+    assert!(card_size >= 100.0, "Expected full-width card >= 100px, got {card_size}");
+    let body_top = (top_y + 52.0).round();
+
+    // Verify Commercial filter narrows Trending to `commercial_free` items and inserts Card 0 cleanly.
+    let trending_com = filter_sticker_catalog(
+        StickerCatalogKind::Sticker,
+        Some(StickerTreeChild::StickersTrending),
+        "",
+        true,
+    );
+    assert!(!trending_com.is_empty() && trending_com.len() < trending_all.len());
+    assert!(trending_com.iter().all(|s| s.commercial_free));
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(right_x - 16.0, top_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(right_x - 66.0, top_y + 72.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<super::stickers_panel_ui::StickersUiState>(
+            super::stickers_panel_ui::stickers_ui_state_id()
+        ))
+        .expect("stickers ui state")
+        .cat_commercial_only
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(left_x + card_size - 13.0, body_top + card_size - 13.0),
+    );
+    let expected_first = trending_com[0].title;
+    let expected_badge = format!("Sticker: {expected_first}");
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].meta.custom_label.as_deref(), Some(expected_first));
+    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec![expected_badge]);
+
+    // Undo and Redo preserve timeline overlay insert cleanly.
+    assert!(st.undo_timeline());
+    assert!(st.timeline_clips.is_empty());
+    assert!(st.redo_timeline());
+    assert_eq!(st.timeline_clips.len(), 1);
+
+    // Sticky bottom Shapes bar & Yours > Brand stickers work cleanly.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(panel_rect.min.x + 44.0, panel_rect.max.y - 18.0),
+    );
+    assert_eq!(st.selected_sticker_nav, StickerTreeSelection::Shapes);
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        Pos2::new(panel_rect.min.x + 28.0, content_min_y + 27.0),
+    );
+    assert!(st.is_sticker_group_expanded(StickerTreeGroup::Yours));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(panel_rect.min.x + 28.0, content_min_y + 27.0 + 32.0 * 2.0),
+    );
+    assert_eq!(
+        st.selected_sticker_nav,
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::BrandStickers)
+    );
+}
