@@ -3,10 +3,11 @@ use std::collections::{HashMap, HashSet};
 use capcut_core::editor::{
     normalize_media_path_key, AudioInspectorTab, AudioTreeChild, AudioTreeGroup,
     AudioTreeSelection, EditorLayoutMode, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
-    ImportedMediaAsset, MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup,
-    ProjectDetails, ProjectInspectorTab, StickerTreeChild, StickerTreeGroup, StickerTreeSelection,
-    TextTreeChild, TextTreeGroup, TextTreeSelection, TransitionTreeChild, TransitionTreeGroup,
-    TransitionTreeSelection, VideoBasicSubTab, VideoInspectorTab,
+    FilterTreeChild, FilterTreeGroup, FilterTreeSelection, ImportedMediaAsset, MediaAssetKind,
+    MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab,
+    StickerTreeChild, StickerTreeGroup, StickerTreeSelection, TextTreeChild, TextTreeGroup,
+    TextTreeSelection, TransitionTreeChild, TransitionTreeGroup, TransitionTreeSelection,
+    VideoBasicSubTab, VideoInspectorTab,
 };
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
@@ -41,6 +42,8 @@ pub struct EditorWorkspaceState {
     pub expanded_effects_groups: [bool; 3],
     pub selected_transition_nav: TransitionTreeSelection,
     pub transitions_group_expanded: bool,
+    pub selected_filter_nav: FilterTreeSelection,
+    pub filters_group_expanded: bool,
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -118,6 +121,10 @@ pub struct EditorWorkspaceState {
     pub favorite_transition_ids: HashSet<String>,
     /// Downloaded/cached `Transitions` preset IDs (`[⬇]` -> `[+]`).
     pub downloaded_transition_ids: HashSet<String>,
+    /// Starred `Filters` preset IDs displayed inside `Filters > Favorites`.
+    pub favorite_filter_ids: HashSet<String>,
+    /// Downloaded/cached `Filters` preset IDs (`[⬇]` -> `[+]`).
+    pub downloaded_filter_ids: HashSet<String>,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -287,6 +294,9 @@ impl EditorWorkspaceState {
             // CapCut 10.0 `Transitions` left tree defaults to `Transitions > Trending` expanded (`f_005`).
             selected_transition_nav: TransitionTreeSelection::default(),
             transitions_group_expanded: true,
+            // CapCut 10.0 `Filters` left tree defaults to `Filters > Featured` expanded (`vid_351`).
+            selected_filter_nav: FilterTreeSelection::default(),
+            filters_group_expanded: true,
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -334,6 +344,8 @@ impl EditorWorkspaceState {
             downloaded_effect_ids: HashSet::new(),
             favorite_transition_ids: HashSet::new(),
             downloaded_transition_ids: HashSet::new(),
+            favorite_filter_ids: HashSet::new(),
+            downloaded_filter_ids: HashSet::new(),
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -985,6 +997,44 @@ impl EditorWorkspaceState {
     pub fn select_transition_child(&mut self, child: TransitionTreeChild) {
         self.transitions_group_expanded = true;
         self.selected_transition_nav = TransitionTreeSelection::Category(child);
+    }
+
+    /// Returns whether a `Filters` tab top-level left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_filter_group_expanded(&self, group: FilterTreeGroup) -> bool {
+        matches!(group, FilterTreeGroup::Filters) && self.filters_group_expanded
+    }
+
+    /// Returns whether a `Filters` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_filter_group_active(&self, group: FilterTreeGroup) -> bool {
+        self.selected_filter_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Filters` tab left navigation tree:
+    /// `Favorites` selects directly; `Filters` toggles collapse/expansion and selects
+    /// `Featured` when opened from `Favorites`.
+    pub fn click_filter_group(&mut self, group: FilterTreeGroup) {
+        match group {
+            FilterTreeGroup::Favorites => {
+                self.selected_filter_nav = FilterTreeSelection::Favorites;
+            }
+            FilterTreeGroup::Filters => {
+                self.filters_group_expanded = !self.filters_group_expanded;
+                if self.filters_group_expanded
+                    && self.selected_filter_nav.group() != FilterTreeGroup::Filters
+                {
+                    self.selected_filter_nav =
+                        FilterTreeSelection::Category(FilterTreeChild::Featured);
+                }
+            }
+        }
+    }
+
+    /// Selects a leaf category under `Filters` (`Featured` .. `Flash`).
+    pub fn select_filter_child(&mut self, child: FilterTreeChild) {
+        self.filters_group_expanded = true;
+        self.selected_filter_nav = FilterTreeSelection::Category(child);
     }
 
     /// Sanitizes and applies a renamed project title matching `MainWindowStyleTitleBar.qml`.
@@ -2959,6 +3009,162 @@ impl EditorWorkspaceState {
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
         self.timeline_clips[idx].meta.in_transition = None;
+        true
+    }
+
+    /// Toggles `★` favorite state for a `Filters` preset (`Filters > Favorites`).
+    pub fn toggle_favorite_filter(&mut self, filter_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_filter_ids, filter_id)
+    }
+
+    #[must_use]
+    pub fn is_filter_favorite(&self, filter_id: &str) -> bool {
+        self.favorite_filter_ids.contains(filter_id)
+    }
+
+    /// Marks a `Filters` preset as locally cached (`[⬇]` -> `[+]`).
+    pub fn mark_filter_downloaded(&mut self, filter_id: &str) {
+        self.downloaded_filter_ids.insert(filter_id.to_owned());
+    }
+
+    #[must_use]
+    pub fn is_filter_downloaded(&self, filter_id: &str) -> bool {
+        self.downloaded_filter_ids.contains(filter_id)
+    }
+
+    /// Applies a CapCut 10.0 `Filters` preset onto the selected visual clip (or clip under
+    /// `playhead_secs`), or creates a standalone filter adjustment overlay clip when the Timeline
+    /// has no visual clip target. Returns `(clip_id, spawned_adjustment_clip)`.
+    pub fn apply_filter_to_timeline(
+        &mut self,
+        filter_id: &str,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, bool)> {
+        let spec = crate::filters_library::find_filter_preset(filter_id)?;
+        self.mark_filter_downloaded(spec.id);
+        let playhead = playhead_secs.max(0.0);
+
+        let is_visual_eligible = |ws: &EditorWorkspaceState, c: &TimelineClip| -> bool {
+            if ws.is_track_locked(c.track_index) || crate::track::is_audio_track_index(c.track_index)
+            {
+                return false;
+            }
+            ws.imported_media.iter().any(|m| {
+                m.id == c.media_id
+                    && matches!(m.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                    && !m.path.starts_with("fx://")
+            })
+        };
+
+        let target_idx = self
+            .selected_timeline_clip_id
+            .and_then(|sel| {
+                self.timeline_clips
+                    .iter()
+                    .position(|c| c.id == sel && is_visual_eligible(self, c))
+            })
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, c)| {
+                        is_visual_eligible(self, c) && playhead >= c.start_secs && playhead < c.end_secs()
+                    })
+                    .map(|(i, _)| i)
+            });
+
+        if let Some(idx) = target_idx {
+            let clip_id = self.timeline_clips[idx].id;
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+            self.timeline_clips[idx].meta.active_filter = Some(crate::clip::ClipFilterSpec {
+                preset_id: spec.id.to_owned(),
+                title: spec.title.to_owned(),
+                intensity_pct: spec.default_intensity_pct,
+            });
+            self.timeline_clips[idx].meta.restore_lut = Some(spec.title.to_owned());
+            self.auto_saved_time = Some(saved_hms);
+            return Some((clip_id, false));
+        }
+
+        let dur = 3.0_f64;
+        let mid = self.add_imported_media(
+            format!("fx://filter/{}.png", spec.id),
+            format!("FLT - {}.png", spec.title),
+            MediaAssetKind::Photo,
+            dur,
+            1920,
+            1080,
+            30.0,
+            saved_hms.clone(),
+        );
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        let target_track = self.allocate_free_overlay_track(playhead, dur);
+        let clip_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+
+        let mut meta = crate::clip::ClipExtendedMeta::default();
+        meta.custom_label = Some(format!("Filter: {}", spec.title));
+        meta.active_filter = Some(crate::clip::ClipFilterSpec {
+            preset_id: spec.id.to_owned(),
+            title: spec.title.to_owned(),
+            intensity_pct: spec.default_intensity_pct,
+        });
+        meta.restore_lut = Some(spec.title.to_owned());
+
+        self.timeline_clips.push(TimelineClip {
+            id: clip_id,
+            media_id: mid,
+            track_index: target_track,
+            start_secs: playhead,
+            trim_in_secs: 0.0,
+            trim_out_secs: dur,
+            transform: capcut_core::editor::VideoTransform::default(),
+            transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+            blend: capcut_core::editor::VideoBlendSettings::default(),
+            volume_db: 0.0,
+            disabled: false,
+            quick_tools: crate::clip::ClipQuickTools::default(),
+            meta,
+        });
+        self.sync_overlay_tracks();
+        self.select_single_timeline_clip(clip_id);
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        Some((clip_id, true))
+    }
+
+    /// Updates active filter strength (`0.0..=100.0`) on `clip_id` with Undo support.
+    pub fn set_clip_filter_intensity(&mut self, clip_id: u64, intensity_pct: f32) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        if self.timeline_clips[idx].meta.active_filter.is_none() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        if let Some(flt) = &mut self.timeline_clips[idx].meta.active_filter {
+            flt.intensity_pct = intensity_pct.clamp(0.0, 100.0);
+        }
+        true
+    }
+
+    /// Removes active color-grade filter from `clip_id` with Undo support.
+    pub fn remove_clip_filter(&mut self, clip_id: u64) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        if self.timeline_clips[idx].meta.active_filter.is_none() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips[idx].meta.active_filter = None;
+        self.timeline_clips[idx].meta.restore_lut = None;
         true
     }
 

@@ -4202,3 +4202,74 @@ fn clip_active_filter_meta_inherits_across_split_and_emits_badge() {
         Some("Aqua Film")
     );
 }
+
+#[test]
+fn filters_workspace_navigation_favorites_apply_intensity_and_undo_work() {
+    use capcut_core::editor::{FilterTreeChild, FilterTreeGroup, FilterTreeSelection};
+
+    let mut ws = EditorWorkspaceState::new_project("FltWs", "C:/tmp");
+    assert_eq!(ws.selected_filter_nav, FilterTreeSelection::default());
+    assert!(ws.is_filter_group_expanded(FilterTreeGroup::Filters));
+
+    ws.click_filter_group(FilterTreeGroup::Favorites);
+    assert_eq!(ws.selected_filter_nav, FilterTreeSelection::Favorites);
+    ws.select_filter_child(FilterTreeChild::Night);
+    assert_eq!(
+        ws.selected_filter_nav,
+        FilterTreeSelection::Category(FilterTreeChild::Night)
+    );
+
+    assert!(ws.toggle_favorite_filter("flt_aqua_film"));
+    assert!(ws.is_filter_favorite("flt_aqua_film"));
+    assert!(!ws.toggle_favorite_filter("flt_aqua_film"));
+
+    // 1. Applying onto empty timeline spawns a standalone adjustment clip (`track_index = 1`).
+    let (flt_clip_id, spawned) = ws
+        .apply_filter_to_timeline("flt_aqua_film", 0.0, "12:00:00".to_owned())
+        .expect("spawned filter clip");
+    assert!(spawned);
+    assert!(ws.is_filter_downloaded("flt_aqua_film"));
+    assert_eq!(
+        ws.timeline_clips
+            .iter()
+            .find(|c| c.id == flt_clip_id)
+            .unwrap()
+            .active_effect_badges(),
+        vec!["Aqua Film"]
+    );
+
+    // 2. Updating intensity and removing filter works with atomic Undo/Redo.
+    assert!(ws.set_clip_filter_intensity(flt_clip_id, 45.0));
+    assert!(
+        (ws.timeline_clips
+            .iter()
+            .find(|c| c.id == flt_clip_id)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .unwrap()
+            .intensity_pct
+            - 45.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(ws.remove_clip_filter(flt_clip_id));
+    assert!(ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == flt_clip_id)
+        .unwrap()
+        .meta
+        .active_filter
+        .is_none());
+    assert!(ws.undo_timeline());
+    assert!(ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == flt_clip_id)
+        .unwrap()
+        .meta
+        .active_filter
+        .is_some());
+}
