@@ -20758,7 +20758,7 @@ fn capcut_10_templates_portrait_cards_star_and_apply_work() {
     let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
     let card_w = (((body_w - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
     let card_h = (card_w * 1.48).round();
-    let grid_top = (panel_rect.min.y + tab_bar_h + 12.0 + 28.0 + 18.0 + 14.0).round();
+    let grid_top = (panel_rect.min.y + tab_bar_h + 12.0 + 28.0 + 10.0 + 32.0 + 24.0 + 14.0 + 14.0).round();
 
     // Star `EPIC TRANSITION` (col 0, row 0) + apply template onto timeline.
     click_at(
@@ -20785,4 +20785,145 @@ fn capcut_10_templates_portrait_cards_star_and_apply_work() {
         st.timeline_clips[0].active_effect_badges(),
         vec!["EPIC TRANSITION"]
     );
+}
+
+#[test]
+fn capcut_10_templates_orientation_clips_duration_popups_work() {
+    use capcut_core::editor::{
+        TemplateClipsFilter, TemplateDurationFilter, TemplateOrientationFilter, TemplateTreeChild,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TplPopups", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Templates;
+    st.select_template_child(TemplateTreeChild::Travel);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 460.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let row1_y = panel_rect.min.y + tab_bar_h + 12.0 + 28.0 + 10.0;
+    let row2_y = row1_y + 32.0;
+
+    // 1. Open `Orientation` pill -> select `Landscape` (index 1)
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(body_min_x + 40.0, row1_y + 12.0));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(body_min_x + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 28.0 + 13.0),
+    );
+
+    // 2. Open `Clips` pill -> select `5-10` (index 5 in PRESETS)
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 12.0),
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.5,
+        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 5.0 * 28.0 + 13.0),
+    );
+
+    // 3. Open `Duration` pill -> select `30-60 seconds` (index 3)
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(body_min_x + 40.0, row2_y + 12.0));
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.7,
+        Pos2::new(body_min_x + 40.0, row2_y + 24.0 + 4.0 + 6.0 + 3.0 * 28.0 + 13.0),
+    );
+
+    let tpl_ui = ctx
+        .data(|d| d.get_temp::<super::templates_panel_ui::TemplatesUiState>(super::templates_panel_ui::templates_ui_state_id()))
+        .unwrap();
+    assert_eq!(tpl_ui.orientation, TemplateOrientationFilter::Landscape);
+    assert_eq!(tpl_ui.clips, TemplateClipsFilter::Range5To10);
+    assert_eq!(tpl_ui.duration, TemplateDurationFilter::Sec30To60);
+
+    // Applying first matching card in Travel (`Coastal Travel Reel`, 7 clips -> 6 rendered slots).
+    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
+    let card_w = (((body_w - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
+    let card_h = (card_w * 1.48).round();
+    let grid_top = (row2_y + 24.0 + 14.0 + 14.0).round();
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
+    );
+    assert!(st.is_template_downloaded("tpl_travel_horizon"));
 }
