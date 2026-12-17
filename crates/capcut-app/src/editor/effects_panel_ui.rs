@@ -1170,6 +1170,7 @@ fn paint_effect_thumbnail(painter: &egui::Painter, rect: Rect, spec: &EffectItem
     }
 
     // Soft bottom vignette for crisp action-button contrast.
+    // Soft bottom vignette for crisp action-button contrast.
     painter.rect_filled(
         Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 24.0), rect.max),
         CornerRadius {
@@ -1179,5 +1180,71 @@ fn paint_effect_thumbnail(painter: &egui::Painter, rect: Rect, spec: &EffectItem
             se: 8,
         },
         Color32::from_rgba_unmultiplied(10, 10, 14, 72),
+    );
+}
+
+/// Renders live Player viewport shader/tint overlays and subtle FX badge for active `Effects`
+/// presets attached to visible Timeline clips at `playhead_secs`.
+pub(super) fn paint_player_active_fx_overlay(
+    ui: &egui::Ui,
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !base_rect.is_positive() {
+        return;
+    }
+    let mut active_labels: Vec<String> = Vec::new();
+    for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
+        for label in &clip.meta.active_effects {
+            if !active_labels.iter().any(|existing| existing == label) {
+                active_labels.push(label.clone());
+            }
+        }
+    }
+    if active_labels.is_empty() {
+        return;
+    }
+
+    for label in &active_labels {
+        if let Some(spec) = all_effect_presets().find(|s| s.title == label) {
+            let [ar, ag, ab] = spec.accent_rgb;
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 24),
+            );
+            canvas_painter.rect_stroke(
+                base_rect.shrink(2.0),
+                CornerRadius::same(2),
+                Stroke::new(1.5, Color32::from_rgba_unmultiplied(ar, ag, ab, 115)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    let badge_label = if active_labels.len() == 1 {
+        format!("FX: {}", active_labels[0])
+    } else {
+        format!("FX: {} +{}", active_labels[0], active_labels.len() - 1)
+    };
+    let pill_bg = Color32::from_rgba_unmultiplied(16, 20, 26, 210);
+    let fg = rgb(EditorPalette::BRAND_CYAN);
+    let tw = cleartype_text.measure_width(ui, &badge_label, 10.0, CtWeight::Medium, fg, pill_bg);
+    let badge_r = Rect::from_min_size(
+        Pos2::new(base_rect.min.x + 8.0, base_rect.min.y + 8.0),
+        Vec2::new((tw + 14.0).min(base_rect.width() - 16.0).max(40.0), 18.0),
+    );
+    canvas_painter.rect_filled(badge_r, CornerRadius::same(4), pill_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(badge_r.min.x + 7.0, badge_r.center().y.round()),
+        &badge_label,
+        10.0,
+        CtWeight::Medium,
+        fg,
+        pill_bg,
     );
 }

@@ -18791,3 +18791,25 @@ fn capcut_10_effects_body_browser_categories_filter_and_apply_work() {
         vec!["<3 Love".to_owned(), "Man 4".to_owned()]
     );
 }
+
+#[test]
+fn capcut_10_effects_live_player_overlay_and_clip_badges_work() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EffectsPlayerFX", "C:/Drafts");
+    st.apply_effect_to_timeline("vfx_red_safelight", None, 0.0, "12:00:00".to_owned())
+        .expect("applied effect");
+    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec!["Red Safelight"]);
+
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)));
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut out = ctx.run_ui(raw, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::effects_panel_ui::paint_player_active_fx_overlay(
+            ui, &p, base_rect, 0.25, &st, &mut ct,
+        );
+    });
+    assert!(!out.shapes.is_empty());
+    out.textures_delta.clear();
+}

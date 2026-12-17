@@ -607,9 +607,11 @@ impl TimelineClip {
 
     /// Returns CapCut 10.0 `MainTimeLineSegmentVideo.qml` header effect pill labels active on
     /// this clip (e.g. `"Enhance quality"`, `"Stabilize"`, `"Reduce image noise"`, `"Optical flow"`).
+    /// Active per-clip quick-tool, `Video > Basic`, and `Effects` tab preset badge labels
+    /// rendered on the Timeline segment header.
     #[must_use]
-    pub fn active_effect_badges(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
+    pub fn active_effect_badges(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
         let fx = &self.meta.basic_fx;
         if self.quick_tools.stabilize {
             out.push("Stabilize");
@@ -652,6 +654,11 @@ impl TimelineClip {
         }
         if fx.ai_remix_enabled && fx.ai_remix_local_style.is_some() {
             out.push("AI remix");
+        }
+        for label in &self.meta.active_effects {
+            if !out.contains(&label.as_str()) {
+                out.push(label.as_str());
+            }
         }
         out
     }

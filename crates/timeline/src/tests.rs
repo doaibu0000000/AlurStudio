@@ -3954,4 +3954,5 @@ fn effects_workspace_navigation_favorites_and_apply_preserve_undo() {
         .find(|c| c.id == fx_clip_id)
         .unwrap();
     assert_eq!(updated.meta.active_effects, vec!["Red Safelight".to_owned()]);
+    assert!(updated.active_effect_badges().contains(&"Red Safelight"));
 }
