@@ -1231,6 +1231,96 @@ pub const TEXT_BUBBLE_PRESETS: &[TextBubbleSpec] = &[
     },
 ];
 
+/// CapCut 10.0 `Text > Effects` category pills matching the inspector toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextEffectCategory {
+    Trending,
+    Christmas,
+    NewYear,
+    Classic,
+    New,
+    Hits,
+}
+
+impl TextEffectCategory {
+    pub const ALL: &[Self] = &[
+        Self::Trending,
+        Self::Christmas,
+        Self::NewYear,
+        Self::Classic,
+        Self::New,
+        Self::Hits,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Trending => "Trending",
+            Self::Christmas => "Christmas",
+            Self::NewYear => "New Year",
+            Self::Classic => "Classic",
+            Self::New => "NEW",
+            Self::Hits => "Hits",
+        }
+    }
+
+    #[must_use]
+    pub const fn badge_icon(self) -> Option<&'static str> {
+        match self {
+            Self::Christmas => Some("🎄"),
+            Self::NewYear => Some("🎇"),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn has_none_tile(self) -> bool {
+        matches!(self, Self::Trending | Self::Classic)
+    }
+}
+
+/// Visual rendering archetype for CapCut 10.0 `Text > Effects` stylized `ART` tiles & Player text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextEffectStyleKind {
+    GoldGlitter,
+    NeonChrome,
+    FireGlow,
+    RainbowPrism,
+    NeonGreen,
+    ComicBlueStar,
+    CandyCane,
+    SnowGold,
+    RubyFrost,
+    SparkleGold,
+    FrostGlacier,
+    GoldWhiteOutline,
+    CrimsonExtrude,
+    LimeSplash,
+    CyberViolet,
+    BronzeBevel,
+    AcidLime,
+    PastelGlow,
+}
+
+/// Declarative definition for one CapCut 10.0 `Text > Effects` card (`ART`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextEffectSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub category: TextEffectCategory,
+    pub kind: TextEffectStyleKind,
+    pub is_pro: bool,
+    pub commercial_free: bool,
+    pub keywords: &'static str,
+    pub fill_rgba: [u8; 4],
+    pub secondary_rgba: [u8; 4],
+    pub outline_rgba: [u8; 4],
+    pub glow_rgba: [u8; 4],
+}
+
+/// Curated catalog of CapCut 10.0 `Text > Effects` presets across all categories.
+pub const TEXT_EFFECT_PRESETS: &[TextEffectSpec] = &[];
+
 /// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextPresetStyleSpec {
@@ -1482,6 +1572,8 @@ pub struct CaptionStyle {
     pub preset_style_index: Option<usize>,
     /// Selected index into `TEXT_BUBBLE_PRESETS` (`None` = clear `⊘`).
     pub bubble_style_index: Option<usize>,
+    /// Selected index into `TEXT_EFFECT_PRESETS` (`None` = clear `⊘`).
+    pub text_effect_index: Option<usize>,
     /// Normalized offset `(dx, dy)` relative to player frame size for interactive Player drag.
     pub pos_offset_norm: [f32; 2],
     /// Uniform visual scale factor (`1.0` = 100%, modified by Player corner dots `dotRT`/`dotLB`/`dotRB`).
@@ -1544,6 +1636,7 @@ impl Default for CaptionStyle {
             alignment: CaptionTextAlignment::Center,
             preset_style_index: None,
             bubble_style_index: None,
+            text_effect_index: None,
             pos_offset_norm: [0.0, 0.0],
             scale: 1.0,
             uniform_scale: true,
@@ -1672,6 +1765,17 @@ impl CaptionStyle {
 
     pub fn reset_bubble(&mut self) {
         self.bubble_style_index = None;
+    }
+
+    /// Applies or clears a CapCut 10.0 `Text > Effects` preset (`None` resets to plain text).
+    pub fn apply_text_effect(&mut self, index: Option<usize>) {
+        self.text_effect_index =
+            index.and_then(|i| (i < TEXT_EFFECT_PRESETS.len()).then_some(i));
+    }
+
+    /// Clears the active `Text > Effects` preset without altering unrelated properties.
+    pub fn reset_text_effect(&mut self) {
+        self.text_effect_index = None;
     }
 
     pub fn reset_curve(&mut self) {
