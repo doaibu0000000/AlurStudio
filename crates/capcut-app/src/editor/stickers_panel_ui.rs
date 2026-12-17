@@ -36,6 +36,7 @@ pub(super) struct StickersUiState {
     pub cat_commercial_only: bool,
     pub cat_filter_open: bool,
     pub cat_scroll_y: f32,
+    pub shapes_scroll_y: f32,
     pub brand_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub selected_preview_id: Option<String>,
@@ -353,14 +354,14 @@ pub(super) fn show_stickers_panel_content(
             );
         }
         StickerTreeSelection::Shapes => {
-            cleartype_text.paint_center_w(
+            show_stickers_shapes_panel(
                 ui,
-                content_rect.center(),
-                "Stickers · Shapes",
-                12.5,
-                CtWeight::SemiBold,
-                rgb(EditorPalette::TEXT_SECONDARY),
-                panel_bg,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                uv,
+                now,
             );
         }
         StickerTreeSelection::GroupChild(group, child) => {
@@ -655,6 +656,51 @@ fn show_stickers_category_panel(
             cleartype_text,
             "ed_stk_cat_filter_popup",
         );
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
+}
+
+fn show_stickers_shapes_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    uv: Rect,
+    now: f64,
+) {
+    let st_id = stickers_ui_state_id();
+    let mut sst = ui
+        .ctx()
+        .data(|d| d.get_temp::<StickersUiState>(st_id))
+        .unwrap_or_default();
+
+    let body_r = Rect::from_min_max(
+        Pos2::new((content_rect.min.x + 12.0).round(), (content_rect.min.y + 12.0).round()),
+        Pos2::new(
+            (content_rect.max.x - 12.0).round(),
+            (content_rect.max.y - 6.0).max(content_rect.min.y + 90.0),
+        ),
+    );
+    let items: Vec<&'static StickerItemSpec> = SHAPE_CATALOG.iter().collect();
+    let preview_selected = sst.selected_preview_id.clone();
+    let clicked = paint_sticker_card_grid(
+        ui,
+        body_r,
+        &items,
+        state,
+        ui_state,
+        editor_icons,
+        uv,
+        now,
+        &mut sst.shapes_scroll_y,
+        preview_selected.as_deref(),
+        false,
+        "ed_stk_shapes_grid",
+    );
+    if clicked.is_some() {
+        sst.selected_preview_id = clicked;
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
