@@ -5,6 +5,8 @@
 //! drawer, multi-criteria Filter popover, 2-column voice card grid, `Custom voices`
 //! creator, live preview audition, and timeline `Generate speech` synthesis.
 
+use std::sync::{Arc, Mutex};
+
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
@@ -45,6 +47,10 @@ pub(super) struct TextToSpeechUiState {
     pub open_filter_dropdown: Option<usize>,
     pub filter: TextToSpeechFilter,
     pub grid_scroll_y: f32,
+    pub custom_creator_open: bool,
+    pub custom_voice_name: String,
+    pub custom_sample_path: String,
+    pub custom_sample_duration_secs: f64,
 }
 
 impl Default for TextToSpeechUiState {
@@ -59,6 +65,10 @@ impl Default for TextToSpeechUiState {
             open_filter_dropdown: None,
             filter: TextToSpeechFilter::default(),
             grid_scroll_y: 0.0,
+            custom_creator_open: false,
+            custom_voice_name: String::new(),
+            custom_sample_path: String::new(),
+            custom_sample_duration_secs: 10.0,
         }
     }
 }
@@ -495,12 +505,450 @@ pub(super) fn show_caption_tts_tab(
                 cleartype_text,
             );
         }
+    } else {
+        paint_custom_voices_tab(
+            ui,
+            Rect::from_min_max(
+                Pos2::new(left_x, content_y),
+                Pos2::new(right_x, (footer_rect.min.y - 4.0).max(content_y + 120.0)),
+            ),
+            state,
+            &mut tts_st,
+            cleartype_text,
+            panel_bg,
+            is_text,
+        );
     }
 
     // Footer separator + `Generate speech` button (`full_001.png`).
     paint_tts_footer_bar(ui, footer_rect, left_x, right_x, state, cleartype_text, panel_bg, is_text);
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, tts_st));
+}
+
+#[derive(Default)]
+struct CustomSamplePickState {
+    picking: bool,
+    picked: Option<(String, f64)>,
+}
+
+fn custom_sample_pick_handle(ctx: &egui::Context) -> Arc<Mutex<CustomSamplePickState>> {
+    let id = egui::Id::NULL.with("ed_tts_custom_sample_pick_arc");
+    ctx.data(|d| d.get_temp::<Arc<Mutex<CustomSamplePickState>>>(id))
+        .unwrap_or_else(|| {
+            let arc = Arc::new(Mutex::new(CustomSamplePickState::default()));
+            ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+            arc
+        })
+}
+
+fn apply_selected_custom_tts_voice(
+    state: &mut EditorWorkspaceState,
+    is_text: bool,
+    custom_id: &str,
+) {
+    if is_text {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.set_custom_tts_voice(Some(custom_id));
+        }
+    } else {
+        state.caption_style.set_custom_tts_voice(Some(custom_id));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_custom_voices_tab(
+    ui: &mut egui::Ui,
+    area_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    tts_st: &mut TextToSpeechUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    is_text: bool,
+) {
+    let pick_arc = custom_sample_pick_handle(ui.ctx());
+    if let Ok(mut guard) = pick_arc.lock() {
+        if let Some((path, dur)) = guard.picked.take() {
+            tts_st.custom_sample_path = path;
+            tts_st.custom_sample_duration_secs = dur.max(10.0);
+            guard.picking = false;
+        }
+    }
+
+    // 1. CapCut 10.0 dashed CTA banner: `Create your custom voice with 10 seconds of audio. Create` (`full_144.png`).
+    let box_r = Rect::from_min_size(area_rect.min, Vec2::new(area_rect.width(), 68.0));
+    let box_bg = Color32::from_rgb(0x22, 0x22, 0x25);
+    ui.painter().rect_filled(box_r, CornerRadius::same(8), box_bg);
+    let dash_stroke = Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x43));
+    let corners = [
+        box_r.left_top(),
+        box_r.right_top(),
+        box_r.right_bottom(),
+        box_r.left_bottom(),
+        box_r.left_top(),
+    ];
+    for seg in corners.windows(2) {
+        ui.painter().add(egui::Shape::dashed_line(seg, dash_stroke, 3.0, 3.0));
+    }
+
+    let prompt = "Create your custom voice with 10 seconds of audio.";
+    let link = "Create";
+    let pw = cleartype_text.measure_width(
+        ui,
+        prompt,
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0xD8, 0xD8, 0xDE),
+        box_bg,
+    );
+    let lw = cleartype_text.measure_width(
+        ui,
+        link,
+        10.5,
+        CtWeight::SemiBold,
+        rgb(EditorPalette::BRAND_CYAN),
+        box_bg,
+    );
+    let total_w = pw + 4.0 + lw;
+    let start_x = (box_r.center().x - total_w * 0.5).round();
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(start_x, box_r.center().y),
+        prompt,
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0xD8, 0xD8, 0xDE),
+        box_bg,
+    );
+    let create_r = Rect::from_min_size(
+        Pos2::new(start_x + pw + 2.0, box_r.center().y - 10.0),
+        Vec2::new(lw + 8.0, 20.0),
+    );
+    let create_resp = ui.interact(
+        create_r,
+        egui::Id::NULL.with("ed_tts_custom_create_link"),
+        Sense::click(),
+    );
+    if create_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(start_x + pw + 4.0, box_r.center().y),
+        link,
+        10.5,
+        CtWeight::SemiBold,
+        if create_resp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        },
+        box_bg,
+    );
+    if create_resp.clicked() {
+        tts_st.custom_creator_open = !tts_st.custom_creator_open;
+    }
+
+    let mut list_top = box_r.max.y + 12.0;
+
+    // 2. Inline Custom Voice creator card when opened.
+    if tts_st.custom_creator_open {
+        let cr_bg = Color32::from_rgb(0x28, 0x28, 0x2C);
+        let cr_r = Rect::from_min_size(
+            Pos2::new(area_rect.min.x, list_top),
+            Vec2::new(area_rect.width(), 102.0),
+        );
+        ui.painter().rect_filled(cr_r, CornerRadius::same(8), cr_bg);
+        ui.painter().rect_stroke(
+            cr_r,
+            CornerRadius::same(8),
+            Stroke::new(1.0, Color32::from_rgb(0x3B, 0x3B, 0x41)),
+            StrokeKind::Inside,
+        );
+        let ix0 = cr_r.min.x + 10.0;
+        let ix1 = cr_r.max.x - 10.0;
+
+        let name_r = Rect::from_min_size(Pos2::new(ix0, cr_r.min.y + 10.0), Vec2::new(ix1 - ix0, 24.0));
+        ui.painter()
+            .rect_filled(name_r, CornerRadius::same(5), Color32::from_rgb(0x1E, 0x1E, 0x21));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(name_r.shrink2(Vec2::new(6.0, 2.0))), |ui| {
+            ui.add_sized(
+                name_r.shrink2(Vec2::new(6.0, 2.0)).size(),
+                egui::TextEdit::singleline(&mut tts_st.custom_voice_name)
+                    .id(egui::Id::NULL.with("ed_tts_custom_name_input"))
+                    .frame(egui::Frame::NONE)
+                    .hint_text("Voice name (e.g. Studio Narrator)")
+                    .font(FontId::new(11.0, FontFamily::Proportional))
+                    .text_color(Color32::WHITE),
+            );
+        });
+
+        // Audio sample picker row (`>= 10s` WAV/MP3).
+        let pick_r = Rect::from_min_size(Pos2::new(ix0, name_r.max.y + 8.0), Vec2::new(124.0, 22.0));
+        let pick_resp = ui.interact(
+            pick_r,
+            egui::Id::NULL.with("ed_tts_custom_browse_btn"),
+            Sense::click(),
+        );
+        if pick_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let pbg = Color32::from_rgb(0x34, 0x34, 0x3A);
+        ui.painter().rect_filled(pick_r, CornerRadius::same(5), pbg);
+        cleartype_text.paint_center_w(
+            ui,
+            pick_r.center(),
+            "Choose 10s audio...",
+            10.5,
+            CtWeight::Regular,
+            Color32::WHITE,
+            pbg,
+        );
+        if pick_resp.clicked() {
+            let arc = custom_sample_pick_handle(ui.ctx());
+            let mut started = false;
+            if let Ok(mut guard) = arc.lock() {
+                if !guard.picking {
+                    guard.picking = true;
+                    started = true;
+                }
+            }
+            if started {
+                let ctx_clone = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let picked = super::media_context_menu::pick_single_file_win32(
+                        "Choose 10+ second voice sample",
+                        "Audio/Video files (*.wav;*.mp3;*.m4a;*.aac;*.flac;*.mp4)\0*.wav;*.mp3;*.m4a;*.aac;*.flac;*.mp4\0All files (*.*)\0*.*\0\0",
+                    );
+                    if let Ok(mut guard) = arc.lock() {
+                        guard.picking = false;
+                        if let Some(p) = picked {
+                            let (dur, _, _, _) = media::probe_with_ffprobe(&p);
+                            guard.picked = Some((p.to_string_lossy().replace('\\', "/"), dur));
+                        }
+                    }
+                    ctx_clone.request_repaint();
+                });
+            }
+        }
+        let sample_lbl = if tts_st.custom_sample_path.trim().is_empty() {
+            "Default 10s studio sample".to_owned()
+        } else {
+            tts_st
+                .custom_sample_path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&tts_st.custom_sample_path)
+                .to_owned()
+        };
+        let fitted_sample = truncate_fit(
+            ui,
+            cleartype_text,
+            &sample_lbl,
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x9C, 0x9C, 0xA4),
+            cr_bg,
+            (ix1 - pick_r.max.x - 10.0).max(40.0),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(pick_r.max.x + 8.0, pick_r.center().y),
+            &fitted_sample,
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x9C, 0x9C, 0xA4),
+            cr_bg,
+        );
+
+        let save_r = Rect::from_min_size(Pos2::new(ix1 - 140.0, cr_r.max.y - 30.0), Vec2::new(72.0, 22.0));
+        let can_r = Rect::from_min_size(Pos2::new(ix1 - 62.0, cr_r.max.y - 30.0), Vec2::new(62.0, 22.0));
+        let save_resp = ui.interact(
+            save_r,
+            egui::Id::NULL.with("ed_tts_custom_save_btn"),
+            Sense::click(),
+        );
+        let can_resp = ui.interact(
+            can_r,
+            egui::Id::NULL.with("ed_tts_custom_cancel_btn"),
+            Sense::click(),
+        );
+        if save_resp.hovered() || can_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cyan = rgb(EditorPalette::BRAND_CYAN);
+        ui.painter().rect_filled(save_r, CornerRadius::same(5), cyan);
+        cleartype_text.paint_center_w(
+            ui,
+            save_r.center(),
+            "Save voice",
+            10.5,
+            CtWeight::SemiBold,
+            Color32::from_rgb(0x0E, 0x16, 0x18),
+            cyan,
+        );
+        let cbg = Color32::from_rgb(0x35, 0x35, 0x3B);
+        ui.painter().rect_filled(can_r, CornerRadius::same(5), cbg);
+        cleartype_text.paint_center_w(ui, can_r.center(), "Cancel", 10.5, CtWeight::Regular, Color32::WHITE, cbg);
+
+        if can_resp.clicked() {
+            tts_st.custom_creator_open = false;
+        } else if save_resp.clicked() {
+            let cid = state.add_custom_tts_voice(
+                tts_st.custom_voice_name.clone(),
+                tts_st.custom_sample_path.clone(),
+                tts_st.custom_sample_duration_secs.max(10.0),
+                media::local_time_hms(),
+            );
+            apply_selected_custom_tts_voice(state, is_text, &cid);
+            tts_st.custom_creator_open = false;
+            tts_st.custom_voice_name.clear();
+            tts_st.custom_sample_path.clear();
+        }
+        list_top = cr_r.max.y + 10.0;
+    }
+
+    // 3. Saved `Custom voices` card grid (2 columns matching built-in cards).
+    let list_r = Rect::from_min_max(
+        Pos2::new(area_rect.min.x, list_top),
+        area_rect.max,
+    );
+    let q = tts_st.search_query.trim().to_ascii_lowercase();
+    let custom_items: Vec<_> = state
+        .custom_tts_voices
+        .iter()
+        .filter(|cv| q.is_empty() || cv.name.to_ascii_lowercase().contains(&q))
+        .cloned()
+        .collect();
+    if custom_items.is_empty() {
+        return;
+    }
+    let (_, selected_custom) = active_tts_voice_ids(state, is_text);
+    let col_gap = 8.0_f32;
+    let row_gap = 8.0_f32;
+    let card_h = 54.0_f32;
+    let col_w = ((list_r.width() - col_gap) * 0.5).floor().max(80.0);
+    let mut select_custom_id: Option<String> = None;
+    let mut delete_custom_id: Option<String> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(list_r), |ui| {
+        ui.set_clip_rect(list_r);
+        for (idx, cv) in custom_items.iter().enumerate() {
+            let col = idx % 2;
+            let row = idx / 2;
+            let cx = (list_r.min.x + (col as f32) * (col_w + col_gap)).round();
+            let cy = (list_r.min.y + (row as f32) * (card_h + row_gap)).round();
+            let card_r = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(col_w, card_h));
+            if card_r.max.y < list_r.min.y || card_r.min.y > list_r.max.y {
+                continue;
+            }
+            let del_r = Rect::from_center_size(
+                Pos2::new(card_r.max.x - 14.0, card_r.center().y),
+                Vec2::splat(18.0),
+            );
+            let card_resp = ui.interact(
+                card_r.intersect(list_r),
+                egui::Id::NULL.with(("ed_tts_custom_card", idx, &cv.id)),
+                Sense::click(),
+            );
+            let del_resp = ui.interact(
+                del_r.intersect(list_r),
+                egui::Id::NULL.with(("ed_tts_custom_del", idx, &cv.id)),
+                Sense::click(),
+            );
+            let hovered = card_resp.hovered() || del_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let is_sel = selected_custom.as_deref() == Some(cv.id.as_str());
+            let card_bg = if is_sel {
+                Color32::from_rgb(0x2F, 0x36, 0x3A)
+            } else if hovered {
+                Color32::from_rgb(0x34, 0x34, 0x39)
+            } else {
+                Color32::from_rgb(0x2C, 0x2C, 0x30)
+            };
+            ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+            if is_sel {
+                ui.painter().rect_stroke(
+                    card_r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            let thumb_r = Rect::from_min_size(
+                Pos2::new(card_r.min.x + 8.0, card_r.min.y + 8.0),
+                Vec2::splat(38.0),
+            );
+            ui.painter()
+                .rect_filled(thumb_r, CornerRadius::same(6), Color32::from_rgb(0x23, 0x45, 0x4B));
+            cleartype_text.paint_center_w(
+                ui,
+                thumb_r.center(),
+                "AI",
+                12.0,
+                CtWeight::SemiBold,
+                rgb(EditorPalette::BRAND_CYAN),
+                Color32::from_rgb(0x23, 0x45, 0x4B),
+            );
+            let tx = thumb_r.max.x + 9.0;
+            let name_txt = truncate_fit(
+                ui,
+                cleartype_text,
+                &cv.name,
+                11.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                card_bg,
+                (card_r.max.x - tx - 24.0).max(20.0),
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, (card_r.min.y + 18.0).round()),
+                &name_txt,
+                11.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                card_bg,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, (card_r.min.y + 36.0).round()),
+                &format!("{:.1}s · {}", cv.duration_secs, cv.created_label),
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x90, 0x90, 0x98),
+                card_bg,
+            );
+            if hovered {
+                cleartype_text.paint_center_w(
+                    ui,
+                    del_r.center(),
+                    "×",
+                    13.0,
+                    CtWeight::SemiBold,
+                    Color32::from_rgb(0xCC, 0xCC, 0xD2),
+                    card_bg,
+                );
+            }
+            if del_resp.clicked() {
+                delete_custom_id = Some(cv.id.clone());
+            } else if card_resp.clicked() {
+                select_custom_id = Some(cv.id.clone());
+            }
+        }
+    });
+
+    if let Some(did) = delete_custom_id {
+        state.remove_custom_tts_voice(&did);
+    } else if let Some(sid) = select_custom_id {
+        apply_selected_custom_tts_voice(state, is_text, &sid);
+    }
+    let _ = panel_bg;
 }
 
 fn active_tts_voice_ids(
