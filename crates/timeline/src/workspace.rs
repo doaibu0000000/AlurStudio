@@ -1,13 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
 use capcut_core::editor::{
-    normalize_media_path_key, AudioInspectorTab, EditorLayoutMode, ImportedMediaAsset,
-    MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails,
-    ProjectInspectorTab, TextTreeChild, TextTreeGroup, TextTreeSelection, VideoBasicSubTab,
-    VideoInspectorTab,
+    normalize_media_path_key, AudioInspectorTab, AudioTreeChild, AudioTreeGroup,
+    AudioTreeSelection, EditorLayoutMode, ImportedMediaAsset, MediaAssetKind, MediaMainTab,
+    MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab, TextTreeChild,
+    TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
 };
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
+use crate::audio_library::{
+    find_audio_track, AudioCopyrightOutcome, GeneratedAudioEntry, SeedAudioModel,
+};
 use crate::clip::{SavedTextPreset, TextOverlayKind, CaptionClip, CaptionStyle, TimelineClip};
 use crate::text_library::{
     build_ai_font_from_prompt, default_brand_text_presets, BrandTextPreset, SavedAiFont,
@@ -27,6 +30,8 @@ pub struct EditorWorkspaceState {
     pub expanded_groups: [bool; 6],
     pub selected_text_nav: TextTreeSelection,
     pub expanded_text_groups: [bool; 7],
+    pub selected_audio_nav: AudioTreeSelection,
+    pub expanded_audio_groups: [bool; 6],
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -80,6 +85,15 @@ pub struct EditorWorkspaceState {
     pub next_custom_ai_avatar_id: u64,
     /// Whether user accepted CapCut's Custom AI Avatar ownership Notice dialog.
     pub ai_avatar_notice_accepted: bool,
+    /// Starred `Audio > Music` track IDs displayed inside `Audio > Yours > Favorites > Music`.
+    pub favorite_audio_music_ids: HashSet<String>,
+    /// Starred `Audio > Sound effects` IDs displayed inside `Audio > Yours > Favorites > Sound effects`.
+    pub favorite_audio_sfx_ids: HashSet<String>,
+    /// Cached/downloaded `Audio` library IDs (`[⬇]` -> `[+]`).
+    pub downloaded_audio_ids: HashSet<String>,
+    /// Generated `Seed Audio` entries listed inside `Audio > Generate > Audio generator > History`.
+    pub generated_audio_history: Vec<GeneratedAudioEntry>,
+    pub next_generated_audio_id: u64,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -237,6 +251,9 @@ impl EditorWorkspaceState {
             // CapCut 10.0 `NewTextInspector.qml` L351: `Add text` selected by default; all expandable groups collapsed.
             selected_text_nav: TextTreeSelection::AddText,
             expanded_text_groups: [false; 7],
+            // CapCut 10.0 `Audio` left tree defaults to `Music > Vlog` expanded (`Import/Yours/Generate/Sound effects` collapsed).
+            selected_audio_nav: AudioTreeSelection::default(),
+            expanded_audio_groups: [false, false, false, true, false, false],
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -271,6 +288,11 @@ impl EditorWorkspaceState {
             custom_ai_avatars: Vec::new(),
             next_custom_ai_avatar_id: 1,
             ai_avatar_notice_accepted: false,
+            favorite_audio_music_ids: HashSet::new(),
+            favorite_audio_sfx_ids: HashSet::new(),
+            downloaded_audio_ids: HashSet::new(),
+            generated_audio_history: Vec::new(),
+            next_generated_audio_id: 1,
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -750,6 +772,53 @@ impl EditorWorkspaceState {
         if group.children().contains(&child) {
             self.expanded_text_groups[group as usize] = true;
             self.selected_text_nav = TextTreeSelection::GroupChild(group, child);
+        }
+    }
+
+    /// Returns whether the given `Audio` tab left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_audio_group_expanded(&self, group: AudioTreeGroup) -> bool {
+        group.has_children() && self.expanded_audio_groups[group as usize]
+    }
+
+    /// Returns whether the given `Audio` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_audio_group_active(&self, group: AudioTreeGroup) -> bool {
+        self.selected_audio_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Audio` tab left navigation tree:
+    /// leaves (`Import`, `Copyright`) activate directly; expandable groups
+    /// (`Yours`, `Generate`, `Music`, `Sound effects`) toggle expansion and select
+    /// their first child when opened.
+    pub fn click_audio_group(&mut self, group: AudioTreeGroup) {
+        match group {
+            AudioTreeGroup::Import => {
+                self.selected_audio_nav = AudioTreeSelection::Import;
+            }
+            AudioTreeGroup::Copyright => {
+                self.selected_audio_nav = AudioTreeSelection::Copyright;
+            }
+            AudioTreeGroup::Yours
+            | AudioTreeGroup::Generate
+            | AudioTreeGroup::Music
+            | AudioTreeGroup::SoundEffects => {
+                let idx = group as usize;
+                self.expanded_audio_groups[idx] = !self.expanded_audio_groups[idx];
+                if self.expanded_audio_groups[idx] && self.selected_audio_nav.group() != group {
+                    if let Some(&first) = group.children().first() {
+                        self.selected_audio_nav = AudioTreeSelection::GroupChild(group, first);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Selects a sub-category child under an expandable `Audio` tab group.
+    pub fn select_audio_child(&mut self, group: AudioTreeGroup, child: AudioTreeChild) {
+        if group.children().contains(&child) {
+            self.expanded_audio_groups[group as usize] = true;
+            self.selected_audio_nav = AudioTreeSelection::GroupChild(group, child);
         }
     }
 
@@ -2258,6 +2327,133 @@ impl EditorWorkspaceState {
         let before = self.saved_ai_fonts.len();
         self.saved_ai_fonts.retain(|f| f.id != id);
         self.saved_ai_fonts.len() < before
+    }
+
+    /// Toggles `★` favorite state for a `Music` track ID (`Audio > Yours > Favorites`).
+    pub fn toggle_favorite_audio_music(&mut self, track_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_audio_music_ids, track_id)
+    }
+
+    #[must_use]
+    pub fn is_audio_music_favorite(&self, track_id: &str) -> bool {
+        self.favorite_audio_music_ids.contains(track_id)
+    }
+
+    /// Toggles `★` favorite state for a `Sound effects` track ID (`Audio > Yours > Favorites`).
+    pub fn toggle_favorite_audio_sfx(&mut self, track_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_audio_sfx_ids, track_id)
+    }
+
+    #[must_use]
+    pub fn is_audio_sfx_favorite(&self, track_id: &str) -> bool {
+        self.favorite_audio_sfx_ids.contains(track_id)
+    }
+
+    /// Marks an Audio catalog item as locally downloaded (`[⬇]` -> `[+]`).
+    pub fn mark_audio_downloaded(&mut self, track_id: &str) {
+        self.downloaded_audio_ids.insert(track_id.to_owned());
+    }
+
+    #[must_use]
+    pub fn is_audio_downloaded(&self, track_id: &str) -> bool {
+        self.downloaded_audio_ids.contains(track_id)
+    }
+
+    /// Records a generated `Seed Audio` entry inside `Audio > Generate > Audio generator > History`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_generated_audio_entry(
+        &mut self,
+        prompt: String,
+        title: String,
+        model: SeedAudioModel,
+        reference_video: bool,
+        duration_secs: f64,
+        wav_path: String,
+        created_label: String,
+    ) -> String {
+        let idx = self.next_generated_audio_id;
+        self.next_generated_audio_id += 1;
+        let id = format!("seed_audio_{idx}");
+        self.generated_audio_history.insert(
+            0,
+            GeneratedAudioEntry {
+                id: id.clone(),
+                prompt,
+                title,
+                model,
+                reference_video,
+                duration_secs,
+                wav_path,
+                created_label,
+            },
+        );
+        id
+    }
+
+    /// Removes a generated `Seed Audio` history entry by `id`.
+    pub fn remove_generated_audio_entry(&mut self, id: &str) -> bool {
+        let before = self.generated_audio_history.len();
+        self.generated_audio_history.retain(|e| e.id != id);
+        self.generated_audio_history.len() < before
+    }
+
+    /// Evaluates active timeline clips with audible sound for CapCut 10.0 `Audio > Copyright > Check`.
+    #[must_use]
+    pub fn check_timeline_audio_copyright(&self) -> AudioCopyrightOutcome {
+        let mut checked_clips = 0usize;
+        let mut flagged_titles = Vec::new();
+        for clip in &self.timeline_clips {
+            if clip.disabled || clip.volume_db <= -59.5 {
+                continue;
+            }
+            let track_muted = if clip.track_index == 0 {
+                self.main_track.muted
+            } else if is_overlay_track_index(clip.track_index) {
+                self.overlay_tracks
+                    .get(clip.track_index - 1)
+                    .is_some_and(|t| t.muted)
+            } else {
+                crate::track::audio_track_slot(clip.track_index)
+                    .and_then(|s| self.audio_tracks.get(s))
+                    .is_some_and(|t| t.muted)
+            };
+            if track_muted {
+                continue;
+            }
+            let Some(asset) = self.media_by_id(clip.media_id) else {
+                continue;
+            };
+            let has_sound = match asset.kind {
+                MediaAssetKind::Audio => true,
+                MediaAssetKind::Video => !clip.quick_tools.audio_extracted,
+                MediaAssetKind::Photo => clip.quick_tools.is_extracted_audio,
+            };
+            if !has_sound {
+                continue;
+            }
+            checked_clips += 1;
+            let stem = asset
+                .file_name
+                .strip_suffix(".wav")
+                .or_else(|| asset.file_name.strip_suffix(".mp3"))
+                .unwrap_or(&asset.file_name)
+                .to_ascii_lowercase();
+            let catalog_flagged = crate::audio_library::MUSIC_TRACK_CATALOG
+                .iter()
+                .chain(crate::audio_library::SOUND_EFFECT_CATALOG.iter())
+                .any(|spec| !spec.commercial_free && spec.title.to_ascii_lowercase() == stem)
+                || find_audio_track(&stem).is_some_and(|spec| !spec.commercial_free);
+            if catalog_flagged || stem.contains("copyright") {
+                flagged_titles.push(asset.file_name.clone());
+            }
+        }
+        if checked_clips == 0 {
+            AudioCopyrightOutcome::NoSoundOnTimeline
+        } else if flagged_titles.is_empty() {
+            AudioCopyrightOutcome::Passed { checked_clips }
+        } else {
+            AudioCopyrightOutcome::IssuesFound { flagged_titles }
+        }
     }
 }
 

@@ -3658,4 +3658,88 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(search_gamelan.len(), 1);
     assert_eq!(SeedAudioModel::SeedAudio1_5.credit_cost(), 15);
     assert!(!SEED_AUDIO_SHOWCASE_PROMPTS.is_empty());
+
+    // `Audio` workspace state, favorites, Seed Audio history & copyright audit.
+    assert_eq!(
+        ws_av.selected_audio_nav,
+        capcut_core::editor::AudioTreeSelection::GroupChild(
+            capcut_core::editor::AudioTreeGroup::Music,
+            capcut_core::editor::AudioTreeChild::MusicVlog,
+        )
+    );
+    assert!(ws_av.is_audio_group_expanded(capcut_core::editor::AudioTreeGroup::Music));
+    assert!(!ws_av.is_audio_group_expanded(capcut_core::editor::AudioTreeGroup::Yours));
+
+    ws_av.click_audio_group(capcut_core::editor::AudioTreeGroup::Yours);
+    assert!(ws_av.is_audio_group_expanded(capcut_core::editor::AudioTreeGroup::Yours));
+    assert_eq!(
+        ws_av.selected_audio_nav,
+        capcut_core::editor::AudioTreeSelection::GroupChild(
+            capcut_core::editor::AudioTreeGroup::Yours,
+            capcut_core::editor::AudioTreeChild::Favorites,
+        )
+    );
+    ws_av.click_audio_group(capcut_core::editor::AudioTreeGroup::Copyright);
+    assert_eq!(
+        ws_av.selected_audio_nav,
+        capcut_core::editor::AudioTreeSelection::Copyright
+    );
+    ws_av.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::SoundEffects,
+        capcut_core::editor::AudioTreeChild::SfxSwooshes,
+    );
+    assert!(ws_av.is_audio_group_expanded(capcut_core::editor::AudioTreeGroup::SoundEffects));
+
+    assert!(ws_av.toggle_favorite_audio_music("mus_vibrant_horizons"));
+    assert!(ws_av.is_audio_music_favorite("mus_vibrant_horizons"));
+    assert!(ws_av.toggle_favorite_audio_sfx("sfx_ding"));
+    assert!(ws_av.is_audio_sfx_favorite("sfx_ding"));
+    ws_av.mark_audio_downloaded("mus_vibrant_horizons");
+    assert!(ws_av.is_audio_downloaded("mus_vibrant_horizons"));
+
+    let gen_id = ws_av.add_generated_audio_entry(
+        "Subway synth pulse".to_owned(),
+        "Subway synth pulse".to_owned(),
+        SeedAudioModel::SeedAudio1_5,
+        false,
+        5.0,
+        "C:/tmp/seed.wav".to_owned(),
+        "12:00:00".to_owned(),
+    );
+    assert_eq!(ws_av.generated_audio_history.len(), 1);
+    assert!(ws_av.remove_generated_audio_entry(&gen_id));
+    assert!(ws_av.generated_audio_history.is_empty());
+
+    assert_eq!(
+        ws_av.check_timeline_audio_copyright(),
+        AudioCopyrightOutcome::NoSoundOnTimeline
+    );
+    assert!(ws_av
+        .add_recorded_voiceover(
+            "C:/tmp/vibrant.wav".to_owned(),
+            "Vibrant Horizons.wav".to_owned(),
+            10.0,
+            0.0,
+            "12:00:00".to_owned(),
+        )
+        .is_some());
+    assert_eq!(
+        ws_av.check_timeline_audio_copyright(),
+        AudioCopyrightOutcome::Passed { checked_clips: 1 }
+    );
+    assert!(ws_av
+        .add_recorded_voiceover(
+            "C:/tmp/positive.wav".to_owned(),
+            "Positive Campaign.wav".to_owned(),
+            10.0,
+            12.0,
+            "12:00:01".to_owned(),
+        )
+        .is_some());
+    assert_eq!(
+        ws_av.check_timeline_audio_copyright(),
+        AudioCopyrightOutcome::IssuesFound {
+            flagged_titles: vec!["Positive Campaign.wav".to_owned()],
+        }
+    );
 }
