@@ -1675,3 +1675,117 @@ pub(super) fn show_text_yours_ai_fonts_panel(
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }
+
+/// Shared dark CapCut Panel 1 search box with magnifying glass, placeholder truncation,
+/// single-line input, and optional clear (`×`) button.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_panel_search_box(
+    ui: &mut egui::Ui,
+    search_r: Rect,
+    query: &mut String,
+    hint: &str,
+    search_icon_id: egui::TextureId,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    id_salt: &'static str,
+) {
+    let search_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+    ui.painter().rect(
+        search_r,
+        CornerRadius::same(4),
+        search_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x39)),
+        StrokeKind::Inside,
+    );
+    ui.painter().image(
+        search_icon_id,
+        Rect::from_center_size(
+            Pos2::new((search_r.min.x + 12.0).round(), search_r.center().y.round()),
+            Vec2::splat(13.0),
+        ),
+        uv,
+        Color32::from_rgb(0x64, 0x64, 0x6A),
+    );
+    let is_empty = query.is_empty();
+    let clear_r = Rect::from_min_size(
+        Pos2::new((search_r.max.x - 20.0).round(), (search_r.min.y + 4.0).round()),
+        Vec2::splat(16.0),
+    );
+    let edit_max_x = if is_empty {
+        search_r.max.x - 6.0
+    } else {
+        clear_r.min.x - 2.0
+    };
+    if is_empty {
+        let hint_col = Color32::from_rgb(0x74, 0x76, 0x74);
+        let hint_max_w = (edit_max_x - (search_r.min.x + 24.0)).max(24.0);
+        let mut hint_disp = hint.to_owned();
+        if cleartype_text.measure_width(ui, &hint_disp, 10.5, CtWeight::Regular, hint_col, search_bg)
+            > hint_max_w
+        {
+            let mut s = String::new();
+            for ch in hint.chars() {
+                let cand = format!("{s}{ch}...");
+                if cleartype_text.measure_width(ui, &cand, 10.5, CtWeight::Regular, hint_col, search_bg)
+                    > hint_max_w
+                {
+                    break;
+                }
+                s.push(ch);
+            }
+            hint_disp = format!("{s}...");
+        }
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((search_r.min.x + 24.0).round(), search_r.center().y.round()),
+            &hint_disp,
+            10.5,
+            CtWeight::Regular,
+            hint_col,
+            search_bg,
+        );
+    }
+    let edit_r = Rect::from_min_max(
+        Pos2::new((search_r.min.x + 20.0).round(), (search_r.min.y + 4.0).round()),
+        Pos2::new(edit_max_x.max(search_r.min.x + 28.0), (search_r.max.y - 3.0).round()),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+        let mut visuals = ui.style().visuals.clone();
+        visuals.extreme_bg_color = Color32::TRANSPARENT;
+        visuals.selection.stroke = Stroke::NONE;
+        if is_empty {
+            visuals.text_cursor.stroke = Stroke::NONE;
+        }
+        *ui.visuals_mut() = visuals;
+        ui.add_sized(
+            edit_r.size(),
+            egui::TextEdit::singleline(query)
+                .id_salt((id_salt, "input"))
+                .font(FontId::new(11.0, FontFamily::Proportional))
+                .text_color(Color32::WHITE)
+                .frame(egui::Frame::NONE),
+        );
+    });
+    if !is_empty {
+        let clr_resp = ui.interact(clear_r, egui::Id::NULL.with((id_salt, "clear")), Sense::click());
+        if clr_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cc = clear_r.center();
+        let cst = Stroke::new(
+            1.4,
+            if clr_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0x88, 0x88, 0x92)
+            },
+        );
+        ui.painter()
+            .line_segment([Pos2::new(cc.x - 3.5, cc.y - 3.5), Pos2::new(cc.x + 3.5, cc.y + 3.5)], cst);
+        ui.painter()
+            .line_segment([Pos2::new(cc.x + 3.5, cc.y - 3.5), Pos2::new(cc.x - 3.5, cc.y + 3.5)], cst);
+        if clr_resp.clicked() {
+            query.clear();
+        }
+    }
+}

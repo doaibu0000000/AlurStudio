@@ -8,8 +8,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, GIPHY_CATALOG, SHAPE_CATALOG, STICKER_CATALOG, StickerItemSpec,
-    StickerVisualMotif,
+    EditorWorkspaceState, GIPHY_CATALOG, SHAPE_CATALOG, STICKER_CATALOG, StickerCatalogKind,
+    StickerItemSpec, StickerVisualMotif, filter_sticker_catalog,
 };
 
 use crate::app::rgb;
@@ -21,7 +21,8 @@ use super::sticker_raster::{
 use super::text_effects_ui::paint_star_glyph;
 use super::text_yours_ui::{
     paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
-    paint_commercial_filter_popup, paint_favorites_empty_with_cta, update_grid_scroll,
+    paint_commercial_filter_popup, paint_favorites_empty_with_cta, paint_panel_search_box,
+    update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -31,6 +32,10 @@ pub(super) struct StickersUiState {
     pub commercial_only: bool,
     pub filter_popup_open: bool,
     pub fav_scroll_y: f32,
+    pub cat_search: String,
+    pub cat_commercial_only: bool,
+    pub cat_filter_open: bool,
+    pub cat_scroll_y: f32,
     pub brand_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub selected_preview_id: Option<String>,
@@ -331,6 +336,22 @@ pub(super) fn show_stickers_panel_content(
                 now,
             );
         }
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Stickers, child)
+            if child != StickerTreeChild::StickersAiGenerated =>
+        {
+            show_stickers_category_panel(
+                ui,
+                content_rect,
+                child,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
         StickerTreeSelection::Shapes => {
             cleartype_text.paint_center_w(
                 ui,
@@ -489,6 +510,152 @@ fn show_stickers_brand_panel(
         "ed_stk_brand",
         now,
     );
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_stickers_category_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    child: StickerTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = stickers_ui_state_id();
+    let mut sst = ui
+        .ctx()
+        .data(|d| d.get_temp::<StickersUiState>(st_id))
+        .unwrap_or_default();
+
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        right_x,
+        top_y,
+        sst.cat_commercial_only,
+        &mut sst.cat_filter_open,
+        "ed_stk_cat_filter_btn",
+    );
+    let search_r = Rect::from_min_max(
+        Pos2::new(left_x, top_y),
+        Pos2::new((flt_r.min.x - 6.0).max(left_x + 90.0), top_y + 24.0),
+    );
+    paint_panel_search_box(
+        ui,
+        search_r,
+        &mut sst.cat_search,
+        "People are searching panah",
+        editor_icons.media_bar_search.id(),
+        cleartype_text,
+        uv,
+        "ed_stk_cat_search",
+    );
+
+    let heading = if sst.cat_search.trim().is_empty() {
+        child.label().to_owned()
+    } else {
+        format!("Results ({})", sst.cat_search.trim())
+    };
+    let head_y = (top_y + 36.0).round();
+    let head_w = cleartype_text.measure_width(
+        ui,
+        &heading,
+        11.5,
+        CtWeight::Medium,
+        Color32::from_rgb(0xD8, 0xD8, 0xE0),
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, head_y),
+        &heading,
+        11.5,
+        CtWeight::Medium,
+        Color32::from_rgb(0xD8, 0xD8, 0xE0),
+        panel_bg,
+    );
+    if sst.cat_search.trim().is_empty() {
+        if let Some([r, g, b]) = child.category_accent_rgb() {
+            let dot_x = left_x + head_w + 8.0;
+            if child == StickerTreeChild::StickersNew {
+                let nr = Rect::from_center_size(Pos2::new(dot_x + 6.0, head_y), Vec2::new(18.0, 10.0));
+                ui.painter()
+                    .rect_filled(nr, CornerRadius::same(2), Color32::from_rgb(r, g, b));
+                ui.painter().text(
+                    nr.center(),
+                    Align2::CENTER_CENTER,
+                    "NEW",
+                    FontId::new(6.5, FontFamily::Proportional),
+                    Color32::from_rgb(0x0B, 0x18, 0x1A),
+                );
+            } else {
+                ui.painter()
+                    .circle_filled(Pos2::new(dot_x, head_y), 3.8, Color32::from_rgb(r, g, b));
+            }
+        }
+    }
+
+    let items = filter_sticker_catalog(
+        StickerCatalogKind::Sticker,
+        Some(child),
+        &sst.cat_search,
+        sst.cat_commercial_only,
+    );
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 52.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
+    );
+    let preview_selected = sst.selected_preview_id.clone();
+    if items.is_empty() {
+        cleartype_text.paint_center_w(
+            ui,
+            body_r.center(),
+            "No matching stickers found",
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            panel_bg,
+        );
+    } else {
+        let clicked = paint_sticker_card_grid(
+            ui,
+            body_r,
+            &items,
+            state,
+            ui_state,
+            editor_icons,
+            uv,
+            now,
+            &mut sst.cat_scroll_y,
+            preview_selected.as_deref(),
+            true,
+            "ed_stk_cat_grid",
+        );
+        if clicked.is_some() {
+            sst.selected_preview_id = clicked;
+        }
+    }
+
+    if sst.cat_filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            &mut sst.cat_commercial_only,
+            &mut sst.cat_filter_open,
+            cleartype_text,
+            "ed_stk_cat_filter_popup",
+        );
+    }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
