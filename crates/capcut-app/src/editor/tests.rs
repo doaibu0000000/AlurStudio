@@ -15658,3 +15658,228 @@ fn capcut_10_text_ai_avatar_step2_speech_and_player_compositor_work() {
         let _ = std::fs::remove_file(&asset.path);
     }
 }
+
+#[test]
+fn capcut_10_text_ai_avatar_full_wizard_preset_and_reset_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiAvatarE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let vid = st.add_imported_media(
+        "C:/Videos/studio.mp4".to_owned(),
+        "studio.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        10.0,
+        1280,
+        720,
+        30.0,
+        "11:00:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline_on_track(vid, 0.0, 1.0, 0, 0.0, false, "11:00:00".to_owned());
+    let tid = st.add_default_text_clip(1.0, 4.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        clip.text = "Selamat datang di AlurStudio".to_owned();
+    }
+    st.text_inspector_tab = 4; // `AI avatars`
+    st.timeline_playhead_secs = 2.5;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 620.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let sep_y = (body_top + 14.0 + 28.0).round();
+    let ai_hdr_y = sep_y + 10.0;
+    let row_y = (ai_hdr_y + 20.0 + 8.0).round();
+    let vp_top = (row_y + 34.0).round();
+    let col_w = ((inner_w - 16.0) / 3.0).floor();
+    let thumb_h = (col_w * 1.18).round();
+    let cell_h = thumb_h + 18.0;
+
+    // 1. Open floating category drawer, pick `Trending` pill (col 1 row 0) -> closes drawer.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(right_x - 11.0, row_y + 12.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .category_drawer_open
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(left_x + 115.0, row_y + 28.0 + 10.0 + 12.0));
+    let av_st = ctx
+        .data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+        .unwrap();
+    assert_eq!(av_st.active_category, ::timeline::AiAvatarCategory::Trending);
+    assert!(!av_st.category_drawer_open);
+
+    // 2. Click slot 4 (row 1, col 1) -> selects `leo_student_3d` (`default_voice_id = adam_narration`).
+    let leo_pos = Pos2::new(
+        left_x + col_w + 8.0 + col_w * 0.5,
+        vp_top + (cell_h + 10.0) + thumb_h * 0.5,
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, leo_pos);
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .ai_avatar_id
+            .as_deref(),
+        Some("leo_student_3d")
+    );
+
+    // 3. Collapse `AI avatar`, expand `Frame`, select `Half body` (slot 1), then collapse `Frame`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(left_x + 30.0, ai_hdr_y + 10.0));
+    let frame_hdr_y = (ai_hdr_y + 20.0 + 8.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 28.0, frame_hdr_y + 10.0));
+    let fw = ((inner_w - 24.0) / 4.0).floor();
+    let frame_cards_y = frame_hdr_y + 24.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + (fw + 8.0) + fw * 0.5, frame_cards_y + 24.0));
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .ai_avatar_frame,
+        ::timeline::AiAvatarFrameMode::HalfBody
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.15, Pos2::new(left_x + 28.0, frame_hdr_y + 10.0));
+
+    // 4. Expand `Background`, select studio image `bg_cozy_lamp` (col 3) & favorite `★`.
+    let bg_hdr_y = frame_hdr_y + 24.0 + 6.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + 40.0, bg_hdr_y + 10.0));
+    let sw_size = ((inner_w - 7.0 * 6.0) / 8.0).floor();
+    let colors_top = bg_hdr_y + 24.0 + 22.0;
+    let imgs_top = colors_top + 2.0 * (sw_size + 6.0) + 24.0 + 22.0;
+    let img_gap = 8.0_f32;
+    let img_sz = ((inner_w - 3.0 * img_gap) / 4.0).floor();
+    let card3_x = left_x + 3.0 * (img_sz + img_gap);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(card3_x + img_sz * 0.5, imgs_top + img_sz * 0.3));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.35, Pos2::new(card3_x + img_sz * 0.5 - 8.5, imgs_top + img_sz - 10.5));
+    assert!(st.is_ai_bg_favorite("bg_cozy_lamp"));
+
+    // 5. Verify live Player AI Avatar compositor resolution matches chosen presenter + framing + backdrop.
+    let frame_rect = Rect::from_min_size(Pos2::new(500.0, 90.0), Vec2::new(480.0, 270.0));
+    let lay = text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 2.5, &st)
+        .expect("Player AI avatar layout active at 2.5s");
+    assert_eq!(lay.clip_id, tid);
+    assert_eq!(lay.preset_id.as_deref(), Some("leo_student_3d"));
+    assert_eq!(lay.frame_mode, ::timeline::AiAvatarFrameMode::HalfBody);
+    assert_eq!(lay.bg, ::timeline::AiAvatarBackground::PresetImage("bg_cozy_lamp".to_owned()));
+    assert!(!lay.circle_clip);
+
+    // 6. Click `Next` -> Step 2 `(2) Add speech`, verify default voice `adam_narration`, click `Generate` -> Audio Track WAV.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(right_x - 34.0, panel_rect.max.y - 20.0));
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .tts_voice_id
+            .as_deref(),
+        Some("adam_narration")
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(right_x - 38.0, panel_rect.max.y - 20.0));
+    let mut created = false;
+    for tick in 0..160 {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.6 + tick as f64 * 0.05, vec![]);
+        if st.timeline_clips.iter().any(|c| ::timeline::is_audio_track_index(c.track_index)) {
+            created = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(created, "E2E AI avatar Generate must produce WAV audio clip on Audio Track");
+    let audio_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| ::timeline::is_audio_track_index(c.track_index))
+        .unwrap();
+    assert!((audio_clip.start_secs - 1.0).abs() < 1e-6);
+    if let Some(asset) = st.media_by_id(audio_clip.media_id) {
+        let _ = std::fs::remove_file(&asset.path);
+    }
+
+    // 7. `Save as preset` roundtrip + re-application onto another clip + `reset_ai_avatar`.
+    let pname = st.save_selected_text_preset().unwrap();
+    assert_eq!(pname, "Preset 1");
+    let saved_style = st.text_presets[0].style.clone();
+    assert_eq!(saved_style.ai_avatar_id.as_deref(), Some("leo_student_3d"));
+    assert_eq!(saved_style.ai_avatar_frame, ::timeline::AiAvatarFrameMode::HalfBody);
+    assert_eq!(saved_style.ai_avatar_bg, ::timeline::AiAvatarBackground::PresetImage("bg_cozy_lamp".to_owned()));
+    assert!(saved_style.ai_avatar_applied);
+
+    let tid2 = st.add_default_text_clip(5.5, 2.5).unwrap();
+    if let Some(clip2) = st.selected_text_clip_mut() {
+        clip2.text_style = Some(saved_style);
+    }
+    let lay2 = text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.0, &st).unwrap();
+    assert_eq!(lay2.clip_id, tid2);
+    assert_eq!(lay2.preset_id.as_deref(), Some("leo_student_3d"));
+    if let Some(clip2) = st.selected_text_clip_mut() {
+        clip2.text_style.as_mut().unwrap().reset_ai_avatar();
+    }
+    assert!(text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.0, &st).is_none());
+}

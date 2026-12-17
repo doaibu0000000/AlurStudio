@@ -467,6 +467,11 @@ pub(super) fn poll_generate_tts_speech(
             ui_state.show_toast(err, now);
         } else if let Some(path) = res.wav_path {
             let was_empty = state.timeline_clips.is_empty();
+            let prev_cap_sel = if !state.selected_caption_clip_ids.is_empty() {
+                state.selected_caption_clip_ids.clone()
+            } else {
+                state.selected_caption_clip_id.into_iter().collect()
+            };
             let ts = media::local_time_hms();
             if let Some((vo_mid, vo_cid)) = state.add_recorded_voiceover(
                 path,
@@ -492,6 +497,9 @@ pub(super) fn poll_generate_tts_speech(
                     }
                 } else {
                     state.caption_style.tts_audio_clip_id = Some(vo_cid);
+                }
+                if !prev_cap_sel.is_empty() {
+                    state.set_caption_clip_selection(prev_cap_sel);
                 }
                 super::sync_track_live_audio(state, ui_state);
                 ui_state.reset_player_cache();
