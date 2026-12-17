@@ -1569,3 +1569,178 @@ impl FilterTreeSelection {
         }
     }
 }
+
+/// Top-level collapsible groups inside the CapCut 10.0 `Templates` tab left tree
+/// (`Yours`, `Templates`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateTreeGroup {
+    Yours,
+    Templates,
+}
+
+impl TemplateTreeGroup {
+    pub const ALL: [Self; 2] = [Self::Yours, Self::Templates];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Yours => "Yours",
+            Self::Templates => "Templates",
+        }
+    }
+
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        matches!(self, Self::Templates)
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [TemplateTreeChild] {
+        match self {
+            Self::Yours => &[],
+            Self::Templates => TemplateTreeChild::ALL,
+        }
+    }
+}
+
+/// Leaf subcategories inside the `Templates` tree matching CapCut 10.0 desktop sidebar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TemplateTreeChild {
+    ForYou,
+    Spark,
+    Seedance2,
+    Selfie,
+    KehidupanSehariHari,
+    Travel,
+    LirikIrama,
+    Pro,
+    Velocity,
+    Pasangan,
+    Teman,
+    Keluarga,
+    Bayi,
+    Motivasi,
+    Permainan,
+    KehidupanSekolah,
+    Anniversary,
+    Fashion,
+    Olahraga,
+    Kecantikan,
+    Perumahan,
+    Meme,
+    Anime,
+}
+
+impl TemplateTreeChild {
+    pub const ALL: &'static [Self] = &[
+        Self::ForYou,
+        Self::Spark,
+        Self::Seedance2,
+        Self::Selfie,
+        Self::KehidupanSehariHari,
+        Self::Travel,
+        Self::LirikIrama,
+        Self::Pro,
+        Self::Velocity,
+        Self::Pasangan,
+        Self::Teman,
+        Self::Keluarga,
+        Self::Bayi,
+        Self::Motivasi,
+        Self::Permainan,
+        Self::KehidupanSekolah,
+        Self::Anniversary,
+        Self::Fashion,
+        Self::Olahraga,
+        Self::Kecantikan,
+        Self::Perumahan,
+        Self::Meme,
+        Self::Anime,
+    ];
+
+    #[must_use]
+    pub const fn group(self) -> TemplateTreeGroup {
+        TemplateTreeGroup::Templates
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ForYou => "For you",
+            Self::Spark => "Spark",
+            Self::Seedance2 => "Seedance 2.0",
+            Self::Selfie => "Selfie",
+            Self::KehidupanSehariHari => "Kehidupan sehari-hari",
+            Self::Travel => "Travel",
+            Self::LirikIrama => "Lirik & Irama",
+            Self::Pro => "Pro",
+            Self::Velocity => "Velocity",
+            Self::Pasangan => "pasangan",
+            Self::Teman => "Teman",
+            Self::Keluarga => "Keluarga",
+            Self::Bayi => "Bayi",
+            Self::Motivasi => "Motivasi",
+            Self::Permainan => "Permainan",
+            Self::KehidupanSekolah => "Kehidupan sekolah",
+            Self::Anniversary => "Anniversary",
+            Self::Fashion => "Fashion",
+            Self::Olahraga => "olahraga",
+            Self::Kecantikan => "Kecantikan",
+            Self::Perumahan => "Perumahan",
+            Self::Meme => "Meme",
+            Self::Anime => "Anime",
+        }
+    }
+
+    /// Optional CapCut 10.0 inline suffix symbol shown on `Spark` / `Seedance 2.0`.
+    #[must_use]
+    pub const fn badge_tag(self) -> Option<&'static str> {
+        match self {
+            Self::Spark => Some("✨"),
+            Self::Seedance2 => Some("🔥"),
+            _ => None,
+        }
+    }
+
+    /// Optional category accent RGB matching CapCut 10.0 highlighted labels/icons.
+    #[must_use]
+    pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Spark => Some([0xFF, 0xCA, 0x3A]),
+            Self::Seedance2 => Some([0xFF, 0x7A, 0x2F]),
+            Self::Pro => Some([0x9B, 0x78, 0xFF]),
+            _ => None,
+        }
+    }
+}
+
+/// Active selection inside Panel 1 `Templates` navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateTreeSelection {
+    Yours,
+    Category(TemplateTreeChild),
+}
+
+impl Default for TemplateTreeSelection {
+    fn default() -> Self {
+        Self::Category(TemplateTreeChild::ForYou)
+    }
+}
+
+impl TemplateTreeSelection {
+    #[must_use]
+    pub const fn group(self) -> TemplateTreeGroup {
+        match self {
+            Self::Yours => TemplateTreeGroup::Yours,
+            Self::Category(_) => TemplateTreeGroup::Templates,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Yours => "Yours",
+            Self::Category(child) => child.label(),
+        }
+    }
+}
