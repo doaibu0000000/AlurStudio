@@ -945,6 +945,15 @@ pub(super) fn show_player_panel(
                 cleartype_text,
             );
 
+            super::transitions_panel_ui::paint_player_active_transition_overlay(
+                ui,
+                &canvas_painter,
+                base_rect,
+                display_timeline_sample_secs,
+                state,
+                cleartype_text,
+            );
+
             // CapCut `PlayerSafeArea.qml`: operator 5%/10% safe frame and `9:16` social-media HUD mask.
             let active_social = if timeline_canvas_safe_area_valid {
                 ui_state.player_safe_area

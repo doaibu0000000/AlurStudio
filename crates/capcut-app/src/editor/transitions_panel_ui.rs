@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, TRANSITION_CATALOG, TransitionItemSpec, TransitionShaderKind,
-    filter_transitions_catalog,
+    filter_transitions_catalog, find_transition_preset,
 };
 
 use crate::app::rgb;
@@ -834,4 +834,119 @@ pub(super) fn paint_timeline_transition_bowtie(painter: &egui::Painter, center: 
         Color32::WHITE,
         Stroke::NONE,
     ));
+}
+
+/// Renders animated CapCut 10.0 cut transition overlays and status badge in the Player
+/// viewport whenever `playhead_secs` falls inside a clip's active `in_transition` window.
+pub(super) fn paint_player_active_transition_overlay(
+    ui: &egui::Ui,
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !base_rect.is_positive() {
+        return;
+    }
+    let mut active: Option<(String, TransitionShaderKind, [u8; 3], f32)> = None;
+    for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
+        if let Some((tr, progress)) = clip.transition_progress_at(playhead_secs) {
+            let spec = find_transition_preset(&tr.preset_id);
+            let shader = spec.map_or(TransitionShaderKind::CrossMix, |s| s.shader);
+            let accent = spec.map_or([0, 212, 224], |s| s.accent_rgb);
+            active = Some((tr.title.clone(), shader, accent, progress));
+        }
+    }
+    let Some((title, shader, [ar, ag, ab], progress)) = active else {
+        return;
+    };
+
+    let ease = 1.0 - (progress * 2.0 - 1.0).abs(); // peaks at mid-cut t = 0.5
+    let alpha = (ease * 130.0).round() as u8;
+    let w = base_rect.width();
+    let h = base_rect.height();
+
+    match shader {
+        TransitionShaderKind::LightFlash | TransitionShaderKind::ShadowOut => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, alpha),
+            );
+        }
+        TransitionShaderKind::SplitSlide
+        | TransitionShaderKind::GrayoutSwipe
+        | TransitionShaderKind::SlashWipe => {
+            let wipe_x = base_rect.min.x + w * progress;
+            let bar_r = Rect::from_min_max(
+                Pos2::new((wipe_x - 14.0).max(base_rect.min.x), base_rect.min.y),
+                Pos2::new((wipe_x + 14.0).min(base_rect.max.x), base_rect.max.y),
+            );
+            canvas_painter.rect_filled(
+                bar_r,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, alpha.max(60)),
+            );
+            canvas_painter.line_segment(
+                [Pos2::new(wipe_x, base_rect.min.y), Pos2::new(wipe_x, base_rect.max.y)],
+                Stroke::new(2.0, Color32::WHITE),
+            );
+        }
+        TransitionShaderKind::GlitchWeave => {
+            for k in 0..4 {
+                let fy = base_rect.min.y + h * (0.18 + k as f32 * 0.20);
+                let col = if k % 2 == 0 {
+                    Color32::from_rgba_unmultiplied(0, 224, 240, alpha.max(64))
+                } else {
+                    Color32::from_rgba_unmultiplied(246, 78, 138, alpha.max(64))
+                };
+                canvas_painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(base_rect.min.x, fy), Vec2::new(w, 8.0 * ease + 2.0)),
+                    CornerRadius::ZERO,
+                    col,
+                );
+            }
+        }
+        TransitionShaderKind::RadialMask => {
+            let rad = (w.min(h) * 0.48) * (1.0 - progress).max(0.08);
+            canvas_painter.circle_stroke(
+                base_rect.center(),
+                rad,
+                Stroke::new(3.0, Color32::from_rgba_unmultiplied(ar, ag, ab, 190)),
+            );
+        }
+        _ => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, (alpha / 2).max(20)),
+            );
+            canvas_painter.rect_stroke(
+                base_rect.shrink(3.0 * ease + 1.0),
+                CornerRadius::same(2),
+                Stroke::new(1.8, Color32::from_rgba_unmultiplied(ar, ag, ab, 165)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    let badge = format!("TR: {} {}%", title, (progress * 100.0).round() as i32);
+    let pill_bg = Color32::from_rgba_unmultiplied(16, 20, 26, 215);
+    let fg = rgb(EditorPalette::BRAND_CYAN);
+    let tw = cleartype_text.measure_width(ui, &badge, 10.0, CtWeight::Medium, fg, pill_bg);
+    let badge_r = Rect::from_min_size(
+        Pos2::new(base_rect.min.x + 8.0, (base_rect.max.y - 26.0).max(base_rect.min.y + 8.0)),
+        Vec2::new((tw + 14.0).min(base_rect.width() - 16.0).max(40.0), 18.0),
+    );
+    canvas_painter.rect_filled(badge_r, CornerRadius::same(4), pill_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(badge_r.min.x + 7.0, badge_r.center().y.round()),
+        &badge,
+        10.0,
+        CtWeight::Medium,
+        fg,
+        pill_bg,
+    );
 }
