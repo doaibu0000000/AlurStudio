@@ -34,6 +34,8 @@ pub(super) struct EffectsUiState {
     pub video_commercial_only: bool,
     pub video_filter_open: bool,
     pub video_scroll_y: f32,
+    pub body_commercial_only: bool,
+    pub body_filter_open: bool,
     pub body_scroll_y: f32,
     pub selected_preview_id: Option<String>,
 }
@@ -333,60 +335,20 @@ pub(super) fn show_effects_panel_content(
                 );
             }
             EffectsTreeSelection::GroupChild(EffectsTreeGroup::BodyEffects, child) => {
-                let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
-                paint_panel_search_box(
+                show_body_effects_browser(
                     ui,
-                    search_r,
-                    &mut fx_ui.search_query,
-                    "People are searching Retro",
-                    editor_icons.media_bar_search.id(),
+                    body,
+                    content_rect.max.y - 8.0,
+                    child,
+                    state,
+                    ui_state,
+                    &mut fx_ui,
+                    editor_icons,
                     cleartype_text,
-                    uv,
-                    "ed_fx_search_box",
-                );
-                let heading_y = search_r.max.y + 18.0;
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(body.min.x, heading_y),
-                    child.label(),
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
                     panel_bg,
+                    uv,
+                    now,
                 );
-
-                let grid_top = heading_y + 14.0;
-                let grid_r = Rect::from_min_max(
-                    Pos2::new(body.min.x, grid_top),
-                    Pos2::new(body.max.x, content_rect.max.y - 8.0),
-                );
-                let q = fx_ui.search_query.trim();
-                let category_filter = if q.is_empty() { Some(child) } else { None };
-                let items = filter_effects_catalog(
-                    Some(EffectsCatalogKind::Body),
-                    category_filter,
-                    q,
-                    false,
-                );
-                if grid_r.is_positive() {
-                    if let Some(clicked_id) = paint_effect_card_grid(
-                        ui,
-                        grid_r,
-                        &items,
-                        state,
-                        ui_state,
-                        editor_icons,
-                        cleartype_text,
-                        panel_bg,
-                        uv,
-                        now,
-                        &mut fx_ui.body_scroll_y,
-                        fx_ui.selected_preview_id.as_deref(),
-                        "ed_fx_body_grid",
-                    ) {
-                        fx_ui.selected_preview_id = Some(clicked_id);
-                    }
-                }
             }
             EffectsTreeSelection::GroupChild(EffectsTreeGroup::Favorites, _) => {}
         }
@@ -434,6 +396,48 @@ fn show_video_effects_browser(
         "ed_fx_video_flt_btn",
         "ed_fx_video_flt_pop",
         "ed_fx_video_grid",
+    );
+}
+
+/// Renders the `Effects > Body effects` category grid (`Trending` .. `Selfie` .. `Image`)
+/// via the shared CapCut category browser with Commercial filter and live apply.
+#[allow(clippy::too_many_arguments)]
+fn show_body_effects_browser(
+    ui: &mut egui::Ui,
+    body: Rect,
+    bottom_y: f32,
+    child: EffectsTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    fx_ui: &mut EffectsUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    show_effects_catalog_browser(
+        ui,
+        body,
+        bottom_y,
+        EffectsCatalogKind::Body,
+        child,
+        state,
+        ui_state,
+        &mut fx_ui.search_query,
+        &mut fx_ui.body_commercial_only,
+        &mut fx_ui.body_filter_open,
+        &mut fx_ui.body_scroll_y,
+        &mut fx_ui.selected_preview_id,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        "ed_fx_body_search",
+        "ed_fx_body_flt_btn",
+        "ed_fx_body_flt_pop",
+        "ed_fx_body_grid",
     );
 }
 
@@ -1017,17 +1021,67 @@ fn paint_effect_thumbnail(painter: &egui::Painter, rect: Rect, spec: &EffectItem
                 accent,
             );
         }
-        EffectVisualMotif::PugMask | EffectVisualMotif::StylizedAvatarMan | EffectVisualMotif::PiggyMask => {
-            painter.circle_filled(c, r * 1.05, accent);
+        EffectVisualMotif::HallucinationSplit => {
             painter.circle_filled(
-                Pos2::new(c.x - r * 0.34, c.y - r * 0.12),
-                r * 0.16,
-                Color32::from_rgb(28, 28, 34),
+                Pos2::new(c.x - 7.0, c.y),
+                r * 0.85,
+                Color32::from_rgba_unmultiplied(0, 212, 224, 130),
             );
             painter.circle_filled(
-                Pos2::new(c.x + r * 0.34, c.y - r * 0.12),
-                r * 0.16,
-                Color32::from_rgb(28, 28, 34),
+                Pos2::new(c.x + 7.0, c.y),
+                r * 0.85,
+                Color32::from_rgba_unmultiplied(244, 92, 168, 130),
+            );
+            painter.circle_filled(c, r * 0.72, Color32::from_rgb(232, 232, 240));
+        }
+        EffectVisualMotif::SuperpowersEnergy => {
+            painter.circle_filled(c, r * 1.15, Color32::from_rgba_unmultiplied(ar, ag, ab, 75));
+            painter.circle_stroke(c, r * 0.95, Stroke::new(2.0, accent));
+            painter.circle_filled(c, r * 0.44, Color32::from_rgb(255, 242, 204));
+        }
+        EffectVisualMotif::EmbarrassedFace
+        | EffectVisualMotif::BigMouth
+        | EffectVisualMotif::BigHead => {
+            painter.circle_filled(c, r * 1.0, Color32::from_rgb(228, 194, 174));
+            painter.circle_filled(
+                Pos2::new(c.x - r * 0.36, c.y - r * 0.14),
+                r * 0.14,
+                Color32::from_rgb(36, 30, 28),
+            );
+            painter.circle_filled(
+                Pos2::new(c.x + r * 0.36, c.y - r * 0.14),
+                r * 0.14,
+                Color32::from_rgb(36, 30, 28),
+            );
+            painter.rect_filled(
+                Rect::from_center_size(
+                    Pos2::new(c.x, c.y + r * 0.36),
+                    Vec2::new(r * 0.92, r * 0.32),
+                ),
+                CornerRadius::same(4),
+                accent,
+            );
+        }
+        EffectVisualMotif::PugMask => {
+            painter.circle_filled(Pos2::new(c.x - r * 0.85, c.y - r * 0.3), r * 0.42, Color32::from_rgb(42, 34, 30));
+            painter.circle_filled(Pos2::new(c.x + r * 0.85, c.y - r * 0.3), r * 0.42, Color32::from_rgb(42, 34, 30));
+            painter.circle_filled(c, r * 1.02, accent);
+            painter.circle_filled(Pos2::new(c.x, c.y + r * 0.18), r * 0.44, Color32::from_rgb(56, 46, 42));
+        }
+        EffectVisualMotif::StylizedAvatarMan => {
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.34), r * 0.98, accent);
+            painter.circle_filled(Pos2::new(c.x, c.y + r * 0.06), r * 0.88, Color32::from_rgb(232, 198, 178));
+            painter.circle_filled(Pos2::new(c.x - r * 0.32, c.y), r * 0.13, Color32::from_rgb(32, 32, 42));
+            painter.circle_filled(Pos2::new(c.x + r * 0.32, c.y), r * 0.13, Color32::from_rgb(32, 32, 42));
+        }
+        EffectVisualMotif::PiggyMask => {
+            painter.circle_filled(Pos2::new(c.x - r * 0.68, c.y - r * 0.72), r * 0.36, accent);
+            painter.circle_filled(Pos2::new(c.x + r * 0.68, c.y - r * 0.72), r * 0.36, accent);
+            painter.circle_filled(c, r * 1.04, accent);
+            painter.circle_filled(
+                Pos2::new(c.x, c.y + r * 0.16),
+                r * 0.36,
+                Color32::from_rgb(228, 146, 154),
             );
         }
         EffectVisualMotif::SuperSpot | EffectVisualMotif::HaloBlur => {
