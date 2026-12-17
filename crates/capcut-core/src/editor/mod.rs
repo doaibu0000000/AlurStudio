@@ -70,6 +70,21 @@ mod tests {
         );
         assert_eq!(StickerTreeSelection::default().display_label(), "Trending");
         assert!(StickerTreeChild::StickersNew.category_accent_rgb().is_some());
+        assert_eq!(
+            StickerTreeChild::StickersChristmas.category_accent(),
+            StickerCategoryAccent::ChristmasTree([72, 198, 92])
+        );
+        assert_eq!(
+            StickerTreeChild::StickersVisionBoard.category_accent(),
+            StickerCategoryAccent::VisionPalette([232, 118, 152])
+        );
+        assert_eq!(
+            StickerTreeChild::StickersNew.category_accent(),
+            StickerCategoryAccent::NewPill([0, 196, 224])
+        );
+        assert_eq!(StickerTreeChild::StickersTrending.category_accent(), StickerCategoryAccent::None);
+        assert!(StickerTreeGroup::Shapes.is_footer_docked());
+        assert!(!StickerTreeGroup::Giphy.is_footer_docked());
     }
 
     #[test]
