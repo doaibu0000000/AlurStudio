@@ -10,7 +10,11 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
 };
-use timeline::{EditorWorkspaceState, TEXT_TO_SPEECH_CATEGORIES, TtsVoiceCategory};
+use timeline::{
+    EditorWorkspaceState, TEXT_TO_SPEECH_CATEGORIES, TTS_FILTER_LANGUAGES, TextToSpeechFilter,
+    TtsAccentFilter, TtsAgeFilter, TtsCommercialFilter, TtsGenderFilter, TtsStyleFilter,
+    TtsToneFilter, TtsVoiceCategory,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -39,6 +43,7 @@ pub(super) struct TextToSpeechUiState {
     pub category_scroll_x: f32,
     pub filter_popover_open: bool,
     pub open_filter_dropdown: Option<usize>,
+    pub filter: TextToSpeechFilter,
     pub grid_scroll_y: f32,
 }
 
@@ -52,6 +57,7 @@ impl Default for TextToSpeechUiState {
             category_scroll_x: 0.0,
             filter_popover_open: false,
             open_filter_dropdown: None,
+            filter: TextToSpeechFilter::default(),
             grid_scroll_y: 0.0,
         }
     }
@@ -263,12 +269,19 @@ pub(super) fn show_caption_tts_tab(
         paint_commercial_funnel(
             ui.painter(),
             filter_btn_r.center(),
-            if tts_st.filter_popover_open {
+            if tts_st.filter_popover_open || tts_st.filter.active_count() > 0 {
                 rgb(EditorPalette::BRAND_CYAN)
             } else {
                 Color32::from_rgb(0xD0, 0xD0, 0xD6)
             },
         );
+        if tts_st.filter.active_count() > 0 {
+            ui.painter().circle_filled(
+                Pos2::new(filter_btn_r.max.x - 4.0, filter_btn_r.min.y + 4.0),
+                2.5,
+                rgb(EditorPalette::BRAND_CYAN),
+            );
+        }
         if flt_resp.clicked() {
             tts_st.filter_popover_open = !tts_st.filter_popover_open;
             if !tts_st.filter_popover_open {
@@ -443,7 +456,360 @@ pub(super) fn show_caption_tts_tab(
             Color32::from_rgb(0xCC, 0xCC, 0xD2),
             panel_bg,
         );
+
+        if tts_st.filter_popover_open {
+            show_tts_filter_popover(
+                ui.ctx(),
+                filter_btn_r,
+                &mut tts_st,
+                cleartype_text,
+            );
+        }
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, tts_st));
+}
+
+/// Renders CapCut 10.0 `Text to speech` Filter popover (`full_157.png`, `full_170.png`):
+/// `Commercial` (`All | Commercial`), `Age`, `Gender`, `Style`, `Tone`, `Language`, `Accent`.
+fn show_tts_filter_popover(
+    ctx: &egui::Context,
+    anchor_btn: Rect,
+    tts_st: &mut TextToSpeechUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    const POP_W: f32 = 204.0;
+    const POP_H: f32 = 342.0;
+    let screen = ctx.content_rect();
+    let pop_x = (anchor_btn.max.x - POP_W + 26.0)
+        .clamp(screen.min.x + 6.0, (screen.max.x - POP_W - 6.0).max(screen.min.x + 6.0))
+        .round();
+    let pop_y = (anchor_btn.max.y + 4.0)
+        .clamp(screen.min.y + 6.0, (screen.max.y - POP_H - 6.0).max(screen.min.y + 6.0))
+        .round();
+    let pop_bg = Color32::from_rgb(0x28, 0x28, 0x2B);
+    let pop_rect = Rect::from_min_size(Pos2::new(pop_x, pop_y), Vec2::new(POP_W, POP_H));
+    let mut dropdown_anchor: Option<(usize, Rect, Vec<(String, bool)>)> = None;
+
+    egui::Area::new(egui::Id::NULL.with("ed_tts_filter_popover"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_rect.min)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(pop_rect, CornerRadius::same(8), pop_bg);
+            ui.painter().rect_stroke(
+                pop_rect,
+                CornerRadius::same(8),
+                Stroke::new(1.0, Color32::from_rgb(0x3B, 0x3B, 0x41)),
+                StrokeKind::Inside,
+            );
+            let px0 = pop_rect.min.x + 12.0;
+            let px1 = pop_rect.max.x - 12.0;
+            let inner_w = px1 - px0;
+
+            // Header row: `Commercial` + optional `Reset` when filters are active.
+            let mut y = (pop_rect.min.y + 12.0).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(px0, y + 6.0),
+                "Commercial",
+                11.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xB4, 0xB4, 0xBC),
+                pop_bg,
+            );
+            if tts_st.filter.active_count() > 0 {
+                let rst_r = Rect::from_min_size(Pos2::new(px1 - 38.0, y - 2.0), Vec2::new(38.0, 18.0));
+                let rst_resp = ui.interact(
+                    rst_r,
+                    egui::Id::NULL.with("ed_tts_flt_reset"),
+                    Sense::click(),
+                );
+                if rst_resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                cleartype_text.paint_center_w(
+                    ui,
+                    rst_r.center(),
+                    "Reset",
+                    10.5,
+                    CtWeight::SemiBold,
+                    rgb(EditorPalette::BRAND_CYAN),
+                    pop_bg,
+                );
+                if rst_resp.clicked() {
+                    tts_st.filter.reset();
+                    tts_st.open_filter_dropdown = None;
+                    tts_st.grid_scroll_y = 0.0;
+                }
+            }
+
+            // `All | Commercial` pill toggles (`full_157.png`).
+            y += 18.0;
+            let pill_w = ((inner_w - 8.0) * 0.5).floor();
+            for (i, mode) in [TtsCommercialFilter::All, TtsCommercialFilter::Commercial]
+                .into_iter()
+                .enumerate()
+            {
+                let pr = Rect::from_min_size(
+                    Pos2::new(px0 + (i as f32) * (pill_w + 8.0), y),
+                    Vec2::new(pill_w, 24.0),
+                );
+                let resp = ui.interact(
+                    pr,
+                    egui::Id::NULL.with(("ed_tts_flt_comm", i)),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let active = tts_st.filter.commercial == mode;
+                let bg = if active {
+                    Color32::from_rgb(0x4E, 0x4E, 0x54)
+                } else if resp.hovered() {
+                    Color32::from_rgb(0x36, 0x36, 0x3B)
+                } else {
+                    Color32::from_rgb(0x31, 0x31, 0x36)
+                };
+                ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
+                cleartype_text.paint_center_w(
+                    ui,
+                    pr.center(),
+                    mode.label(),
+                    11.0,
+                    if active { CtWeight::SemiBold } else { CtWeight::Regular },
+                    if active {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_rgb(0xC6, 0xC6, 0xCE)
+                    },
+                    bg,
+                );
+                if resp.clicked() {
+                    tts_st.filter.commercial = mode;
+                    tts_st.open_filter_dropdown = None;
+                    tts_st.grid_scroll_y = 0.0;
+                }
+            }
+            y += 32.0;
+
+            let lang_val = tts_st
+                .filter
+                .language
+                .as_deref()
+                .unwrap_or("All")
+                .to_owned();
+            let combos: [(&str, &str); 6] = [
+                ("Age", tts_st.filter.age.label()),
+                ("Gender", tts_st.filter.gender.label()),
+                ("Style", tts_st.filter.style.label()),
+                ("Tone", tts_st.filter.tone.label()),
+                ("Language", lang_val.as_str()),
+                ("Accent", tts_st.filter.accent.label()),
+            ];
+
+            for (idx, (label, current_val)) in combos.iter().enumerate() {
+                let is_open = tts_st.open_filter_dropdown == Some(idx);
+                let combo_r = paint_filter_combo_row(
+                    ui,
+                    idx,
+                    px0,
+                    y,
+                    inner_w,
+                    label,
+                    current_val,
+                    is_open,
+                    pop_bg,
+                    cleartype_text,
+                );
+                if let Some(click_resp) = combo_r.1 {
+                    if click_resp {
+                        tts_st.open_filter_dropdown = if is_open { None } else { Some(idx) };
+                    }
+                }
+                if tts_st.open_filter_dropdown == Some(idx) {
+                    let items: Vec<(String, bool)> = match idx {
+                        0 => TtsAgeFilter::ALL
+                            .iter()
+                            .map(|a| (a.label().to_owned(), tts_st.filter.age == *a))
+                            .collect(),
+                        1 => TtsGenderFilter::ALL
+                            .iter()
+                            .map(|g| (g.label().to_owned(), tts_st.filter.gender == *g))
+                            .collect(),
+                        2 => TtsStyleFilter::ALL
+                            .iter()
+                            .map(|s| (s.label().to_owned(), tts_st.filter.style == *s))
+                            .collect(),
+                        3 => TtsToneFilter::ALL
+                            .iter()
+                            .map(|t| (t.label().to_owned(), tts_st.filter.tone == *t))
+                            .collect(),
+                        4 => TTS_FILTER_LANGUAGES
+                            .iter()
+                            .map(|l| ((*l).to_owned(), lang_val == *l))
+                            .collect(),
+                        _ => TtsAccentFilter::ALL
+                            .iter()
+                            .map(|ac| (ac.label().to_owned(), tts_st.filter.accent == *ac))
+                            .collect(),
+                    };
+                    dropdown_anchor = Some((idx, combo_r.0, items));
+                }
+                y += 47.0;
+            }
+        });
+
+    if let Some((dd_idx, anchor_r, items)) = dropdown_anchor {
+        let item_h = 24.0_f32;
+        let vis_h = ((items.len() as f32) * item_h + 8.0).min(164.0);
+        let max_y = (screen.max.y - vis_h - 4.0).max(screen.min.y + 4.0);
+        let dd_y = (anchor_r.max.y + 2.0).min(max_y);
+        let dd_rect = Rect::from_min_size(Pos2::new(anchor_r.min.x, dd_y), Vec2::new(anchor_r.width(), vis_h));
+        let dd_bg = Color32::from_rgb(0x22, 0x22, 0x25);
+        let mut chosen: Option<usize> = None;
+
+        egui::Area::new(egui::Id::NULL.with("ed_tts_filter_dropdown_menu"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(dd_rect.min)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(dd_rect, CornerRadius::same(6), dd_bg);
+                ui.painter().rect_stroke(
+                    dd_rect,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x48)),
+                    StrokeKind::Inside,
+                );
+                let inner_dd = dd_rect.shrink2(Vec2::new(4.0, 4.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(inner_dd), |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt(("ed_tts_flt_dd_scroll", dd_idx))
+                        .max_height(inner_dd.height())
+                        .show(ui, |ui| {
+                            for (opt_idx, (txt, selected)) in items.iter().enumerate() {
+                                let (ir, iresp) = ui.allocate_exact_size(
+                                    Vec2::new(inner_dd.width(), item_h),
+                                    Sense::click(),
+                                );
+                                if iresp.hovered() {
+                                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                let row_bg = if *selected || iresp.hovered() {
+                                    Color32::from_rgb(0x34, 0x34, 0x3A)
+                                } else {
+                                    dd_bg
+                                };
+                                if *selected || iresp.hovered() {
+                                    ui.painter().rect_filled(ir, CornerRadius::same(4), row_bg);
+                                }
+                                if *selected {
+                                    let cp = Pos2::new(ir.min.x + 9.0, ir.center().y);
+                                    let cyan = rgb(EditorPalette::BRAND_CYAN);
+                                    ui.painter().line_segment(
+                                        [Pos2::new(cp.x - 3.0, cp.y), Pos2::new(cp.x - 0.5, cp.y + 2.8)],
+                                        Stroke::new(1.5, cyan),
+                                    );
+                                    ui.painter().line_segment(
+                                        [Pos2::new(cp.x - 0.5, cp.y + 2.8), Pos2::new(cp.x + 4.0, cp.y - 2.6)],
+                                        Stroke::new(1.5, cyan),
+                                    );
+                                }
+                                cleartype_text.paint_left_center_w(
+                                    ui,
+                                    Pos2::new(ir.min.x + 20.0, ir.center().y),
+                                    txt,
+                                    11.0,
+                                    if *selected { CtWeight::SemiBold } else { CtWeight::Regular },
+                                    if *selected { Color32::WHITE } else { Color32::from_rgb(0xD2, 0xD2, 0xD8) },
+                                    row_bg,
+                                );
+                                if iresp.clicked() {
+                                    chosen = Some(opt_idx);
+                                }
+                            }
+                        });
+                });
+            });
+
+        if let Some(opt_idx) = chosen {
+            match dd_idx {
+                0 => tts_st.filter.age = TtsAgeFilter::ALL[opt_idx],
+                1 => tts_st.filter.gender = TtsGenderFilter::ALL[opt_idx],
+                2 => tts_st.filter.style = TtsStyleFilter::ALL[opt_idx],
+                3 => tts_st.filter.tone = TtsToneFilter::ALL[opt_idx],
+                4 => {
+                    let chosen_lang = TTS_FILTER_LANGUAGES[opt_idx];
+                    tts_st.filter.language = if chosen_lang == "All" {
+                        None
+                    } else {
+                        Some(chosen_lang.to_owned())
+                    };
+                }
+                _ => tts_st.filter.accent = TtsAccentFilter::ALL[opt_idx],
+            }
+            tts_st.open_filter_dropdown = None;
+            tts_st.grid_scroll_y = 0.0;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_filter_combo_row(
+    ui: &mut egui::Ui,
+    idx: usize,
+    px0: f32,
+    y: f32,
+    inner_w: f32,
+    label: &str,
+    current_val: &str,
+    is_open: bool,
+    pop_bg: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> (Rect, Option<bool>) {
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(px0, y + 6.0),
+        label,
+        11.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0xB4, 0xB4, 0xBC),
+        pop_bg,
+    );
+    let combo_r = Rect::from_min_size(Pos2::new(px0, y + 16.0), Vec2::new(inner_w, 24.0));
+    let resp = ui.interact(
+        combo_r,
+        egui::Id::NULL.with(("ed_tts_flt_combo", idx)),
+        Sense::click(),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let bg = if is_open {
+        Color32::from_rgb(0x3A, 0x3A, 0x40)
+    } else if resp.hovered() {
+        Color32::from_rgb(0x36, 0x36, 0x3B)
+    } else {
+        Color32::from_rgb(0x32, 0x32, 0x37)
+    };
+    ui.painter().rect_filled(combo_r, CornerRadius::same(5), bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(combo_r.min.x + 10.0, combo_r.center().y),
+        current_val,
+        11.0,
+        CtWeight::Regular,
+        Color32::WHITE,
+        bg,
+    );
+    let chev_c = Pos2::new(combo_r.max.x - 11.0, combo_r.center().y);
+    let s = if is_open { -1.0 } else { 1.0 };
+    let col = Color32::from_rgb(0xA6, 0xA6, 0xB0);
+    ui.painter().line_segment(
+        [Pos2::new(chev_c.x - 3.2, chev_c.y - 1.5 * s), Pos2::new(chev_c.x, chev_c.y + 1.8 * s)],
+        Stroke::new(1.3, col),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(chev_c.x, chev_c.y + 1.8 * s), Pos2::new(chev_c.x + 3.2, chev_c.y - 1.5 * s)],
+        Stroke::new(1.3, col),
+    );
+    (combo_r, Some(resp.clicked()))
 }

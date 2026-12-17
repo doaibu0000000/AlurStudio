@@ -14035,3 +14035,125 @@ fn capcut_10_text_tts_category_strip_favorites_and_drawer_work() {
         .active_category;
     assert_eq!(kr_cat, ::timeline::TtsVoiceCategory::Korean);
 }
+
+#[test]
+fn capcut_10_text_tts_filter_popover_and_dropdown_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTtsFilterPop", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 3; // `Text to speech`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let sep_y = (body_top + 12.0 + 24.0 + 12.0 + 28.0 + 12.0).round();
+    let row_y = (sep_y + 10.0).round();
+    let flt_btn_c = Pos2::new(right_x - 22.0 - 28.0 + 11.0, row_y + 12.0);
+
+    // 1. Open Filter popover.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, flt_btn_c);
+    assert!(
+        ctx.data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+            .unwrap()
+            .filter_popover_open
+    );
+
+    let anchor_max_x = right_x - 22.0 - 28.0 + 22.0;
+    let pop_x = (anchor_max_x - 204.0 + 26.0).round();
+    let pop_y = (row_y + 24.0 + 4.0).round();
+    let px0 = pop_x + 12.0;
+    let px1 = pop_x + 204.0 - 12.0;
+    let inner_w = px1 - px0;
+    let pill_w = ((inner_w - 8.0) * 0.5).floor();
+
+    // 2. Toggle `Commercial` pill on.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(px0 + pill_w + 8.0 + 20.0, pop_y + 12.0 + 18.0 + 12.0));
+    // 3. Open `Gender` dropdown (`idx = 1`) and select `Female` (`opt_idx = 2`).
+    let gender_combo_y = pop_y + 12.0 + 18.0 + 32.0 + 47.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(px0 + 40.0, gender_combo_y + 16.0 + 12.0));
+    let dd_y = gender_combo_y + 16.0 + 24.0 + 2.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(px0 + 40.0, dd_y + 4.0 + 2.5 * 24.0));
+
+    let flt = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .filter;
+    assert_eq!(flt.commercial, ::timeline::TtsCommercialFilter::Commercial);
+    assert_eq!(flt.gender, ::timeline::TtsGenderFilter::Female);
+    assert_eq!(flt.active_count(), 2);
+
+    // 4. Click `Reset` inside popover -> clears filters back to 0.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(px1 - 14.0, pop_y + 14.0));
+    let cleared = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .filter;
+    assert_eq!(cleared.active_count(), 0);
+}
