@@ -2110,6 +2110,16 @@ pub(super) fn show_media_panel(
             cleartype_text,
             panel_bg,
         );
+    } else if state.active_media_tab == MediaMainTab::AiAvatar {
+        super::ai_avatar_panel_ui::show_ai_avatar_left_tree(
+            ui,
+            tree_rect,
+            state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+        );
     } else if state.active_media_tab == MediaMainTab::Captions {
         super::captions_panel_ui::render_captions_left_tree(ui, tree_rect, cleartype_text);
     } else if state.active_media_tab == MediaMainTab::Adjustment {
@@ -5657,6 +5667,16 @@ pub(super) fn show_media_panel(
             cleartype_text,
             panel_bg,
             uv,
+            now,
+        );
+    } else if state.active_media_tab == MediaMainTab::AiAvatar {
+        super::ai_avatar_panel_ui::show_ai_avatar_panel_content(
+            ui,
+            content_rect,
+            state,
+            ui_state,
+            cleartype_text,
+            panel_bg,
             now,
         );
     } else if state.active_media_tab == MediaMainTab::Text {
