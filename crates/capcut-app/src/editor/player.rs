@@ -1646,6 +1646,21 @@ fn paint_centered_caption_line(
             pivot_center.y + d.x * s + d.y * c,
         )
     };
+    if style.curve_enabled && style.curve_strength.abs() > 0.5 && !line.is_empty() {
+        return paint_curved_caption_line(
+            painter,
+            line,
+            font_id,
+            local_pos,
+            sz,
+            pivot_center,
+            rotation_deg,
+            eff_fill,
+            italic,
+            char_spacing_px,
+            style.curve_strength,
+        );
+    }
     let draw_galley_at = |galley: std::sync::Arc<egui::Galley>, p: Pos2| {
         if !is_rot {
             painter.galley(p, galley, Color32::TRANSPARENT);
@@ -1758,6 +1773,66 @@ fn paint_centered_caption_line(
             ],
             Stroke::new(1.2, eff_fill),
         );
+    }
+    sz
+}
+
+/// Paints each glyph of `line` along a smooth CapCut `Curve` arc (`strength`: `-100..=100`).
+#[allow(clippy::too_many_arguments)]
+fn paint_curved_caption_line(
+    painter: &egui::Painter,
+    line: &str,
+    font_id: &egui::FontId,
+    local_pos: Pos2,
+    sz: Vec2,
+    pivot_center: Pos2,
+    rotation_deg: f32,
+    fill: Color32,
+    italic: bool,
+    char_spacing_px: f32,
+    curve_strength: f32,
+) -> Vec2 {
+    let chars: Vec<char> = line.chars().collect();
+    if chars.len() <= 1 || sz.x <= 1.0 {
+        let gal = layout_caption_line(painter, line, font_id, fill, italic, char_spacing_px);
+        painter.galley(local_pos, gal, Color32::TRANSPARENT);
+        return sz;
+    }
+
+    let sweep = (curve_strength.clamp(-100.0, 100.0) / 100.0) * std::f32::consts::PI * 0.85;
+    let half_w = (sz.x * 0.5).max(8.0);
+    let radius = (half_w / (sweep.abs() * 0.5).max(0.05)).max(18.0);
+    let base_angle = rotation_deg.to_radians();
+    let (bs, bc) = base_angle.sin_cos();
+
+    let mut adv_x = 0.0_f32;
+    for ch in chars {
+        let mut sbuf = [0u8; 4];
+        let gs = ch.encode_utf8(&mut sbuf);
+        let cgal = layout_caption_line(painter, gs, font_id, fill, italic, 0.0);
+        let gw = cgal.size().x.max(2.0);
+        let u = ((adv_x + gw * 0.5) / sz.x.max(1.0)) - 0.5;
+        let theta = u * sweep;
+        let dy = if sweep >= 0.0 {
+            radius * (1.0 - theta.cos())
+        } else {
+            -radius * (1.0 - theta.cos())
+        };
+        let char_center = Pos2::new(local_pos.x + adv_x + gw * 0.5, local_pos.y + sz.y * 0.5 + dy);
+        let d = char_center - pivot_center;
+        let rot_center = Pos2::new(
+            pivot_center.x + d.x * bc - d.y * bs,
+            pivot_center.y + d.x * bs + d.y * bc,
+        );
+        let total_ang = base_angle + theta;
+        let top_left = Pos2::new(
+            rot_center.x - (gw * 0.5) * total_ang.cos() + (sz.y * 0.5) * total_ang.sin(),
+            rot_center.y - (gw * 0.5) * total_ang.sin() - (sz.y * 0.5) * total_ang.cos(),
+        );
+        let shape = egui::epaint::TextShape::new(top_left, cgal, Color32::TRANSPARENT)
+            .with_angle(total_ang);
+        painter.add(egui::Shape::Text(shape));
+        adv_x += gw + char_spacing_px;
     }
     sz
 }
