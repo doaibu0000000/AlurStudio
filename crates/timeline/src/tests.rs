@@ -4138,7 +4138,15 @@ fn primary_filter_catalog_covers_featured_through_cool_filter() {
     use capcut_core::editor::FilterTreeChild;
 
     let featured = crate::primary_filters_for_category(FilterTreeChild::Featured);
-    assert_eq!(featured[0].title, "Aqua Film");
+    assert_eq!(featured[0].title, "Cyber Horror");
+    assert_eq!(featured[1].title, "Hardwood Record");
+    assert_eq!(featured[2].title, "Old DV");
+    assert_eq!(featured[3].title, "Airy Cool");
+    assert_eq!(featured[4].title, "Pulp Retro Film");
+    assert_eq!(featured[5].title, "CCD Fade");
+    assert!(!featured[0].pro && !featured[1].pro && !featured[2].pro);
+    assert!(featured[3].pro && featured[4].pro && featured[5].pro);
+    assert!(featured.iter().any(|f| f.title == "Aqua Film"));
     assert!(featured.iter().any(|f| f.title == "Fresh Morning"));
     assert!(featured.iter().any(|f| f.title == "Low-Key Stark"));
 
