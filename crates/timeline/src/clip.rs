@@ -477,6 +477,14 @@ impl VideoBasicEffects {
     }
 }
 
+/// Incoming video transition attached at the start boundary (`start_secs`) of a [`TimelineClip`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipTransitionSpec {
+    pub preset_id: String,
+    pub title: String,
+    pub duration_secs: f64,
+}
+
 /// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations &
 /// `Video > Basic` per-clip inspector effects.
 #[derive(Debug, Clone, PartialEq)]
@@ -504,6 +512,8 @@ pub struct ClipExtendedMeta {
     pub restore_lut: Option<String>,
     /// Active applied effect/filter labels (e.g. `"AI edit: Cinematic"`, `"Relight"`).
     pub active_effects: Vec<String>,
+    /// Incoming cut transition attached to the head (`start_secs`) of this clip.
+    pub in_transition: Option<ClipTransitionSpec>,
     /// Per-clip CapCut 10.0 `Video > Basic` inspector effects (`Relight`, `Remove flickers`,
     /// `Motion blur`, `Canvas`, `AI movement`, `Camera tracking`, `Auto reframe`, `Eye contact`, etc.).
     pub basic_fx: VideoBasicEffects,
@@ -523,6 +533,7 @@ impl Default for ClipExtendedMeta {
             speed_rate: 1.0,
             restore_lut: None,
             active_effects: Vec::new(),
+            in_transition: None,
             basic_fx: VideoBasicEffects::default(),
         }
     }
@@ -545,6 +556,7 @@ impl ClipExtendedMeta {
             speed_rate: self.speed_rate,
             restore_lut: self.restore_lut.clone(),
             active_effects: self.active_effects.clone(),
+            in_transition: None,
             basic_fx: self.basic_fx.clone(),
         }
     }
@@ -601,8 +613,23 @@ impl TimelineClip {
             || self.quick_tools.optical_flow
             || self.meta.restore_lut.is_some()
             || !self.meta.active_effects.is_empty()
+            || self.meta.in_transition.is_some()
             || !self.meta.crop.is_full()
             || self.meta.basic_fx.has_any_active()
+    }
+
+    /// Returns `(spec, normalized_t)` in `0.0..=1.0` when `playhead_secs` falls within this clip's
+    /// active incoming transition window (`[start_secs, start_secs + effective_duration)`).
+    #[must_use]
+    pub fn transition_progress_at(&self, playhead_secs: f64) -> Option<(&ClipTransitionSpec, f32)> {
+        let tr = self.meta.in_transition.as_ref()?;
+        let dur = tr.duration_secs.max(0.05).min(self.duration_secs().max(0.05));
+        let rel = playhead_secs - self.start_secs;
+        if rel >= 0.0 && rel <= dur {
+            Some((tr, (rel / dur).clamp(0.0, 1.0) as f32))
+        } else {
+            None
+        }
     }
 
     /// Returns CapCut 10.0 `MainTimeLineSegmentVideo.qml` header effect pill labels active on
