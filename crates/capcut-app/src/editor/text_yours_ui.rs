@@ -464,6 +464,46 @@ pub(super) fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scro
     *scroll_y = scroll_y.clamp(0.0, max_s);
 }
 
+/// Computes content height/max scroll for a 32px-pitch CapCut Panel 1 left tree and applies wheel scroll.
+pub(super) fn update_left_tree_scroll(
+    ui: &egui::Ui,
+    tree_rect: Rect,
+    row_count: usize,
+    scroll_y: &mut f32,
+) -> (f32, f32) {
+    let content_h = 15.0 + (row_count as f32) * 32.0 + 8.0;
+    let max_scroll = (content_h - tree_rect.height()).max(0.0);
+    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            *scroll_y = (*scroll_y - dy).clamp(0.0, max_scroll);
+        }
+    } else {
+        *scroll_y = scroll_y.clamp(0.0, max_scroll);
+    }
+    (content_h, max_scroll)
+}
+
+/// Paints the slim left-navigation scrollbar thumb when the tree overflows `tree_rect`.
+pub(super) fn paint_left_tree_scrollbar(
+    ui: &egui::Ui,
+    tree_rect: Rect,
+    content_h: f32,
+    max_scroll: f32,
+    scroll_y: f32,
+) {
+    if max_scroll <= 0.0 {
+        return;
+    }
+    let track_h = (tree_rect.height() - 16.0).max(20.0);
+    let thumb_h = (track_h * (tree_rect.height() / content_h)).max(20.0);
+    let ratio = scroll_y / max_scroll;
+    let ty = tree_rect.min.y + 8.0 + (track_h - thumb_h) * ratio;
+    let sb = Rect::from_min_size(Pos2::new(tree_rect.max.x - 4.0, ty), Vec2::new(3.0, thumb_h));
+    ui.painter()
+        .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_text_effect_gallery_grid(
     ui: &mut egui::Ui,
