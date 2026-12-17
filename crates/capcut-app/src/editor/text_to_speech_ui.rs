@@ -12,16 +12,16 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, TEXT_TO_SPEECH_CATEGORIES, TTS_FILTER_LANGUAGES, TextToSpeechFilter,
-    TtsAccentFilter, TtsAgeFilter, TtsCommercialFilter, TtsGenderFilter, TtsStyleFilter,
-    TtsToneFilter, TtsVoiceCategory,
+    TextToSpeechVoiceSpec, TtsAccentFilter, TtsAgeFilter, TtsCommercialFilter, TtsGenderFilter,
+    TtsStyleFilter, TtsToneFilter, TtsVoiceCategory, filter_text_to_speech_voices,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{
-    paint_commercial_funnel, paint_drawer_chevron, paint_pro_diamond, paint_search_loupe,
-    paint_star_glyph,
+    paint_commercial_funnel, paint_drawer_chevron, paint_empty_favorites_state, paint_pro_diamond,
+    paint_search_loupe, paint_star_glyph,
 };
 use super::EditorUiState;
 
@@ -73,12 +73,12 @@ pub(super) fn text_tts_ui_state_id() -> egui::Id {
 pub(super) fn show_caption_tts_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
-    _state: &mut EditorWorkspaceState,
+    state: &mut EditorWorkspaceState,
     _ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     _now: f64,
-    _is_text: bool,
+    is_text: bool,
 ) {
     let pad_x = 14.0;
     let left_x = (body_rect.min.x + pad_x).round();
@@ -208,9 +208,18 @@ pub(super) fn show_caption_tts_tab(
         Stroke::new(1.0, Color32::from_rgb(0x2C, 0x2C, 0x30)),
     );
 
+    let mut content_y = (sep_y + 10.0).round();
+
+    // Reserve fixed footer bar (`Generate speech` CTA, `full_001.png`).
+    let footer_h = 40.0_f32;
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(body_rect.min.x, (body_rect.max.y - footer_h).round()),
+        body_rect.max,
+    );
+
     if tts_st.sub_tab == TtsSubTab::TextToSpeech {
         // 3. Category strip (`★` + `Trending | English | Japanese | ...` + Filter funnel + Drawer `v`/`^`).
-        let row_y = (sep_y + 10.0).round();
+        let row_y = content_y;
         let fav_btn_r = Rect::from_min_size(Pos2::new(left_x, row_y), Vec2::new(28.0, 24.0));
         let fav_active = tts_st.active_category == TtsVoiceCategory::Favorites;
         let fav_resp = ui.interact(
@@ -396,7 +405,7 @@ pub(super) fn show_caption_tts_tab(
         });
 
         // Optional expanded multi-row category wrap drawer (`wide_150.png`).
-        let mut content_y = row_y + 24.0 + 10.0;
+        content_y = row_y + 24.0 + 10.0;
         if tts_st.category_drawer_open {
             let mut dx = left_x;
             let mut dy = (row_y + 24.0 + 8.0).round();
@@ -457,6 +466,27 @@ pub(super) fn show_caption_tts_tab(
             panel_bg,
         );
 
+        let grid_rect = Rect::from_min_max(
+            Pos2::new(left_x, (content_y + 22.0).round()),
+            Pos2::new(right_x, (footer_rect.min.y - 4.0).max(content_y + 44.0)),
+        );
+        let filtered = filter_text_to_speech_voices(
+            tts_st.active_category,
+            &tts_st.search_query,
+            &tts_st.filter,
+            &state.favorite_tts_voice_ids,
+        );
+        paint_voice_card_grid(
+            ui,
+            grid_rect,
+            &filtered,
+            state,
+            &mut tts_st,
+            cleartype_text,
+            panel_bg,
+            is_text,
+        );
+
         if tts_st.filter_popover_open {
             show_tts_filter_popover(
                 ui.ctx(),
@@ -467,7 +497,380 @@ pub(super) fn show_caption_tts_tab(
         }
     }
 
+    // Footer separator + `Generate speech` button (`full_001.png`).
+    paint_tts_footer_bar(ui, footer_rect, left_x, right_x, state, cleartype_text, panel_bg, is_text);
+
     ui.ctx().data_mut(|d| d.insert_temp(st_id, tts_st));
+}
+
+fn active_tts_voice_ids(
+    state: &EditorWorkspaceState,
+    is_text: bool,
+) -> (Option<String>, Option<String>) {
+    if is_text {
+        let s = state
+            .selected_text_clip()
+            .map(|c| c.effective_style(&state.caption_style));
+        (
+            s.and_then(|st| st.tts_voice_id.clone()),
+            s.and_then(|st| st.tts_custom_voice_id.clone()),
+        )
+    } else {
+        (
+            state.caption_style.tts_voice_id.clone(),
+            state.caption_style.tts_custom_voice_id.clone(),
+        )
+    }
+}
+
+fn apply_selected_tts_voice(state: &mut EditorWorkspaceState, is_text: bool, voice_id: &str) {
+    if is_text {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.set_tts_voice(Some(voice_id));
+        }
+    } else {
+        state.caption_style.set_tts_voice(Some(voice_id));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_voice_card_grid(
+    ui: &mut egui::Ui,
+    grid_rect: Rect,
+    voices: &[&'static TextToSpeechVoiceSpec],
+    state: &mut EditorWorkspaceState,
+    tts_st: &mut TextToSpeechUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    is_text: bool,
+) {
+    if voices.is_empty() {
+        if tts_st.active_category == TtsVoiceCategory::Favorites
+            && tts_st.search_query.trim().is_empty()
+            && tts_st.filter.active_count() == 0
+        {
+            paint_empty_favorites_state(ui, grid_rect, cleartype_text, panel_bg, "No favorites yet");
+        } else {
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(grid_rect.center().x.round(), (grid_rect.center().y - 6.0).round()),
+                "No matching voices",
+                11.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x88, 0x88, 0x92),
+                panel_bg,
+            );
+        }
+        return;
+    }
+
+    let (selected_builtin, _) = active_tts_voice_ids(state, is_text);
+    let col_gap = 8.0_f32;
+    let row_gap = 8.0_f32;
+    let card_h = 54.0_f32;
+    let col_w = ((grid_rect.width() - col_gap) * 0.5).floor().max(80.0);
+    let rows = voices.len().div_ceil(2);
+    let total_h = (rows as f32) * (card_h + row_gap);
+    let max_scroll = (total_h - grid_rect.height()).max(0.0);
+    if ui.rect_contains_pointer(grid_rect) {
+        let wy = ui.input(|i| i.smooth_scroll_delta.y);
+        if wy.abs() > 0.1 {
+            tts_st.grid_scroll_y = (tts_st.grid_scroll_y - wy * 0.85).clamp(0.0, max_scroll);
+        }
+    }
+    tts_st.grid_scroll_y = tts_st.grid_scroll_y.clamp(0.0, max_scroll);
+
+    let mut toggle_fav_id: Option<&'static str> = None;
+    let mut select_voice_id: Option<&'static str> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+        ui.set_clip_rect(grid_rect);
+        for (idx, voice) in voices.iter().enumerate() {
+            let col = idx % 2;
+            let row = idx / 2;
+            let cx = (grid_rect.min.x + (col as f32) * (col_w + col_gap)).round();
+            let cy = (grid_rect.min.y + (row as f32) * (card_h + row_gap) - tts_st.grid_scroll_y).round();
+            let card_r = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(col_w, card_h));
+            if card_r.max.y < grid_rect.min.y || card_r.min.y > grid_rect.max.y {
+                continue;
+            }
+
+            let clip_hit = card_r.intersect(grid_rect);
+            let is_selected = selected_builtin.as_deref() == Some(voice.id);
+            let is_fav = state.is_tts_voice_favorite(voice.id);
+
+            // Interact card base FIRST, then favorite star button on top so star clicks take priority.
+            let star_r = Rect::from_center_size(
+                Pos2::new(card_r.max.x - 16.0, card_r.center().y),
+                Vec2::splat(20.0),
+            );
+            let star_hit = star_r.intersect(grid_rect);
+            let card_resp = ui.interact(
+                clip_hit,
+                egui::Id::NULL.with(("ed_tts_card_sel", voice.id)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_hit,
+                egui::Id::NULL.with(("ed_tts_card_fav", voice.id)),
+                Sense::click(),
+            );
+            let card_hovered = card_resp.hovered() || star_resp.hovered();
+            if card_hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
+            let card_bg = if is_selected {
+                Color32::from_rgb(0x2F, 0x36, 0x3A)
+            } else if card_hovered {
+                Color32::from_rgb(0x34, 0x34, 0x39)
+            } else {
+                Color32::from_rgb(0x2C, 0x2C, 0x30)
+            };
+            ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+            if is_selected {
+                ui.painter().rect_stroke(
+                    card_r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+
+            // Thumbnail avatar / studio mic badge (`38x38px`).
+            let thumb_r = Rect::from_min_size(
+                Pos2::new(card_r.min.x + 8.0, card_r.min.y + 8.0),
+                Vec2::splat(38.0),
+            );
+            paint_voice_thumbnail(ui.painter(), thumb_r, voice);
+
+            // Title + optional Pro diamond + Subtitle (`Gentle`, `Angry`, `Multi-style`).
+            let tx = thumb_r.max.x + 9.0;
+            let max_title_x = (card_r.max.x - 28.0 - if voice.pro { 14.0 } else { 0.0 }).max(tx + 20.0);
+            let title = truncate_fit(
+                ui,
+                cleartype_text,
+                voice.name,
+                11.0,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xEA, 0xEA, 0xEE),
+                card_bg,
+                max_title_x - tx,
+            );
+            let title_w = cleartype_text.measure_width(
+                ui,
+                &title,
+                11.0,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xEA, 0xEA, 0xEE),
+                card_bg,
+            );
+            let title_y = (card_r.min.y + 18.0).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, title_y),
+                &title,
+                11.0,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0xEA, 0xEA, 0xEE),
+                card_bg,
+            );
+            if voice.pro {
+                paint_pro_diamond(
+                    ui.painter(),
+                    Pos2::new((tx + title_w + 9.0).min(card_r.max.x - 26.0), title_y),
+                );
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(tx, (card_r.min.y + 36.0).round()),
+                voice.subtitle,
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0x90, 0x90, 0x98),
+                card_bg,
+            );
+
+            // Favorite star circle (`full_001.png` visible on hover or when starred).
+            if is_fav || card_hovered {
+                ui.painter().circle_filled(
+                    star_r.center(),
+                    9.5,
+                    Color32::from_rgb(0x21, 0x21, 0x24),
+                );
+                paint_star_glyph(
+                    ui.painter(),
+                    star_r.center(),
+                    4.6,
+                    if is_fav {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    } else {
+                        Color32::from_rgb(0xD8, 0xD8, 0xDE)
+                    },
+                    is_fav,
+                );
+            }
+
+            if star_resp.clicked() {
+                toggle_fav_id = Some(voice.id);
+            } else if card_resp.clicked() {
+                select_voice_id = Some(voice.id);
+            }
+        }
+    });
+
+    if let Some(vid) = toggle_fav_id {
+        state.toggle_favorite_tts_voice(vid);
+    }
+    if let Some(vid) = select_voice_id {
+        apply_selected_tts_voice(state, is_text, vid);
+    }
+}
+
+fn paint_voice_thumbnail(
+    painter: &egui::Painter,
+    thumb_r: Rect,
+    voice: &TextToSpeechVoiceSpec,
+) {
+    let base = Color32::from_rgb(voice.avatar_rgb[0], voice.avatar_rgb[1], voice.avatar_rgb[2]);
+    if voice.is_mic_icon {
+        let mic_bg = Color32::from_rgb(
+            voice.avatar_rgb[0] / 3 + 12,
+            voice.avatar_rgb[1] / 3 + 12,
+            voice.avatar_rgb[2] / 3 + 14,
+        );
+        painter.rect_filled(thumb_r, CornerRadius::same(6), mic_bg);
+        let c = thumb_r.center();
+        let fg = Color32::from_rgb(0xEB, 0xEB, 0xF0);
+        // Condenser mic capsule + arc cradle + stand.
+        painter.rect_filled(
+            Rect::from_center_size(Pos2::new(c.x, c.y - 3.5), Vec2::new(7.0, 11.0)),
+            CornerRadius::same(3),
+            fg,
+        );
+        painter.circle_stroke(Pos2::new(c.x, c.y - 1.5), 6.2, Stroke::new(1.3, fg));
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(c.x - 6.8, c.y - 8.5), Pos2::new(c.x + 6.8, c.y - 2.0)),
+            CornerRadius::ZERO,
+            mic_bg,
+        );
+        painter.rect_filled(
+            Rect::from_center_size(Pos2::new(c.x, c.y - 3.5), Vec2::new(7.0, 11.0)),
+            CornerRadius::same(3),
+            fg,
+        );
+        painter.line_segment([Pos2::new(c.x, c.y + 4.8), Pos2::new(c.x, c.y + 9.2)], Stroke::new(1.4, fg));
+        painter.line_segment([Pos2::new(c.x - 4.5, c.y + 9.2), Pos2::new(c.x + 4.5, c.y + 9.2)], Stroke::new(1.4, fg));
+    } else {
+        painter.rect_filled(thumb_r, CornerRadius::same(6), base);
+        let c = thumb_r.center();
+        let shoulders = Rect::from_center_size(Pos2::new(c.x, thumb_r.max.y - 4.0), Vec2::new(24.0, 14.0));
+        painter.rect_filled(
+            shoulders.intersect(thumb_r),
+            CornerRadius::same(7),
+            Color32::from_rgb(0x28, 0x2B, 0x35),
+        );
+        painter.circle_filled(
+            Pos2::new(c.x, c.y - 4.0),
+            7.0,
+            Color32::from_rgb(0xF1, 0xCC, 0xB8),
+        );
+        let hair_col = if voice.gender == TtsGenderFilter::Female {
+            Color32::from_rgb(0x3B, 0x2A, 0x2E)
+        } else {
+            Color32::from_rgb(0x2A, 0x2A, 0x30)
+        };
+        painter.circle_filled(Pos2::new(c.x, c.y - 7.5), 5.6, hair_col);
+        painter.circle_filled(
+            Pos2::new(c.x, c.y - 3.5),
+            6.1,
+            Color32::from_rgb(0xF1, 0xCC, 0xB8),
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn truncate_fit(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    s: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> String {
+    if cleartype_text.measure_width(ui, s, size, weight, fg, bg) <= max_w {
+        return s.to_owned();
+    }
+    let mut cur = String::new();
+    for ch in s.chars() {
+        cur.push(ch);
+        let test = format!("{cur}...");
+        if cleartype_text.measure_width(ui, &test, size, weight, fg, bg) > max_w {
+            cur.pop();
+            return format!("{cur}...");
+        }
+    }
+    cur
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_tts_footer_bar(
+    ui: &mut egui::Ui,
+    footer_rect: Rect,
+    _left_x: f32,
+    right_x: f32,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    is_text: bool,
+) {
+    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    ui.painter().line_segment(
+        [footer_rect.min, Pos2::new(footer_rect.max.x, footer_rect.min.y)],
+        Stroke::new(1.0, Color32::from_rgb(0x2C, 0x2C, 0x30)),
+    );
+    let (v_builtin, v_custom) = active_tts_voice_ids(state, is_text);
+    let has_voice = v_builtin.is_some() || v_custom.is_some();
+    let btn_r = Rect::from_min_size(
+        Pos2::new((right_x - 106.0).round(), (footer_rect.center().y - 13.0).round()),
+        Vec2::new(106.0, 26.0),
+    );
+    let resp = ui.interact(
+        btn_r,
+        egui::Id::NULL.with("ed_tts_generate_speech_btn"),
+        Sense::click(),
+    );
+    let bg = if has_voice {
+        if resp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        }
+    } else {
+        Color32::from_rgb(0x1E, 0x3C, 0x3F)
+    };
+    if has_voice && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().rect_filled(btn_r, CornerRadius::same(6), bg);
+    cleartype_text.paint_center_w(
+        ui,
+        btn_r.center(),
+        "Generate speech",
+        11.0,
+        CtWeight::SemiBold,
+        if has_voice {
+            Color32::from_rgb(0x0E, 0x16, 0x18)
+        } else {
+            Color32::from_rgb(0x5B, 0x7A, 0x7E)
+        },
+        bg,
+    );
 }
 
 /// Renders CapCut 10.0 `Text to speech` Filter popover (`full_157.png`, `full_170.png`):

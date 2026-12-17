@@ -14157,3 +14157,112 @@ fn capcut_10_text_tts_filter_popover_and_dropdown_work() {
         .filter;
     assert_eq!(cleared.active_count(), 0);
 }
+
+#[test]
+fn capcut_10_text_tts_voice_grid_selection_and_favorites_star_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTtsGrid", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 3; // `Text to speech`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let sep_y = (body_top + 12.0 + 24.0 + 12.0 + 28.0 + 12.0).round();
+    let row_y = (sep_y + 10.0).round();
+    let content_y = row_y + 24.0 + 10.0;
+    let grid_top = (content_y + 22.0).round();
+    let col_w = ((inner_w - 8.0) * 0.5).floor();
+
+    // 1. Click center of first voice card (`funny_storyteller`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 40.0, grid_top + 27.0));
+    let selected_id = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .tts_voice_id
+        .clone();
+    assert_eq!(selected_id.as_deref(), Some("funny_storyteller"));
+
+    // 2. Click star favorite button on right side of card #1 -> toggles favorite WITHOUT changing selected card.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + col_w - 16.0, grid_top + 27.0));
+    assert!(st.is_tts_voice_favorite("funny_storyteller"));
+
+    // 3. Switch to `★` Favorites tab -> still shows starred card cleanly.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + 14.0, row_y + 12.0));
+    let fav_cat = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .active_category;
+    assert_eq!(fav_cat, ::timeline::TtsVoiceCategory::Favorites);
+    assert!(st.is_tts_voice_favorite("funny_storyteller"));
+}
