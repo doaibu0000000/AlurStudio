@@ -12573,3 +12573,117 @@ fn capcut_10_text_effects_and_bubble_save_preset_roundtrip_to_my_presets() {
     out.textures_delta.clear();
     assert!(!out.shapes.is_empty(), "My presets must render preview shapes for saved Bubble + Text Effect");
 }
+
+#[test]
+fn capcut_10_text_animation_tab_subtabs_search_and_empty_favorites_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAnimShell", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    // Select top tab `Animation` (`index 1` for Text clips).
+    st.text_inspector_tab = 1;
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, vec![]);
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let sub_bar_y = (body_top + 12.0).round() + 12.0;
+    let seg_w = inner_w / 3.0;
+
+    // Switch `In` -> `Out` -> `Loop` subtabs.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + seg_w * 1.5, sub_bar_y));
+    let mut anim_st = ctx
+        .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
+        .unwrap();
+    assert_eq!(anim_st.active_kind, ::timeline::TextAnimationKind::Out);
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + seg_w * 2.5, sub_bar_y));
+    anim_st = ctx
+        .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
+        .unwrap();
+    assert_eq!(anim_st.active_kind, ::timeline::TextAnimationKind::Loop);
+
+    // Toggle `[★]` Favorites (`No favorites yet`) and then click `[All]`.
+    let search_bottom = (body_top + 12.0).round() + 24.0 + 10.0 + 28.0;
+    let bar_top = (search_bottom + 12.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + 14.0, bar_top + 11.0));
+    anim_st = ctx
+        .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
+        .unwrap();
+    assert!(anim_st.favorites_only);
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 28.0 + 8.0 + 20.0, bar_top + 11.0));
+    anim_st = ctx
+        .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
+        .unwrap();
+    assert!(!anim_st.favorites_only);
+}

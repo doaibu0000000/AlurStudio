@@ -209,6 +209,14 @@ pub(super) fn show_caption_inspector_panel(
                 now,
                 true,
             ),
+            1 => super::text_animation_ui::show_caption_animation_tab(
+                ui,
+                body_rect,
+                state,
+                cleartype_text,
+                panel_bg,
+                true,
+            ),
             other => {
                 let title = tabs.get(other).copied().unwrap_or("Text");
                 cleartype_text.paint_center_w(
@@ -252,6 +260,14 @@ pub(super) fn show_caption_inspector_panel(
                 cleartype_text,
                 panel_bg,
                 now,
+                false,
+            ),
+            2 => super::text_animation_ui::show_caption_animation_tab(
+                ui,
+                body_rect,
+                state,
+                cleartype_text,
+                panel_bg,
                 false,
             ),
             other => {
