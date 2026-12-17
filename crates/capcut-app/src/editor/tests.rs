@@ -14544,3 +14544,162 @@ fn capcut_10_text_tts_generate_speech_places_wav_and_waveform_on_audio_track() {
     );
     let _ = std::fs::remove_file(&asset.path);
 }
+
+#[test]
+fn capcut_10_caption_tts_indonesian_search_generate_and_preset_roundtrip() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("CaptionTtsE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let vid = st.add_imported_media(
+        "C:/Videos/sample.mp4".to_owned(),
+        "sample.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        8.0,
+        1280,
+        720,
+        30.0,
+        "10:15:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline_on_track(vid, 0.0, 1.0, 0, 0.0, false, "10:15:00".to_owned());
+
+    // Add a regular Caption clip and open `Caption > Text to speech` (`caption_inspector_tab = 3`).
+    st.caption_clips.push(::timeline::CaptionClip {
+        id: 88,
+        kind: ::timeline::TextOverlayKind::Caption,
+        text_style: None,
+        lane_index: 0,
+        start_secs: 2.25,
+        end_secs: 4.5,
+        text: "Belajar Python Dasar".to_owned(),
+        bilingual_text: None,
+        filler_words: Vec::new(),
+        filler_word_indices: Vec::new(),
+        spoken_language: "Indonesian".to_owned(),
+        hidden: false,
+        pos_offset_norm: None,
+        scale: None,
+        fixed_width_norm: None,
+        rotation_deg: None,
+    });
+    st.select_single_caption_clip(88);
+    st.caption_inspector_tab = 3; // `Text to speech` on Caption Inspector.
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let sep_y = (body_top + 12.0 + 24.0 + 12.0 + 28.0 + 12.0).round();
+    let row_y = (sep_y + 10.0).round();
+    let content_y = row_y + 24.0 + 10.0;
+    let grid_top = (content_y + 22.0).round();
+
+    // 1. Search `"Icha"` across all voice categories and select matching card #1 (`id_icha_pro`).
+    let search_pt = Pos2::new(left_x + 80.0, body_top + 12.0 + 24.0 + 12.0 + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, search_pt);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.05, vec![egui::Event::Text("Icha".to_owned())]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + 40.0, grid_top + 27.0));
+    tts_worker::stop_voice_audition(&ctx);
+    assert_eq!(st.caption_style.tts_voice_id.as_deref(), Some("id_icha_pro"));
+
+    // 2. Click `Generate speech` -> synthesizes WAV aligned cleanly to Caption start (`2.25s`).
+    let gen_btn_c = Pos2::new(right_x - 53.0, panel_rect.max.y - 20.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, gen_btn_c);
+    let mut created = false;
+    for tick in 0..160 {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.25 + tick as f64 * 0.05, vec![]);
+        if st.timeline_clips.iter().any(|c| ::timeline::is_audio_track_index(c.track_index)) {
+            created = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(created, "Caption Generate speech must place WAV clip on Audio Track");
+    let audio_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| ::timeline::is_audio_track_index(c.track_index))
+        .unwrap();
+    assert!((audio_clip.start_secs - 2.25).abs() < 1e-6);
+    assert_eq!(st.caption_style.tts_audio_clip_id, Some(audio_clip.id));
+    if let Some(a) = st.media_by_id(audio_clip.media_id) {
+        let _ = std::fs::remove_file(&a.path);
+    }
+
+    // 3. `Save as preset` on a Text clip also preserves `tts_voice_id` cleanly.
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_tts_voice(Some("id_icha_pro"));
+    }
+    let preset_name = st.save_selected_text_preset().unwrap();
+    assert_eq!(preset_name, "Preset 1");
+    assert_eq!(st.text_presets[0].style.tts_voice_id.as_deref(), Some("id_icha_pro"));
+}
