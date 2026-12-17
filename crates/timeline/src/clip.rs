@@ -2766,6 +2766,243 @@ pub fn find_text_animation(id: &str) -> Option<&'static TextAnimationSpec> {
     TEXT_ANIMATION_PRESETS.iter().find(|s| s.id == id)
 }
 
+/// Evaluated per-frame animation transform & reveal state for a caption/text clip at `playhead_secs`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextAnimationFrame {
+    pub alpha_mul: f32,
+    pub offset_norm: [f32; 2],
+    pub scale_mul: f32,
+    pub rotation_delta_deg: f32,
+    pub visible_char_frac: f32,
+    pub show_typewriter_cursor: bool,
+}
+
+impl Default for TextAnimationFrame {
+    fn default() -> Self {
+        Self {
+            alpha_mul: 1.0,
+            offset_norm: [0.0, 0.0],
+            scale_mul: 1.0,
+            rotation_delta_deg: 0.0,
+            visible_char_frac: 1.0,
+            show_typewriter_cursor: false,
+        }
+    }
+}
+
+/// Evaluates `In`, `Out`, and `Loop` text animations cleanly at `playhead_secs` inside `[start_secs, end_secs]`.
+#[must_use]
+pub fn evaluate_text_animation(
+    start_secs: f64,
+    end_secs: f64,
+    playhead_secs: f64,
+    style: &CaptionStyle,
+) -> TextAnimationFrame {
+    let mut frame = TextAnimationFrame::default();
+    let clip_len = (end_secs - start_secs).max(0.05);
+    let t = (playhead_secs - start_secs).clamp(0.0, clip_len);
+
+    let in_spec = style.in_anim_id.as_deref().and_then(find_text_animation);
+    let out_spec = style.out_anim_id.as_deref().and_then(find_text_animation);
+    let loop_spec = style.loop_anim_id.as_deref().and_then(find_text_animation);
+
+    let in_dur = in_spec
+        .map_or(0.0, |_| (style.in_anim_duration_secs as f64).clamp(0.05, clip_len * 0.9));
+    let out_dur = out_spec.map_or(0.0, |_| {
+        (style.out_anim_duration_secs as f64).clamp(0.05, (clip_len - in_dur * 0.5).max(0.05))
+    });
+
+    if let Some(spec) = in_spec
+        && t < in_dur
+    {
+        let p = (t / in_dur).clamp(0.0, 1.0) as f32;
+        apply_endpoint_motion(spec.motion, p, &mut frame);
+    }
+
+    let out_start = (clip_len - out_dur).max(0.0);
+    if let Some(spec) = out_spec
+        && t > out_start
+    {
+        let rem = ((clip_len - t) / out_dur.max(1e-4)).clamp(0.0, 1.0) as f32;
+        let mut out_frame = TextAnimationFrame::default();
+        apply_endpoint_motion(spec.motion, rem, &mut out_frame);
+        frame.alpha_mul = (frame.alpha_mul * out_frame.alpha_mul).clamp(0.0, 1.0);
+        frame.offset_norm[0] -= out_frame.offset_norm[0];
+        frame.offset_norm[1] += out_frame.offset_norm[1];
+        frame.scale_mul *= out_frame.scale_mul;
+        frame.rotation_delta_deg -= out_frame.rotation_delta_deg;
+        frame.visible_char_frac = frame.visible_char_frac.min(out_frame.visible_char_frac);
+        frame.show_typewriter_cursor |= out_frame.show_typewriter_cursor;
+    }
+
+    if let Some(spec) = loop_spec {
+        let speed = (style.loop_anim_speed_secs as f64).clamp(0.1, 5.0);
+        let phase = ((t / speed).fract() as f32) * std::f32::consts::TAU;
+        apply_loop_motion(spec.motion, phase, &mut frame);
+    }
+
+    frame
+}
+
+fn ease_out_cubic(p: f32) -> f32 {
+    let inv = 1.0 - p.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn ease_out_back(p: f32) -> f32 {
+    let t = p.clamp(0.0, 1.0) - 1.0;
+    let c1 = 1.70158;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * t * t * t + c1 * t * t
+}
+
+fn apply_endpoint_motion(motion: TextAnimationMotion, p: f32, frame: &mut TextAnimationFrame) {
+    let e = ease_out_cubic(p);
+    match motion {
+        TextAnimationMotion::Typewriter => {
+            frame.visible_char_frac = p.clamp(0.0, 1.0);
+            frame.show_typewriter_cursor = true;
+        }
+        TextAnimationMotion::TypewriterCursor => {
+            frame.visible_char_frac = p.clamp(0.0, 1.0);
+            frame.show_typewriter_cursor = ((p * 8.0) as i32) % 2 == 0;
+        }
+        TextAnimationMotion::SmokeReveal => {
+            frame.alpha_mul *= e;
+            frame.scale_mul *= 1.08 - 0.08 * e;
+        }
+        TextAnimationMotion::SqueezeFocus => {
+            frame.alpha_mul *= e;
+            frame.scale_mul *= 1.65 - 0.65 * e;
+        }
+        TextAnimationMotion::ZoomPop => {
+            frame.alpha_mul *= (p * 1.6).min(1.0);
+            frame.scale_mul *= 0.35 + 0.65 * ease_out_back(p);
+        }
+        TextAnimationMotion::Bounce => {
+            frame.alpha_mul *= (p * 1.8).min(1.0);
+            frame.offset_norm[1] -= (1.0 - e) * 0.14 * (p * std::f32::consts::PI * 2.5).cos().abs();
+            frame.scale_mul *= 0.55 + 0.45 * ease_out_back(p);
+        }
+        TextAnimationMotion::SlideLeft => {
+            frame.alpha_mul *= e;
+            frame.offset_norm[0] -= (1.0 - e) * 0.28;
+        }
+        TextAnimationMotion::SlideRight => {
+            frame.alpha_mul *= e;
+            frame.offset_norm[0] += (1.0 - e) * 0.28;
+        }
+        TextAnimationMotion::SlideUp => {
+            frame.alpha_mul *= e;
+            frame.offset_norm[1] += (1.0 - e) * 0.18;
+        }
+        TextAnimationMotion::SlideDown | TextAnimationMotion::LiquidDrop => {
+            frame.alpha_mul *= e;
+            frame.offset_norm[1] -= (1.0 - e) * 0.18;
+        }
+        TextAnimationMotion::SlantedOpen => {
+            frame.alpha_mul *= e;
+            frame.offset_norm[0] -= (1.0 - e) * 0.16;
+            frame.rotation_delta_deg -= (1.0 - e) * 14.0;
+        }
+        TextAnimationMotion::SpaceFlip | TextAnimationMotion::OrbitSpin => {
+            frame.alpha_mul *= e;
+            frame.scale_mul *= 0.5 + 0.5 * e;
+            frame.rotation_delta_deg += (1.0 - e) * 90.0;
+        }
+        TextAnimationMotion::WaveMotion | TextAnimationMotion::FloatDrift => {
+            frame.alpha_mul *= e;
+            frame.offset_norm[1] += (1.0 - e) * (p * std::f32::consts::TAU).sin() * 0.08;
+        }
+        TextAnimationMotion::Glitch => {
+            frame.alpha_mul *= if p < 0.12 { 0.25 } else { 1.0 };
+            let step = ((p * 18.0) as i32) % 3 - 1;
+            frame.offset_norm[0] += (step as f32) * (1.0 - p) * 0.035;
+        }
+        TextAnimationMotion::RadarPulse => {
+            frame.alpha_mul *= e;
+            frame.scale_mul *= 0.8 + 0.2 * ease_out_back(p) + (p * std::f32::consts::TAU).sin() * 0.06 * (1.0 - p);
+        }
+        TextAnimationMotion::FlickerGlow => {
+            let blink = (((p * 12.0).sin() * 0.5 + 0.5) * (1.0 - p)) + p;
+            frame.alpha_mul *= blink.clamp(0.15, 1.0);
+        }
+        TextAnimationMotion::SwingTilt => {
+            frame.alpha_mul *= e;
+            frame.rotation_delta_deg += (1.0 - e) * 18.0 * (p * 9.0).sin();
+        }
+        TextAnimationMotion::SprayParticle
+        | TextAnimationMotion::StarFlow
+        | TextAnimationMotion::FireBurn
+        | TextAnimationMotion::ScanlineWarp
+        | TextAnimationMotion::HeartBurst => {
+            frame.alpha_mul *= e;
+            frame.scale_mul *= 0.78 + 0.22 * e;
+            frame.offset_norm[1] += (1.0 - e) * 0.06;
+        }
+    }
+}
+
+fn apply_loop_motion(motion: TextAnimationMotion, phase: f32, frame: &mut TextAnimationFrame) {
+    let s = phase.sin();
+    let c = phase.cos();
+    match motion {
+        TextAnimationMotion::SwingTilt => {
+            frame.rotation_delta_deg += s * 8.5;
+        }
+        TextAnimationMotion::WaveMotion => {
+            frame.offset_norm[1] += s * 0.025;
+            frame.rotation_delta_deg += c * 3.0;
+        }
+        TextAnimationMotion::FloatDrift => {
+            frame.offset_norm[1] += s * 0.032;
+            frame.offset_norm[0] += (phase * 0.5).cos() * 0.012;
+        }
+        TextAnimationMotion::RadarPulse | TextAnimationMotion::HeartBurst => {
+            frame.scale_mul *= 1.0 + 0.10 * s.abs();
+        }
+        TextAnimationMotion::Bounce => {
+            frame.offset_norm[1] -= s.abs() * 0.045;
+        }
+        TextAnimationMotion::Glitch => {
+            if s > 0.78 {
+                frame.offset_norm[0] += c * 0.022;
+                frame.offset_norm[1] += s * 0.012;
+            }
+        }
+        TextAnimationMotion::FlickerGlow | TextAnimationMotion::SmokeReveal => {
+            frame.alpha_mul *= (0.45 + 0.55 * (0.5 + 0.5 * s)).clamp(0.2, 1.0);
+        }
+        TextAnimationMotion::Typewriter | TextAnimationMotion::TypewriterCursor => {
+            frame.show_typewriter_cursor = s >= 0.0;
+        }
+        TextAnimationMotion::OrbitSpin | TextAnimationMotion::SpaceFlip => {
+            frame.offset_norm[0] += c * 0.03;
+            frame.offset_norm[1] += s * 0.03;
+        }
+        _ => {
+            frame.scale_mul *= 1.0 + 0.06 * s;
+            frame.alpha_mul *= (0.78 + 0.22 * c).clamp(0.3, 1.0);
+        }
+    }
+}
+
+/// Slices `text` progressively by UTF-8 character count (`0.0..=1.0`) for Typewriter animations.
+#[must_use]
+pub fn slice_chars_by_fraction(text: &str, frac: f32, show_cursor: bool) -> String {
+    let f = frac.clamp(0.0, 1.0);
+    if f >= 0.999 && !show_cursor {
+        return text.to_owned();
+    }
+    let total_chars = text.chars().count();
+    let keep = ((total_chars as f32) * f).round() as usize;
+    let mut out: String = text.chars().take(keep.min(total_chars)).collect();
+    if show_cursor && f < 0.999 {
+        out.push('|');
+    }
+    out
+}
+
 /// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextPresetStyleSpec {
