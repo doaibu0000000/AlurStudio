@@ -17226,6 +17226,162 @@ fn capcut_10_audio_copyright_check_empty_passed_and_flagged_works() {
 }
 
 #[test]
+fn capcut_10_audio_tab_full_library_favorites_seed_and_copyright_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioFullE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    let initial_credits = st.credits_balance;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+    let right_x = panel_rect.max.x - 12.0;
+    let top_y = content_min_y + 10.0;
+    let body_top = top_y + 52.0;
+
+    // 1. Empty soundless timeline -> Copyright > Check warns cleanly.
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Copyright);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let chk_pos = Pos2::new(right_x - 46.0, content_min_y + 12.0 + 56.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, chk_pos);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Couldn't run copyright check for video without sound")
+    );
+
+    // 2. Music > Vlog -> star first track and insert commercial-free Music WAV to Audio Track.
+    st.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::Music,
+        capcut_core::editor::AudioTreeChild::MusicVlog,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.25, Pos2::new(right_x - 43.0, body_top + 27.0));
+    assert!(st.is_audio_music_favorite("mus_vibrant_horizons"));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, Pos2::new(right_x - 17.0, body_top + 27.0));
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(ui_st.media_waveforms.contains_key(&st.timeline_clips[0].media_id));
+
+    // 3. Sound effects > Trending -> star & insert commercial-free SFX WAV (`sfx_whoosh_clean` or first SFX).
+    st.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::SoundEffects,
+        capcut_core::editor::AudioTreeChild::SfxTrending,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.45, Pos2::new(right_x - 17.0, body_top + 27.0));
+    assert_eq!(st.timeline_clips.len(), 2);
+
+    // 4. Generate > Audio generator -> Showcase + Generate WAV -> inserts clip 3 & deducts credits.
+    st.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::Generate,
+        capcut_core::editor::AudioTreeChild::AudioGenerator,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, Pos2::new(right_x - 32.0, top_y + 38.0 + 10.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(right_x - 46.0, panel_rect.max.y - 22.0));
+    assert_eq!(st.timeline_clips.len(), 3);
+    assert_eq!(st.generated_audio_history.len(), 1);
+    assert!(st.credits_balance < initial_credits);
+
+    // 5. Re-run Copyright > Check on 3 commercial-free audio clips -> Passed!
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Copyright);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.75, chk_pos);
+    let out_pass = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert_eq!(
+        out_pass.and_then(|s| s.copyright_last_outcome),
+        Some(::timeline::AudioCopyrightOutcome::Passed { checked_clips: 3 })
+    );
+
+    // 6. Add non-commercial track (`Positive Campaign.wav`) -> Copyright reports IssuesFound!
+    assert!(st
+        .add_recorded_voiceover(
+            "C:/tmp/positive_campaign.wav".to_owned(),
+            "Positive Campaign.wav".to_owned(),
+            8.0,
+            25.0,
+            "12:00:05".to_owned(),
+        )
+        .is_some());
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, chk_pos);
+    let out_flag = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert_eq!(
+        out_flag.and_then(|s| s.copyright_last_outcome),
+        Some(::timeline::AudioCopyrightOutcome::IssuesFound {
+            flagged_titles: vec!["Positive Campaign.wav".to_owned()],
+        })
+    );
+    let _ = content_min_x;
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
