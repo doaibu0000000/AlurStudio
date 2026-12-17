@@ -3388,4 +3388,21 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     style.apply_text_animation(TextAnimationKind::Loop, Some("loop_swing"));
     assert_eq!(style.active_text_animation_id(TextAnimationKind::Out), Some("out_fade_out"));
     assert_eq!(style.active_text_animation_id(TextAnimationKind::Loop), Some("loop_swing"));
+
+    // Runtime animation evaluator: Typewriter `In` reveal + Fade `Out` + Swing `Loop` + UTF-8 slicing.
+    let mut tw_style = CaptionStyle::default();
+    tw_style.apply_text_animation(TextAnimationKind::In, Some("in_typewriter"));
+    tw_style.set_text_animation_duration(TextAnimationKind::In, 1.0);
+    tw_style.apply_text_animation(TextAnimationKind::Out, Some("out_fade_out"));
+    tw_style.set_text_animation_duration(TextAnimationKind::Out, 0.5);
+    tw_style.apply_text_animation(TextAnimationKind::Loop, Some("loop_swing"));
+
+    let f_start = evaluate_text_animation(0.0, 4.0, 0.0, &tw_style);
+    assert!(f_start.visible_char_frac < 0.05 && f_start.show_typewriter_cursor);
+    assert_eq!(slice_chars_by_fraction("Halo Dunia", 0.4, true), "Halo|");
+    let f_mid = evaluate_text_animation(0.0, 4.0, 1.25, &tw_style);
+    assert!((f_mid.visible_char_frac - 1.0).abs() < 1e-6);
+    assert!(f_mid.rotation_delta_deg.abs() > 0.1, "Loop Swing should oscillate rotation");
+    let f_end = evaluate_text_animation(0.0, 4.0, 3.9, &tw_style);
+    assert!(f_end.alpha_mul < 0.5, "Out Fade should dim opacity near clip end");
 }
