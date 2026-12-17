@@ -53,4 +53,22 @@ mod tests {
         );
         assert_eq!(AudioTreeSelection::default().display_label(), "Vlog");
     }
+
+    #[test]
+    fn stickers_tab_tree_groups_and_children_match_capcut_10() {
+        assert_eq!(StickerTreeGroup::ALL.len(), 4);
+        assert!(!StickerTreeGroup::Shapes.has_children());
+        assert_eq!(StickerTreeGroup::Yours.children().len(), 2);
+        assert_eq!(StickerTreeGroup::Stickers.children().len(), 35);
+        assert_eq!(StickerTreeGroup::Giphy.children().len(), 2);
+        assert_eq!(
+            StickerTreeSelection::default(),
+            StickerTreeSelection::GroupChild(
+                StickerTreeGroup::Stickers,
+                StickerTreeChild::StickersTrending,
+            )
+        );
+        assert_eq!(StickerTreeSelection::default().display_label(), "Trending");
+        assert!(StickerTreeChild::StickersNew.category_accent_rgb().is_some());
+    }
 }
