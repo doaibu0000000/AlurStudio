@@ -15040,3 +15040,129 @@ fn capcut_10_text_ai_avatar_frame_toggle_and_modes_work() {
         .ai_avatar_frame;
     assert_eq!(frame_mode, ::timeline::AiAvatarFrameMode::CircleFrame);
 }
+
+#[test]
+fn capcut_10_text_ai_avatar_background_colors_and_images_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiAvatarBg", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 4; // `AI avatars`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 560.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let sep_y = (body_top + 14.0 + 28.0).round();
+    let ai_hdr_y = sep_y + 10.0;
+
+    // 1. Collapse `AI avatar` so `Frame` and `Background` sit at fixed top offsets.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 30.0, ai_hdr_y + 10.0));
+    let frame_hdr_y = (ai_hdr_y + 20.0 + 8.0).round();
+    let bg_hdr_y = frame_hdr_y + 24.0 + 6.0;
+
+    // 2. Click `Background` header to expand Colors + Images.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + 40.0, bg_hdr_y + 10.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .bg_expanded
+    );
+
+    // 3. Pick 3rd color swatch (`slot 2`, solid white `[0xFF,0xFF,0xFF]`).
+    let sw_size = ((inner_w - 7.0 * 6.0) / 8.0).floor();
+    let colors_top = bg_hdr_y + 24.0 + 22.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + 2.0 * (sw_size + 6.0) + sw_size * 0.5, colors_top + sw_size * 0.5));
+    let bg_col = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .ai_avatar_bg
+        .clone();
+    assert_eq!(bg_col, ::timeline::AiAvatarBackground::SolidColor([0xFF, 0xFF, 0xFF, 255]));
+
+    // 4. Pick 1st studio image (`slot 2`, `bg_white_loft`) and toggle its `★` favorite star.
+    let img_gap = 8.0_f32;
+    let img_sz = ((inner_w - 3.0 * img_gap) / 4.0).floor();
+    let imgs_top = colors_top + 2.0 * (sw_size + 6.0) + 24.0 + 22.0;
+    let card2_x = left_x + 2.0 * (img_sz + img_gap);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(card2_x + img_sz * 0.5, imgs_top + img_sz * 0.3));
+    let bg_img = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .ai_avatar_bg
+        .clone();
+    assert_eq!(bg_img, ::timeline::AiAvatarBackground::PresetImage("bg_white_loft".to_owned()));
+
+    let star_c = Pos2::new(card2_x + img_sz * 0.5 - 8.5, imgs_top + img_sz - 10.5);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, star_c);
+    assert!(st.is_ai_bg_favorite("bg_white_loft"));
+}

@@ -5,20 +5,22 @@
 //! `Frame` & `Background` sections, and live Player avatar composition.
 
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    AI_AVATAR_CATEGORIES, AI_AVATAR_PRESETS, AiAvatarCategory, AiAvatarFrameMode,
+    AI_AVATAR_BG_COLORS, AI_AVATAR_BG_IMAGES, AI_AVATAR_CATEGORIES, AI_AVATAR_PRESETS,
+    AiAvatarBackground, AiAvatarBgImageSpec, AiAvatarCategory, AiAvatarFrameMode,
     AiAvatarPresetSpec, EditorWorkspaceState, filter_ai_avatars_by_category, find_ai_avatar,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
-use super::text_effects_ui::{paint_download_badge, paint_drawer_chevron};
+use super::text_effects_ui::{paint_download_badge, paint_drawer_chevron, paint_star_glyph};
 use super::EditorUiState;
 
 /// Active step inside CapCut 10.0 `AI avatars` wizard (`ins_001.png`).
@@ -39,6 +41,10 @@ pub(super) struct TextAiAvatarUiState {
     pub category_drawer_open: bool,
     pub grid_expanded: bool,
     pub frame_expanded: bool,
+    pub bg_expanded: bool,
+    pub bg_colors_expanded: bool,
+    pub bg_custom_color_open: bool,
+    pub custom_bg_rgb: [u8; 3],
     pub downloaded_ids: HashSet<String>,
     pub grid_scroll_y: f32,
 }
@@ -53,6 +59,10 @@ impl Default for TextAiAvatarUiState {
             category_drawer_open: false,
             grid_expanded: false,
             frame_expanded: false,
+            bg_expanded: false,
+            bg_colors_expanded: false,
+            bg_custom_color_open: false,
+            custom_bg_rgb: [0x2B, 0x8F, 0x9E],
             downloaded_ids: HashSet::new(),
             grid_scroll_y: 0.0,
         }
@@ -302,16 +312,29 @@ pub(super) fn show_caption_ai_avatar_tab(
                 Pos2::new(right_x, (footer_rect.min.y - 6.0).max(hdr_r.max.y + 60.0)),
             );
             let mut next_y = collapsed_vp.min.y - av_st.grid_scroll_y;
-            next_y = paint_frame_section(
-                ui,
-                collapsed_vp,
-                next_y,
-                inner_w,
-                state,
-                &mut av_st,
-                cleartype_text,
-                panel_bg,
-            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(collapsed_vp), |ui| {
+                ui.set_clip_rect(collapsed_vp);
+                next_y = paint_frame_section(
+                    ui,
+                    collapsed_vp,
+                    next_y,
+                    inner_w,
+                    state,
+                    &mut av_st,
+                    cleartype_text,
+                    panel_bg,
+                );
+                next_y = paint_background_section(
+                    ui,
+                    collapsed_vp,
+                    next_y + 6.0,
+                    inner_w,
+                    state,
+                    &mut av_st,
+                    cleartype_text,
+                    panel_bg,
+                );
+            });
             let max_s = (next_y + av_st.grid_scroll_y - collapsed_vp.max.y + 12.0).max(0.0);
             if ui.rect_contains_pointer(collapsed_vp) {
                 let wy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -533,11 +556,28 @@ fn paint_ai_avatar_choose_body(
     };
     let exp_btn_h = if all_rows > 2 { 22.0 } else { 0.0 };
 
-    // Estimate height including Frame section so wheel scroll covers Frame cards cleanly.
+    // Estimate height including Frame + Background sections so wheel scroll covers everything cleanly.
     let frame_col_w = ((inner_w - 24.0) / 4.0).floor().max(46.0);
     let frame_card_h = (frame_col_w * 1.32).round();
     let frame_h = 26.0 + if av_st.frame_expanded { frame_card_h + 26.0 } else { 6.0 };
-    let total_h = grid_h + exp_btn_h + 10.0 + frame_h + 10.0;
+    let sw_size = ((inner_w - 7.0 * 6.0) / 8.0).floor().max(24.0);
+    let color_rows = if av_st.bg_colors_expanded {
+        (AI_AVATAR_BG_COLORS.len() + 2).div_ceil(8)
+    } else {
+        2
+    };
+    let img_card_sz = ((inner_w - 3.0 * 8.0) / 4.0).floor().max(46.0);
+    let img_rows = (AI_AVATAR_BG_IMAGES.len() + 2).div_ceil(4);
+    let bg_h = 26.0
+        + if av_st.bg_expanded {
+            24.0 + (color_rows as f32) * (sw_size + 6.0)
+                + 24.0
+                + 24.0
+                + (img_rows as f32) * (img_card_sz + 8.0)
+        } else {
+            6.0
+        };
+    let total_h = grid_h + exp_btn_h + 10.0 + frame_h + bg_h + 12.0;
     let max_scroll = (total_h - viewport.height()).max(0.0);
     if ui.rect_contains_pointer(viewport) {
         let wy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -673,12 +713,22 @@ fn paint_ai_avatar_choose_body(
             }
         }
 
-        // Collapsible `Frame` section directly below AI avatar grid (`ins_004.png`, `ins_066.png`, `ins_067.png`).
+        // Collapsible `Frame` section + collapsible `Background` (`Colors` + `Images`) directly below.
         let frame_start_y = (viewport.min.y + grid_h + exp_btn_h + 8.0 - av_st.grid_scroll_y).round();
-        let _next_y = paint_frame_section(
+        let next_y = paint_frame_section(
             ui,
             viewport,
             frame_start_y,
+            inner_w,
+            state,
+            av_st,
+            cleartype_text,
+            panel_bg,
+        );
+        let _bg_end_y = paint_background_section(
+            ui,
+            viewport,
+            next_y + 6.0,
             inner_w,
             state,
             av_st,
@@ -1048,4 +1098,561 @@ fn truncate_label(
         }
     }
     out
+}
+
+#[derive(Default)]
+struct CustomBgImgPickState {
+    picking: bool,
+    picked: Option<String>,
+}
+
+fn custom_bg_img_pick_handle(ctx: &egui::Context) -> Arc<Mutex<CustomBgImgPickState>> {
+    let id = egui::Id::NULL.with("ed_av_bg_custom_img_pick_arc");
+    ctx.data(|d| d.get_temp::<Arc<Mutex<CustomBgImgPickState>>>(id))
+        .unwrap_or_else(|| {
+            let arc = Arc::new(Mutex::new(CustomBgImgPickState::default()));
+            ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+            arc
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_background_section(
+    ui: &mut egui::Ui,
+    viewport: Rect,
+    start_y: f32,
+    inner_w: f32,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) -> f32 {
+    let pick_arc = custom_bg_img_pick_handle(ui.ctx());
+    if let Ok(mut guard) = pick_arc.lock() {
+        if let Some(path) = guard.picked.take() {
+            if let Some(clip) = state.selected_text_clip_mut() {
+                let st = clip
+                    .text_style
+                    .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                st.ai_avatar_bg = AiAvatarBackground::CustomImage(path);
+            }
+            guard.picking = false;
+        }
+    }
+
+    let hdr_r = Rect::from_min_size(Pos2::new(viewport.min.x, start_y), Vec2::new(108.0, 20.0));
+    if hdr_r.max.y >= viewport.min.y && hdr_r.min.y <= viewport.max.y {
+        let resp = ui.interact(
+            hdr_r.intersect(viewport),
+            egui::Id::NULL.with("ed_av_bg_sec_hdr"),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let col = if av_st.bg_expanded || resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xCC, 0xCC, 0xD2)
+        };
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(hdr_r.min.x, hdr_r.center().y),
+            "Background",
+            11.5,
+            CtWeight::SemiBold,
+            col,
+            panel_bg,
+        );
+        let tw = cleartype_text.measure_width(ui, "Background", 11.5, CtWeight::SemiBold, col, panel_bg);
+        paint_drawer_chevron(
+            ui.painter(),
+            Pos2::new(hdr_r.min.x + tw + 10.0, hdr_r.center().y),
+            av_st.bg_expanded,
+            col,
+        );
+        if resp.hovered() {
+            let tip_pos = Pos2::new(hdr_r.min.x + tw + 14.0, hdr_r.max.y + 4.0);
+            let tip_bg = Color32::from_rgb(0x20, 0x20, 0x23);
+            let tip_r = Rect::from_min_size(tip_pos, Vec2::new(40.0, 20.0));
+            ui.painter().rect_filled(tip_r, CornerRadius::same(4), tip_bg);
+            ui.painter().rect_stroke(
+                tip_r,
+                CornerRadius::same(4),
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x43)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                tip_r.center(),
+                if av_st.bg_expanded { "Hide" } else { "Show" },
+                10.0,
+                CtWeight::Regular,
+                Color32::WHITE,
+                tip_bg,
+            );
+        }
+        if resp.clicked() {
+            av_st.bg_expanded = !av_st.bg_expanded;
+            av_st.bg_custom_color_open = false;
+        }
+    }
+
+    let mut cur_y = start_y + 24.0;
+    if !av_st.bg_expanded {
+        return cur_y;
+    }
+
+    let cur_bg = state
+        .selected_text_clip()
+        .map(|c| c.effective_style(&state.caption_style).ai_avatar_bg.clone())
+        .unwrap_or_default();
+
+    // 1. `Colors` sub-section (`ins_074.png`, `ins_075.png`: 8-column rounded square swatches).
+    if cur_y + 18.0 >= viewport.min.y && cur_y <= viewport.max.y {
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(viewport.min.x, cur_y + 8.0),
+            "Colors",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xBA, 0xBA, 0xC4),
+            panel_bg,
+        );
+    }
+    cur_y += 22.0;
+
+    let sw_gap = 6.0_f32;
+    let sw_size = ((inner_w - 7.0 * sw_gap) / 8.0).floor().max(24.0);
+    let total_color_slots = 2 + AI_AVATAR_BG_COLORS.len();
+    let vis_color_rows = if av_st.bg_colors_expanded {
+        total_color_slots.div_ceil(8)
+    } else {
+        2
+    };
+    let max_color_slots = total_color_slots.min(vis_color_rows * 8);
+    let mut set_bg: Option<AiAvatarBackground> = None;
+    let mut spectrum_anchor: Option<Rect> = None;
+
+    for slot in 0..max_color_slots {
+        let col = slot % 8;
+        let row = slot / 8;
+        let sx = (viewport.min.x + (col as f32) * (sw_size + sw_gap)).round();
+        let sy = (cur_y + (row as f32) * (sw_size + sw_gap)).round();
+        let sr = Rect::from_min_size(Pos2::new(sx, sy), Vec2::splat(sw_size));
+        if sr.max.y < viewport.min.y || sr.min.y > viewport.max.y {
+            continue;
+        }
+        let resp = ui.interact(
+            sr.intersect(viewport),
+            egui::Id::NULL.with(("ed_av_bg_color", slot)),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        if slot == 0 {
+            let is_none = matches!(cur_bg, AiAvatarBackground::None);
+            ui.painter().rect_filled(sr, CornerRadius::same(5), Color32::from_rgb(0x36, 0x36, 0x3B));
+            let nc = sr.center();
+            let nr = sw_size * 0.24;
+            ui.painter().circle_stroke(nc, nr, Stroke::new(1.4, Color32::from_rgb(0x9E, 0x9E, 0xA6)));
+            ui.painter().line_segment(
+                [Pos2::new(nc.x - nr * 0.68, nc.y - nr * 0.68), Pos2::new(nc.x + nr * 0.68, nc.y + nr * 0.68)],
+                Stroke::new(1.4, Color32::from_rgb(0x9E, 0x9E, 0xA6)),
+            );
+            if is_none {
+                ui.painter().rect_stroke(
+                    sr,
+                    CornerRadius::same(5),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                set_bg = Some(AiAvatarBackground::None);
+                av_st.bg_custom_color_open = false;
+            }
+        } else if slot == 1 {
+            paint_color_wheel_swatch(ui.painter(), sr);
+            spectrum_anchor = Some(sr);
+            if av_st.bg_custom_color_open {
+                ui.painter().rect_stroke(
+                    sr,
+                    CornerRadius::same(5),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                av_st.bg_custom_color_open = !av_st.bg_custom_color_open;
+            }
+        } else {
+            let [r, g, b] = AI_AVATAR_BG_COLORS[slot - 2];
+            let rgba = [r, g, b, 255];
+            let active = cur_bg == AiAvatarBackground::SolidColor(rgba);
+            ui.painter().rect_filled(sr, CornerRadius::same(5), Color32::from_rgb(r, g, b));
+            if active || resp.hovered() {
+                ui.painter().rect_stroke(
+                    sr,
+                    CornerRadius::same(5),
+                    Stroke::new(
+                        if active { 1.8 } else { 1.0 },
+                        if active { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE },
+                    ),
+                    StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                set_bg = Some(AiAvatarBackground::SolidColor(rgba));
+                av_st.bg_custom_color_open = false;
+            }
+        }
+    }
+
+    cur_y += (vis_color_rows as f32) * (sw_size + sw_gap);
+
+    // Centered chevron under Colors (`"Show more"`, `ins_074.png`).
+    let more_r = Rect::from_center_size(Pos2::new(viewport.center().x, cur_y + 9.0), Vec2::new(36.0, 18.0));
+    if more_r.max.y >= viewport.min.y && more_r.min.y <= viewport.max.y {
+        let mresp = ui.interact(
+            more_r.intersect(viewport),
+            egui::Id::NULL.with("ed_av_bg_colors_more"),
+            Sense::click(),
+        );
+        if mresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            let tip_bg = Color32::from_rgb(0x20, 0x20, 0x23);
+            let tip_r = Rect::from_center_size(Pos2::new(more_r.center().x, more_r.max.y + 11.0), Vec2::new(68.0, 20.0));
+            ui.painter().rect_filled(tip_r, CornerRadius::same(4), tip_bg);
+            ui.painter().rect_stroke(
+                tip_r,
+                CornerRadius::same(4),
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x43)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                tip_r.center(),
+                if av_st.bg_colors_expanded { "Show less" } else { "Show more" },
+                10.0,
+                CtWeight::Regular,
+                Color32::WHITE,
+                tip_bg,
+            );
+        }
+        paint_drawer_chevron(
+            ui.painter(),
+            more_r.center(),
+            av_st.bg_colors_expanded,
+            if mresp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xB8, 0xB8, 0xC2) },
+        );
+        if mresp.clicked() {
+            av_st.bg_colors_expanded = !av_st.bg_colors_expanded;
+        }
+    }
+    cur_y += 24.0;
+
+    // 2. `Images` sub-section (`ins_082.png`: 4-column studio cards `[⊘]`, `[🖼️+]`, 6 preset interiors).
+    if cur_y + 18.0 >= viewport.min.y && cur_y <= viewport.max.y {
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(viewport.min.x, cur_y + 8.0),
+            "Images",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xBA, 0xBA, 0xC4),
+            panel_bg,
+        );
+    }
+    cur_y += 22.0;
+
+    let img_gap = 8.0_f32;
+    let img_sz = ((inner_w - 3.0 * img_gap) / 4.0).floor().max(46.0);
+    let img_total = 2 + AI_AVATAR_BG_IMAGES.len();
+    let img_rows = img_total.div_ceil(4);
+    let mut toggle_fav_bg: Option<&'static str> = None;
+
+    for slot in 0..img_total {
+        let col = slot % 4;
+        let row = slot / 4;
+        let ix = (viewport.min.x + (col as f32) * (img_sz + img_gap)).round();
+        let iy = (cur_y + (row as f32) * (img_sz + img_gap)).round();
+        let ir = Rect::from_min_size(Pos2::new(ix, iy), Vec2::splat(img_sz));
+        if ir.max.y < viewport.min.y || ir.min.y > viewport.max.y {
+            continue;
+        }
+        let hit = ir.intersect(viewport);
+
+        if slot == 0 {
+            let resp = ui.interact(hit, egui::Id::NULL.with("ed_av_bg_img_none"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().rect_filled(ir, CornerRadius::same(7), Color32::from_rgb(0x36, 0x36, 0x3B));
+            let nc = ir.center();
+            let nr = img_sz * 0.24;
+            ui.painter().circle_stroke(nc, nr, Stroke::new(1.5, Color32::from_rgb(0xA0, 0xA0, 0xAA)));
+            ui.painter().line_segment(
+                [Pos2::new(nc.x - nr * 0.68, nc.y - nr * 0.68), Pos2::new(nc.x + nr * 0.68, nc.y + nr * 0.68)],
+                Stroke::new(1.5, Color32::from_rgb(0xA0, 0xA0, 0xAA)),
+            );
+            if matches!(cur_bg, AiAvatarBackground::None) {
+                ui.painter().rect_stroke(
+                    ir,
+                    CornerRadius::same(7),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                set_bg = Some(AiAvatarBackground::None);
+            }
+        } else if slot == 1 {
+            let resp = ui.interact(hit, egui::Id::NULL.with("ed_av_bg_img_upload"), Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let bg_c = if resp.hovered() { Color32::from_rgb(0x3E, 0x3E, 0x44) } else { Color32::from_rgb(0x36, 0x36, 0x3B) };
+            ui.painter().rect_filled(ir, CornerRadius::same(7), bg_c);
+            paint_add_portrait_glyph(ui.painter(), ir.center(), Color32::from_rgb(0xD8, 0xD8, 0xE2));
+            if matches!(cur_bg, AiAvatarBackground::CustomImage(_)) {
+                ui.painter().rect_stroke(
+                    ir,
+                    CornerRadius::same(7),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            if resp.clicked() {
+                let arc = custom_bg_img_pick_handle(ui.ctx());
+                let mut launch = false;
+                if let Ok(mut g) = arc.lock() {
+                    if !g.picking {
+                        g.picking = true;
+                        launch = true;
+                    }
+                }
+                if launch {
+                    let ctx_clone = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let picked = super::media_context_menu::pick_single_file_win32(
+                            "Select Avatar Background Image",
+                            "Image files (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All files (*.*)\0*.*\0\0",
+                        );
+                        if let Ok(mut g) = arc.lock() {
+                            g.picking = false;
+                            g.picked = picked.map(|p| p.to_string_lossy().replace('\\', "/"));
+                        }
+                        ctx_clone.request_repaint();
+                    });
+                }
+            }
+        } else {
+            let spec = &AI_AVATAR_BG_IMAGES[slot - 2];
+            let star_r = Rect::from_center_size(
+                Pos2::new(ir.center().x - 8.5, ir.max.y - 10.5),
+                Vec2::splat(16.0),
+            );
+            let card_resp = ui.interact(
+                hit,
+                egui::Id::NULL.with(("ed_av_bg_img", spec.id)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(viewport),
+                egui::Id::NULL.with(("ed_av_bg_img_star", spec.id)),
+                Sense::click(),
+            );
+            if card_resp.hovered() || star_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            paint_bg_image_thumbnail(ui.painter(), ir, spec);
+            let active = matches!(&cur_bg, AiAvatarBackground::PresetImage(id) if id == spec.id);
+            let is_fav = state.is_ai_bg_favorite(spec.id);
+            let is_dl = av_st.downloaded_ids.contains(spec.id) || active;
+
+            ui.painter().circle_filled(
+                star_r.center(),
+                6.8,
+                Color32::from_rgba_unmultiplied(18, 18, 22, 185),
+            );
+            paint_star_glyph(
+                ui.painter(),
+                star_r.center(),
+                3.6,
+                if is_fav { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE },
+                is_fav,
+            );
+            let dl_c = Pos2::new(ir.center().x + 8.5, ir.max.y - 10.5);
+            if !is_dl {
+                ui.painter().circle_filled(dl_c, 6.8, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
+                paint_download_badge(ui.painter(), dl_c);
+            }
+            if active {
+                ui.painter().rect_stroke(
+                    ir,
+                    CornerRadius::same(7),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            if star_resp.clicked() {
+                toggle_fav_bg = Some(spec.id);
+            } else if card_resp.clicked() {
+                set_bg = Some(AiAvatarBackground::PresetImage(spec.id.to_owned()));
+                av_st.downloaded_ids.insert(spec.id.to_owned());
+            }
+        }
+    }
+
+    if let Some(fid) = toggle_fav_bg {
+        state.toggle_favorite_ai_bg(fid);
+    }
+    if let Some(new_bg) = set_bg {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.ai_avatar_bg = new_bg;
+        }
+    }
+    if av_st.bg_custom_color_open {
+        if let Some(anchor) = spectrum_anchor {
+            paint_custom_bg_color_popover(ui.ctx(), anchor, state, av_st, cleartype_text);
+        }
+    }
+
+    cur_y + (img_rows as f32) * (img_sz + img_gap) + 6.0
+}
+
+fn paint_color_wheel_swatch(painter: &egui::Painter, rect: Rect) {
+    let slices: [Color32; 6] = [
+        Color32::from_rgb(0xF0, 0x4E, 0x4E),
+        Color32::from_rgb(0xF2, 0xBA, 0x38),
+        Color32::from_rgb(0x46, 0xCE, 0x5B),
+        Color32::from_rgb(0x36, 0xBD, 0xE6),
+        Color32::from_rgb(0x6D, 0x5B, 0xEB),
+        Color32::from_rgb(0xEA, 0x4F, 0xAA),
+    ];
+    let sw = rect.width() / 6.0;
+    for (i, col) in slices.into_iter().enumerate() {
+        let strip = Rect::from_min_max(
+            Pos2::new(rect.min.x + (i as f32) * sw, rect.min.y),
+            Pos2::new(rect.min.x + ((i + 1) as f32) * sw, rect.max.y),
+        );
+        painter.rect_filled(strip, CornerRadius::same(if i == 0 || i == 5 { 4 } else { 0 }), col);
+    }
+}
+
+fn paint_custom_bg_color_popover(
+    ctx: &egui::Context,
+    anchor: Rect,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let pop_bg = Color32::from_rgb(0x28, 0x28, 0x2C);
+    let pop_r = Rect::from_min_size(Pos2::new(anchor.min.x, anchor.max.y + 4.0), Vec2::new(164.0, 94.0));
+    egui::Area::new(egui::Id::NULL.with("ed_av_bg_custom_rgb_pop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(pop_r, CornerRadius::same(7), pop_bg);
+            ui.painter().rect_stroke(
+                pop_r,
+                CornerRadius::same(7),
+                Stroke::new(1.0, Color32::from_rgb(0x40, 0x40, 0x47)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(pop_r.min.x + 10.0, pop_r.min.y + 14.0),
+                "Custom background color",
+                10.5,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                pop_bg,
+            );
+            let presets: [[u8; 3]; 5] = [
+                [0x00, 0xC1, 0xCD],
+                [0x26, 0xA8, 0x5E],
+                [0xE6, 0x4C, 0x65],
+                [0xF0, 0xB4, 0x29],
+                [0x7B, 0x61, 0xFF],
+            ];
+            for (i, rgb_val) in presets.into_iter().enumerate() {
+                let pr = Rect::from_min_size(
+                    Pos2::new(pop_r.min.x + 10.0 + (i as f32) * 30.0, pop_r.min.y + 30.0),
+                    Vec2::splat(22.0),
+                );
+                let resp = ui.interact(pr, egui::Id::NULL.with(("ed_av_bg_cust_rgb", i)), Sense::click());
+                ui.painter().rect_filled(
+                    pr,
+                    CornerRadius::same(4),
+                    Color32::from_rgb(rgb_val[0], rgb_val[1], rgb_val[2]),
+                );
+                if resp.clicked() {
+                    av_st.custom_bg_rgb = rgb_val;
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        let st = clip
+                            .text_style
+                            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                        st.ai_avatar_bg = AiAvatarBackground::SolidColor([rgb_val[0], rgb_val[1], rgb_val[2], 255]);
+                    }
+                    av_st.bg_custom_color_open = false;
+                }
+            }
+            let apply_r = Rect::from_min_size(Pos2::new(pop_r.min.x + 10.0, pop_r.max.y - 26.0), Vec2::new(144.0, 20.0));
+            let apply_resp = ui.interact(apply_r, egui::Id::NULL.with("ed_av_bg_cust_apply"), Sense::click());
+            let cbg = rgb(EditorPalette::BRAND_CYAN);
+            ui.painter().rect_filled(apply_r, CornerRadius::same(4), cbg);
+            cleartype_text.paint_center_w(
+                ui,
+                apply_r.center(),
+                "Apply",
+                10.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0x0E, 0x16, 0x18),
+                cbg,
+            );
+            if apply_resp.clicked() {
+                let [r, g, b] = av_st.custom_bg_rgb;
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    let st = clip
+                        .text_style
+                        .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                    st.ai_avatar_bg = AiAvatarBackground::SolidColor([r, g, b, 255]);
+                }
+                av_st.bg_custom_color_open = false;
+            }
+        });
+}
+
+/// Paints a studio interior backdrop artwork (used inside `Background > Images` and Player).
+pub(super) fn paint_bg_image_thumbnail(
+    painter: &egui::Painter,
+    rect: Rect,
+    spec: &AiAvatarBgImageSpec,
+) {
+    let wall = Color32::from_rgb(spec.wall_rgb[0], spec.wall_rgb[1], spec.wall_rgb[2]);
+    let accent = Color32::from_rgb(spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2]);
+    let floor = Color32::from_rgb(spec.floor_rgb[0], spec.floor_rgb[1], spec.floor_rgb[2]);
+    painter.rect_filled(rect, CornerRadius::same(7), wall);
+    let floor_r = Rect::from_min_max(
+        Pos2::new(rect.min.x, rect.min.y + rect.height() * 0.68),
+        rect.max,
+    );
+    painter.rect_filled(floor_r, CornerRadius::same(4), floor);
+    let win_r = Rect::from_min_size(
+        Pos2::new(rect.min.x + rect.width() * 0.14, rect.min.y + rect.height() * 0.14),
+        Vec2::new(rect.width() * 0.34, rect.height() * 0.42),
+    );
+    painter.rect_filled(win_r, CornerRadius::same(3), accent);
+    let desk_r = Rect::from_min_size(
+        Pos2::new(rect.min.x + rect.width() * 0.56, rect.min.y + rect.height() * 0.48),
+        Vec2::new(rect.width() * 0.32, rect.height() * 0.24),
+    );
+    painter.rect_filled(desk_r, CornerRadius::same(3), floor);
 }
