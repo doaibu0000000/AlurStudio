@@ -958,3 +958,289 @@ impl StickerTreeSelection {
         }
     }
 }
+
+/// Top-level collapsible sections inside the CapCut 10.0 Editor `Effects` left navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectsTreeGroup {
+    Favorites,
+    VideoEffects,
+    BodyEffects,
+}
+
+/// Leaf categories nested under `EffectsTreeGroup::VideoEffects` and `EffectsTreeGroup::BodyEffects`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectsTreeChild {
+    VideoTrending,
+    VideoNewYear,
+    VideoMaltese,
+    VideoButterbear,
+    VideoClassic,
+    VideoMagicCutout,
+    VideoNew,
+    VideoHits,
+    VideoBDuck,
+    VideoIntroAndOutro,
+    VideoWildPics,
+    VideoParty,
+    VideoMotion,
+    VideoMotionDynamic,
+    Video3d,
+    VideoLight,
+    VideoRetro,
+    VideoGlitch,
+    VideoDistortion,
+    VideoDecor,
+    VideoPet,
+    VideoScreen,
+    VideoSparkle,
+    VideoTexture,
+    VideoComics,
+    VideoSplit,
+    VideoGraffiti,
+    VideoCelebrate,
+    BodyTrending,
+    BodyPro,
+    BodyHits,
+    BodyClone,
+    BodyGlowingLines,
+    BodyStroke,
+    BodyHallucination,
+    BodySuperpowers,
+    BodyRole,
+    BodyMood,
+    BodyPortrait,
+    BodyMask,
+    BodySelfie,
+    BodyDark,
+    BodyFunnyFaces,
+    BodyBackground,
+    BodyImage,
+}
+
+impl EffectsTreeGroup {
+    pub const ALL: &'static [Self] = &[Self::Favorites, Self::VideoEffects, Self::BodyEffects];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::VideoEffects => "Video effects",
+            Self::BodyEffects => "Body effects",
+        }
+    }
+
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        !self.children().is_empty()
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [EffectsTreeChild] {
+        match self {
+            Self::Favorites => &[],
+            Self::VideoEffects => &[
+                EffectsTreeChild::VideoTrending,
+                EffectsTreeChild::VideoNewYear,
+                EffectsTreeChild::VideoMaltese,
+                EffectsTreeChild::VideoButterbear,
+                EffectsTreeChild::VideoClassic,
+                EffectsTreeChild::VideoMagicCutout,
+                EffectsTreeChild::VideoNew,
+                EffectsTreeChild::VideoHits,
+                EffectsTreeChild::VideoBDuck,
+                EffectsTreeChild::VideoIntroAndOutro,
+                EffectsTreeChild::VideoWildPics,
+                EffectsTreeChild::VideoParty,
+                EffectsTreeChild::VideoMotion,
+                EffectsTreeChild::VideoMotionDynamic,
+                EffectsTreeChild::Video3d,
+                EffectsTreeChild::VideoLight,
+                EffectsTreeChild::VideoRetro,
+                EffectsTreeChild::VideoGlitch,
+                EffectsTreeChild::VideoDistortion,
+                EffectsTreeChild::VideoDecor,
+                EffectsTreeChild::VideoPet,
+                EffectsTreeChild::VideoScreen,
+                EffectsTreeChild::VideoSparkle,
+                EffectsTreeChild::VideoTexture,
+                EffectsTreeChild::VideoComics,
+                EffectsTreeChild::VideoSplit,
+                EffectsTreeChild::VideoGraffiti,
+                EffectsTreeChild::VideoCelebrate,
+            ],
+            Self::BodyEffects => &[
+                EffectsTreeChild::BodyTrending,
+                EffectsTreeChild::BodyPro,
+                EffectsTreeChild::BodyHits,
+                EffectsTreeChild::BodyClone,
+                EffectsTreeChild::BodyGlowingLines,
+                EffectsTreeChild::BodyStroke,
+                EffectsTreeChild::BodyHallucination,
+                EffectsTreeChild::BodySuperpowers,
+                EffectsTreeChild::BodyRole,
+                EffectsTreeChild::BodyMood,
+                EffectsTreeChild::BodyPortrait,
+                EffectsTreeChild::BodyMask,
+                EffectsTreeChild::BodySelfie,
+                EffectsTreeChild::BodyDark,
+                EffectsTreeChild::BodyFunnyFaces,
+                EffectsTreeChild::BodyBackground,
+                EffectsTreeChild::BodyImage,
+            ],
+        }
+    }
+
+    #[must_use]
+    pub const fn default_child(self) -> Option<EffectsTreeChild> {
+        let kids = self.children();
+        if kids.is_empty() {
+            None
+        } else {
+            Some(kids[0])
+        }
+    }
+}
+
+impl EffectsTreeChild {
+    #[must_use]
+    pub const fn group(self) -> EffectsTreeGroup {
+        match self {
+            Self::VideoTrending
+            | Self::VideoNewYear
+            | Self::VideoMaltese
+            | Self::VideoButterbear
+            | Self::VideoClassic
+            | Self::VideoMagicCutout
+            | Self::VideoNew
+            | Self::VideoHits
+            | Self::VideoBDuck
+            | Self::VideoIntroAndOutro
+            | Self::VideoWildPics
+            | Self::VideoParty
+            | Self::VideoMotion
+            | Self::VideoMotionDynamic
+            | Self::Video3d
+            | Self::VideoLight
+            | Self::VideoRetro
+            | Self::VideoGlitch
+            | Self::VideoDistortion
+            | Self::VideoDecor
+            | Self::VideoPet
+            | Self::VideoScreen
+            | Self::VideoSparkle
+            | Self::VideoTexture
+            | Self::VideoComics
+            | Self::VideoSplit
+            | Self::VideoGraffiti
+            | Self::VideoCelebrate => EffectsTreeGroup::VideoEffects,
+            Self::BodyTrending
+            | Self::BodyPro
+            | Self::BodyHits
+            | Self::BodyClone
+            | Self::BodyGlowingLines
+            | Self::BodyStroke
+            | Self::BodyHallucination
+            | Self::BodySuperpowers
+            | Self::BodyRole
+            | Self::BodyMood
+            | Self::BodyPortrait
+            | Self::BodyMask
+            | Self::BodySelfie
+            | Self::BodyDark
+            | Self::BodyFunnyFaces
+            | Self::BodyBackground
+            | Self::BodyImage => EffectsTreeGroup::BodyEffects,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::VideoTrending | Self::BodyTrending => "Trending",
+            Self::VideoNewYear => "New Year",
+            Self::VideoMaltese => "Maltese",
+            Self::VideoButterbear => "Butterbear",
+            Self::VideoClassic => "Classic",
+            Self::VideoMagicCutout => "Magic cutout",
+            Self::VideoNew => "NEW",
+            Self::VideoHits | Self::BodyHits => "Hits",
+            Self::VideoBDuck => "B.Duck",
+            Self::VideoIntroAndOutro => "Intro & Outro",
+            Self::VideoWildPics => "Wild Pics",
+            Self::VideoParty => "Party",
+            Self::VideoMotion | Self::VideoMotionDynamic => "Motion",
+            Self::Video3d => "3D",
+            Self::VideoLight => "Light",
+            Self::VideoRetro => "Retro",
+            Self::VideoGlitch => "Glitch",
+            Self::VideoDistortion => "Distortion",
+            Self::VideoDecor => "Decor",
+            Self::VideoPet => "Pet",
+            Self::VideoScreen => "Screen",
+            Self::VideoSparkle => "Sparkle",
+            Self::VideoTexture => "Texture",
+            Self::VideoComics => "Comics",
+            Self::VideoSplit => "Split",
+            Self::VideoGraffiti => "Graffiti",
+            Self::VideoCelebrate => "Celebrate",
+            Self::BodyPro => "Pro",
+            Self::BodyClone => "Clone",
+            Self::BodyGlowingLines => "Glowing lines",
+            Self::BodyStroke => "Stroke",
+            Self::BodyHallucination => "Hallucination",
+            Self::BodySuperpowers => "Superpowers",
+            Self::BodyRole => "Role",
+            Self::BodyMood => "Mood",
+            Self::BodyPortrait => "Portrait",
+            Self::BodyMask => "Mask",
+            Self::BodySelfie => "Selfie",
+            Self::BodyDark => "Dark",
+            Self::BodyFunnyFaces => "Funny faces",
+            Self::BodyBackground => "Background",
+            Self::BodyImage => "Image",
+        }
+    }
+
+    /// Optional CapCut sidebar accent dot/sparkle color (`New Year`, `Magic cutout`, `NEW`, `Pro`).
+    #[must_use]
+    pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::VideoNewYear => Some([192, 114, 246]),
+            Self::VideoMagicCutout => Some([0, 198, 224]),
+            Self::VideoNew => Some([0, 196, 224]),
+            Self::BodyPro => Some([168, 116, 244]),
+            _ => None,
+        }
+    }
+}
+
+/// Active selection inside the CapCut 10.0 Editor `Effects` left navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectsTreeSelection {
+    Favorites,
+    GroupChild(EffectsTreeGroup, EffectsTreeChild),
+}
+
+impl Default for EffectsTreeSelection {
+    fn default() -> Self {
+        Self::GroupChild(EffectsTreeGroup::VideoEffects, EffectsTreeChild::VideoTrending)
+    }
+}
+
+impl EffectsTreeSelection {
+    #[must_use]
+    pub const fn group(self) -> EffectsTreeGroup {
+        match self {
+            Self::Favorites => EffectsTreeGroup::Favorites,
+            Self::GroupChild(group, _) => group,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::GroupChild(_, child) => child.label(),
+        }
+    }
+}

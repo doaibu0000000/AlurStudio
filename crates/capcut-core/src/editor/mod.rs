@@ -71,4 +71,26 @@ mod tests {
         assert_eq!(StickerTreeSelection::default().display_label(), "Trending");
         assert!(StickerTreeChild::StickersNew.category_accent_rgb().is_some());
     }
+
+    #[test]
+    fn effects_tab_tree_groups_and_children_match_capcut_10() {
+        assert_eq!(EffectsTreeGroup::ALL.len(), 3);
+        assert!(!EffectsTreeGroup::Favorites.has_children());
+        assert_eq!(EffectsTreeGroup::VideoEffects.children().len(), 28);
+        assert_eq!(EffectsTreeGroup::BodyEffects.children().len(), 17);
+        assert_eq!(
+            EffectsTreeSelection::default(),
+            EffectsTreeSelection::GroupChild(
+                EffectsTreeGroup::VideoEffects,
+                EffectsTreeChild::VideoTrending,
+            )
+        );
+        assert_eq!(EffectsTreeSelection::default().display_label(), "Trending");
+        assert_eq!(
+            EffectsTreeChild::VideoMagicCutout.group(),
+            EffectsTreeGroup::VideoEffects
+        );
+        assert_eq!(EffectsTreeChild::BodyImage.group(), EffectsTreeGroup::BodyEffects);
+        assert!(EffectsTreeChild::VideoNewYear.category_accent_rgb().is_some());
+    }
 }
