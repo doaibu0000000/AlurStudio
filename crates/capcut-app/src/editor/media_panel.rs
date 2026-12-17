@@ -6013,15 +6013,53 @@ pub(super) fn show_text_panel_content(
                                 StrokeKind::Inside,
                             );
                         }
-                        cleartype_text.paint_center_w(
-                            ui,
-                            Pos2::new(cr.center().x.round(), (cr.center().y - 6.0).round()),
-                            "Text",
-                            13.0,
-                            if preset.style.bold { CtWeight::SemiBold } else { CtWeight::Regular },
-                            Color32::WHITE,
-                            card_bg,
-                        );
+                        let preview_center = Pos2::new(cr.center().x.round(), (cr.center().y - 6.0).round());
+                        if let Some(b_spec) = preset
+                            .style
+                            .bubble_style_index
+                            .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
+                        {
+                            let b_rect = Rect::from_center_size(
+                                preview_center,
+                                Vec2::new(card_w - 22.0, 28.0),
+                            );
+                            super::text_bubble_ui::paint_bubble_shape(
+                                ui.painter(),
+                                b_rect,
+                                b_spec,
+                                0.0,
+                                preview_center,
+                                1.0,
+                            );
+                        }
+                        if let Some(fx_spec) = preset
+                            .style
+                            .text_effect_index
+                            .and_then(|i| ::timeline::TEXT_EFFECT_PRESETS.get(i))
+                        {
+                            let plan = super::text_effects_ui::text_effect_render_plan(fx_spec, 0.72, 1.0);
+                            let font = egui::FontId::new(14.5, egui::FontFamily::Proportional);
+                            super::text_effects_ui::paint_centered_text_with_effect_plan(
+                                ui.painter(),
+                                preview_center,
+                                Vec2::new(22.0, 10.0),
+                                &font,
+                                "Text",
+                                &plan,
+                            );
+                        } else {
+                            let [tr, tg, tb, ta] = preset.style.color_rgba;
+                            let txt_col = Color32::from_rgba_unmultiplied(tr, tg, tb, ta);
+                            cleartype_text.paint_center_w(
+                                ui,
+                                preview_center,
+                                "Text",
+                                13.0,
+                                if preset.style.bold { CtWeight::SemiBold } else { CtWeight::Regular },
+                                txt_col,
+                                card_bg,
+                            );
+                        }
                         cleartype_text.paint_center_w(
                             ui,
                             Pos2::new(cr.center().x.round(), (cr.max.y - 16.0).round()),
