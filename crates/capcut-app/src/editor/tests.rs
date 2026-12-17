@@ -17116,6 +17116,116 @@ fn capcut_10_audio_seed_generator_showcase_model_and_history_works() {
 }
 
 #[test]
+fn capcut_10_audio_copyright_check_empty_passed_and_flagged_works() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioCopyright", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.click_audio_group(capcut_core::editor::AudioTreeGroup::Copyright);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_y = panel_rect.min.y + 42.0;
+    let chk_pos = Pos2::new(panel_rect.max.x - 12.0 - 46.0, content_min_y + 12.0 + 56.0);
+
+    // 1. Empty timeline -> emits CapCut soundless error banner & NoSoundOnTimeline state.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, chk_pos);
+    assert_eq!(
+        ui_st.status_toast.as_ref().map(|(m, _)| m.as_str()),
+        Some("Couldn't run copyright check for video without sound")
+    );
+    let out1 = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert_eq!(
+        out1.and_then(|s| s.copyright_last_outcome),
+        Some(::timeline::AudioCopyrightOutcome::NoSoundOnTimeline)
+    );
+
+    // 2. Commercial-free track added -> check passes cleanly.
+    assert!(st
+        .add_recorded_voiceover(
+            "C:/tmp/vh.wav".to_owned(),
+            "Vibrant Horizons.wav".to_owned(),
+            8.0,
+            0.0,
+            "12:00:00".to_owned(),
+        )
+        .is_some());
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, chk_pos);
+    let out2 = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert_eq!(
+        out2.and_then(|s| s.copyright_last_outcome),
+        Some(::timeline::AudioCopyrightOutcome::Passed { checked_clips: 1 })
+    );
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
