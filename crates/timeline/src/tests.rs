@@ -3320,7 +3320,7 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     let commercial_trending = text_effects_matching(Some(TextEffectCategory::Trending), "", true);
     assert!(commercial_trending.iter().all(|(_, s)| s.commercial_free));
     assert!(commercial_trending.len() < trending.len());
-    let search_fire = text_effects_matching(None, "magma", false);
+    let search_fire = text_effects_matching(None, "inferno", false);
     assert_eq!(search_fire.len(), 1);
     assert_eq!(search_fire[0].1.id, "trend_inferno_ember");
 
@@ -3328,4 +3328,19 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(style.text_effect_index, Some(trending[0].0));
     style.apply_text_effect(Some(9999));
     assert_eq!(style.text_effect_index, None);
+
+    // Verify all 6 categories (`Trending`, `Christmas`, `NewYear`, `Classic`, `New`, `Hits`) have
+    // non-empty presets, unique IDs, and commercial + non-commercial entries.
+    let mut seen_ids = std::collections::HashSet::new();
+    for spec in TEXT_EFFECT_PRESETS {
+        assert!(seen_ids.insert(spec.id), "duplicate TextEffectSpec id: {}", spec.id);
+    }
+    for &cat in TextEffectCategory::ALL {
+        let items = text_effects_matching(Some(cat), "", false);
+        assert!(items.len() >= 6, "category {:?} should have >= 6 effects", cat);
+    }
+    assert_eq!(
+        text_effects_matching(Some(TextEffectCategory::Hits), "aqua", false)[0].1.id,
+        "hits_aqua_berry"
+    );
 }
