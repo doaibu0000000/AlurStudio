@@ -1219,6 +1219,12 @@ fn text_tab_tree_defaults_and_navigation_match_capcut_10() {
     );
     assert!(!TextTreeGroup::AddText.has_children());
     assert!(TextTreeGroup::Yours.has_children());
+    let yours_labels: Vec<&str> = TextTreeGroup::Yours
+        .children()
+        .iter()
+        .map(|c| c.label())
+        .collect();
+    assert_eq!(yours_labels, vec!["Favorites", "Presets", "AI fonts"]);
     assert!(TextTreeGroup::TextEffects.has_children());
     assert!(TextTreeGroup::TextTemplate.has_children());
     assert!(!TextTreeGroup::AutoCaptions.has_children());
