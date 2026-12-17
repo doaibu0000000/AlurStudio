@@ -607,7 +607,7 @@ fn load_processed_photo_texture(
 }
 
 /// Extracts raw grayscale frames `(width × height)` from a video file using FFmpeg.
-fn extract_grayscale_frames(
+pub(super) fn extract_grayscale_frames(
     src_path: &str,
     trim_in: f64,
     dur: f64,

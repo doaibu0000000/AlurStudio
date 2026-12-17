@@ -13400,3 +13400,91 @@ fn capcut_10_text_tracking_player_roi_gizmo_renders_and_drags() {
         "dragging Track Target ROI must update normalized cx/cy (init={init_roi:?}, moved={moved_roi:?})"
     );
 }
+
+#[test]
+fn capcut_10_text_tracking_start_worker_applies_keyframes_and_status() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTrackingWorker", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 2; // `Tracking`
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_motion_tracking_mode(::timeline::TextTrackingMode::MotionTracking);
+    }
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let opt_y = (body_top + 18.0).round() + 14.0 + 18.0 + 66.0 + 30.0 + 14.0 + 22.0 + 16.0;
+    let btn_y = opt_y + 28.0;
+    let start_pos = Pos2::new(left_x + 40.0, btn_y + 12.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![egui::Event::PointerMoved(start_pos)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.01,
+        vec![
+            egui::Event::PointerMoved(start_pos),
+            egui::Event::PointerButton {
+                pos: start_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.02,
+        vec![
+            egui::Event::PointerMoved(start_pos),
+            egui::Event::PointerButton {
+                pos: start_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+
+    let ts = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style);
+    assert!(ts.tracking_applied, "Start tracking must commit keyframes and set tracking_applied");
+    assert!(ts.tracking_keyframes.len() >= 4, "Start tracking must emit multiple tracking keyframes");
+}

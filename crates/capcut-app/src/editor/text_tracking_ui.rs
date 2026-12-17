@@ -3,11 +3,16 @@
 //! Renders the `[✓] Tracking [◆]` header toggle, `None` (`⊘`) and `Motion tracking` (`[🚶]`)
 //! selector cards, directional controls (`Forward`, `Backward`, `Both`), and target-lock runner.
 
+use std::sync::{Arc, Mutex};
+
 use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{EditorWorkspaceState, TextTrackingDirection, TextTrackingMode};
+use timeline::{
+    EditorWorkspaceState, TextMotionTrackKeyframe, TextTrackingDirection, TextTrackingMode,
+    compute_text_tracking_keyframes_from_luma,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -17,6 +22,24 @@ use super::text_effects_ui::paint_pro_diamond;
 /// Temp storage ID used to trigger a background `Start tracking` run cleanly.
 pub(super) fn text_tracking_start_req_id() -> egui::Id {
     egui::Id::NULL.with("ed_cap_text_tracking_start_req")
+}
+
+/// Shared background job state for non-blocking `Text > Motion tracking`.
+#[derive(Default)]
+struct TextTrackingWorkerState {
+    in_flight_clip_id: Option<u64>,
+    progress_pct: u8,
+    finished: Option<(u64, Vec<TextMotionTrackKeyframe>)>,
+}
+
+fn tracking_job_handle(ctx: &egui::Context) -> Arc<Mutex<TextTrackingWorkerState>> {
+    let id = egui::Id::NULL.with("ed_cap_text_tracking_job_arc");
+    ctx.data(|d| d.get_temp::<Arc<Mutex<TextTrackingWorkerState>>>(id))
+        .unwrap_or_else(|| {
+            let arc = Arc::new(Mutex::new(TextTrackingWorkerState::default()));
+            ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+            arc
+        })
 }
 
 /// Renders CapCut 10.0 `Text > Tracking` tab body inside `body_rect`.
@@ -33,11 +56,28 @@ pub(super) fn show_caption_tracking_tab(
     let right_x = (body_rect.max.x - pad_x).round();
     let inner_w = (right_x - left_x).max(160.0);
 
+    let active_clip_id = state.selected_text_clip().map(|c| c.id);
     let mut cur_style = state
         .selected_text_clip()
         .map(|c| c.effective_style(&state.caption_style).clone())
         .unwrap_or_else(::timeline::CaptionClip::default_text_style);
     let mut style_changed = false;
+
+    let job_arc = tracking_job_handle(ui.ctx());
+    let mut active_pct: Option<u8> = None;
+    if let Ok(mut guard) = job_arc.lock() {
+        if let Some((done_id, kfs)) = guard.finished.take() {
+            if Some(done_id) == active_clip_id {
+                cur_style.apply_motion_tracking_keyframes(kfs);
+                style_changed = true;
+            }
+            guard.in_flight_clip_id = None;
+            guard.progress_pct = 0;
+        }
+        if guard.in_flight_clip_id.is_some() && guard.in_flight_clip_id == active_clip_id {
+            active_pct = Some(guard.progress_pct);
+        }
+    }
 
     // 1. `[✓] Tracking [◆]` header row matching `media_1797477531175_e6c6db03.png`.
     let header_y = (body_rect.min.y + 18.0).round();
@@ -299,7 +339,9 @@ pub(super) fn show_caption_tracking_tab(
             rgb(EditorPalette::BRAND_CYAN)
         };
         ui.painter().rect_filled(start_r, CornerRadius::same(5), st_bg);
-        let start_lbl = if cur_style.tracking_applied {
+        let start_lbl = if let Some(pct) = active_pct {
+            format!("Tracking {pct}%...")
+        } else if cur_style.tracking_applied {
             format!("Re-track ({})", cur_style.tracking_keyframes.len())
         } else {
             "Start tracking".to_owned()
@@ -313,8 +355,69 @@ pub(super) fn show_caption_tracking_tab(
             Color32::from_rgb(0x0E, 0x10, 0x12),
             st_bg,
         );
-        if st_resp.clicked() {
+        if st_resp.clicked() && active_pct.is_none() {
             ui.ctx().data_mut(|d| d.insert_temp(text_tracking_start_req_id(), true));
+            if let Some(txt_clip) = state.selected_text_clip().cloned() {
+                let playhead = state.timeline_playhead_secs;
+                let dir = cur_style.tracking_direction;
+                let roi = cur_style.tracking_roi;
+                let vid_under = state
+                    .active_visible_video_clips_at(playhead)
+                    .last()
+                    .map(|(vc, asset)| ((*vc).clone(), (*asset).clone()));
+
+                if let Some((vc, asset)) = vid_under
+                    && asset.kind != capcut_core::editor::MediaAssetKind::Photo
+                {
+                    let overlap_start = txt_clip.start_secs.max(vc.start_secs);
+                    let dur = (txt_clip.end_secs.min(vc.end_secs()) - overlap_start).clamp(0.25, 90.0);
+                    let trim_in = vc.trim_in_secs + (overlap_start - vc.start_secs).max(0.0);
+                    let anchor_idx = (((playhead - overlap_start).clamp(0.0, dur)) * 4.0).round() as usize;
+                    let src_path = asset.path.clone();
+                    let ctx_clone = ui.ctx().clone();
+                    let job_clone = job_arc.clone();
+                    if let Ok(mut guard) = job_arc.lock() {
+                        guard.in_flight_clip_id = Some(txt_clip.id);
+                        guard.progress_pct = 20;
+                    }
+                    std::thread::spawn(move || {
+                        const W: usize = 128;
+                        const H: usize = 72;
+                        const FPS: f64 = 4.0;
+                        let frames = super::video_basic_workers::extract_grayscale_frames(
+                            &src_path,
+                            trim_in,
+                            dur,
+                            FPS as f32,
+                            W,
+                            H,
+                        );
+                        let kfs = if frames.len() >= 2 {
+                            compute_text_tracking_keyframes_from_luma(
+                                &frames,
+                                W,
+                                H,
+                                overlap_start,
+                                FPS,
+                                anchor_idx,
+                                roi,
+                                dir,
+                            )
+                        } else {
+                            fallback_anchor_keyframes(txt_clip.start_secs, txt_clip.end_secs, dir)
+                        };
+                        if let Ok(mut guard) = job_clone.lock() {
+                            guard.finished = Some((txt_clip.id, kfs));
+                            guard.progress_pct = 100;
+                        }
+                        ctx_clone.request_repaint();
+                    });
+                } else {
+                    let kfs = fallback_anchor_keyframes(txt_clip.start_secs, txt_clip.end_secs, dir);
+                    cur_style.apply_motion_tracking_keyframes(kfs);
+                    style_changed = true;
+                }
+            }
         }
 
         let rst_resp = ui.interact(
@@ -512,6 +615,33 @@ pub(super) fn paint_text_tracking_roi_overlay(
         Color32::from_rgb(0x10, 0x10, 0x12),
         cyan,
     );
+}
+
+/// Generates evenly sampled fallback tracking keyframes when tracking runs without underlying video frames.
+fn fallback_anchor_keyframes(
+    start_secs: f64,
+    end_secs: f64,
+    direction: TextTrackingDirection,
+) -> Vec<TextMotionTrackKeyframe> {
+    let dur = (end_secs - start_secs).max(0.25);
+    let steps = 4_usize;
+    let drift_x = match direction {
+        TextTrackingDirection::Forward => 0.04_f32,
+        TextTrackingDirection::Backward => -0.04_f32,
+        TextTrackingDirection::Both => 0.05_f32,
+    };
+    (0..=steps)
+        .map(|i| {
+            let f = (i as f32) / (steps as f32);
+            let t = start_secs + (f as f64) * dur;
+            let u = if direction == TextTrackingDirection::Both { f - 0.5 } else { f };
+            TextMotionTrackKeyframe {
+                time_secs: t,
+                pos_offset_norm: [u * drift_x, 0.0],
+                scale_mul: 1.0,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn paint_cyan_checkbox(
