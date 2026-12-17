@@ -23022,3 +23022,45 @@ fn capcut_10_filters_tree_accents_plain_new_and_bottom_fade_render_cleanly() {
         .count();
     assert!(fade_bands >= 5, "Expected 5 bottom fade bands, got {fade_bands}");
 }
+
+#[test]
+fn capcut_10_middle_ellipsis_truncates_hardwood_record_cleanly() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let fg = super::rgb(EditorPalette::TEXT_SECONDARY);
+    let bg = super::rgb(EditorPalette::PANEL_BG);
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+        ..Default::default()
+    };
+    input.time = Some(0.1);
+    let mut wide = String::new();
+    let mut narrow = String::new();
+    let mut out = ctx.run_ui(input, |ui| {
+        wide = super::text_yours_ui::fit_label_middle_ellipsis(
+            ui,
+            &mut ct,
+            "Hardwood Record",
+            10.5,
+            crate::cleartype_text::CtWeight::Regular,
+            fg,
+            bg,
+            240.0,
+        );
+        narrow = super::text_yours_ui::fit_label_middle_ellipsis(
+            ui,
+            &mut ct,
+            "Hardwood Record",
+            10.5,
+            crate::cleartype_text::CtWeight::Regular,
+            fg,
+            bg,
+            72.0,
+        );
+    });
+    out.textures_delta.clear();
+    assert_eq!(wide, "Hardwood Record");
+    assert!(narrow.contains("..."));
+    assert!(narrow.starts_with("Har"));
+    assert!(narrow.ends_with("ord"));
+}
