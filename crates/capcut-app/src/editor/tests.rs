@@ -14935,3 +14935,108 @@ fn capcut_10_text_ai_avatar_card_selection_and_expand_collapse_work() {
         .active_category;
     assert_eq!(cat, ::timeline::AiAvatarCategory::MyAvatars);
 }
+
+#[test]
+fn capcut_10_text_ai_avatar_frame_toggle_and_modes_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiAvatarFrame", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 4; // `AI avatars`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let sep_y = (body_top + 14.0 + 28.0).round();
+    let ai_hdr_y = sep_y + 10.0;
+
+    // 1. Collapse `AI avatar` section so `Frame` sits right below it, then expand `Frame`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 30.0, ai_hdr_y + 10.0));
+    let frame_hdr_y = (ai_hdr_y + 20.0 + 8.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + 28.0, frame_hdr_y + 10.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .frame_expanded
+    );
+
+    // 2. Click `Circle frame` (4th card on `Frame` row).
+    let cw = ((inner_w - 24.0) / 4.0).floor();
+    let cards_y = frame_hdr_y + 24.0;
+    let circle_c = Pos2::new(left_x + 3.0 * (cw + 8.0) + cw * 0.5, cards_y + 24.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, circle_c);
+    let frame_mode = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .ai_avatar_frame;
+    assert_eq!(frame_mode, ::timeline::AiAvatarFrameMode::CircleFrame);
+}

@@ -11,8 +11,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    AI_AVATAR_CATEGORIES, AiAvatarCategory, AiAvatarPresetSpec, EditorWorkspaceState,
-    filter_ai_avatars_by_category,
+    AI_AVATAR_CATEGORIES, AI_AVATAR_PRESETS, AiAvatarCategory, AiAvatarFrameMode,
+    AiAvatarPresetSpec, EditorWorkspaceState, filter_ai_avatars_by_category, find_ai_avatar,
 };
 
 use crate::app::rgb;
@@ -38,6 +38,7 @@ pub(super) struct TextAiAvatarUiState {
     pub category_scroll_x: f32,
     pub category_drawer_open: bool,
     pub grid_expanded: bool,
+    pub frame_expanded: bool,
     pub downloaded_ids: HashSet<String>,
     pub grid_scroll_y: f32,
 }
@@ -51,6 +52,7 @@ impl Default for TextAiAvatarUiState {
             category_scroll_x: 0.0,
             category_drawer_open: false,
             grid_expanded: false,
+            frame_expanded: false,
             downloaded_ids: HashSet::new(),
             grid_scroll_y: 0.0,
         }
@@ -280,7 +282,7 @@ pub(super) fn show_caption_ai_avatar_tab(
                 );
             }
 
-            // 2. Scrollable sections area below category strip (`AI avatar` 3-column grid + expand chevron).
+            // 2. Scrollable sections area below category strip (`AI avatar` grid + `Frame` section).
             let grid_viewport = Rect::from_min_max(
                 Pos2::new(left_x, (row_y + 34.0).round()),
                 Pos2::new(right_x, (footer_rect.min.y - 6.0).max(row_y + 90.0)),
@@ -294,6 +296,30 @@ pub(super) fn show_caption_ai_avatar_tab(
                 cleartype_text,
                 panel_bg,
             );
+        } else {
+            let collapsed_vp = Rect::from_min_max(
+                Pos2::new(left_x, (hdr_r.max.y + 8.0).round()),
+                Pos2::new(right_x, (footer_rect.min.y - 6.0).max(hdr_r.max.y + 60.0)),
+            );
+            let mut next_y = collapsed_vp.min.y - av_st.grid_scroll_y;
+            next_y = paint_frame_section(
+                ui,
+                collapsed_vp,
+                next_y,
+                inner_w,
+                state,
+                &mut av_st,
+                cleartype_text,
+                panel_bg,
+            );
+            let max_s = (next_y + av_st.grid_scroll_y - collapsed_vp.max.y + 12.0).max(0.0);
+            if ui.rect_contains_pointer(collapsed_vp) {
+                let wy = ui.input(|i| i.smooth_scroll_delta.y);
+                if wy.abs() > 0.1 {
+                    av_st.grid_scroll_y = (av_st.grid_scroll_y - wy * 0.85).clamp(0.0, max_s);
+                }
+            }
+            av_st.grid_scroll_y = av_st.grid_scroll_y.clamp(0.0, max_s);
         }
     } else {
         cleartype_text.paint_left_center_w(
@@ -487,9 +513,6 @@ fn paint_ai_avatar_choose_body(
     let presets = filter_ai_avatars_by_category(av_st.active_category);
     let show_create_card = av_st.active_category == AiAvatarCategory::Trending;
     let total_cards = presets.len() + usize::from(show_create_card);
-    if total_cards == 0 {
-        return;
-    }
 
     let col_gap = 8.0_f32;
     let row_gap = 10.0_f32;
@@ -503,9 +526,18 @@ fn paint_ai_avatar_choose_body(
         all_rows.min(2)
     };
 
-    let grid_h = (visible_rows as f32) * cell_h + ((visible_rows.saturating_sub(1)) as f32) * row_gap;
+    let grid_h = if total_cards == 0 {
+        0.0
+    } else {
+        (visible_rows as f32) * cell_h + ((visible_rows.saturating_sub(1)) as f32) * row_gap
+    };
     let exp_btn_h = if all_rows > 2 { 22.0 } else { 0.0 };
-    let total_h = grid_h + exp_btn_h + 8.0;
+
+    // Estimate height including Frame section so wheel scroll covers Frame cards cleanly.
+    let frame_col_w = ((inner_w - 24.0) / 4.0).floor().max(46.0);
+    let frame_card_h = (frame_col_w * 1.32).round();
+    let frame_h = 26.0 + if av_st.frame_expanded { frame_card_h + 26.0 } else { 6.0 };
+    let total_h = grid_h + exp_btn_h + 10.0 + frame_h + 10.0;
     let max_scroll = (total_h - viewport.height()).max(0.0);
     if ui.rect_contains_pointer(viewport) {
         let wy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -522,122 +554,137 @@ fn paint_ai_avatar_choose_body(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(viewport), |ui| {
         ui.set_clip_rect(viewport);
-        let max_slots = visible_rows * 3;
-        for slot in 0..total_cards.min(max_slots) {
-            let col = slot % 3;
-            let row = slot / 3;
-            let cx = (viewport.min.x + (col as f32) * (col_w + col_gap)).round();
-            let cy = (viewport.min.y + (row as f32) * (cell_h + row_gap) - av_st.grid_scroll_y).round();
-            let card_r = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(col_w, thumb_h));
-            let label_y = (card_r.max.y + 9.0).round();
-            if cy + cell_h < viewport.min.y || cy > viewport.max.y {
-                continue;
-            }
-            let hit = card_r.intersect(viewport);
-            let resp = ui.interact(
-                hit,
-                egui::Id::NULL.with(("ed_av_card", av_st.active_category as u8, slot)),
-                Sense::click(),
-            );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
+        if total_cards > 0 {
+            let max_slots = visible_rows * 3;
+            for slot in 0..total_cards.min(max_slots) {
+                let col = slot % 3;
+                let row = slot / 3;
+                let cx = (viewport.min.x + (col as f32) * (col_w + col_gap)).round();
+                let cy = (viewport.min.y + (row as f32) * (cell_h + row_gap) - av_st.grid_scroll_y).round();
+                let card_r = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(col_w, thumb_h));
+                let label_y = (card_r.max.y + 9.0).round();
+                if cy + cell_h < viewport.min.y || cy > viewport.max.y {
+                    continue;
+                }
+                let hit = card_r.intersect(viewport);
+                let resp = ui.interact(
+                    hit,
+                    egui::Id::NULL.with(("ed_av_card", av_st.active_category as u8, slot)),
+                    Sense::click(),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
 
-            if show_create_card && slot == 0 {
-                let cbg = if resp.hovered() {
-                    Color32::from_rgb(0x34, 0x34, 0x39)
-                } else {
-                    Color32::from_rgb(0x2B, 0x2B, 0x30)
-                };
-                ui.painter().rect_filled(card_r, CornerRadius::same(8), cbg);
-                paint_add_portrait_glyph(ui.painter(), card_r.center(), Color32::from_rgb(0xE2, 0xE2, 0xE8));
-                cleartype_text.paint_center_w(
+                if show_create_card && slot == 0 {
+                    let cbg = if resp.hovered() {
+                        Color32::from_rgb(0x34, 0x34, 0x39)
+                    } else {
+                        Color32::from_rgb(0x2B, 0x2B, 0x30)
+                    };
+                    ui.painter().rect_filled(card_r, CornerRadius::same(8), cbg);
+                    paint_add_portrait_glyph(ui.painter(), card_r.center(), Color32::from_rgb(0xE2, 0xE2, 0xE8));
+                    cleartype_text.paint_center_w(
+                        ui,
+                        Pos2::new(card_r.center().x, label_y),
+                        "Create",
+                        10.0,
+                        CtWeight::Regular,
+                        Color32::from_rgb(0xD8, 0xD8, 0xDE),
+                        panel_bg,
+                    );
+                    if resp.clicked() {
+                        clicked_create = true;
+                    }
+                    continue;
+                }
+
+                let preset_idx = slot - usize::from(show_create_card);
+                let preset = presets[preset_idx];
+                let is_sel = selected_id.as_deref() == Some(preset.id);
+                let is_dl = av_st.downloaded_ids.contains(preset.id) || is_sel;
+
+                paint_avatar_portrait(ui.painter(), card_r, preset, false);
+                if !is_dl {
+                    let dl_c = Pos2::new(card_r.max.x - 13.0, card_r.max.y - 13.0);
+                    ui.painter().circle_filled(dl_c, 9.0, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
+                    paint_download_badge(ui.painter(), dl_c);
+                }
+                if is_sel {
+                    ui.painter().rect_stroke(
+                        card_r,
+                        CornerRadius::same(8),
+                        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                        StrokeKind::Inside,
+                    );
+                } else if resp.hovered() {
+                    ui.painter().rect_stroke(
+                        card_r,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0, Color32::from_rgb(0x78, 0x78, 0x82)),
+                        StrokeKind::Inside,
+                    );
+                }
+
+                let fitted_name = truncate_label(ui, cleartype_text, preset.name, 10.0, col_w - 2.0, panel_bg);
+                cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(card_r.center().x, label_y),
-                    "Create",
+                    Pos2::new(cx, label_y),
+                    &fitted_name,
                     10.0,
                     CtWeight::Regular,
-                    Color32::from_rgb(0xD8, 0xD8, 0xDE),
+                    if is_sel { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
                     panel_bg,
                 );
                 if resp.clicked() {
-                    clicked_create = true;
+                    clicked_preset = Some(preset.id);
                 }
-                continue;
             }
 
-            let preset_idx = slot - usize::from(show_create_card);
-            let preset = presets[preset_idx];
-            let is_sel = selected_id.as_deref() == Some(preset.id);
-            let is_dl = av_st.downloaded_ids.contains(preset.id) || is_sel;
-
-            paint_avatar_portrait(ui.painter(), card_r, preset, false);
-            if !is_dl {
-                let dl_c = Pos2::new(card_r.max.x - 13.0, card_r.max.y - 13.0);
-                ui.painter().circle_filled(dl_c, 9.0, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
-                paint_download_badge(ui.painter(), dl_c);
-            }
-            if is_sel {
-                ui.painter().rect_stroke(
-                    card_r,
-                    CornerRadius::same(8),
-                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
-                    StrokeKind::Inside,
+            if all_rows > 2 {
+                let chev_y = (viewport.min.y + grid_h + 2.0 - av_st.grid_scroll_y).round();
+                let chev_r = Rect::from_center_size(
+                    Pos2::new(viewport.center().x, chev_y + 8.0),
+                    Vec2::new(36.0, 18.0),
                 );
-            } else if resp.hovered() {
-                ui.painter().rect_stroke(
-                    card_r,
-                    CornerRadius::same(8),
-                    Stroke::new(1.0, Color32::from_rgb(0x78, 0x78, 0x82)),
-                    StrokeKind::Inside,
-                );
-            }
-
-            let fitted_name = truncate_label(ui, cleartype_text, preset.name, 10.0, col_w - 2.0, panel_bg);
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(cx, label_y),
-                &fitted_name,
-                10.0,
-                CtWeight::Regular,
-                if is_sel { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
-                panel_bg,
-            );
-            if resp.clicked() {
-                clicked_preset = Some(preset.id);
-            }
-        }
-
-        if all_rows > 2 {
-            let chev_y = (viewport.min.y + grid_h + 2.0 - av_st.grid_scroll_y).round();
-            let chev_r = Rect::from_center_size(
-                Pos2::new(viewport.center().x, chev_y + 8.0),
-                Vec2::new(36.0, 18.0),
-            );
-            if chev_r.max.y >= viewport.min.y && chev_r.min.y <= viewport.max.y {
-                let cresp = ui.interact(
-                    chev_r.intersect(viewport),
-                    egui::Id::NULL.with("ed_av_grid_expand_btn"),
-                    Sense::click(),
-                );
-                if cresp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                }
-                paint_drawer_chevron(
-                    ui.painter(),
-                    chev_r.center(),
-                    av_st.grid_expanded,
+                if chev_r.max.y >= viewport.min.y && chev_r.min.y <= viewport.max.y {
+                    let cresp = ui.interact(
+                        chev_r.intersect(viewport),
+                        egui::Id::NULL.with("ed_av_grid_expand_btn"),
+                        Sense::click(),
+                    );
                     if cresp.hovered() {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgb(0xB8, 0xB8, 0xC2)
-                    },
-                );
-                if cresp.clicked() {
-                    toggle_expand = true;
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    paint_drawer_chevron(
+                        ui.painter(),
+                        chev_r.center(),
+                        av_st.grid_expanded,
+                        if cresp.hovered() {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_rgb(0xB8, 0xB8, 0xC2)
+                        },
+                    );
+                    if cresp.clicked() {
+                        toggle_expand = true;
+                    }
                 }
             }
         }
+
+        // Collapsible `Frame` section directly below AI avatar grid (`ins_004.png`, `ins_066.png`, `ins_067.png`).
+        let frame_start_y = (viewport.min.y + grid_h + exp_btn_h + 8.0 - av_st.grid_scroll_y).round();
+        let _next_y = paint_frame_section(
+            ui,
+            viewport,
+            frame_start_y,
+            inner_w,
+            state,
+            av_st,
+            cleartype_text,
+            panel_bg,
+        );
     });
 
     if clicked_create {
@@ -648,6 +695,208 @@ fn paint_ai_avatar_choose_body(
         apply_selected_ai_avatar(state, pid);
     } else if toggle_expand {
         av_st.grid_expanded = !av_st.grid_expanded;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_frame_section(
+    ui: &mut egui::Ui,
+    viewport: Rect,
+    start_y: f32,
+    inner_w: f32,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) -> f32 {
+    let hdr_r = Rect::from_min_size(Pos2::new(viewport.min.x, start_y), Vec2::new(72.0, 20.0));
+    if hdr_r.max.y >= viewport.min.y && hdr_r.min.y <= viewport.max.y {
+        let resp = ui.interact(
+            hdr_r.intersect(viewport),
+            egui::Id::NULL.with("ed_av_frame_sec_hdr"),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let col = if av_st.frame_expanded || resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xCC, 0xCC, 0xD2)
+        };
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(hdr_r.min.x, hdr_r.center().y),
+            "Frame",
+            11.5,
+            CtWeight::SemiBold,
+            col,
+            panel_bg,
+        );
+        let tw = cleartype_text.measure_width(ui, "Frame", 11.5, CtWeight::SemiBold, col, panel_bg);
+        paint_drawer_chevron(
+            ui.painter(),
+            Pos2::new(hdr_r.min.x + tw + 10.0, hdr_r.center().y),
+            av_st.frame_expanded,
+            col,
+        );
+        if resp.hovered() {
+            let tip_pos = Pos2::new(hdr_r.min.x + tw + 14.0, hdr_r.max.y + 4.0);
+            let tip_bg = Color32::from_rgb(0x20, 0x20, 0x23);
+            let tip_r = Rect::from_min_size(tip_pos, Vec2::new(40.0, 20.0));
+            ui.painter().rect_filled(tip_r, CornerRadius::same(4), tip_bg);
+            ui.painter().rect_stroke(
+                tip_r,
+                CornerRadius::same(4),
+                Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x43)),
+                StrokeKind::Inside,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                tip_r.center(),
+                if av_st.frame_expanded { "Hide" } else { "Show" },
+                10.0,
+                CtWeight::Regular,
+                Color32::WHITE,
+                tip_bg,
+            );
+        }
+        if resp.clicked() {
+            av_st.frame_expanded = !av_st.frame_expanded;
+        }
+    }
+
+    let mut cur_y = start_y + 24.0;
+    if !av_st.frame_expanded {
+        return cur_y;
+    }
+
+    let cur_frame = state
+        .selected_text_clip()
+        .map(|c| c.effective_style(&state.caption_style).ai_avatar_frame)
+        .unwrap_or_default();
+    let preview_preset = active_ai_avatar_ids(state)
+        .0
+        .as_deref()
+        .and_then(find_ai_avatar)
+        .unwrap_or(&AI_AVATAR_PRESETS[0]);
+
+    let gap = 8.0_f32;
+    let cw = ((inner_w - gap * 3.0) / 4.0).floor().max(46.0);
+    let ch = (cw * 1.32).round();
+    let mut picked_frame: Option<AiAvatarFrameMode> = None;
+
+    for (i, &mode) in AiAvatarFrameMode::ALL.iter().enumerate() {
+        let cx = (viewport.min.x + (i as f32) * (cw + gap)).round();
+        let card_r = Rect::from_min_size(Pos2::new(cx, cur_y), Vec2::new(cw, ch));
+        let lbl_y = (card_r.max.y + 9.0).round();
+        if card_r.max.y < viewport.min.y || card_r.min.y > viewport.max.y {
+            continue;
+        }
+        let resp = ui.interact(
+            card_r.intersect(viewport),
+            egui::Id::NULL.with(("ed_av_frame_card", i)),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let is_sel = cur_frame == mode;
+        let card_bg = Color32::from_rgb(0x46, 0x46, 0x4C);
+        ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+
+        paint_frame_card_preview(ui.painter(), card_r, mode, preview_preset);
+
+        let dl_c = Pos2::new(card_r.max.x - 11.0, card_r.max.y - 11.0);
+        if !av_st.downloaded_ids.contains(&format!("frame_{i}")) && !is_sel {
+            ui.painter().circle_filled(dl_c, 7.5, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
+            paint_download_badge(ui.painter(), dl_c);
+        }
+        if is_sel {
+            ui.painter().rect_stroke(
+                card_r,
+                CornerRadius::same(8),
+                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                StrokeKind::Inside,
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_stroke(
+                card_r,
+                CornerRadius::same(8),
+                Stroke::new(1.0, Color32::from_rgb(0x88, 0x88, 0x92)),
+                StrokeKind::Inside,
+            );
+        }
+        let fitted = truncate_label(ui, cleartype_text, mode.label(), 9.5, cw + 4.0, panel_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(card_r.center().x, lbl_y),
+            &fitted,
+            9.5,
+            CtWeight::Regular,
+            if is_sel { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
+            panel_bg,
+        );
+        if resp.clicked() {
+            picked_frame = Some(mode);
+            av_st.downloaded_ids.insert(format!("frame_{i}"));
+        }
+    }
+
+    if let Some(mode) = picked_frame {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.ai_avatar_frame = mode;
+        }
+    }
+
+    cur_y += ch + 22.0;
+    cur_y
+}
+
+fn paint_frame_card_preview(
+    painter: &egui::Painter,
+    card_r: Rect,
+    mode: AiAvatarFrameMode,
+    preset: &AiAvatarPresetSpec,
+) {
+    let crop_r = match mode {
+        AiAvatarFrameMode::FullBody => card_r.shrink2(Vec2::new(6.0, 6.0)),
+        AiAvatarFrameMode::HalfBody => Rect::from_min_max(
+            Pos2::new(card_r.min.x + 2.0, card_r.min.y + 4.0),
+            Pos2::new(card_r.max.x - 2.0, card_r.max.y + 24.0),
+        ),
+        AiAvatarFrameMode::CloseUp => Rect::from_min_max(
+            Pos2::new(card_r.min.x - 4.0, card_r.min.y + 2.0),
+            Pos2::new(card_r.max.x + 4.0, card_r.max.y + 44.0),
+        ),
+        AiAvatarFrameMode::CircleFrame => Rect::from_center_size(
+            card_r.center(),
+            Vec2::splat(card_r.width() * 0.72),
+        ),
+    };
+    paint_avatar_portrait(painter, crop_r.intersect(card_r), preset, true);
+    let guide_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(215, 215, 224, 150));
+    match mode {
+        AiAvatarFrameMode::CircleFrame => {
+            let r = card_r.width() * 0.36;
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|k| {
+                    let a = (k as f32 / 24.0) * std::f32::consts::TAU;
+                    Pos2::new(card_r.center().x + r * a.cos(), card_r.center().y + r * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::dashed_line(&pts, guide_stroke, 2.5, 2.5));
+        }
+        _ => {
+            let g = card_r.shrink(4.0);
+            let pts = [g.left_top(), g.right_top(), g.right_bottom(), g.left_bottom(), g.left_top()];
+            for seg in pts.windows(2) {
+                painter.add(egui::Shape::dashed_line(seg, guide_stroke, 2.5, 2.5));
+            }
+        }
     }
 }
 
