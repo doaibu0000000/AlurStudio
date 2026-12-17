@@ -18427,11 +18427,11 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
-    let body_w = (panel_rect.max.x - 1.0 - 12.0) - body_min_x;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
-    let grid_top = (search_bottom + 10.0).round();
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
+    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
+    let grid_top = (search_bottom + 18.0 + 14.0).round();
 
     // Star toggle on first card (`Red Safelight`) top-right corner
     let star_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0);
@@ -19192,11 +19192,11 @@ fn capcut_10_transitions_card_thumbnails_star_and_apply_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
-    let body_w = (panel_rect.max.x - 1.0 - 12.0) - body_min_x;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
-    let grid_top = (search_bottom + 10.0).round();
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
+    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
+    let grid_top = (search_bottom + 18.0 + 14.0).round();
 
     // Star first card (`Card Spin`) + apply via cyan `+` onto `c2` boundary!
     click_at(
@@ -19315,11 +19315,11 @@ fn capcut_10_transitions_favorites_empty_cta_and_starred_grid_work() {
 
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
-        Pos2::new(panel_rect.max.x - 13.0, panel_rect.max.y - 8.0),
+        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
     );
 
     // 1. Click `"View transitions"` empty CTA link -> opens `Transitions > Trending`.
@@ -19336,7 +19336,7 @@ fn capcut_10_transitions_favorites_empty_cta_and_starred_grid_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
 
     let list_top = body.min.y + 30.0;
-    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
     click_at(
         &ctx,
         &mut st,
@@ -21003,11 +21003,11 @@ fn capcut_10_templates_yours_cta_search_and_reset_work() {
 
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
-        Pos2::new(panel_rect.max.x - 13.0, panel_rect.max.y - 8.0),
+        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
     );
 
     // 1. Empty `Yours` view CTA `"View templates"` navigates to `Templates > For you`.
@@ -23063,4 +23063,192 @@ fn capcut_10_middle_ellipsis_truncates_hardwood_record_cleanly() {
     assert!(narrow.contains("..."));
     assert!(narrow.starts_with("Har"));
     assert!(narrow.ends_with("ord"));
+}
+
+#[test]
+fn capcut_10_filters_capcut_10_parity_featured_middle_ellipsis_filter_and_undo_e2e() {
+    use ::timeline::{filter_filters_catalog, FilterThumbScene};
+    use capcut_core::editor::{FilterCategoryAccent, FilterPanelMetrics, FilterTreeChild, FilterTreeSelection};
+
+    assert_eq!(FilterTreeChild::Christmas.category_accent(), FilterCategoryAccent::ChristmasTree);
+    assert_eq!(FilterTreeChild::NewYear.category_accent(), FilterCategoryAccent::Fireworks);
+    assert_eq!(FilterTreeChild::New.category_accent(), FilterCategoryAccent::None);
+
+    let featured_all = filter_filters_catalog(Some(FilterTreeChild::Featured), "", false);
+    let expected = [
+        ("flt_cyber_horror", "Cyber Horror", false, FilterThumbScene::StudioTealPortrait),
+        ("flt_hardwood_record", "Hardwood Record", false, FilterThumbScene::RetroInnSign),
+        ("flt_old_dv", "Old DV", false, FilterThumbScene::DvBlueFashion),
+        ("flt_airy_cool", "Airy Cool", true, FilterThumbScene::CoastalSunhat),
+        ("flt_pulp_retro_film", "Pulp Retro Film", true, FilterThumbScene::NoirFedoraPortrait),
+        ("flt_ccd_fade", "CCD Fade", true, FilterThumbScene::SunlitRippleFade),
+        ("flt_aqua_film", "Aqua Film", true, FilterThumbScene::CanyonSky),
+        ("flt_palm_dusk", "Palm Dusk", false, FilterThumbScene::PalmTwilight),
+        ("flt_coastal_drive", "Coastal Drive", false, FilterThumbScene::CarWindowCoast),
+    ];
+    for (idx, &(exp_id, exp_title, exp_pro, exp_scene)) in expected.iter().enumerate() {
+        let item = featured_all[idx];
+        assert_eq!(item.id, exp_id);
+        assert_eq!(item.title, exp_title);
+        assert_eq!(item.pro, exp_pro);
+        assert_eq!(item.thumb_scene(), exp_scene);
+    }
+
+    let featured_com = filter_filters_catalog(Some(FilterTreeChild::Featured), "", true);
+    assert!(!featured_com.is_empty() && featured_com.len() < featured_all.len());
+    assert!(featured_com.iter().all(|f| f.commercial_free));
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltParityE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    assert_eq!(st.selected_filter_nav, FilterTreeSelection::Category(FilterTreeChild::Featured));
+
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_max_x = panel_rect.max.x - 13.0;
+    let top_y = panel_rect.min.y + 51.0 + FilterPanelMetrics::PANEL_TOP_PADDING;
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor())
+        .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
+    assert!(card_w >= 100.0, "Expected full-width 3-column card >= 100px, got {card_w}");
+    let grid_top = (top_y + FilterPanelMetrics::SEARCH_BOX_HEIGHT + 10.0).round();
+
+    // Toggle Commercial filter and apply `Hardwood Record` (col 1, row 0).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(body_max_x - 16.0, top_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(body_max_x - 66.0, top_y + 72.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<super::filters_panel_ui::FiltersUiState>(
+            super::filters_panel_ui::filters_ui_state_id()
+        ))
+        .expect("filters ui state")
+        .cat_commercial_only
+    );
+
+    let card1_x = (body_min_x + card_w + 10.0).round();
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(card1_x + card_w - 13.0, grid_top + card_w - 13.0),
+    );
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Hardwood Record")
+    );
+
+    // Player color grade overlay renders + Undo/Redo restore clean filter state.
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_lut = egui::RawInput::default();
+    raw_lut.screen_rect = Some(screen);
+    let mut out_lut = ctx.run_ui(raw_lut, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::filters_panel_ui::paint_player_active_filter_overlay(ui, &p, base_rect, 0.5, &st, &mut ct);
+    });
+    out_lut.textures_delta.clear();
+    assert!(!out_lut.shapes.is_empty());
+
+    assert!(st.undo_timeline());
+    assert!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .is_none()
+    );
+    assert!(st.redo_timeline());
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Hardwood Record")
+    );
 }
