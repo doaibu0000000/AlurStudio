@@ -4140,3 +4140,31 @@ fn primary_filter_catalog_covers_featured_through_cool_filter() {
     assert!(tools.iter().any(|f| f.title == "Opti-clear"));
     assert!(tools.iter().any(|f| f.title == "Backlight Fix"));
 }
+
+#[test]
+fn full_filter_catalog_covers_all_32_categories_and_search_works() {
+    for &cat in capcut_core::editor::FilterTreeGroup::Filters.children() {
+        let items = crate::filter_filters_catalog(Some(cat), "", false);
+        assert!(
+            !items.is_empty(),
+            "expected at least one filter preset in category {:?}",
+            cat
+        );
+    }
+
+    let search_8k = crate::filter_filters_catalog(None, "8k", false);
+    assert!(search_8k.iter().any(|f| f.title == "4K"));
+
+    let flash_comm = crate::filter_filters_catalog(
+        Some(capcut_core::editor::FilterTreeChild::Flash),
+        "",
+        true,
+    );
+    assert!(flash_comm.iter().all(|f| f.commercial_free));
+    assert!(flash_comm.iter().any(|f| f.title == "Latte Flash"));
+
+    assert_eq!(
+        crate::find_filter_preset("flt_cold_thriller").map(|f| f.title),
+        Some("Cold Thriller")
+    );
+}
