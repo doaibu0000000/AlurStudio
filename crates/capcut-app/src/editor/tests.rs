@@ -22898,3 +22898,38 @@ fn capcut_10_stickers_capcut_10_parity_trending_filter_brand_and_undo_e2e() {
         StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::BrandStickers)
     );
 }
+
+#[test]
+fn capcut_10_filter_thumbs_row1_rasterize_distinct_rounded_rgba_and_cache() {
+    let cyber = ::timeline::find_filter_preset("flt_cyber_horror").unwrap();
+    let hardwood = ::timeline::find_filter_preset("flt_hardwood_record").unwrap();
+    let old_dv = ::timeline::find_filter_preset("flt_old_dv").unwrap();
+
+    let img_cyber = super::filter_thumbs::rasterize_filter_thumb_rgba(cyber, 96);
+    let img_hardwood = super::filter_thumbs::rasterize_filter_thumb_rgba(hardwood, 96);
+    let img_dv = super::filter_thumbs::rasterize_filter_thumb_rgba(old_dv, 96);
+
+    assert_eq!(img_cyber.len(), 96 * 96 * 4);
+    assert_eq!(img_cyber[3], 0, "top-left corner should be transparently masked");
+    let center_idx = (48 * 96 + 48) * 4;
+    assert_eq!(img_cyber[center_idx + 3], 255);
+    assert_ne!(img_cyber, img_hardwood);
+    assert_ne!(img_hardwood, img_dv);
+    assert_ne!(img_cyber, img_dv);
+
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 300.0))),
+        ..Default::default()
+    };
+    input.time = Some(0.1);
+    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(96.0));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let mut out = ctx.run_ui(input, |ui| {
+        super::filter_thumbs::paint_filter_raster_thumbnail(ui, rect, cyber, uv);
+        super::filter_thumbs::paint_filter_raster_thumbnail(ui, rect, hardwood, uv);
+        super::filter_thumbs::paint_filter_raster_thumbnail(ui, rect, old_dv, uv);
+    });
+    out.textures_delta.clear();
+    assert!(out.shapes.len() >= 3);
+}

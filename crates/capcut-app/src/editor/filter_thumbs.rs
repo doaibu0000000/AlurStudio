@@ -1,0 +1,293 @@
+//! Pure-Rust supersampled RGBA thumbnail generator and texture cache
+//! for CapCut 10.0 Panel 1 `Filters` preview cards.
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
+use timeline::{FilterColorGradeKind, FilterItemSpec, FilterThumbScene};
+
+const THUMB_SIZE: usize = 96;
+
+#[derive(Clone, Default)]
+struct FilterThumbCache {
+    textures: HashMap<&'static str, TextureHandle>,
+}
+
+fn cache_id() -> egui::Id {
+    egui::Id::NULL.with("ed_filter_thumb_cache")
+}
+
+/// Renders the cached 96x96 RGBA raster thumbnail for a `FilterItemSpec` inside `rect`.
+#[allow(dead_code)]
+pub(super) fn paint_filter_raster_thumbnail(
+    ui: &egui::Ui,
+    rect: Rect,
+    spec: &FilterItemSpec,
+    uv: Rect,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let tex_id = {
+        let mut cache = ctx
+            .data(|d| d.get_temp::<FilterThumbCache>(cache_id()))
+            .unwrap_or_default();
+        let tex = cache.textures.entry(spec.id).or_insert_with(|| {
+            let rgba = rasterize_filter_thumb_rgba(spec, THUMB_SIZE);
+            let image = ColorImage::from_rgba_unmultiplied([THUMB_SIZE, THUMB_SIZE], &rgba);
+            ctx.load_texture(format!("ed_flt_thumb_{}", spec.id), image, TextureOptions::LINEAR)
+        });
+        let id = tex.id();
+        ctx.data_mut(|d| d.insert_temp(cache_id(), cache));
+        id
+    };
+    ui.painter().image(tex_id, rect, uv, Color32::WHITE);
+}
+
+/// Builds a square RGBA thumbnail buffer (`size * size * 4`) with rounded corners
+/// matching CapCut 10.0 `Filters` aesthetic previews.
+pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) -> Vec<u8> {
+    let mut canvas = PixelCanvas::new(size);
+    match spec.thumb_scene() {
+        FilterThumbScene::StudioTealPortrait => paint_studio_teal_portrait(&mut canvas),
+        FilterThumbScene::RetroInnSign => paint_retro_inn_sign(&mut canvas),
+        FilterThumbScene::DvBlueFashion => paint_dv_blue_fashion(&mut canvas),
+        _ => paint_color_grade_fallback(&mut canvas, spec.grade, spec.bg_rgb, spec.tint_rgb),
+    }
+    canvas.apply_bottom_vignette(0.26);
+    canvas.apply_rounded_corners(size as f32 * 0.082);
+    canvas.rgba
+}
+
+struct PixelCanvas {
+    size: usize,
+    rgba: Vec<u8>,
+}
+
+impl PixelCanvas {
+    fn new(size: usize) -> Self {
+        Self {
+            size,
+            rgba: vec![0; size * size * 4],
+        }
+    }
+
+    fn fill_vertical_gradient(&mut self, top: [u8; 3], bottom: [u8; 3]) {
+        let denom = (self.size.saturating_sub(1)).max(1) as f32;
+        for y in 0..self.size {
+            let t = y as f32 / denom;
+            let r = lerp_u8(top[0], bottom[0], t);
+            let g = lerp_u8(top[1], bottom[1], t);
+            let b = lerp_u8(top[2], bottom[2], t);
+            for x in 0..self.size {
+                let idx = (y * self.size + x) * 4;
+                self.rgba[idx] = r;
+                self.rgba[idx + 1] = g;
+                self.rgba[idx + 2] = b;
+                self.rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    fn blend_pixel(&mut self, x: usize, y: usize, col: [u8; 3], alpha: f32) {
+        if x >= self.size || y >= self.size || alpha <= 0.001 {
+            return;
+        }
+        let a = alpha.clamp(0.0, 1.0);
+        let idx = (y * self.size + x) * 4;
+        self.rgba[idx] = lerp_u8(self.rgba[idx], col[0], a);
+        self.rgba[idx + 1] = lerp_u8(self.rgba[idx + 1], col[1], a);
+        self.rgba[idx + 2] = lerp_u8(self.rgba[idx + 2], col[2], a);
+        self.rgba[idx + 3] = 255;
+    }
+
+    fn blend_ellipse(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        edge_soft: f32,
+        col: [u8; 3],
+        alpha: f32,
+    ) {
+        let s = self.size as f32;
+        let x0 = ((cx - rx - 2.0) * s).floor().max(0.0) as usize;
+        let x1 = ((cx + rx + 2.0) * s).ceil().min(s - 1.0) as usize;
+        let y0 = ((cy - ry - 2.0) * s).floor().max(0.0) as usize;
+        let y1 = ((cy + ry + 2.0) * s).ceil().min(s - 1.0) as usize;
+        for y in y0..=y1 {
+            let ny = ((y as f32 + 0.5) / s - cy) / ry.max(0.001);
+            for x in x0..=x1 {
+                let nx = ((x as f32 + 0.5) / s - cx) / rx.max(0.001);
+                let d = (nx * nx + ny * ny).sqrt();
+                if d <= 1.0 + edge_soft {
+                    let cov = if edge_soft <= 0.001 {
+                        if d <= 1.0 { 1.0 } else { 0.0 }
+                    } else {
+                        ((1.0 + edge_soft - d) / (2.0 * edge_soft)).clamp(0.0, 1.0)
+                    };
+                    self.blend_pixel(x, y, col, cov * alpha);
+                }
+            }
+        }
+    }
+
+    fn fill_norm_rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, col: [u8; 3], alpha: f32) {
+        let s = self.size as f32;
+        let px0 = (x0 * s).floor().clamp(0.0, s) as usize;
+        let px1 = (x1 * s).ceil().clamp(0.0, s) as usize;
+        let py0 = (y0 * s).floor().clamp(0.0, s) as usize;
+        let py1 = (y1 * s).ceil().clamp(0.0, s) as usize;
+        for y in py0..py1 {
+            for x in px0..px1 {
+                self.blend_pixel(x, y, col, alpha);
+            }
+        }
+    }
+
+    fn blend_segment(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius_norm: f32,
+        col: [u8; 3],
+        alpha: f32,
+    ) {
+        let s = self.size as f32;
+        let r_px = (radius_norm * s).max(0.75);
+        let pad = (r_px / s) + 0.02;
+        let min_x = ((x0.min(x1) - pad) * s).floor().max(0.0) as usize;
+        let max_x = ((x0.max(x1) + pad) * s).ceil().min(s - 1.0) as usize;
+        let min_y = ((y0.min(y1) - pad) * s).floor().max(0.0) as usize;
+        let max_y = ((y0.max(y1) + pad) * s).ceil().min(s - 1.0) as usize;
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len2 = (dx * dx + dy * dy).max(1e-6);
+
+        for y in min_y..=max_y {
+            let py = (y as f32 + 0.5) / s;
+            for x in min_x..=max_x {
+                let px = (x as f32 + 0.5) / s;
+                let t = (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0);
+                let dist_px = ((px - (x0 + t * dx)).hypot(py - (y0 + t * dy))) * s;
+                let cov = ((r_px + 0.7 - dist_px) / 1.4).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_pixel(x, y, col, cov * alpha);
+                }
+            }
+        }
+    }
+
+    fn apply_bottom_vignette(&mut self, max_darken: f32) {
+        let start_y = (self.size as f32 * 0.68) as usize;
+        let span = (self.size.saturating_sub(start_y)).max(1) as f32;
+        for y in start_y..self.size {
+            let t = (y - start_y) as f32 / span;
+            let dark = t * t * max_darken;
+            for x in 0..self.size {
+                self.blend_pixel(x, y, [8, 10, 12], dark);
+            }
+        }
+    }
+
+    fn apply_rounded_corners(&mut self, radius: f32) {
+        let r = radius.max(2.0);
+        let s = self.size as f32;
+        for y in 0..self.size {
+            let py = y as f32 + 0.5;
+            for x in 0..self.size {
+                let px = x as f32 + 0.5;
+                let cx = px.clamp(r, s - r);
+                let cy = py.clamp(r, s - r);
+                let dist = (px - cx).hypot(py - cy);
+                let idx = (y * self.size + x) * 4 + 3;
+                if dist > r + 0.7 {
+                    self.rgba[idx] = 0;
+                } else if dist > r - 0.7 {
+                    let cov = ((r + 0.7 - dist) / 1.4).clamp(0.0, 1.0);
+                    self.rgba[idx] = (f32::from(self.rgba[idx]) * cov).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (f32::from(a) + (f32::from(b) - f32::from(a)) * t.clamp(0.0, 1.0))
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// CapCut 10.0 `Cyber Horror`: cool pale teal-mint studio backdrop with dark jacket portrait.
+fn paint_studio_teal_portrait(c: &mut PixelCanvas) {
+    c.fill_vertical_gradient([92, 122, 114], [148, 178, 168]);
+    // Soft studio key glow around center-left
+    c.blend_ellipse(0.46, 0.36, 0.44, 0.42, 0.35, [186, 212, 202], 0.55);
+    // Dark winter coat shoulders + collar
+    c.blend_ellipse(0.48, 1.02, 0.48, 0.36, 0.05, [18, 22, 24], 1.0);
+    c.blend_ellipse(0.48, 0.68, 0.22, 0.14, 0.06, [30, 38, 38], 0.92);
+    // Neck & face oval
+    c.blend_ellipse(0.48, 0.52, 0.10, 0.16, 0.04, [174, 152, 140], 1.0);
+    c.blend_ellipse(0.48, 0.29, 0.22, 0.25, 0.06, [72, 48, 42], 0.95);
+    c.blend_ellipse(0.48, 0.32, 0.16, 0.20, 0.05, [214, 186, 172], 1.0);
+    // Cool teal desaturated portrait grading & crisp brow/cheekbone shadow
+    c.blend_ellipse(0.42, 0.29, 0.035, 0.022, 0.04, [64, 58, 56], 0.65);
+    c.blend_ellipse(0.54, 0.29, 0.035, 0.022, 0.04, [64, 58, 56], 0.65);
+    c.blend_ellipse(0.48, 0.41, 0.045, 0.020, 0.04, [134, 86, 82], 0.72);
+    // Subtle dark collar highlights
+    c.blend_segment(0.32, 0.70, 0.46, 0.96, 0.025, [36, 46, 46], 0.9);
+    c.blend_segment(0.64, 0.70, 0.50, 0.96, 0.025, [36, 46, 46], 0.9);
+}
+
+/// CapCut 10.0 `Hardwood Record`: overcast faded coastal sky, towering palm fronds & warm vintage `INN` motel marquee.
+fn paint_retro_inn_sign(c: &mut PixelCanvas) {
+    c.fill_vertical_gradient([168, 174, 178], [134, 138, 140]);
+    c.blend_ellipse(0.5, 0.48, 0.55, 0.30, 0.45, [196, 198, 194], 0.35);
+    // Signpost pole rising up into palm crown
+    c.blend_segment(0.52, 0.16, 0.52, 0.98, 0.022, [74, 62, 54], 1.0);
+    // Warm cream motel marquee boards (`INN`)
+    c.fill_norm_rect(0.28, 0.46, 0.76, 0.62, [218, 206, 184], 0.96);
+    c.fill_norm_rect(0.18, 0.66, 0.84, 0.75, [206, 192, 168], 0.94);
+    // Warm retro rust-ochre border & center emblem
+    c.blend_ellipse(0.52, 0.54, 0.16, 0.055, 0.05, [186, 118, 62], 0.92);
+    c.fill_norm_rect(0.32, 0.51, 0.72, 0.54, [154, 92, 48], 0.55);
+    // Tropical palm crown top-center
+    c.blend_ellipse(0.51, 0.18, 0.12, 0.09, 0.08, [48, 42, 32], 0.95);
+    for (dx, dy) in [
+        (-0.22, -0.06),
+        (-0.18, 0.09),
+        (0.22, -0.05),
+        (0.18, 0.10),
+        (0.02, -0.14),
+    ] {
+        c.blend_segment(0.51, 0.16, 0.51 + dx, 0.16 + dy, 0.028, [54, 48, 36], 0.88);
+    }
+}
+
+/// CapCut 10.0 `Old DV`: high-contrast cool cobalt/blue 90s flash editorial fashion frame.
+fn paint_dv_blue_fashion(c: &mut PixelCanvas) {
+    c.fill_vertical_gradient([168, 204, 242], [68, 114, 174]);
+    c.blend_ellipse(0.18, 0.24, 0.34, 0.38, 0.22, [232, 244, 255], 0.75);
+    // Windblown silver-navy hair + tilted fashion portrait
+    c.blend_ellipse(0.54, 0.28, 0.26, 0.24, 0.09, [28, 42, 72], 0.92);
+    c.blend_ellipse(0.55, 0.26, 0.15, 0.17, 0.06, [186, 212, 242], 0.96);
+    c.blend_ellipse(0.52, 0.24, 0.05, 0.04, 0.05, [76, 108, 162], 0.55);
+    // Cool cobalt torso & dark slip dress silhouette
+    c.blend_ellipse(0.46, 0.76, 0.24, 0.34, 0.06, [122, 164, 218], 0.95);
+    c.blend_ellipse(0.46, 0.86, 0.24, 0.26, 0.05, [18, 28, 48], 0.96);
+    c.blend_segment(0.32, 0.58, 0.44, 0.78, 0.018, [16, 24, 42], 0.95);
+}
+
+fn paint_color_grade_fallback(
+    c: &mut PixelCanvas,
+    grade: FilterColorGradeKind,
+    bg_rgb: [u8; 3],
+    tint_rgb: [u8; 3],
+) {
+    c.fill_vertical_gradient(tint_rgb, bg_rgb);
+    let _ = grade;
+}
