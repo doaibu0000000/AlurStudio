@@ -20110,3 +20110,161 @@ fn capcut_10_filters_favorites_empty_cta_and_starred_grid_work() {
         Some("Aqua Film")
     );
 }
+
+#[test]
+fn capcut_10_filters_category_browser_search_and_commercial_work() {
+    use capcut_core::editor::FilterTreeChild;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltCat", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+    st.select_filter_child(FilterTreeChild::WarmFilter);
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip1.mp4".to_owned(),
+        "clip1.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            let mut body_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(panel_rect)
+                    .id_salt("flt_cat_test"),
+            );
+            super::media_panel::show_media_panel(
+                &mut body_ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Set global search `"latte"` + `cat_commercial_only` -> should match `Latte Flash` (`flt_latte_flash`) first.
+    let flt_id = super::filters_panel_ui::filters_ui_state_id();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            flt_id,
+            super::filters_panel_ui::FiltersUiState {
+                search_query: "latte".to_owned(),
+                cat_commercial_only: true,
+                ..Default::default()
+            },
+        );
+    });
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_max_x = panel_rect.max.x - 15.0;
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let grid_top = (body_min_y + 28.0 + 18.0 + 14.0).round();
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+    );
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .active_filter
+            .as_ref()
+            .map(|f| f.title.as_str()),
+        Some("Latte Flash")
+    );
+
+    // 2. Non-matching search -> clicking empty-state reset clears searchQuery and commercial flag.
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            flt_id,
+            super::filters_panel_ui::FiltersUiState {
+                search_query: "zzzz_no_filter".to_owned(),
+                cat_commercial_only: true,
+                ..Default::default()
+            },
+        );
+    });
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    let grid_r = Rect::from_min_max(
+        Pos2::new(body_min_x, grid_top),
+        Pos2::new(body_max_x, panel_rect.max.y - 8.0),
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, grid_r.center());
+    let reset_ui = ctx
+        .data(|d| d.get_temp::<super::filters_panel_ui::FiltersUiState>(flt_id))
+        .unwrap();
+    assert!(reset_ui.search_query.is_empty());
+    assert!(!reset_ui.cat_commercial_only);
+}
