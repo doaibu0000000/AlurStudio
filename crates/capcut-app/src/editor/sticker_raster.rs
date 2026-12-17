@@ -283,15 +283,34 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
                 [234, 54, 56, 255],
                 [56, 78, 238, 255],
             ];
-            let x0 = s * 0.14;
-            let y0 = s * 0.22;
-            let w = s * 0.72 / stripes.len() as f32;
+            let x0 = s * 0.08;
+            let x1 = s * 0.92;
+            let y0 = s * 0.16;
+            let y_mid = s * 0.64;
+            let y_cast = s * 0.71;
+            let y_bot = s * 0.84;
+            let w = (x1 - x0) / stripes.len() as f32;
             for (i, sc) in stripes.into_iter().enumerate() {
                 let sx = x0 + (i as f32) * w;
-                c.fill_rect(sx, y0, sx + w, s * 0.64, sc);
+                c.fill_rect(sx, y0, sx + w, y_mid, sc);
             }
-            c.fill_rect(x0, s * 0.64, x0 + s * 0.36, s * 0.78, [28, 38, 124, 255]);
-            c.fill_rect(x0 + s * 0.36, s * 0.64, s * 0.86, s * 0.78, [138, 42, 168, 255]);
+            let rev = [
+                [56, 78, 238, 255],
+                [22, 22, 26, 255],
+                [232, 64, 222, 255],
+                [22, 22, 26, 255],
+                [46, 224, 232, 255],
+                [22, 22, 26, 255],
+                [232, 232, 236, 255],
+            ];
+            for (i, rc) in rev.into_iter().enumerate() {
+                let sx = x0 + (i as f32) * w;
+                c.fill_rect(sx, y_mid, sx + w, y_cast, rc);
+            }
+            c.fill_rect(x0, y_cast, x0 + (x1 - x0) * 0.18, y_bot, [24, 34, 118, 255]);
+            c.fill_rect(x0 + (x1 - x0) * 0.18, y_cast, x0 + (x1 - x0) * 0.42, y_bot, white);
+            c.fill_rect(x0 + (x1 - x0) * 0.42, y_cast, x0 + (x1 - x0) * 0.62, y_bot, [96, 32, 134, 255]);
+            c.fill_rect(x0 + (x1 - x0) * 0.62, y_cast, x1, y_bot, [28, 28, 34, 255]);
         }
         StickerVisualMotif::CatHeartHands => {
             let outline = [255, 255, 255, 255];
@@ -339,31 +358,39 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
             c.stroke_circle(cx + s * 0.12, cy + s * 0.18, s * 0.095, s * 0.012, skin_edge);
         }
         StickerVisualMotif::RedCalloutLoop => {
-            let red = [242, 44, 54, 255];
+            let red = [242, 22, 30, 255];
             let sw = s * 0.032;
-            for i in 0..24 {
-                let a0 = (i as f32 / 24.0) * std::f32::consts::TAU;
-                let a1 = ((i + 1) as f32 / 24.0) * std::f32::consts::TAU;
+            let loop_cx = cx + s * 0.02;
+            let loop_cy = cy + s * 0.12;
+            for i in 0..28 {
+                let a0 = -0.35 + (i as f32 / 28.0) * (std::f32::consts::TAU + 0.50);
+                let a1 = -0.35 + ((i + 1) as f32 / 28.0) * (std::f32::consts::TAU + 0.50);
                 c.draw_segment(
-                    cx + s * 0.32 * a0.cos(),
-                    cy + s * 0.20 * a0.sin(),
-                    cx + s * 0.32 * a1.cos(),
-                    cy + s * 0.20 * a1.sin(),
+                    loop_cx + s * 0.37 * a0.cos(),
+                    loop_cy + s * 0.22 * a0.sin(),
+                    loop_cx + s * 0.37 * a1.cos(),
+                    loop_cy + s * 0.22 * a1.sin(),
                     sw,
                     red,
                 );
             }
-            c.draw_segment(s * 0.20, s * 0.18, s * 0.42, s * 0.38, sw, red);
-            c.draw_segment(s * 0.32, s * 0.38, s * 0.42, s * 0.38, sw, red);
-            c.draw_segment(s * 0.42, s * 0.28, s * 0.42, s * 0.38, sw, red);
+            c.draw_segment(s * 0.18, s * 0.12, s * 0.32, s * 0.29, sw, red);
+            c.draw_segment(s * 0.22, s * 0.29, s * 0.32, s * 0.29, sw, red);
+            c.draw_segment(s * 0.32, s * 0.19, s * 0.32, s * 0.29, sw, red);
         }
         StickerVisualMotif::ScribbleHeart => {
-            let sw = s * 0.035;
-            c.stroke_circle(cx - s * 0.13, cy - s * 0.08, s * 0.14, sw, col);
-            c.stroke_circle(cx + s * 0.13, cy - s * 0.08, s * 0.14, sw, col);
-            c.draw_segment(cx - s * 0.26, cy - s * 0.02, cx, cy + s * 0.28, sw, col);
-            c.draw_segment(cx + s * 0.26, cy - s * 0.02, cx, cy + s * 0.28, sw, col);
-            c.draw_segment(cx - s * 0.16, cy + s * 0.04, cx + s * 0.16, cy - s * 0.02, sw * 0.8, col);
+            let sw = s * 0.030;
+            c.fill_circle(cx - s * 0.13, cy - s * 0.06, s * 0.175, white);
+            c.fill_circle(cx + s * 0.13, cy - s * 0.06, s * 0.175, white);
+            c.draw_segment(cx - s * 0.24, cy + s * 0.02, cx, cy + s * 0.30, s * 0.10, white);
+            c.draw_segment(cx + s * 0.24, cy + s * 0.02, cx, cy + s * 0.30, s * 0.10, white);
+
+            c.stroke_circle(cx - s * 0.13, cy - s * 0.07, s * 0.14, sw, col);
+            c.stroke_circle(cx + s * 0.13, cy - s * 0.07, s * 0.14, sw, col);
+            c.draw_segment(cx - s * 0.26, cy - s * 0.02, cx, cy + s * 0.26, sw, col);
+            c.draw_segment(cx + s * 0.26, cy - s * 0.02, cx, cy + s * 0.26, sw, col);
+            c.draw_segment(cx - s * 0.18, cy - s * 0.06, cx + s * 0.18, cy + s * 0.02, sw * 0.75, col);
+            c.draw_segment(cx - s * 0.14, cy + s * 0.08, cx + s * 0.14, cy + s * 0.01, sw * 0.75, col);
         }
         StickerVisualMotif::CherryBlossom => {
             let outer_p = [255, 224, 236, 255];
@@ -414,9 +441,11 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
             c.stroke_circle(cx + s * 0.20, cy + s * 0.20, s * 0.085, s * 0.012, [198, 148, 22, 255]);
         }
         StickerVisualMotif::NeonSubscribe | StickerVisualMotif::ShopNowTag => {
-            c.fill_rect(s * 0.14, cy - s * 0.14, s * 0.86, cy + s * 0.14, col);
-            c.fill_circle(s * 0.26, cy, s * 0.06, white);
-            c.fill_rect(s * 0.36, cy - s * 0.03, s * 0.78, cy + s * 0.03, white);
+            let pill_col = [252, 22, 24, 255];
+            c.fill_rect(s * 0.10, cy - s * 0.13, s * 0.90, cy + s * 0.13, pill_col);
+            c.fill_circle(s * 0.23, cy - s * 0.01, s * 0.055, white);
+            c.draw_segment(s * 0.17, cy + s * 0.04, s * 0.29, cy + s * 0.04, s * 0.018, white);
+            c.fill_rect(s * 0.34, cy - s * 0.032, s * 0.83, cy + s * 0.032, white);
         }
         StickerVisualMotif::GiftRibbon => {
             c.fill_rect(s * 0.22, s * 0.30, s * 0.78, s * 0.78, col);
@@ -707,7 +736,7 @@ pub(super) fn paint_sticker_card_artwork(
             }
         }
         StickerVisualMotif::SmpteColorBars => {
-            let box_r = Rect::from_center_size(c, Vec2::new(r * 2.1, r * 1.55));
+            let box_r = Rect::from_center_size(c, Vec2::new(r * 2.40, r * 1.72));
             let stripes = [
                 Color32::from_rgb(232, 232, 236),
                 Color32::from_rgb(242, 214, 48),
@@ -718,7 +747,7 @@ pub(super) fn paint_sticker_card_artwork(
                 Color32::from_rgb(56, 78, 238),
             ];
             let sw = box_r.width() / stripes.len() as f32;
-            let top_h = box_r.height() * 0.76;
+            let top_h = box_r.height() * 0.70;
             for (idx, sc) in stripes.into_iter().enumerate() {
                 painter.rect_filled(
                     Rect::from_min_size(
@@ -729,24 +758,45 @@ pub(super) fn paint_sticker_card_artwork(
                     sc,
                 );
             }
-            let bot_y = box_r.min.y + top_h;
-            let bot_h = box_r.max.y - bot_y;
-            let bot_cols = [
-                Color32::from_rgb(28, 38, 124),
-                Color32::from_rgb(22, 22, 26),
-                Color32::from_rgb(138, 42, 168),
-                Color32::from_rgb(38, 38, 44),
+            let mid_y = box_r.min.y + top_h;
+            let mid_h = box_r.height() * 0.10;
+            let rev = [
+                Color32::from_rgb(56, 78, 238),
+                Color32::from_rgb(20, 20, 24),
+                Color32::from_rgb(232, 64, 222),
+                Color32::from_rgb(20, 20, 24),
+                Color32::from_rgb(46, 224, 232),
+                Color32::from_rgb(20, 20, 24),
+                Color32::from_rgb(232, 232, 236),
             ];
-            let bw = box_r.width() / bot_cols.len() as f32;
-            for (idx, bc) in bot_cols.into_iter().enumerate() {
+            for (idx, rc) in rev.into_iter().enumerate() {
                 painter.rect_filled(
                     Rect::from_min_size(
-                        Pos2::new(box_r.min.x + idx as f32 * bw, bot_y),
-                        Vec2::new(bw + 0.5, bot_h),
+                        Pos2::new(box_r.min.x + idx as f32 * sw, mid_y),
+                        Vec2::new(sw + 0.5, mid_h),
                     ),
+                    CornerRadius::ZERO,
+                    rc,
+                );
+            }
+            let bot_y = mid_y + mid_h;
+            let bot_h = box_r.max.y - bot_y;
+            let widths_frac = [0.18_f32, 0.24, 0.20, 0.38];
+            let bot_cols = [
+                Color32::from_rgb(24, 34, 118),
+                Color32::WHITE,
+                Color32::from_rgb(96, 32, 134),
+                Color32::from_rgb(26, 26, 32),
+            ];
+            let mut bx = box_r.min.x;
+            for (wf, bc) in widths_frac.into_iter().zip(bot_cols) {
+                let bw = box_r.width() * wf;
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(bx, bot_y), Vec2::new(bw + 0.5, bot_h)),
                     CornerRadius::ZERO,
                     bc,
                 );
+                bx += bw;
             }
         }
         StickerVisualMotif::CatHeartHands => {
@@ -838,34 +888,36 @@ pub(super) fn paint_sticker_card_artwork(
             painter.circle_stroke(Pos2::new(c.x + r * 0.34, c.y + r * 0.48), r * 0.28, hand_st);
         }
         StickerVisualMotif::RedCalloutLoop => {
-            let red = Stroke::new(2.2, Color32::from_rgb(242, 42, 54));
-            let pts: Vec<Pos2> = (0..=18)
+            let red = Stroke::new(2.3, Color32::from_rgb(242, 22, 30));
+            let loop_c = Pos2::new(c.x + r * 0.04, c.y + r * 0.22);
+            let pts: Vec<Pos2> = (0..=26)
                 .map(|i| {
-                    let a = (i as f32 / 18.0) * std::f32::consts::TAU;
-                    Pos2::new(c.x + r * 0.92 * a.cos(), c.y + r * 0.55 * a.sin() + r * 0.1)
+                    let a = -0.35 + (i as f32 / 26.0) * (std::f32::consts::TAU + 0.50);
+                    Pos2::new(loop_c.x + r * 1.06 * a.cos(), loop_c.y + r * 0.62 * a.sin())
                 })
                 .collect();
             for seg in pts.windows(2) {
                 painter.line_segment([seg[0], seg[1]], red);
             }
-            // Arrow curving from top-left toward loop
-            let tail = Pos2::new(c.x - r * 0.72, c.y - r * 0.85);
-            let tip = Pos2::new(c.x - r * 0.18, c.y - r * 0.28);
+            let tail = Pos2::new(c.x - r * 0.80, c.y - r * 0.90);
+            let tip = Pos2::new(c.x - r * 0.36, c.y - r * 0.44);
             painter.line_segment([tail, tip], red);
             painter.line_segment([tip, Pos2::new(tip.x - r * 0.26, tip.y - r * 0.04)], red);
-            painter.line_segment([tip, Pos2::new(tip.x - r * 0.02, tip.y - r * 0.28)], red);
+            painter.line_segment([tip, Pos2::new(tip.x - r * 0.03, tip.y - r * 0.26)], red);
         }
         StickerVisualMotif::ScribbleHeart => {
-            let red = Stroke::new(2.1, col);
-            let lobe_l = Pos2::new(c.x - r * 0.34, c.y - r * 0.2);
-            let lobe_r = Pos2::new(c.x + r * 0.34, c.y - r * 0.2);
-            painter.circle_stroke(lobe_l, r * 0.36, red);
-            painter.circle_stroke(lobe_r, r * 0.36, red);
-            let bot = Pos2::new(c.x, c.y + r * 0.82);
-            painter.line_segment([Pos2::new(c.x - r * 0.68, c.y - r * 0.06), bot], red);
-            painter.line_segment([Pos2::new(c.x + r * 0.68, c.y - r * 0.06), bot], red);
-            painter.line_segment([Pos2::new(c.x - r * 0.42, c.y + r * 0.06), Pos2::new(c.x + r * 0.42, c.y - r * 0.04)], red);
-            painter.line_segment([Pos2::new(c.x - r * 0.30, c.y + r * 0.26), Pos2::new(c.x + r * 0.30, c.y + r * 0.18)], red);
+            paint_vector_heart(painter, c, r * 0.96, Color32::WHITE);
+            let red = Stroke::new(2.0, col);
+            let lobe_l = Pos2::new(c.x - r * 0.32, c.y - r * 0.18);
+            let lobe_r = Pos2::new(c.x + r * 0.32, c.y - r * 0.18);
+            painter.circle_stroke(lobe_l, r * 0.34, red);
+            painter.circle_stroke(lobe_r, r * 0.34, red);
+            let bot = Pos2::new(c.x, c.y + r * 0.78);
+            painter.line_segment([Pos2::new(c.x - r * 0.64, c.y - r * 0.04), bot], red);
+            painter.line_segment([Pos2::new(c.x + r * 0.64, c.y - r * 0.04), bot], red);
+            painter.line_segment([Pos2::new(c.x - r * 0.44, c.y - r * 0.02), Pos2::new(c.x + r * 0.44, c.y - r * 0.10)], red);
+            painter.line_segment([Pos2::new(c.x - r * 0.40, c.y + r * 0.16), Pos2::new(c.x + r * 0.40, c.y + r * 0.08)], red);
+            painter.line_segment([Pos2::new(c.x - r * 0.24, c.y + r * 0.36), Pos2::new(c.x + r * 0.26, c.y + r * 0.28)], red);
         }
         StickerVisualMotif::CherryBlossom => {
             let outer_col = Color32::from_rgb(255, 224, 236);
@@ -947,20 +999,20 @@ pub(super) fn paint_sticker_card_artwork(
             );
         }
         StickerVisualMotif::NeonSubscribe => {
-            let pill = Rect::from_center_size(c, Vec2::new(r * 2.15, r * 0.82));
-            painter.rect_filled(pill, CornerRadius::same(5), col);
-            // Bell icon on left inside red pill
-            let bx = pill.min.x + 8.0;
-            painter.circle_filled(Pos2::new(bx, pill.center().y - 1.0), 3.0, Color32::WHITE);
+            let pill = Rect::from_center_size(c, Vec2::new(r * 2.28, r * 0.82));
+            painter.rect_filled(pill, CornerRadius::same(4), Color32::from_rgb(252, 22, 24));
+            let bx = pill.min.x + 11.0;
+            painter.circle_filled(Pos2::new(bx, pill.center().y - 1.0), 3.3, Color32::WHITE);
             painter.line_segment(
-                [Pos2::new(bx - 3.6, pill.center().y + 2.2), Pos2::new(bx + 3.6, pill.center().y + 2.2)],
-                Stroke::new(1.3, Color32::WHITE),
+                [Pos2::new(bx - 4.0, pill.center().y + 2.4), Pos2::new(bx + 4.0, pill.center().y + 2.4)],
+                Stroke::new(1.4, Color32::WHITE),
             );
+            painter.circle_filled(Pos2::new(bx, pill.center().y + 3.8), 1.1, Color32::WHITE);
             painter.text(
-                Pos2::new(pill.center().x + 5.0, pill.center().y),
+                Pos2::new(pill.center().x + 6.0, pill.center().y),
                 Align2::CENTER_CENTER,
                 "SUBSCRIBE",
-                FontId::new(6.8, FontFamily::Proportional),
+                FontId::new(7.4, FontFamily::Proportional),
                 Color32::WHITE,
             );
         }
@@ -1050,9 +1102,12 @@ pub(super) fn paint_sticker_card_artwork(
             );
         }
         StickerVisualMotif::AnimalPuppy | StickerVisualMotif::AnimalCat => {
-            painter.circle_filled(Pos2::new(c.x - r * 0.56, c.y - r * 0.24), r * 0.26, col);
-            painter.circle_filled(Pos2::new(c.x + r * 0.56, c.y - r * 0.24), r * 0.26, col);
-            painter.circle_filled(c, r * 0.62, col);
+            painter.circle_filled(Pos2::new(c.x - r * 0.56, c.y - r * 0.24), r * 0.32, Color32::WHITE);
+            painter.circle_filled(Pos2::new(c.x + r * 0.56, c.y - r * 0.24), r * 0.32, Color32::WHITE);
+            painter.circle_filled(c, r * 0.69, Color32::WHITE);
+            painter.circle_filled(Pos2::new(c.x - r * 0.56, c.y - r * 0.24), r * 0.25, col);
+            painter.circle_filled(Pos2::new(c.x + r * 0.56, c.y - r * 0.24), r * 0.25, col);
+            painter.circle_filled(c, r * 0.61, col);
             let dark = Color32::from_rgb(28, 28, 34);
             painter.circle_filled(Pos2::new(c.x - r * 0.22, c.y - r * 0.08), 2.4, dark);
             painter.circle_filled(Pos2::new(c.x + r * 0.22, c.y - r * 0.08), 2.4, dark);
