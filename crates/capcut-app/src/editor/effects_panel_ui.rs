@@ -31,7 +31,10 @@ pub(super) struct EffectsUiState {
     pub fav_scroll_y: f32,
     pub fav_commercial_only: bool,
     pub fav_filter_open: bool,
-    pub cat_scroll_y: f32,
+    pub video_commercial_only: bool,
+    pub video_filter_open: bool,
+    pub video_scroll_y: f32,
+    pub body_scroll_y: f32,
     pub selected_preview_id: Option<String>,
 }
 
@@ -313,7 +316,23 @@ pub(super) fn show_effects_panel_content(
                     now,
                 );
             }
-            EffectsTreeSelection::GroupChild(group, child) => {
+            EffectsTreeSelection::GroupChild(EffectsTreeGroup::VideoEffects, child) => {
+                show_video_effects_browser(
+                    ui,
+                    body,
+                    content_rect.max.y - 8.0,
+                    child,
+                    state,
+                    ui_state,
+                    &mut fx_ui,
+                    editor_icons,
+                    cleartype_text,
+                    panel_bg,
+                    uv,
+                    now,
+                );
+            }
+            EffectsTreeSelection::GroupChild(EffectsTreeGroup::BodyEffects, child) => {
                 let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
                 paint_panel_search_box(
                     ui,
@@ -343,12 +362,12 @@ pub(super) fn show_effects_panel_content(
                 );
                 let q = fx_ui.search_query.trim();
                 let category_filter = if q.is_empty() { Some(child) } else { None };
-                let kind_filter = match group {
-                    EffectsTreeGroup::VideoEffects => Some(timeline::EffectsCatalogKind::Video),
-                    EffectsTreeGroup::BodyEffects => Some(timeline::EffectsCatalogKind::Body),
-                    EffectsTreeGroup::Favorites => None,
-                };
-                let items = filter_effects_catalog(kind_filter, category_filter, q, false);
+                let items = filter_effects_catalog(
+                    Some(EffectsCatalogKind::Body),
+                    category_filter,
+                    q,
+                    false,
+                );
                 if grid_r.is_positive() {
                     if let Some(clicked_id) = paint_effect_card_grid(
                         ui,
@@ -361,18 +380,194 @@ pub(super) fn show_effects_panel_content(
                         panel_bg,
                         uv,
                         now,
-                        &mut fx_ui.cat_scroll_y,
+                        &mut fx_ui.body_scroll_y,
                         fx_ui.selected_preview_id.as_deref(),
-                        "ed_fx_cat_grid",
+                        "ed_fx_body_grid",
                     ) {
                         fx_ui.selected_preview_id = Some(clicked_id);
                     }
                 }
             }
+            EffectsTreeSelection::GroupChild(EffectsTreeGroup::Favorites, _) => {}
         }
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, fx_ui));
+}
+
+/// Renders the `Effects > Video effects` category grid with search bar, `Commercial` filter,
+/// empty-filter reset CTA, and live effect cards.
+#[allow(clippy::too_many_arguments)]
+fn show_video_effects_browser(
+    ui: &mut egui::Ui,
+    body: Rect,
+    bottom_y: f32,
+    child: EffectsTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    fx_ui: &mut EffectsUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    show_effects_catalog_browser(
+        ui,
+        body,
+        bottom_y,
+        EffectsCatalogKind::Video,
+        child,
+        state,
+        ui_state,
+        &mut fx_ui.search_query,
+        &mut fx_ui.video_commercial_only,
+        &mut fx_ui.video_filter_open,
+        &mut fx_ui.video_scroll_y,
+        &mut fx_ui.selected_preview_id,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        "ed_fx_video_search",
+        "ed_fx_video_flt_btn",
+        "ed_fx_video_flt_pop",
+        "ed_fx_video_grid",
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_effects_catalog_browser(
+    ui: &mut egui::Ui,
+    body: Rect,
+    bottom_y: f32,
+    kind: EffectsCatalogKind,
+    child: EffectsTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    search_query: &mut String,
+    commercial_only: &mut bool,
+    filter_open: &mut bool,
+    scroll_y: &mut f32,
+    selected_preview_id: &mut Option<String>,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    search_salt: &'static str,
+    filter_btn_salt: &'static str,
+    filter_pop_salt: &'static str,
+    grid_salt: &'static str,
+) {
+    let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
+    paint_panel_search_box(
+        ui,
+        search_r,
+        search_query,
+        "People are searching Retro",
+        editor_icons.media_bar_search.id(),
+        cleartype_text,
+        uv,
+        search_salt,
+    );
+
+    let q = search_query.trim().to_owned();
+    let category_filter = if q.is_empty() { Some(child) } else { None };
+    let items = filter_effects_catalog(Some(kind), category_filter, &q, *commercial_only);
+
+    let header_top = search_r.max.y + 8.0;
+    let heading_y = header_top + 12.0;
+    let heading_txt = if q.is_empty() {
+        child.label().to_owned()
+    } else {
+        format!("Search \"{q}\" ({})", items.len())
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, heading_y),
+        &heading_txt,
+        12.0,
+        CtWeight::Medium,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        body.max.x,
+        header_top,
+        *commercial_only,
+        filter_open,
+        filter_btn_salt,
+    );
+    if *filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            commercial_only,
+            filter_open,
+            cleartype_text,
+            filter_pop_salt,
+        );
+    }
+
+    let grid_r = Rect::from_min_max(
+        Pos2::new(body.min.x, header_top + 30.0),
+        Pos2::new(body.max.x, bottom_y),
+    );
+    if !grid_r.is_positive() {
+        return;
+    }
+
+    if items.is_empty() {
+        let msg = "No matching effects. Clear search/filter";
+        let cy = grid_r.center().y.round();
+        let reset_r = Rect::from_center_size(Pos2::new(grid_r.center().x, cy), Vec2::new(220.0, 26.0));
+        let rresp = ui.interact(
+            reset_r,
+            egui::Id::NULL.with((grid_salt, "empty_reset")),
+            Sense::click(),
+        );
+        if rresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        cleartype_text.paint_center_w(
+            ui,
+            reset_r.center(),
+            msg,
+            11.0,
+            CtWeight::Regular,
+            if rresp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            },
+            panel_bg,
+        );
+        if rresp.clicked() {
+            search_query.clear();
+            *commercial_only = false;
+            *scroll_y = 0.0;
+        }
+    } else if let Some(clicked_id) = paint_effect_card_grid(
+        ui,
+        grid_r,
+        &items,
+        state,
+        ui_state,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        scroll_y,
+        selected_preview_id.as_deref(),
+        grid_salt,
+    ) {
+        *selected_preview_id = Some(clicked_id);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -834,6 +1029,81 @@ fn paint_effect_thumbnail(painter: &egui::Painter, rect: Rect, spec: &EffectItem
                 r * 0.16,
                 Color32::from_rgb(28, 28, 34),
             );
+        }
+        EffectVisualMotif::SuperSpot | EffectVisualMotif::HaloBlur => {
+            painter.circle_filled(
+                c,
+                r * 1.15,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 65),
+            );
+            painter.circle_stroke(c, r * 0.9, Stroke::new(1.8, accent));
+            painter.circle_filled(c, r * 0.42, Color32::from_rgba_unmultiplied(255, 255, 255, 165));
+        }
+        EffectVisualMotif::ColorizeBw => {
+            painter.rect_filled(
+                Rect::from_min_max(rect.min, Pos2::new(c.x, rect.max.y)),
+                CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ne: 0,
+                    se: 0,
+                },
+                Color32::from_rgb(42, 44, 48),
+            );
+            painter.circle_filled(c, r * 0.72, accent);
+        }
+        EffectVisualMotif::RetroFilmStrip
+        | EffectVisualMotif::WarmFilmGrain
+        | EffectVisualMotif::RetroMotion => {
+            let strip = rect.shrink2(Vec2::new(w * 0.14, h * 0.10));
+            painter.rect_stroke(strip, CornerRadius::same(4), Stroke::new(1.4, accent), StrokeKind::Inside);
+            for slot in [-0.26, 0.0, 0.26] {
+                let sy = c.y + h * slot;
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(strip.min.x + 5.0, sy), Vec2::splat(4.0)),
+                    CornerRadius::same(1),
+                    accent,
+                );
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(strip.max.x - 5.0, sy), Vec2::splat(4.0)),
+                    CornerRadius::same(1),
+                    accent,
+                );
+            }
+            painter.circle_filled(c, r * 0.45, Color32::from_rgba_unmultiplied(ar, ag, ab, 140));
+        }
+        EffectVisualMotif::AutoVelocity => {
+            for k in 0..3 {
+                let dy = (k as f32 - 1.0) * h * 0.16;
+                painter.line_segment(
+                    [Pos2::new(rect.min.x + 8.0, c.y + dy), Pos2::new(rect.max.x - 8.0, c.y - dy * 0.5)],
+                    Stroke::new(2.0, accent),
+                );
+            }
+        }
+        EffectVisualMotif::GlitchScanlines => {
+            for row in [-0.22, -0.06, 0.10, 0.24] {
+                let bar = Rect::from_center_size(
+                    Pos2::new(c.x + row * 18.0, c.y + h * row),
+                    Vec2::new(w * 0.68, 5.0),
+                );
+                painter.rect_filled(
+                    bar,
+                    CornerRadius::same(2),
+                    if row < 0.0 { Color32::from_rgb(246, 72, 128) } else { accent },
+                );
+            }
+        }
+        EffectVisualMotif::ComicHalftone => {
+            for dx in [-0.22, 0.0, 0.22] {
+                for dy in [-0.18, 0.06] {
+                    painter.circle_filled(
+                        Pos2::new(c.x + w * dx, c.y + h * dy),
+                        4.2,
+                        accent,
+                    );
+                }
+            }
         }
         _ => {
             painter.circle_filled(
