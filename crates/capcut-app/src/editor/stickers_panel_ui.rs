@@ -20,11 +20,10 @@ use super::media_import;
 use super::sticker_raster::{
     ensure_sticker_png, insert_sticker_png_to_overlay_track, paint_sticker_card_artwork,
 };
-use super::text_effects_ui::paint_star_glyph;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
-    paint_commercial_filter_popup, paint_favorites_empty_with_cta, paint_panel_search_box,
-    update_grid_scroll,
+    fit_label_ellipsis, paint_brand_empty_space_panel, paint_catalog_card_overlay_controls,
+    paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
+    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -1314,54 +1313,21 @@ pub(super) fn paint_sticker_card_grid(
                 );
             }
 
-            if spec.pro {
-                ui.painter().image(
-                    editor_icons.proj_vip_diamond.id(),
-                    Rect::from_min_size(cr.min + Vec2::splat(5.0), Vec2::splat(12.0)),
-                    uv,
-                    Color32::WHITE,
-                );
-            }
-
-            let is_fav = state.is_sticker_favorite(spec.id);
-            if allow_star && (hovered || is_fav) {
-                ui.painter()
-                    .circle_filled(star_r.center(), 8.5, Color32::from_rgba_unmultiplied(20, 20, 24, 195));
-                paint_star_glyph(
-                    ui.painter(),
-                    star_r.center(),
-                    5.0,
-                    if is_fav {
-                        Color32::from_rgb(0xFF, 0xC8, 0x3D)
-                    } else {
-                        Color32::from_rgb(0xC0, 0xC0, 0xCC)
-                    },
-                    is_fav,
-                );
-            }
-
-            let downloaded = state.is_sticker_downloaded(spec.id);
-            if downloaded || hovered || is_selected {
-                let bcol = if act_resp.hovered() {
-                    rgb(EditorPalette::BRAND_CYAN_HOVER)
-                } else {
-                    rgb(EditorPalette::BRAND_CYAN)
-                };
-                ui.painter().circle_filled(act_r.center(), 9.0, bcol);
-                ui.painter()
-                    .image(editor_icons.media_card_add.id(), act_r, uv, Color32::WHITE);
-            } else {
-                ui.painter()
-                    .circle_filled(act_r.center(), 8.5, Color32::from_rgba_unmultiplied(20, 20, 24, 195));
-                let dc = act_r.center();
-                let dst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xCC));
-                ui.painter()
-                    .line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 2.5)], dst);
-                ui.painter()
-                    .line_segment([Pos2::new(dc.x - 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
-                ui.painter()
-                    .line_segment([Pos2::new(dc.x + 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
-            }
+            paint_catalog_card_overlay_controls(
+                ui.painter(),
+                cr,
+                star_r,
+                act_r,
+                editor_icons,
+                uv,
+                spec.pro,
+                allow_star,
+                state.is_sticker_favorite(spec.id),
+                state.is_sticker_downloaded(spec.id),
+                hovered,
+                is_selected,
+                act_resp.hovered(),
+            );
 
             if star_resp.as_ref().is_some_and(egui::Response::clicked) {
                 toggle_fav = Some(spec);

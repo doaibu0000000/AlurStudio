@@ -1809,3 +1809,71 @@ pub(super) fn paint_panel_search_box(
         }
     }
 }
+
+/// Paints top-left `Pro` diamond badge, optional hover/starred `☆/★` favorite toggle,
+/// and bottom-right `[⬇]` / cyan `[+]` overlay buttons shared across Stickers & Effects card grids.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_catalog_card_overlay_controls(
+    painter: &egui::Painter,
+    card_rect: Rect,
+    star_rect: Rect,
+    act_rect: Rect,
+    editor_icons: &EditorIconTextures,
+    uv: Rect,
+    pro: bool,
+    show_star: bool,
+    is_fav: bool,
+    downloaded: bool,
+    hovered: bool,
+    is_selected: bool,
+    act_hovered: bool,
+) {
+    if pro {
+        painter.image(
+            editor_icons.proj_vip_diamond.id(),
+            Rect::from_min_size(card_rect.min + Vec2::splat(5.0), Vec2::splat(12.0)),
+            uv,
+            Color32::WHITE,
+        );
+    }
+
+    if show_star && (hovered || is_fav) {
+        painter.circle_filled(
+            star_rect.center(),
+            8.5,
+            Color32::from_rgba_unmultiplied(18, 18, 22, 195),
+        );
+        paint_star_glyph(
+            painter,
+            star_rect.center(),
+            4.8,
+            if is_fav {
+                Color32::from_rgb(0xFF, 0xC8, 0x3D)
+            } else {
+                Color32::from_rgb(0xC0, 0xC0, 0xCC)
+            },
+            is_fav,
+        );
+    }
+
+    if downloaded || hovered || is_selected {
+        let bcol = if act_hovered {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        };
+        painter.circle_filled(act_rect.center(), 9.0, bcol);
+        painter.image(editor_icons.media_card_add.id(), act_rect, uv, Color32::WHITE);
+    } else {
+        painter.circle_filled(
+            act_rect.center(),
+            8.5,
+            Color32::from_rgba_unmultiplied(18, 18, 22, 195),
+        );
+        let dc = act_rect.center();
+        let dst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xCC));
+        painter.line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 2.5)], dst);
+        painter.line_segment([Pos2::new(dc.x - 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
+        painter.line_segment([Pos2::new(dc.x + 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
+    }
+}
