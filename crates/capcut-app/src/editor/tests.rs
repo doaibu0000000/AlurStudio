@@ -13052,3 +13052,123 @@ fn capcut_10_text_animation_caption_tab_search_filter_and_preset_roundtrip() {
     assert_eq!(st.text_presets[0].style.out_anim_id.as_deref(), Some("out_fade_out"));
     assert_eq!(st.text_presets[0].style.loop_anim_id.as_deref(), Some("loop_wave"));
 }
+
+#[test]
+fn capcut_10_text_tracking_tab_checkbox_none_and_motion_cards_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTrackingShell", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 2; // Top `Tracking` tab.
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let header_y = (body_top + 18.0).round();
+    let cards_y = header_y + 14.0 + 18.0;
+
+    // 1. Click `Motion tracking` card (right card beside `None`).
+    let motion_card_c = Pos2::new(left_x + 66.0 + 14.0 + 33.0, cards_y + 33.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, motion_card_c);
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .tracking_mode,
+        ::timeline::TextTrackingMode::MotionTracking
+    );
+
+    // 2. Toggle `[✓] Tracking` checkbox OFF and back ON.
+    let chk_c = Pos2::new(left_x + 7.0, header_y + 7.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, chk_c);
+    assert!(
+        !st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .tracking_enabled
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, chk_c);
+    assert!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .tracking_enabled
+    );
+
+    // 3. Click `None` card resets mode cleanly back to `None`.
+    let none_card_c = Pos2::new(left_x + 33.0, cards_y + 33.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, none_card_c);
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .tracking_mode,
+        ::timeline::TextTrackingMode::None
+    );
+}
