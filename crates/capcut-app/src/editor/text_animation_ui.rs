@@ -10,13 +10,17 @@ use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{EditorWorkspaceState, TextAnimationKind, text_animations_matching};
+use timeline::{
+    EditorWorkspaceState, TEXT_ANIMATION_PRESETS, TextAnimationKind, TextAnimationSpec,
+    text_animations_matching,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{
-    paint_empty_favorites_state, paint_search_loupe, paint_star_glyph,
+    paint_download_badge, paint_empty_favorites_state, paint_pro_diamond, paint_search_loupe,
+    paint_star_glyph,
 };
 
 /// Temp storage ID for `TextAnimationUiState` (exposed for deterministic Inspector UI tests).
@@ -30,6 +34,8 @@ pub(super) struct TextAnimationUiState {
     pub active_kind: TextAnimationKind,
     pub search_query: String,
     pub favorites_only: bool,
+    pub scroll_y: f32,
+    pub downloaded: HashSet<String>,
     pub favorites: HashSet<String>,
 }
 
@@ -39,6 +45,8 @@ impl Default for TextAnimationUiState {
             active_kind: TextAnimationKind::In,
             search_query: String::new(),
             favorites_only: false,
+            scroll_y: 0.0,
+            downloaded: HashSet::new(),
             favorites: HashSet::new(),
         }
     }
@@ -49,10 +57,10 @@ impl Default for TextAnimationUiState {
 pub(super) fn show_caption_animation_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
-    _state: &mut EditorWorkspaceState,
+    state: &mut EditorWorkspaceState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
-    _is_text: bool,
+    is_text: bool,
 ) {
     let pad_x = 14.0;
     let left_x = (body_rect.min.x + pad_x).round();
@@ -278,22 +286,452 @@ pub(super) fn show_caption_animation_tab(
     );
     if all_resp.clicked() {
         anim_st.favorites_only = false;
+        anim_st.scroll_y = 0.0;
     }
 
-    let matches: Vec<_> =
+    let mut cur_style = if is_text {
+        state
+            .selected_text_clip()
+            .map(|c| c.effective_style(&state.caption_style).clone())
+            .unwrap_or_else(::timeline::CaptionClip::default_text_style)
+    } else {
+        state.caption_style.clone()
+    };
+    let mut style_changed = false;
+    let has_active_anim = cur_style
+        .active_text_animation_id(anim_st.active_kind)
+        .is_some();
+    let duration_bar_h = if has_active_anim { 36.0 } else { 0.0 };
+
+    // 4. 4-column `ABC123` motion grid with below-card labels (`f_001.png`..`f_021.png`).
+    let matches: Vec<(usize, &'static TextAnimationSpec)> =
         text_animations_matching(anim_st.active_kind, &anim_st.search_query, false)
             .into_iter()
             .filter(|(_, s)| !anim_st.favorites_only || anim_st.favorites.contains(s.id))
             .collect();
     let grid_rect = Rect::from_min_max(
         Pos2::new(left_x, (all_rect.max.y + 12.0).round()),
-        Pos2::new(right_x, (body_rect.max.y - 6.0).max(all_rect.max.y + 80.0)),
+        Pos2::new(
+            right_x,
+            (body_rect.max.y - 6.0 - duration_bar_h).max(all_rect.max.y + 80.0),
+        ),
     );
     if anim_st.favorites_only && matches.is_empty() {
         paint_empty_favorites_state(ui, grid_rect, cleartype_text, panel_bg, "No favorites yet");
     } else if matches.is_empty() {
         paint_empty_favorites_state(ui, grid_rect, cleartype_text, panel_bg, "No animations found");
+    } else {
+        let include_none = !anim_st.favorites_only && anim_st.search_query.trim().is_empty();
+        let mut grid_items: Vec<Option<usize>> = Vec::with_capacity(matches.len() + 1);
+        if include_none {
+            grid_items.push(None);
+        }
+        grid_items.extend(matches.into_iter().map(|(idx, _)| Some(idx)));
+
+        const COLS: usize = 4;
+        let gap = 8.0;
+        let card_w = ((inner_w - 8.0 - 3.0 * gap) / (COLS as f32))
+            .floor()
+            .clamp(42.0, 68.0);
+        let card_h = (card_w * 0.80).round().max(38.0);
+        let label_h = 20.0;
+        let row_pitch = card_h + label_h + 6.0;
+        let total_rows = grid_items.len().div_ceil(COLS);
+        let content_h = if total_rows == 0 {
+            0.0
+        } else {
+            (total_rows as f32) * (card_h + label_h) + ((total_rows - 1) as f32) * 6.0
+        };
+        let max_scroll = (content_h - grid_rect.height()).max(0.0);
+        if ui.rect_contains_pointer(grid_rect) && max_scroll > 0.0 {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.0 {
+                anim_st.scroll_y -= dy;
+            }
+        }
+        anim_st.scroll_y = anim_st.scroll_y.clamp(0.0, max_scroll);
+        let active_id = cur_style
+            .active_text_animation_id(anim_st.active_kind)
+            .map(str::to_owned);
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+            ui.set_clip_rect(grid_rect);
+            for (slot_idx, item) in grid_items.iter().enumerate() {
+                let r = slot_idx / COLS;
+                let c = slot_idx % COLS;
+                let x = (left_x + (c as f32) * (card_w + gap)).round();
+                let y = (grid_rect.min.y + (r as f32) * row_pitch - anim_st.scroll_y).round();
+                let cr = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h));
+                let full_r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(card_w, card_h + label_h));
+                if full_r.max.y < grid_rect.min.y || cr.min.y > grid_rect.max.y {
+                    continue;
+                }
+                let vis = cr.intersect(grid_rect);
+                match item {
+                    None => {
+                        let resp = if vis.is_positive() {
+                            ui.interact(
+                                vis,
+                                egui::Id::NULL.with(("ed_cap_anim_none", anim_st.active_kind as u8)),
+                                Sense::click(),
+                            )
+                        } else {
+                            ui.interact(
+                                Rect::NOTHING,
+                                egui::Id::NULL.with(("ed_cap_anim_none", anim_st.active_kind as u8)),
+                                Sense::hover(),
+                            )
+                        };
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let selected = active_id.is_none();
+                        paint_clear_anim_card(ui.painter(), cr, selected, resp.hovered());
+                        let lbl_y = (cr.max.y + 10.0).round();
+                        if lbl_y + 6.0 <= grid_rect.max.y {
+                            cleartype_text.paint_center_w(
+                                ui,
+                                Pos2::new(cr.center().x.round(), lbl_y),
+                                "None",
+                                9.5,
+                                CtWeight::Regular,
+                                if selected {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(0x9C, 0x9C, 0xA6)
+                                },
+                                panel_bg,
+                            );
+                        }
+                        if resp.clicked() {
+                            cur_style.apply_text_animation(anim_st.active_kind, None);
+                            style_changed = true;
+                        }
+                    }
+                    Some(spec_idx) => {
+                        let spec = &TEXT_ANIMATION_PRESETS[*spec_idx];
+                        let selected = active_id.as_deref() == Some(spec.id);
+                        let downloaded = anim_st.downloaded.contains(spec.id);
+                        let favorited = anim_st.favorites.contains(spec.id);
+
+                        let dl_r = Rect::from_min_size(
+                            Pos2::new(cr.max.x - 16.0, cr.max.y - 16.0),
+                            Vec2::splat(13.0),
+                        );
+                        let star_x = if downloaded { cr.max.x - 16.0 } else { cr.max.x - 31.0 };
+                        let star_r = Rect::from_min_size(
+                            Pos2::new(star_x, cr.max.y - 16.0),
+                            Vec2::splat(13.0),
+                        );
+                        let over_sub = ui.input(|i| {
+                            i.pointer.interact_pos().is_some_and(|p| {
+                                star_r.contains(p) || (!downloaded && dl_r.contains(p))
+                            })
+                        });
+                        let card_sense = if vis.is_positive() && !over_sub {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        };
+                        let card_resp = ui.interact(
+                            if vis.is_positive() { vis } else { Rect::NOTHING },
+                            egui::Id::NULL.with(("ed_cap_anim_card", spec.id, slot_idx)),
+                            card_sense,
+                        );
+                        let star_resp = ui.interact(
+                            star_r.intersect(grid_rect),
+                            egui::Id::NULL.with(("ed_cap_anim_star", spec.id, slot_idx)),
+                            if star_r.intersect(grid_rect).is_positive() {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        let dl_resp = if !downloaded && dl_r.intersect(grid_rect).is_positive() {
+                            Some(ui.interact(
+                                dl_r.intersect(grid_rect),
+                                egui::Id::NULL.with(("ed_cap_anim_dl", spec.id, slot_idx)),
+                                Sense::click(),
+                            ))
+                        } else {
+                            None
+                        };
+                        let hovered = card_resp.hovered()
+                            || star_resp.hovered()
+                            || dl_resp.as_ref().is_some_and(|r| r.hovered());
+                        if hovered {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        paint_anim_card_chrome(
+                            ui,
+                            cr,
+                            spec,
+                            selected,
+                            hovered,
+                            downloaded,
+                            favorited,
+                            star_r,
+                            dl_r,
+                        );
+                        let lbl_y = (cr.max.y + 10.0).round();
+                        if lbl_y + 6.0 <= grid_rect.max.y {
+                            let trunc = truncate_card_label(spec.name, 11);
+                            cleartype_text.paint_center_w(
+                                ui,
+                                Pos2::new(cr.center().x.round(), lbl_y),
+                                &trunc,
+                                9.5,
+                                CtWeight::Regular,
+                                if selected {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(0x9C, 0x9C, 0xA6)
+                                },
+                                panel_bg,
+                            );
+                        }
+
+                        if star_resp.clicked() {
+                            if !anim_st.favorites.insert(spec.id.to_owned()) {
+                                anim_st.favorites.remove(spec.id);
+                            }
+                        } else if dl_resp.as_ref().is_some_and(|r| r.clicked()) {
+                            anim_st.downloaded.insert(spec.id.to_owned());
+                        } else if card_resp.clicked() {
+                            anim_st.downloaded.insert(spec.id.to_owned());
+                            cur_style.apply_text_animation(anim_st.active_kind, Some(spec.id));
+                            style_changed = true;
+                        }
+                    }
+                }
+            }
+        });
+
+        // Vertical scrollbar thumb (`ScrollBar.vertical`).
+        if max_scroll > 0.5 {
+            let track = Rect::from_min_size(
+                Pos2::new(body_rect.max.x - 8.0, grid_rect.min.y + 4.0),
+                Vec2::new(5.0, (grid_rect.height() - 10.0).max(24.0)),
+            );
+            let sb_resp = ui.interact(
+                track.expand2(Vec2::new(3.0, 0.0)),
+                egui::Id::NULL.with("ed_cap_anim_sb"),
+                Sense::click_and_drag(),
+            );
+            let thumb_h = ((grid_rect.height() / content_h.max(1.0)) * track.height())
+                .clamp(24.0, track.height());
+            if sb_resp.dragged() {
+                let travel = (track.height() - thumb_h).max(1.0);
+                anim_st.scroll_y = (anim_st.scroll_y
+                    + sb_resp.drag_delta().y * (max_scroll / travel))
+                    .clamp(0.0, max_scroll);
+            } else if sb_resp.clicked()
+                && let Some(pos) = sb_resp.interact_pointer_pos()
+            {
+                let travel = (track.height() - thumb_h).max(1.0);
+                let ratio = ((pos.y - track.min.y - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+                anim_st.scroll_y = ratio * max_scroll;
+            }
+            let ratio = (anim_st.scroll_y / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = track.min.y + (track.height() - thumb_h) * ratio;
+            let sb_col = if sb_resp.hovered() || sb_resp.dragged() {
+                Color32::from_rgb(0x9E, 0x9E, 0xA8)
+            } else {
+                Color32::from_rgb(0x78, 0x78, 0x80)
+            };
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(track.min.x, thumb_y), Vec2::new(track.width(), thumb_h)),
+                CornerRadius::same(2),
+                sb_col,
+            );
+        }
+    }
+
+    // 5. Contextual `Duration` slider bar at bottom when an active animation is chosen (`0.1..=5.0s`).
+    if has_active_anim {
+        let dur_top = (grid_rect.max.y + 6.0).round();
+        let dur_rect = Rect::from_min_size(Pos2::new(left_x, dur_top), Vec2::new(inner_w, 28.0));
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(left_x, dur_top - 4.0), Vec2::new(inner_w, 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x32, 0x32, 0x36),
+        );
+        let lbl = if matches!(anim_st.active_kind, TextAnimationKind::Loop) {
+            "Speed"
+        } else {
+            "Duration"
+        };
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(dur_rect.min.x, dur_rect.center().y.round()),
+            lbl,
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xC8, 0xC8, 0xD0),
+            panel_bg,
+        );
+        let mut dur = cur_style.text_animation_duration(anim_st.active_kind);
+        let val_txt = format!("{dur:.1}s");
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new((dur_rect.max.x - 14.0).round(), dur_rect.center().y.round()),
+            &val_txt,
+            10.5,
+            CtWeight::Medium,
+            Color32::from_rgb(0xE8, 0xE8, 0xEE),
+            panel_bg,
+        );
+        let slider_r = Rect::from_min_max(
+            Pos2::new((dur_rect.min.x + 56.0).round(), dur_rect.center().y - 7.0),
+            Pos2::new((dur_rect.max.x - 36.0).round(), dur_rect.center().y + 7.0),
+        );
+        let sl_resp = ui.interact(
+            slider_r,
+            egui::Id::NULL.with(("ed_cap_anim_dur_slider", anim_st.active_kind as u8)),
+            Sense::click_and_drag(),
+        );
+        if sl_resp.hovered() || sl_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if (sl_resp.clicked() || sl_resp.dragged())
+            && let Some(pos) = sl_resp.interact_pointer_pos()
+        {
+            let norm = ((pos.x - slider_r.min.x) / slider_r.width().max(1.0)).clamp(0.0, 1.0);
+            dur = (0.1 + norm * 4.9).clamp(0.1, 5.0);
+            cur_style.set_text_animation_duration(anim_st.active_kind, dur);
+            style_changed = true;
+        }
+        let frac = ((dur - 0.1) / 4.9).clamp(0.0, 1.0);
+        let track_r = Rect::from_center_size(
+            slider_r.center(),
+            Vec2::new(slider_r.width(), 3.0),
+        );
+        ui.painter()
+            .rect_filled(track_r, CornerRadius::same(1), Color32::from_rgb(0x3C, 0x3C, 0x42));
+        let fill_w = (track_r.width() * frac).round();
+        if fill_w > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_size(track_r.min, Vec2::new(fill_w, 3.0)),
+                CornerRadius::same(1),
+                rgb(EditorPalette::BRAND_CYAN),
+            );
+        }
+        let knob_c = Pos2::new((track_r.min.x + fill_w).round(), track_r.center().y);
+        ui.painter().circle_filled(knob_c, 5.2, Color32::WHITE);
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, anim_st));
+    if style_changed {
+        if is_text {
+            if let Some(clip) = state.selected_text_clip_mut() {
+                clip.text_style = Some(cur_style);
+            }
+        } else {
+            state.caption_style = cur_style;
+        }
+    }
+}
+
+fn truncate_card_label(s: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max_chars {
+        s.to_owned()
+    } else {
+        let keep = max_chars.saturating_sub(2).max(3);
+        let head: String = chars.into_iter().take(keep).collect();
+        format!("{head}..")
+    }
+}
+
+fn paint_clear_anim_card(painter: &egui::Painter, cr: Rect, selected: bool, hovered: bool) {
+    let bg = if hovered {
+        Color32::from_rgb(0x34, 0x34, 0x38)
+    } else {
+        Color32::from_rgb(0x2B, 0x2B, 0x2E)
+    };
+    let border = if selected {
+        Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
+    } else if hovered {
+        Stroke::new(1.0, Color32::from_rgb(0x64, 0x64, 0x6E))
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E))
+    };
+    painter.rect(cr, CornerRadius::same(7), bg, border, StrokeKind::Inside);
+
+    let c = cr.center();
+    let r = (cr.height() * 0.24).clamp(8.0, 13.0);
+    let col = if selected {
+        Color32::from_rgb(0xDA, 0xDA, 0xE2)
+    } else {
+        Color32::from_rgb(0x88, 0x88, 0x90)
+    };
+    painter.circle_stroke(c, r, Stroke::new(1.4, col));
+    let d = r * 0.68;
+    painter.line_segment(
+        [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+        Stroke::new(1.4, col),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_anim_card_chrome(
+    ui: &mut egui::Ui,
+    cr: Rect,
+    spec: &TextAnimationSpec,
+    selected: bool,
+    hovered: bool,
+    downloaded: bool,
+    favorited: bool,
+    star_r: Rect,
+    dl_r: Rect,
+) {
+    let bg = if hovered {
+        Color32::from_rgb(0x34, 0x34, 0x3A)
+    } else {
+        Color32::from_rgb(0x2B, 0x2B, 0x2F)
+    };
+    let border = if selected {
+        Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
+    } else if hovered {
+        Stroke::new(1.0, Color32::from_rgb(0x64, 0x64, 0x6E))
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(0x38, 0x38, 0x3C))
+    };
+    ui.painter()
+        .rect(cr, CornerRadius::same(7), bg, border, StrokeKind::Inside);
+
+    paint_text_animation_art(ui.painter(), cr, spec);
+
+    if spec.is_pro {
+        paint_pro_diamond(ui.painter(), Pos2::new(cr.min.x + 8.5, cr.min.y + 8.5));
+    }
+
+    let star_col = if favorited {
+        Color32::from_rgb(0xFF, 0xCC, 0x38)
+    } else {
+        Color32::from_rgba_unmultiplied(232, 232, 238, 210)
+    };
+    paint_star_glyph(ui.painter(), star_r.center(), 4.2, star_col, favorited);
+
+    if !downloaded {
+        paint_download_badge(ui.painter(), dl_r.center());
+    }
+}
+
+/// Base `ABC123` card thumbnail preview (expanded with bespoke 25 motion archetypes in PR 8-9).
+pub(super) fn paint_text_animation_art(
+    painter: &egui::Painter,
+    cr: Rect,
+    spec: &TextAnimationSpec,
+) {
+    let [r, g, b, _] = spec.accent_rgba;
+    let glow = Color32::from_rgba_unmultiplied(r, g, b, 110);
+    let center = Pos2::new(cr.center().x, cr.center().y - 3.0);
+    let font = egui::FontId::new(
+        (cr.height() * 0.25).clamp(11.0, 14.0),
+        egui::FontFamily::Proportional,
+    );
+    painter.text(center + Vec2::new(1.0, 1.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), glow);
+    painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
 }
