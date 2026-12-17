@@ -10596,3 +10596,94 @@ fn capcut_10_text_basic_inspector_controls_live_edit_font_15_pattern_and_scroll_
     assert!(ts.bold && ts.underline && ts.italic);
     assert!(!st.caption_style.bold && !st.caption_style.underline && !st.caption_style.italic);
 }
+
+#[test]
+fn capcut_10_text_my_presets_renders_saved_preset_and_applies_or_adds_to_track() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextMyPresets", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+
+    let first_id = st.add_default_text_clip(0.0, 3.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.font_size = 24.0;
+        ts.bold = true;
+    }
+    assert_eq!(st.save_selected_text_preset().as_deref(), Some("Preset 1"));
+
+    // Reset clip back to default 15 and non-bold, then navigate to `Text > Yours > My presets`.
+    if let Some(clip) = st.selected_text_clip_mut() {
+        clip.text_style = Some(::timeline::CaptionClip::default_text_style());
+    }
+    st.active_media_tab = MediaMainTab::Text;
+    st.selected_text_nav = TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 300.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |pos: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH,
+            panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT,
+        ),
+        panel_rect.max,
+    );
+    let preset_card = Rect::from_min_size(
+        Pos2::new((content_rect.min.x + 13.0).round(), (content_rect.min.y + 12.0).round()),
+        Vec2::splat(86.0),
+    );
+    let add_btn = Rect::from_min_size(
+        Pos2::new((preset_card.max.x - 4.0 - 18.0).round(), (preset_card.max.y - 4.0 - 18.0).round()),
+        Vec2::splat(18.0),
+    );
+
+    // Single-click card applies saved preset style to active selected text clip.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(preset_card.center()));
+    let c1 = st.caption_clips.iter().find(|c| c.id == first_id).unwrap();
+    let s1 = c1.effective_style(&st.caption_style);
+    assert!((s1.font_size - 24.0).abs() < 1e-5);
+    assert!(s1.bold);
+
+    // Clicking `+` on preset card inserts a second clip with that saved preset style.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(add_btn.center()));
+    assert_eq!(st.caption_clips.len(), 2);
+    let s2 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!((s2.font_size - 24.0).abs() < 1e-5);
+    assert!(s2.bold);
+}

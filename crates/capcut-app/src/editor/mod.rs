@@ -618,6 +618,8 @@ pub struct EditorUiState {
     /// when `len() > 1`, `DragEffect.qml` shows the `20×20` `#00C1CD` count badge and Timeline
     /// renders side-by-side ghost bars + drop placeholders).
     pub dragging_media_ids: Vec<u64>,
+    /// True while dragging the `Default text` card from `Text > Add text` onto the Timeline.
+    pub dragging_default_text: bool,
     /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
     media_marquee: Option<MediaMarqueeState>,
     /// Computed CapCut timeline drop target (main-track placeholder vs above-track cyan insert line).
@@ -1885,6 +1887,71 @@ pub fn show_editor_workspace(
                         cleartype_text,
                     );
                 }
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    if ui_state.dragging_default_text {
+        let timeline_drop = Rect::from_min_max(
+            Pos2::new(
+                effective_timeline_rect.min.x,
+                effective_timeline_rect.min.y + EditorLayoutMetrics::TIMELINE_TOOLBAR_HEIGHT,
+            ),
+            effective_timeline_rect.max,
+        );
+        let (pointer, released, cancel) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                !i.pointer.any_down(),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let over_timeline = pointer.is_some_and(|p| timeline_drop.contains(p));
+        let over_media = pointer.is_some_and(|p| rects.media.contains(p));
+        if cancel {
+            ui_state.dragging_default_text = false;
+        } else if released {
+            ui_state.dragging_default_text = false;
+            if over_timeline {
+                let drop_secs = if let Some(p) = pointer {
+                    let (_, left_margin) = ui_state.last_timeline_viewport_metrics;
+                    let header_w = if ui_state.timeline_header_folded { 28.0 } else { 124.0 };
+                    let origin_x = effective_timeline_rect.min.x + header_w + left_margin - ui_state.timeline_scroll_x;
+                    let pps = timeline_layout::timeline_px_per_sec(state.timeline.zoom_level).max(0.001);
+                    f64::from((p.x - origin_x) / pps).max(0.0)
+                } else {
+                    state.timeline_playhead_secs
+                };
+                if state
+                    .add_default_text_clip(drop_secs, ::timeline::DEFAULT_TEXT_DURATION_SECS)
+                    .is_some()
+                {
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast("Added Default text to track", ui.input(|i| i.time));
+                }
+            }
+        } else {
+            if over_timeline || over_media {
+                ui.ctx().set_cursor_image(Some(editor_icons.cursor_drag_copy.clone()));
+            } else {
+                ui.ctx().set_cursor_image(None);
+                ui.ctx().set_cursor_icon(CursorIcon::NoDrop);
+            }
+            if let Some(p) = pointer {
+                let pill_r = Rect::from_center_size(p + Vec2::new(14.0, 14.0), Vec2::new(84.0, 24.0));
+                let fill = Color32::from_rgb(0x9C, 0x49, 0x37);
+                ui.painter().rect_filled(pill_r, CornerRadius::same(4), fill);
+                cleartype_text.paint_center_w(
+                    ui,
+                    pill_r.center().round(),
+                    "Default text",
+                    10.5,
+                    CtWeight::Medium,
+                    Color32::WHITE,
+                    fill,
+                );
             }
             ui.ctx().request_repaint();
         }

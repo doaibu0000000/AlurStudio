@@ -5804,7 +5804,7 @@ pub(super) fn show_text_panel_content(
                 // sits on top of egui's hit-test stack and captures clicks cleanly.
                 let card_hit = card_rect.intersect(content_rect);
                 let card_resp = if card_hit.is_positive() {
-                    ui.interact(card_hit, egui::Id::NULL.with("ed_txt_default_card"), Sense::click())
+                    ui.interact(card_hit, egui::Id::NULL.with("ed_txt_default_card"), Sense::click_and_drag())
                 } else {
                     ui.interact(Rect::NOTHING, egui::Id::NULL.with("ed_txt_default_card"), Sense::hover())
                 };
@@ -5821,6 +5821,10 @@ pub(super) fn show_text_panel_content(
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
 
+                if card_resp.drag_started() && !add_hovered {
+                    ui_state.default_text_card_selected = true;
+                    ui_state.dragging_default_text = true;
+                }
                 if add_resp.clicked() || card_resp.double_clicked() {
                     ui_state.default_text_card_selected = true;
                     if state
@@ -5941,24 +5945,123 @@ pub(super) fn show_text_panel_content(
             }
         }
         TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets) => {
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(inner.center().x.round(), (inner.center().y - 8.0).round()),
-                "My presets",
-                12.5,
-                CtWeight::SemiBold,
-                rgb(EditorPalette::TEXT_SECONDARY),
-                panel_bg,
-            );
-            cleartype_text.paint_center_w(
-                ui,
-                Pos2::new(inner.center().x.round(), (inner.center().y + 12.0).round()),
-                "Your presets will appear here.",
-                11.0,
-                CtWeight::Regular,
-                rgb(EditorPalette::TEXT_MUTED),
-                panel_bg,
-            );
+            if state.text_presets.is_empty() {
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(inner.center().x.round(), (inner.center().y - 8.0).round()),
+                    "My presets",
+                    12.5,
+                    CtWeight::SemiBold,
+                    rgb(EditorPalette::TEXT_SECONDARY),
+                    panel_bg,
+                );
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(inner.center().x.round(), (inner.center().y + 12.0).round()),
+                    "Your presets will appear here.",
+                    11.0,
+                    CtWeight::Regular,
+                    rgb(EditorPalette::TEXT_MUTED),
+                    panel_bg,
+                );
+            } else {
+                let presets = state.text_presets.clone();
+                let card_w = 86.0_f32;
+                let gap = 12.0_f32;
+                let left_start = (content_rect.min.x + 13.0).round();
+                let top_start = (content_rect.min.y + 12.0).round();
+                let avail_w = (content_rect.max.x - 12.0 - left_start).max(card_w);
+                let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).max(1);
+                let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+                    ui.set_clip_rect(content_rect);
+                    for (idx, preset) in presets.iter().enumerate() {
+                        let col = idx % cols;
+                        let row = idx / cols;
+                        let cr = Rect::from_min_size(
+                            Pos2::new(
+                                (left_start + col as f32 * (card_w + gap)).round(),
+                                (top_start + row as f32 * (card_w + gap)).round(),
+                            ),
+                            Vec2::splat(card_w),
+                        );
+                        let add_r = Rect::from_min_size(
+                            Pos2::new((cr.max.x - 4.0 - 18.0).round(), (cr.max.y - 4.0 - 18.0).round()),
+                            Vec2::splat(18.0),
+                        );
+                        let card_resp = ui.interact(
+                            cr.intersect(content_rect),
+                            egui::Id::NULL.with(("ed_txt_my_preset_card", idx)),
+                            Sense::click(),
+                        );
+                        let add_resp = ui.interact(
+                            add_r.intersect(content_rect),
+                            egui::Id::NULL.with(("ed_txt_my_preset_add", idx)),
+                            Sense::click(),
+                        );
+                        let hovered = card_resp.hovered() || add_resp.hovered();
+                        if hovered {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        ui.painter().rect_filled(cr, CornerRadius::same(8), card_bg);
+                        if hovered {
+                            ui.painter().rect_stroke(
+                                cr,
+                                CornerRadius::same(8),
+                                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        cleartype_text.paint_center_w(
+                            ui,
+                            Pos2::new(cr.center().x.round(), (cr.center().y - 6.0).round()),
+                            "Text",
+                            13.0,
+                            if preset.style.bold { CtWeight::SemiBold } else { CtWeight::Regular },
+                            Color32::WHITE,
+                            card_bg,
+                        );
+                        cleartype_text.paint_center_w(
+                            ui,
+                            Pos2::new(cr.center().x.round(), (cr.max.y - 16.0).round()),
+                            &preset.name,
+                            10.0,
+                            CtWeight::Regular,
+                            Color32::from_rgb(0xB8, 0xB8, 0xC2),
+                            card_bg,
+                        );
+                        if hovered {
+                            let btn_fill = if add_resp.hovered() {
+                                rgb(EditorPalette::BRAND_CYAN_HOVER)
+                            } else {
+                                rgb(EditorPalette::BRAND_CYAN)
+                            };
+                            ui.painter().circle_filled(add_r.center(), 9.0, btn_fill);
+                            ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+                        }
+                        if add_resp.clicked() || card_resp.double_clicked() {
+                            if let Some(_id) = state.add_default_text_clip(
+                                state.timeline_playhead_secs,
+                                ::timeline::DEFAULT_TEXT_DURATION_SECS,
+                            ) {
+                                if let Some(clip) = state.selected_text_clip_mut() {
+                                    clip.text_style = Some(preset.style.clone());
+                                }
+                                state.auto_saved_time = Some(media_import::local_time_hms());
+                                ui_state.reset_player_cache();
+                                ui_state.show_toast(format!("Added preset \"{}\" to track", preset.name), now);
+                            }
+                        } else if card_resp.clicked() {
+                            if let Some(clip) = state.selected_text_clip_mut() {
+                                clip.text_style = Some(preset.style.clone());
+                                ui_state.reset_player_cache();
+                                ui_state.show_toast(format!("Applied preset \"{}\"", preset.name), now);
+                            }
+                        }
+                    }
+                });
+            }
         }
         TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::BrandPresets) => {
             cleartype_text.paint_center_w(
