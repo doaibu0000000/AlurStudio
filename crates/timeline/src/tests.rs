@@ -3343,4 +3343,20 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
         text_effects_matching(Some(TextEffectCategory::Hits), "aqua", false)[0].1.id,
         "hits_aqua_berry"
     );
+
+    // `Animation` (`In | Out | Loop`) domain defaults, duration clamping, and clear helpers.
+    assert_eq!(
+        TextAnimationKind::ALL,
+        &[TextAnimationKind::In, TextAnimationKind::Out, TextAnimationKind::Loop]
+    );
+    assert_eq!(style.active_text_animation_id(TextAnimationKind::In), None);
+    assert!((style.text_animation_duration(TextAnimationKind::In) - 0.5).abs() < 1e-6);
+    assert!((style.text_animation_duration(TextAnimationKind::Loop) - 0.8).abs() < 1e-6);
+    style.set_text_animation_duration(TextAnimationKind::In, 99.0);
+    assert!((style.text_animation_duration(TextAnimationKind::In) - 5.0).abs() < 1e-6);
+    style.set_text_animation_duration(TextAnimationKind::Out, 0.01);
+    assert!((style.text_animation_duration(TextAnimationKind::Out) - 0.1).abs() < 1e-6);
+    style.in_anim_id = Some("in_typewriter".to_owned());
+    style.apply_text_animation(TextAnimationKind::In, None);
+    assert_eq!(style.active_text_animation_id(TextAnimationKind::In), None);
 }
