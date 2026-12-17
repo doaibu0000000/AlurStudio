@@ -1212,8 +1212,125 @@ pub const TEXT_TO_SPEECH_VOICES: &[TextToSpeechVoiceSpec] = &[
     },
 ];
 
+use std::collections::HashSet;
+
 /// Looks up a built-in `Text to speech` voice preset by ID.
 #[must_use]
 pub fn find_tts_voice(voice_id: &str) -> Option<&'static TextToSpeechVoiceSpec> {
     TEXT_TO_SPEECH_VOICES.iter().find(|v| v.id == voice_id)
+}
+
+/// Multi-criteria Filter drawer state for CapCut 10.0 `Text to speech`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TextToSpeechFilter {
+    pub commercial: TtsCommercialFilter,
+    pub age: TtsAgeFilter,
+    pub gender: TtsGenderFilter,
+    pub style: TtsStyleFilter,
+    pub tone: TtsToneFilter,
+    /// `None` means `All` languages.
+    pub language: Option<String>,
+    pub accent: TtsAccentFilter,
+}
+
+impl TextToSpeechFilter {
+    /// Returns how many filter dimensions differ from their default (`All`) value.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        let mut count = 0;
+        if self.commercial != TtsCommercialFilter::All {
+            count += 1;
+        }
+        if self.age != TtsAgeFilter::All {
+            count += 1;
+        }
+        if self.gender != TtsGenderFilter::All {
+            count += 1;
+        }
+        if self.style != TtsStyleFilter::All {
+            count += 1;
+        }
+        if self.tone != TtsToneFilter::All {
+            count += 1;
+        }
+        if self.language.as_ref().is_some_and(|l| l != "All") {
+            count += 1;
+        }
+        if self.accent != TtsAccentFilter::All {
+            count += 1;
+        }
+        count
+    }
+
+    /// Resets every filter dimension back to `All`.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Returns true if `voice` satisfies all currently selected Filter drawer constraints.
+    #[must_use]
+    pub fn matches(&self, voice: &TextToSpeechVoiceSpec) -> bool {
+        if self.commercial == TtsCommercialFilter::Commercial && !voice.is_commercial {
+            return false;
+        }
+        if self.age != TtsAgeFilter::All && voice.age != self.age {
+            return false;
+        }
+        if self.gender != TtsGenderFilter::All && voice.gender != self.gender {
+            return false;
+        }
+        if self.style != TtsStyleFilter::All && voice.style != self.style {
+            return false;
+        }
+        if self.tone != TtsToneFilter::All && voice.tone != self.tone {
+            return false;
+        }
+        if let Some(ref lang) = self.language {
+            if lang != "All" && !voice.language.eq_ignore_ascii_case(lang) {
+                return false;
+            }
+        }
+        if self.accent != TtsAccentFilter::All && voice.accent != self.accent {
+            return false;
+        }
+        true
+    }
+}
+
+/// Filters `TEXT_TO_SPEECH_VOICES` by category (`Favorites` or category chip), live search query,
+/// and the Filter drawer criteria.
+#[must_use]
+pub fn filter_text_to_speech_voices(
+    category: TtsVoiceCategory,
+    search_query: &str,
+    filter: &TextToSpeechFilter,
+    favorites: &HashSet<String>,
+) -> Vec<&'static TextToSpeechVoiceSpec> {
+    let q = search_query.trim().to_ascii_lowercase();
+    TEXT_TO_SPEECH_VOICES
+        .iter()
+        .filter(|voice| {
+            let in_cat = if category == TtsVoiceCategory::Favorites {
+                favorites.contains(voice.id)
+            } else if q.is_empty() {
+                voice.categories.contains(&category)
+            } else {
+                true
+            };
+            if !in_cat {
+                return false;
+            }
+            if !q.is_empty() {
+                let matches_q = voice.name.to_ascii_lowercase().contains(&q)
+                    || voice.subtitle.to_ascii_lowercase().contains(&q)
+                    || voice.language.to_ascii_lowercase().contains(&q)
+                    || voice.accent.label().to_ascii_lowercase().contains(&q)
+                    || voice.style.label().to_ascii_lowercase().contains(&q);
+                if !matches_q {
+                    return false;
+                }
+            }
+            filter.matches(voice)
+        })
+        .collect()
 }

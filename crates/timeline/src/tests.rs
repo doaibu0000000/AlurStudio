@@ -3487,4 +3487,76 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(tts_style.tts_custom_voice_id.as_deref(), Some("custom_1"));
     tts_style.clear_tts_voice();
     assert!(tts_style.tts_voice_id.is_none() && tts_style.tts_custom_voice_id.is_none());
+
+    // `Text to speech` filter engine, Favorites toggle, and Custom voices CRUD.
+    let mut ws_tts = EditorWorkspaceState::new_project("TtsFilter", "C:/Projects");
+    let def_trending = filter_text_to_speech_voices(
+        TtsVoiceCategory::Trending,
+        "",
+        &TextToSpeechFilter::default(),
+        &ws_tts.favorite_tts_voice_ids,
+    );
+    assert!(!def_trending.is_empty());
+    let id_voices = filter_text_to_speech_voices(
+        TtsVoiceCategory::Indonesian,
+        "",
+        &TextToSpeechFilter::default(),
+        &ws_tts.favorite_tts_voice_ids,
+    );
+    assert!(id_voices.iter().any(|v| v.id == "id_hendra") && id_voices.iter().any(|v| v.id == "id_icha_pro"));
+
+    let search_adam = filter_text_to_speech_voices(
+        TtsVoiceCategory::Indonesian,
+        "adam",
+        &TextToSpeechFilter::default(),
+        &ws_tts.favorite_tts_voice_ids,
+    );
+    assert!(search_adam.iter().any(|v| v.id == "adam_narration"));
+
+    let mut flt = TextToSpeechFilter {
+        commercial: TtsCommercialFilter::Commercial,
+        age: TtsAgeFilter::Youth,
+        gender: TtsGenderFilter::Female,
+        ..TextToSpeechFilter::default()
+    };
+    assert_eq!(flt.active_count(), 3);
+    let filtered = filter_text_to_speech_voices(
+        TtsVoiceCategory::Indonesian,
+        "",
+        &flt,
+        &ws_tts.favorite_tts_voice_ids,
+    );
+    assert!(filtered.iter().all(|v| v.is_commercial && v.age == TtsAgeFilter::Youth && v.gender == TtsGenderFilter::Female));
+    flt.reset();
+    assert_eq!(flt.active_count(), 0);
+
+    assert!(filter_text_to_speech_voices(
+        TtsVoiceCategory::Favorites,
+        "",
+        &flt,
+        &ws_tts.favorite_tts_voice_ids,
+    )
+    .is_empty());
+    assert!(ws_tts.toggle_favorite_tts_voice("id_icha_pro"));
+    assert!(ws_tts.is_tts_voice_favorite("id_icha_pro"));
+    let favs = filter_text_to_speech_voices(
+        TtsVoiceCategory::Favorites,
+        "",
+        &flt,
+        &ws_tts.favorite_tts_voice_ids,
+    );
+    assert_eq!(favs.len(), 1);
+    assert_eq!(favs[0].id, "id_icha_pro");
+    assert!(!ws_tts.toggle_favorite_tts_voice("id_icha_pro"));
+
+    let cid = ws_tts.add_custom_tts_voice(
+        "My Studio Voice".to_owned(),
+        "C:/Audio/sample10s.wav".to_owned(),
+        12.4,
+        "10:45:00".to_owned(),
+    );
+    assert_eq!(ws_tts.custom_tts_voices.len(), 1);
+    assert_eq!(ws_tts.custom_tts_voices[0].id, cid);
+    assert!(ws_tts.remove_custom_tts_voice(&cid));
+    assert!(ws_tts.custom_tts_voices.is_empty());
 }

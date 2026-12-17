@@ -8,6 +8,7 @@ use capcut_core::editor::{
 };
 
 use crate::clip::{SavedTextPreset, TextOverlayKind, CaptionClip, CaptionStyle, TimelineClip};
+use crate::tts::CustomTtsVoice;
 use crate::track::{
     audio_track_index, is_overlay_track_index, AudioTrackHeaderState, MainTrackHeaderState,
     OverlayTrackHeaderState, TimelineToolState,
@@ -53,6 +54,11 @@ pub struct EditorWorkspaceState {
     pub text_inspector_subtab: usize,
     /// Presets saved via `Save as preset` in Text/Caption Inspector.
     pub text_presets: Vec<SavedTextPreset>,
+    /// Starred built-in `Text to speech` voice preset IDs.
+    pub favorite_tts_voice_ids: HashSet<String>,
+    /// User-created custom voices (`Custom voices` tab, 10s+ audio sample).
+    pub custom_tts_voices: Vec<CustomTtsVoice>,
+    pub next_custom_tts_voice_id: u64,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -231,6 +237,9 @@ impl EditorWorkspaceState {
             text_inspector_tab: 0,
             text_inspector_subtab: 0,
             text_presets: Vec::new(),
+            favorite_tts_voice_ids: HashSet::new(),
+            custom_tts_voices: Vec::new(),
+            next_custom_tts_voice_id: 1,
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -2071,6 +2080,56 @@ impl EditorWorkspaceState {
             self.timeline_playhead_secs = max_t;
         }
         removed_total
+    }
+
+    /// Toggles whether `voice_id` is starred in `Text to speech > ★ Favorites`.
+    pub fn toggle_favorite_tts_voice(&mut self, voice_id: &str) -> bool {
+        if self.favorite_tts_voice_ids.contains(voice_id) {
+            self.favorite_tts_voice_ids.remove(voice_id);
+            false
+        } else {
+            self.favorite_tts_voice_ids.insert(voice_id.to_owned());
+            true
+        }
+    }
+
+    #[must_use]
+    pub fn is_tts_voice_favorite(&self, voice_id: &str) -> bool {
+        self.favorite_tts_voice_ids.contains(voice_id)
+    }
+
+    /// Registers a new user custom voice profile under `Custom voices`.
+    pub fn add_custom_tts_voice(
+        &mut self,
+        name: String,
+        source_audio_path: String,
+        duration_secs: f64,
+        created_label: String,
+    ) -> String {
+        let idx = self.next_custom_tts_voice_id;
+        self.next_custom_tts_voice_id += 1;
+        let id = format!("custom_tts_{idx}");
+        let trimmed = name.trim();
+        let display = if trimmed.is_empty() {
+            format!("Custom voice {idx}")
+        } else {
+            trimmed.to_owned()
+        };
+        self.custom_tts_voices.push(CustomTtsVoice {
+            id: id.clone(),
+            name: display,
+            source_audio_path,
+            duration_secs: duration_secs.max(0.1),
+            created_label,
+        });
+        id
+    }
+
+    /// Removes a user custom voice profile by `id`.
+    pub fn remove_custom_tts_voice(&mut self, id: &str) -> bool {
+        let before = self.custom_tts_voices.len();
+        self.custom_tts_voices.retain(|v| v.id != id);
+        self.custom_tts_voices.len() < before
     }
 }
 
