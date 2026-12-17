@@ -25,6 +25,10 @@ use super::text_effects_ui::{
     paint_commercial_funnel, paint_drawer_chevron, paint_empty_favorites_state, paint_pro_diamond,
     paint_search_loupe, paint_star_glyph,
 };
+use super::tts_worker::{
+    paint_audition_equalizer, poll_voice_audition, resolve_audition_sample_text,
+    start_voice_audition, stop_voice_audition,
+};
 use super::EditorUiState;
 
 /// Top segmented switcher inside CapCut 10.0 `Text to speech`.
@@ -87,13 +91,18 @@ pub(super) fn show_caption_tts_tab(
     _ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
-    _now: f64,
+    now: f64,
     is_text: bool,
 ) {
     let pad_x = 14.0;
     let left_x = (body_rect.min.x + pad_x).round();
     let right_x = (body_rect.max.x - pad_x).round();
     let inner_w = (right_x - left_x).max(160.0);
+
+    let playing_voice_id = poll_voice_audition(ui.ctx());
+    if playing_voice_id.is_some() {
+        ui.ctx().request_repaint();
+    }
 
     let st_id = text_tts_ui_state_id();
     let mut tts_st = ui
@@ -494,6 +503,8 @@ pub(super) fn show_caption_tts_tab(
             &mut tts_st,
             cleartype_text,
             panel_bg,
+            playing_voice_id.as_deref(),
+            now,
             is_text,
         );
 
@@ -993,6 +1004,8 @@ fn paint_voice_card_grid(
     tts_st: &mut TextToSpeechUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
+    playing_voice_id: Option<&str>,
+    now: f64,
     is_text: bool,
 ) {
     if voices.is_empty() {
@@ -1094,6 +1107,9 @@ fn paint_voice_card_grid(
                 Vec2::splat(38.0),
             );
             paint_voice_thumbnail(ui.painter(), thumb_r, voice);
+            if playing_voice_id == Some(voice.id) {
+                paint_audition_equalizer(ui.painter(), thumb_r, now, rgb(EditorPalette::BRAND_CYAN));
+            }
 
             // Title + optional Pro diamond + Subtitle (`Gentle`, `Angry`, `Multi-style`).
             let tx = thumb_r.max.x + 9.0;
@@ -1174,6 +1190,12 @@ fn paint_voice_card_grid(
         state.toggle_favorite_tts_voice(vid);
     }
     if let Some(vid) = select_voice_id {
+        if playing_voice_id == Some(vid) {
+            stop_voice_audition(ui.ctx());
+        } else if let Some(spec) = voices.iter().find(|v| v.id == vid) {
+            let sample = resolve_audition_sample_text(state, is_text);
+            start_voice_audition(ui.ctx(), spec, sample);
+        }
         apply_selected_tts_voice(state, is_text, vid);
     }
 }

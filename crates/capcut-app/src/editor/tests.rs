@@ -14381,3 +14381,32 @@ fn capcut_10_text_tts_custom_voices_create_select_and_delete_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(left_x + col_w - 14.0, cr_top + 27.0));
     assert!(st.custom_tts_voices.is_empty());
 }
+
+#[test]
+fn capcut_10_text_tts_audition_pitch_filter_and_wav_synthesis_work() {
+    assert!(tts_worker::build_tts_pitch_filter(1.0).is_none());
+    let higher = tts_worker::build_tts_pitch_filter(1.18).expect("pitch shift filter");
+    assert!(higher.contains("asetrate=44100*1.1800") && higher.contains("aresample=48000"));
+
+    let mut st = EditorWorkspaceState::new_project("TextTtsWav", "C:/Drafts");
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    let sample = tts_worker::resolve_audition_sample_text(&st, true);
+    assert_eq!(sample, "Default text");
+
+    let out_wav = std::env::temp_dir().join(format!(
+        "alurstudio_tts_audition_test_{}.wav",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&out_wav);
+    let res = tts_worker::synthesize_tts_wav_blocking(
+        "Halo CapCut test",
+        &out_wav,
+        ::timeline::TtsGenderFilter::Male,
+        0,
+        1.05,
+    );
+    let dur = res.expect("Windows SAPI + FFmpeg TTS synthesis must succeed on Windows");
+    assert!(dur > 0.2, "synthesized WAV duration must exceed 0.2s (got {dur})");
+    assert!(out_wav.is_file(), "output WAV file must exist on disk");
+    let _ = std::fs::remove_file(&out_wav);
+}
