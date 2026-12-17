@@ -12840,3 +12840,24 @@ fn capcut_10_text_animation_in_thumbnails_render_cleanly() {
         "In animation thumbnails should emit multi-layer ABC123, particle, wave, cursor, and glitch shapes"
     );
 }
+
+#[test]
+fn capcut_10_text_animation_all_25_motions_and_out_loop_thumbnails_render() {
+    let ctx = egui::Context::default();
+    let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(66.0, 52.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0)));
+    let mut seen_motions = std::collections::HashSet::new();
+    let mut out = ctx.run_ui(raw, |ui| {
+        for spec in ::timeline::TEXT_ANIMATION_PRESETS {
+            seen_motions.insert(spec.motion);
+            text_animation_ui::paint_text_animation_art(ui.painter(), card, spec);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(seen_motions.len(), 25, "all 25 TextAnimationMotion variants must be covered across In/Out/Loop presets");
+    assert!(
+        out.shapes.len() > 200,
+        "all 70 animation presets across In/Out/Loop must render bespoke ABC123 preview shapes"
+    );
+}
