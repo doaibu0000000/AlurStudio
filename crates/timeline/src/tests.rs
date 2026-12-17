@@ -4308,3 +4308,42 @@ fn primary_template_catalog_covers_for_you_through_velocity() {
     assert_eq!(TEMPLATE_CATALOG_PRIMARY[0].title, "EPIC TRANSITION");
     assert!(TEMPLATE_CATALOG_PRIMARY[0].featured);
 }
+
+#[test]
+fn full_template_catalog_covers_all_23_categories_and_filters_work() {
+    use capcut_core::editor::{
+        TemplateClipsFilter, TemplateDurationFilter, TemplateOrientationFilter, TemplateTreeChild,
+    };
+
+    for &cat in TemplateTreeChild::ALL {
+        let hits = filter_templates_catalog(
+            Some(cat),
+            "",
+            TemplateOrientationFilter::All,
+            TemplateClipsFilter::NoLimit,
+            TemplateDurationFilter::NoLimit,
+        );
+        assert!(!hits.is_empty(), "expected templates in {cat:?}");
+    }
+
+    assert!(find_template_preset("tpl_anime_miku_pop").is_some());
+    let landscape_hits = filter_templates_catalog(
+        None,
+        "",
+        TemplateOrientationFilter::Landscape,
+        TemplateClipsFilter::Range5To10,
+        TemplateDurationFilter::Sec30To60,
+    );
+    assert!(landscape_hits.iter().any(|t| t.id == "tpl_travel_horizon"));
+    assert!(landscape_hits.iter().any(|t| t.id == "tpl_olahraga_sprint"));
+
+    let custom_hits = filter_templates_catalog(
+        None,
+        "miku",
+        TemplateOrientationFilter::Portrait,
+        TemplateClipsFilter::Custom { min: 1, max: 2 },
+        TemplateDurationFilter::Sec0To15,
+    );
+    assert_eq!(custom_hits.len(), 1);
+    assert_eq!(custom_hits[0].id, "tpl_anime_miku_pop");
+}
