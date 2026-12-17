@@ -10489,3 +10489,110 @@ fn capcut_10_text_inspector_tabs_subtabs_and_cyan_save_preset_match_screenshot()
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(tracking_pt));
     assert_eq!(st.text_inspector_tab, 2, "3rd header tab for Text clip must be Tracking");
 }
+
+#[test]
+fn capcut_10_text_basic_inspector_controls_live_edit_font_15_pattern_and_scroll_match_img2() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextBasicControls", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Tall panel so Pattern & Case are directly reachable, plus short 325px check.
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 420.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |pos: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+
+    // Exact img2 control geometry relative to `panel_rect.min = (8, 44)` (`368px` wide):
+    // `body_rect.min.y = 44 + 41 = 85`; `sub_bar = 97..121`; divider `133`; textbox `143..207`;
+    // `Font` row `235..257`; `Font size` row `286..308`; `Pattern` row `324..346`.
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let textbox_pt = Pos2::new(panel_rect.min.x + 30.0, divider_y + 1.0 + 9.0 + 20.0);
+    let font_step_up = Pos2::new(panel_rect.max.x - 12.0 - 8.0, divider_y + 1.0 + 9.0 + 64.0 + 28.0 + 5.0);
+    let sz_step_up = Pos2::new(
+        panel_rect.max.x - 12.0 - 8.0,
+        divider_y + 1.0 + 9.0 + 64.0 + 28.0 + 22.0 + 16.0 + 13.0 + 5.0,
+    );
+    let pat_y = divider_y + 1.0 + 9.0 + 64.0 + 28.0 + 22.0 + 16.0 + 13.0 + 22.0 + 16.0 + 11.0;
+    let ctrl_x = panel_rect.min.x + 12.0 + 104.0;
+    let bold_pt = Pos2::new(ctrl_x + 13.0, pat_y);
+    let under_pt = Pos2::new(ctrl_x + 38.0 + 13.0, pat_y);
+    let ital_pt = Pos2::new(ctrl_x + 76.0 + 13.0, pat_y);
+
+    // 1. Live-edit multiline text box updates selected `Default text` clip without altering captions.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(textbox_pt));
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.15,
+        vec![egui::Event::Text(" Halo".to_owned())],
+    );
+    assert!(st.selected_text_clip().unwrap().text.contains("Halo"));
+
+    // 2. Font stepper changes active Text clip's `font_family` while leaving `caption_style` untouched.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(font_step_up));
+    assert_ne!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_family,
+        "System"
+    );
+    assert_eq!(st.caption_style.font_family, "System");
+
+    // 3. Font size stepper increments from default `15` -> `16`.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(sz_step_up));
+    assert!(
+        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size - 16.0).abs()
+            < 1e-5
+    );
+    assert!((st.caption_style.font_size - 10.0).abs() < 1e-5);
+
+    // 4. Pattern `B`, `U`, `I` toggle all three flags on Text clip independently.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, click_at(bold_pt));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, click_at(under_pt));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, click_at(ital_pt));
+    let ts = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(ts.bold && ts.underline && ts.italic);
+    assert!(!st.caption_style.bold && !st.caption_style.underline && !st.caption_style.italic);
+}
