@@ -485,6 +485,14 @@ pub struct ClipTransitionSpec {
     pub duration_secs: f64,
 }
 
+/// Active color-grade filter preset attached to a [`TimelineClip`] (`Filters` tab).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipFilterSpec {
+    pub preset_id: String,
+    pub title: String,
+    pub intensity_pct: f32,
+}
+
 /// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations &
 /// `Video > Basic` per-clip inspector effects.
 #[derive(Debug, Clone, PartialEq)]
@@ -514,6 +522,8 @@ pub struct ClipExtendedMeta {
     pub active_effects: Vec<String>,
     /// Incoming cut transition attached to the head (`start_secs`) of this clip.
     pub in_transition: Option<ClipTransitionSpec>,
+    /// Active CapCut 10.0 `Filters` preset (`preset_id`, display title, `0..=100` intensity).
+    pub active_filter: Option<ClipFilterSpec>,
     /// Per-clip CapCut 10.0 `Video > Basic` inspector effects (`Relight`, `Remove flickers`,
     /// `Motion blur`, `Canvas`, `AI movement`, `Camera tracking`, `Auto reframe`, `Eye contact`, etc.).
     pub basic_fx: VideoBasicEffects,
@@ -534,6 +544,7 @@ impl Default for ClipExtendedMeta {
             restore_lut: None,
             active_effects: Vec::new(),
             in_transition: None,
+            active_filter: None,
             basic_fx: VideoBasicEffects::default(),
         }
     }
@@ -557,6 +568,7 @@ impl ClipExtendedMeta {
             restore_lut: self.restore_lut.clone(),
             active_effects: self.active_effects.clone(),
             in_transition: None,
+            active_filter: self.active_filter.clone(),
             basic_fx: self.basic_fx.clone(),
         }
     }
@@ -614,6 +626,7 @@ impl TimelineClip {
             || self.meta.restore_lut.is_some()
             || !self.meta.active_effects.is_empty()
             || self.meta.in_transition.is_some()
+            || self.meta.active_filter.is_some()
             || !self.meta.crop.is_full()
             || self.meta.basic_fx.has_any_active()
     }
@@ -685,6 +698,11 @@ impl TimelineClip {
         for label in &self.meta.active_effects {
             if !out.contains(&label.as_str()) {
                 out.push(label.as_str());
+            }
+        }
+        if let Some(flt) = &self.meta.active_filter {
+            if !out.contains(&flt.title.as_str()) {
+                out.push(flt.title.as_str());
             }
         }
         out
