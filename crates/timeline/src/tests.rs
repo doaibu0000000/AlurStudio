@@ -3641,4 +3641,21 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(ws_av.saved_ai_fonts[0].effect_id.as_deref(), Some("trend_neon_chrome"));
     assert!(ws_av.remove_saved_ai_font(&fid));
     assert!(ws_av.saved_ai_fonts.is_empty());
+
+    // `Audio` catalog (Music, Sound effects, Seed Audio models).
+    assert!(MUSIC_TRACK_CATALOG.len() >= 18);
+    assert!(SOUND_EFFECT_CATALOG.len() >= 13);
+    assert!(find_audio_track("mus_vibrant_horizons").is_some());
+    assert!(find_audio_track("sfx_ding").is_some());
+    let commercial_sfx = filter_audio_catalog(
+        AudioLibraryKind::SoundEffect,
+        Some(capcut_core::editor::AudioTreeChild::SfxTrending),
+        "",
+        true,
+    );
+    assert!(commercial_sfx.iter().all(|s| s.commercial_free));
+    let search_gamelan = filter_audio_catalog(AudioLibraryKind::Music, None, "gamelan", false);
+    assert_eq!(search_gamelan.len(), 1);
+    assert_eq!(SeedAudioModel::SeedAudio1_5.credit_cost(), 15);
+    assert!(!SEED_AUDIO_SHOWCASE_PROMPTS.is_empty());
 }
