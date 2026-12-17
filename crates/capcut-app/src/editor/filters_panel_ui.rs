@@ -3,20 +3,29 @@
 
 use capcut_core::editor::{EditorPalette, FilterTreeChild, FilterTreeGroup, FilterTreeSelection};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
+    Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{
+    EditorWorkspaceState, FilterColorGradeKind, FilterItemSpec, filter_filters_catalog,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
-use super::text_yours_ui::{fit_label_ellipsis, paint_panel_search_box};
+use super::media_import;
+use super::text_yours_ui::{
+    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_panel_search_box,
+    update_grid_scroll,
+};
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Filters` tab.
 #[derive(Clone, Default)]
 pub(super) struct FiltersUiState {
     pub search_query: String,
+    pub cat_scroll_y: f32,
+    pub selected_preview_id: Option<String>,
 }
 
 /// Temp storage ID for `FiltersUiState` (used by editor & deterministic UI tests).
@@ -265,12 +274,12 @@ pub(super) fn show_filters_panel_content(
     ui: &mut egui::Ui,
     content_rect: Rect,
     state: &mut EditorWorkspaceState,
-    _ui_state: &mut EditorUiState,
+    ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     uv: Rect,
-    _now: f64,
+    now: f64,
 ) {
     let id = filters_ui_state_id();
     let mut flt_ui = ui
@@ -306,18 +315,321 @@ pub(super) fn show_filters_panel_content(
                     uv,
                     "ed_flt_search_box",
                 );
+                let heading_y = search_r.max.y + 18.0;
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(body.min.x, search_r.max.y + 18.0),
+                    Pos2::new(body.min.x, heading_y),
                     child.label(),
                     12.0,
                     CtWeight::Medium,
                     rgb(EditorPalette::TEXT_PRIMARY),
                     panel_bg,
                 );
+
+                let grid_top = heading_y + 14.0;
+                let grid_r = Rect::from_min_max(
+                    Pos2::new(body.min.x, grid_top),
+                    Pos2::new(body.max.x, content_rect.max.y - 8.0),
+                );
+                let q = flt_ui.search_query.trim();
+                let items =
+                    filter_filters_catalog(if q.is_empty() { Some(child) } else { None }, q, false);
+                if grid_r.is_positive() {
+                    if let Some(clicked_id) = paint_filter_card_grid(
+                        ui,
+                        grid_r,
+                        &items,
+                        state,
+                        ui_state,
+                        editor_icons,
+                        cleartype_text,
+                        panel_bg,
+                        uv,
+                        now,
+                        &mut flt_ui.cat_scroll_y,
+                        flt_ui.selected_preview_id.as_deref(),
+                        "ed_flt_cat_grid",
+                    ) {
+                        flt_ui.selected_preview_id = Some(clicked_id);
+                    }
+                }
             }
         }
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, flt_ui));
+}
+
+/// Shared 3-column CapCut `Filters` thumbnail grid with graded preview artwork,
+/// title row below card, `Pro` badge, `☆/★` favorite toggle, and `[⬇]` / `[+]` apply trigger.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_filter_card_grid(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[&'static FilterItemSpec],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    selected_id: Option<&str>,
+    id_salt: &'static str,
+) -> Option<String> {
+    let gap = 10.0_f32;
+    let title_h = 20.0_f32;
+    let cols = 3usize;
+    let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
+        .clamp(68.0, 96.0);
+    let row_pitch = card_w + title_h + 6.0;
+    let rows = items.len().div_ceil(cols);
+    let total_h = (rows as f32) * row_pitch + 4.0;
+    update_grid_scroll(ui, body_r, total_h, scroll_y);
+
+    let mut preview_clicked: Option<String> = None;
+    let mut toggle_fav: Option<&'static FilterItemSpec> = None;
+    let mut apply_spec: Option<&'static FilterItemSpec> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+        ui.set_clip_rect(body_r);
+        let grid_top = (body_r.min.y - *scroll_y).round();
+
+        for (idx, &spec) in items.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let thumb_r = Rect::from_min_size(
+                Pos2::new(
+                    (body_r.min.x + (col as f32) * (card_w + gap)).round(),
+                    (grid_top + (row as f32) * row_pitch).round(),
+                ),
+                Vec2::splat(card_w),
+            );
+            let title_r = Rect::from_min_size(
+                Pos2::new(thumb_r.min.x, thumb_r.max.y + 3.0),
+                Vec2::new(card_w, 16.0),
+            );
+            let act_r = Rect::from_min_size(
+                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
+                Vec2::splat(18.0),
+            );
+            let star_r = Rect::from_min_size(
+                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.min.y + 4.0).round()),
+                Vec2::splat(18.0),
+            );
+
+            let card_resp = ui.interact(
+                thumb_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "card", idx)),
+                Sense::click(),
+            );
+            let act_resp = ui.interact(
+                act_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "act", idx)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "star", idx)),
+                Sense::click(),
+            );
+
+            let hovered = card_resp.hovered() || act_resp.hovered() || star_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let is_selected = selected_id == Some(spec.id);
+            paint_filter_thumbnail(ui.painter(), thumb_r, spec);
+
+            if hovered || is_selected {
+                ui.painter().rect_stroke(
+                    thumb_r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+
+            paint_catalog_card_overlay_controls(
+                ui.painter(),
+                thumb_r,
+                star_r,
+                act_r,
+                editor_icons,
+                uv,
+                spec.pro,
+                true,
+                state.is_filter_favorite(spec.id),
+                state.is_filter_downloaded(spec.id),
+                hovered,
+                is_selected,
+                act_resp.hovered(),
+            );
+
+            let title_fg = if is_selected {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                rgb(EditorPalette::TEXT_SECONDARY)
+            };
+            let title_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                spec.title,
+                10.5,
+                CtWeight::Regular,
+                title_fg,
+                panel_bg,
+                card_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(title_r.min.x, title_r.center().y.round()),
+                &title_disp,
+                10.5,
+                CtWeight::Regular,
+                title_fg,
+                panel_bg,
+            );
+
+            if star_resp.clicked() {
+                toggle_fav = Some(spec);
+            } else if act_resp.clicked() || card_resp.double_clicked() {
+                apply_spec = Some(spec);
+            } else if card_resp.clicked() {
+                state.mark_filter_downloaded(spec.id);
+                preview_clicked = Some(spec.id.to_owned());
+            }
+        }
+    });
+
+    if let Some(spec) = toggle_fav {
+        state.toggle_favorite_filter(spec.id);
+    } else if let Some(spec) = apply_spec {
+        let playhead = state.timeline_playhead_secs;
+        let saved = media_import::local_time_hms();
+        if let Some((_cid, spawned)) = state.apply_filter_to_timeline(spec.id, playhead, saved) {
+            let msg = if spawned {
+                format!("Added filter layer: {}", spec.title)
+            } else {
+                format!("Applied filter: {}", spec.title)
+            };
+            ui_state.show_toast(msg, now);
+        }
+        preview_clicked = Some(spec.id.to_owned());
+    }
+
+    preview_clicked
+}
+
+/// Paints color-graded scenic/portrait card thumbnails per CapCut `FilterColorGradeKind`.
+fn paint_filter_thumbnail(painter: &egui::Painter, rect: Rect, spec: &FilterItemSpec) {
+    let [br, bg_c, bb] = spec.bg_rgb;
+    let [tr, tg, tb] = spec.tint_rgb;
+    let base = Color32::from_rgb(br, bg_c, bb);
+    let tint = Color32::from_rgb(tr, tg, tb);
+    painter.rect_filled(rect, CornerRadius::same(8), base);
+
+    let c = rect.center();
+    let w = rect.width();
+    let h = rect.height();
+    let r = w * 0.22;
+
+    match spec.grade {
+        FilterColorGradeKind::TealFilm | FilterColorGradeKind::CoolMint => {
+            painter.rect_filled(
+                Rect::from_min_max(rect.min, Pos2::new(rect.max.x, c.y + h * 0.08)),
+                CornerRadius {
+                    nw: 8,
+                    ne: 8,
+                    sw: 0,
+                    se: 0,
+                },
+                Color32::from_rgba_unmultiplied(tr, tg, tb, 140),
+            );
+            painter.circle_filled(
+                Pos2::new(c.x, c.y - h * 0.14),
+                r * 0.55,
+                Color32::from_rgb(232, 246, 248),
+            );
+        }
+        FilterColorGradeKind::WarmSun | FilterColorGradeKind::WarmCream => {
+            painter.circle_filled(
+                Pos2::new(c.x - w * 0.14, c.y - h * 0.12),
+                r * 1.15,
+                Color32::from_rgba_unmultiplied(tr, tg, tb, 125),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(rect.min.x, c.y + h * 0.14), rect.max),
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 8,
+                    se: 8,
+                },
+                Color32::from_rgba_unmultiplied(84, 58, 42, 130),
+            );
+        }
+        FilterColorGradeKind::Monochrome | FilterColorGradeKind::DigitalNoir => {
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(c.x, rect.min.y), rect.max),
+                CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: 8,
+                    se: 8,
+                },
+                Color32::from_rgb(42, 44, 48),
+            );
+            painter.circle_filled(
+                Pos2::new(c.x, c.y - h * 0.06),
+                r * 0.72,
+                Color32::from_rgb(218, 220, 226),
+            );
+        }
+        FilterColorGradeKind::NightNeon => {
+            for (bx, bw, bh) in [(-0.26, 0.12, 0.44), (-0.04, 0.14, 0.62), (0.18, 0.14, 0.48)] {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(c.x + w * bx, rect.max.y - h * bh),
+                        Pos2::new(c.x + w * (bx + bw), rect.max.y),
+                    ),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(16, 20, 26),
+                );
+            }
+            painter.line_segment(
+                [Pos2::new(rect.min.x + 8.0, c.y), Pos2::new(rect.max.x - 8.0, c.y)],
+                Stroke::new(2.0, tint),
+            );
+        }
+        FilterColorGradeKind::VintageGrain | FilterColorGradeKind::RetroCcd => {
+            painter.rect_stroke(
+                rect.shrink(6.0),
+                CornerRadius::same(4),
+                Stroke::new(1.2, tint),
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(c, r * 0.85, Color32::from_rgba_unmultiplied(tr, tg, tb, 110));
+        }
+        FilterColorGradeKind::Early2000s | FilterColorGradeKind::FlashStudio => {
+            painter.circle_filled(c, r * 1.15, Color32::from_rgba_unmultiplied(tr, tg, tb, 115));
+            painter.circle_filled(c, r * 0.55, Color32::from_rgb(252, 240, 248));
+        }
+        FilterColorGradeKind::LowKeyStark | FilterColorGradeKind::VibrantPop => {
+            painter.circle_filled(c, r * 0.92, Color32::from_rgb(228, 198, 182));
+            painter.circle_stroke(c, r * 1.25, Stroke::new(1.6, tint));
+        }
+    }
+
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 24.0), rect.max),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 8,
+            se: 8,
+        },
+        Color32::from_rgba_unmultiplied(10, 10, 14, 72),
+    );
 }
