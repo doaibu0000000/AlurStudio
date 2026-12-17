@@ -12,7 +12,7 @@ use crate::app::rgb;
 use super::{media_import, EditorUiState};
 
 fn sticker_cache_dir() -> PathBuf {
-    let dir = std::env::temp_dir().join("alurstudio_sticker_cache_v2");
+    let dir = std::env::temp_dir().join("alurstudio_sticker_cache_v3");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -294,13 +294,49 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
             c.fill_rect(x0 + s * 0.36, s * 0.64, s * 0.86, s * 0.78, [138, 42, 168, 255]);
         }
         StickerVisualMotif::CatHeartHands => {
-            c.fill_circle(cx, cy - s * 0.04, s * 0.24, white);
-            c.draw_segment(cx - s * 0.18, cy - s * 0.12, cx - s * 0.15, cy - s * 0.32, s * 0.04, [236, 48, 62, 255]);
-            c.draw_segment(cx + s * 0.18, cy - s * 0.12, cx + s * 0.15, cy - s * 0.32, s * 0.04, [236, 48, 62, 255]);
-            c.fill_circle(cx - s * 0.08, cy - s * 0.06, s * 0.03, dark);
-            c.fill_circle(cx + s * 0.08, cy - s * 0.06, s * 0.03, dark);
-            c.fill_circle(cx - s * 0.13, cy + s * 0.20, s * 0.10, [248, 212, 178, 255]);
-            c.fill_circle(cx + s * 0.13, cy + s * 0.20, s * 0.10, [248, 212, 178, 255]);
+            let outline = [255, 255, 255, 255];
+            let fur_hi = [238, 234, 228, 255];
+            let tabby = [132, 120, 108, 255];
+            let bow = [228, 38, 48, 255];
+            let skin = [248, 210, 174, 255];
+            let skin_edge = [176, 124, 92, 255];
+
+            // White die-cut halo around head, ears, bows, and heart hands
+            c.fill_circle(cx, cy - s * 0.06, s * 0.255, outline);
+            for sign in [-1.0_f32, 1.0_f32] {
+                c.fill_circle(cx + sign * s * 0.16, cy - s * 0.24, s * 0.095, outline);
+                c.fill_circle(cx + sign * s * 0.14, cy + s * 0.19, s * 0.135, outline);
+            }
+            c.fill_circle(cx, cy + s * 0.26, s * 0.11, outline);
+
+            // Ears + cat head base
+            for sign in [-1.0_f32, 1.0_f32] {
+                c.fill_circle(cx + sign * s * 0.15, cy - s * 0.22, s * 0.075, tabby);
+                c.fill_circle(cx + sign * s * 0.14, cy - s * 0.20, s * 0.042, [242, 168, 178, 255]);
+            }
+            c.fill_circle(cx, cy - s * 0.06, s * 0.22, fur_hi);
+            // Tabby forehead stripes
+            c.draw_segment(cx - s * 0.05, cy - s * 0.24, cx - s * 0.03, cy - s * 0.16, s * 0.015, tabby);
+            c.draw_segment(cx + s * 0.05, cy - s * 0.24, cx + s * 0.03, cy - s * 0.16, s * 0.015, tabby);
+            // Butterfly red bows + sparkly eyes + pink tongue blep
+            for sign in [-1.0_f32, 1.0_f32] {
+                let bx = cx + sign * s * 0.14;
+                let by = cy - s * 0.25;
+                c.fill_circle(bx - s * 0.04, by, s * 0.035, bow);
+                c.fill_circle(bx + s * 0.04, by, s * 0.035, bow);
+                c.fill_circle(bx, by, s * 0.02, [252, 82, 92, 255]);
+                c.fill_circle(cx + sign * s * 0.08, cy - s * 0.08, s * 0.032, dark);
+                c.fill_circle(cx + sign * s * 0.07, cy - s * 0.09, s * 0.012, white);
+            }
+            c.fill_circle(cx, cy - s * 0.02, s * 0.024, [242, 128, 152, 255]);
+            c.fill_circle(cx + s * 0.02, cy + s * 0.02, s * 0.026, [238, 108, 138, 255]);
+            // Two cupped hands forming a heart silhouette
+            c.fill_circle(cx - s * 0.12, cy + s * 0.18, s * 0.095, skin);
+            c.fill_circle(cx + s * 0.12, cy + s * 0.18, s * 0.095, skin);
+            c.draw_segment(cx - s * 0.16, cy + s * 0.22, cx, cy + s * 0.30, s * 0.055, skin);
+            c.draw_segment(cx + s * 0.16, cy + s * 0.22, cx, cy + s * 0.30, s * 0.055, skin);
+            c.stroke_circle(cx - s * 0.12, cy + s * 0.18, s * 0.095, s * 0.012, skin_edge);
+            c.stroke_circle(cx + s * 0.12, cy + s * 0.18, s * 0.095, s * 0.012, skin_edge);
         }
         StickerVisualMotif::RedCalloutLoop => {
             let red = [242, 44, 54, 255];
@@ -330,22 +366,52 @@ fn rasterize_sticker_rgba(size: usize, motif: StickerVisualMotif, accent: [u8; 3
             c.draw_segment(cx - s * 0.16, cy + s * 0.04, cx + s * 0.16, cy - s * 0.02, sw * 0.8, col);
         }
         StickerVisualMotif::CherryBlossom => {
+            let outer_p = [255, 224, 236, 255];
+            let mid_p = [250, 152, 190, 255];
+            let deep_p = [224, 72, 126, 255];
             for i in 0..5 {
                 let a = (i as f32) * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
-                c.fill_circle(cx + a.cos() * s * 0.17, cy + a.sin() * s * 0.17, s * 0.15, [248, 174, 206, 255]);
-                c.fill_circle(cx + a.cos() * s * 0.11, cy + a.sin() * s * 0.11, s * 0.08, [240, 108, 162, 255]);
+                let left_a = a - 0.18;
+                let right_a = a + 0.18;
+                c.fill_circle(cx + left_a.cos() * s * 0.21, cy + left_a.sin() * s * 0.21, s * 0.115, outer_p);
+                c.fill_circle(cx + right_a.cos() * s * 0.21, cy + right_a.sin() * s * 0.21, s * 0.115, outer_p);
+                c.fill_circle(cx + a.cos() * s * 0.145, cy + a.sin() * s * 0.145, s * 0.11, mid_p);
+                c.fill_circle(cx + a.cos() * s * 0.085, cy + a.sin() * s * 0.085, s * 0.065, deep_p);
             }
-            c.fill_circle(cx, cy, s * 0.08, [252, 224, 96, 255]);
+            for i in 0..8 {
+                let sa = (i as f32) * std::f32::consts::TAU / 8.0;
+                c.draw_segment(cx, cy, cx + sa.cos() * s * 0.10, cy + sa.sin() * s * 0.10, s * 0.008, [212, 58, 108, 255]);
+                c.fill_circle(cx + sa.cos() * s * 0.105, cy + sa.sin() * s * 0.105, s * 0.016, [252, 230, 118, 255]);
+            }
+            c.fill_circle(cx, cy, s * 0.045, [224, 72, 126, 255]);
         }
         StickerVisualMotif::EmojiChef => {
-            c.fill_circle(cx, cy + s * 0.08, s * 0.24, col);
-            for dx in [-s * 0.11, 0.0, s * 0.11] {
-                c.fill_circle(cx + dx, cy - s * 0.19, s * 0.10, white);
+            let outline = [255, 255, 255, 255];
+            let hat_shade = [228, 230, 236, 255];
+            let brim = [178, 182, 192, 255];
+            // White die-cut sticker outline halo
+            c.fill_circle(cx - s * 0.02, cy + s * 0.07, s * 0.275, outline);
+            for dx in [-s * 0.12, 0.0, s * 0.12] {
+                c.fill_circle(cx - s * 0.03 + dx, cy - s * 0.20, s * 0.125, outline);
             }
-            c.fill_rect(cx - s * 0.18, cy - s * 0.14, cx + s * 0.18, cy - s * 0.06, white);
-            c.draw_segment(cx - s * 0.12, cy + s * 0.03, cx - s * 0.04, cy + s * 0.03, s * 0.02, dark);
-            c.draw_segment(cx + s * 0.04, cy + s * 0.03, cx + s * 0.12, cy + s * 0.03, s * 0.02, dark);
-            c.fill_circle(cx + s * 0.16, cy + s * 0.24, s * 0.08, col);
+            c.fill_circle(cx + s * 0.21, cy + s * 0.20, s * 0.115, outline);
+
+            // Golden emoji face + glossy highlight
+            c.fill_circle(cx - s * 0.02, cy + s * 0.07, s * 0.24, col);
+            c.fill_circle(cx - s * 0.08, cy + s * 0.01, s * 0.12, [255, 228, 108, 255]);
+            // Puffed white chef toque hat + creases
+            for dx in [-s * 0.11, 0.0, s * 0.11] {
+                c.fill_circle(cx - s * 0.03 + dx, cy - s * 0.20, s * 0.10, white);
+                c.stroke_circle(cx - s * 0.03 + dx, cy - s * 0.20, s * 0.10, s * 0.008, hat_shade);
+            }
+            c.fill_rect(cx - s * 0.21, cy - s * 0.16, cx + s * 0.15, cy - s * 0.06, white);
+            c.draw_segment(cx - s * 0.21, cy - s * 0.07, cx + s * 0.15, cy - s * 0.07, s * 0.01, brim);
+            // Closed happy eyes, arched brows, kiss mouth & chef pinch hand
+            c.draw_segment(cx - s * 0.14, cy + s * 0.03, cx - s * 0.06, cy + s * 0.03, s * 0.016, dark);
+            c.draw_segment(cx + s * 0.01, cy + s * 0.03, cx + s * 0.09, cy + s * 0.03, s * 0.016, dark);
+            c.fill_circle(cx + s * 0.06, cy + s * 0.16, s * 0.032, [176, 86, 36, 255]);
+            c.fill_circle(cx + s * 0.20, cy + s * 0.20, s * 0.085, col);
+            c.stroke_circle(cx + s * 0.20, cy + s * 0.20, s * 0.085, s * 0.012, [198, 148, 22, 255]);
         }
         StickerVisualMotif::NeonSubscribe | StickerVisualMotif::ShopNowTag => {
             c.fill_rect(s * 0.14, cy - s * 0.14, s * 0.86, cy + s * 0.14, col);
@@ -684,36 +750,92 @@ pub(super) fn paint_sticker_card_artwork(
             }
         }
         StickerVisualMotif::CatHeartHands => {
-            let head = Pos2::new(c.x, c.y - r * 0.08);
-            painter.circle_filled(head, r * 0.66, Color32::WHITE);
+            let head = Pos2::new(c.x, c.y - r * 0.10);
+            // Crisp white die-cut sticker outline halo
+            painter.circle_filled(head, r * 0.72, Color32::WHITE);
+            for sign in [-1.0_f32, 1.0_f32] {
+                painter.circle_filled(Pos2::new(head.x + sign * r * 0.44, head.y - r * 0.66), r * 0.25, Color32::WHITE);
+                painter.circle_filled(Pos2::new(c.x + sign * r * 0.36, c.y + r * 0.48), r * 0.35, Color32::WHITE);
+            }
+            painter.circle_filled(Pos2::new(c.x, c.y + r * 0.64), r * 0.28, Color32::WHITE);
+
+            let fur = Color32::from_rgb(236, 232, 226);
+            let tabby = Color32::from_rgb(138, 124, 112);
+            let bow_col = Color32::from_rgb(228, 36, 48);
             for sign in [-1.0_f32, 1.0_f32] {
                 let ear = vec![
-                    Pos2::new(head.x + sign * r * 0.55, head.y - r * 0.18),
-                    Pos2::new(head.x + sign * r * 0.48, head.y - r * 0.85),
-                    Pos2::new(head.x + sign * r * 0.12, head.y - r * 0.52),
+                    Pos2::new(head.x + sign * r * 0.54, head.y - r * 0.16),
+                    Pos2::new(head.x + sign * r * 0.48, head.y - r * 0.84),
+                    Pos2::new(head.x + sign * r * 0.12, head.y - r * 0.50),
                 ];
-                painter.add(egui::Shape::convex_polygon(ear, Color32::from_rgb(222, 214, 208), Stroke::NONE));
-                // Red ribbon bow on ear
-                painter.circle_filled(
-                    Pos2::new(head.x + sign * r * 0.44, head.y - r * 0.72),
-                    r * 0.16,
-                    Color32::from_rgb(236, 48, 62),
-                );
-                painter.circle_filled(
-                    Pos2::new(head.x + sign * r * 0.22, head.y - r * 0.12),
-                    2.2,
-                    Color32::from_rgb(36, 36, 42),
+                painter.add(egui::Shape::convex_polygon(ear, tabby, Stroke::NONE));
+                let inner_ear = vec![
+                    Pos2::new(head.x + sign * r * 0.46, head.y - r * 0.26),
+                    Pos2::new(head.x + sign * r * 0.43, head.y - r * 0.68),
+                    Pos2::new(head.x + sign * r * 0.22, head.y - r * 0.46),
+                ];
+                painter.add(egui::Shape::convex_polygon(inner_ear, Color32::from_rgb(242, 168, 178), Stroke::NONE));
+            }
+            painter.circle_filled(head, r * 0.62, fur);
+            for dx in [-0.14_f32, 0.0, 0.14] {
+                painter.line_segment(
+                    [Pos2::new(head.x + dx * r, head.y - r * 0.54), Pos2::new(head.x + dx * r * 0.7, head.y - r * 0.34)],
+                    Stroke::new(1.5, tabby),
                 );
             }
-            // Blush cheeks + tiny pink nose
-            painter.circle_filled(Pos2::new(head.x, head.y + r * 0.04), 2.0, Color32::from_rgb(236, 114, 134));
-            // Heart hands below face
-            let hand_col = Color32::from_rgb(248, 212, 178);
-            let hand_st = Stroke::new(1.2, Color32::from_rgb(176, 128, 96));
-            painter.circle_filled(Pos2::new(c.x - r * 0.34, c.y + r * 0.52), r * 0.28, hand_col);
-            painter.circle_stroke(Pos2::new(c.x - r * 0.34, c.y + r * 0.52), r * 0.28, hand_st);
-            painter.circle_filled(Pos2::new(c.x + r * 0.34, c.y + r * 0.52), r * 0.28, hand_col);
-            painter.circle_stroke(Pos2::new(c.x + r * 0.34, c.y + r * 0.52), r * 0.28, hand_st);
+            for sign in [-1.0_f32, 1.0_f32] {
+                // Butterfly red ribbon bow (left & right wing triangles + knot)
+                let bc = Pos2::new(head.x + sign * r * 0.44, head.y - r * 0.68);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        bc,
+                        Pos2::new(bc.x - r * 0.22, bc.y - r * 0.12),
+                        Pos2::new(bc.x - r * 0.20, bc.y + r * 0.12),
+                    ],
+                    bow_col,
+                    Stroke::NONE,
+                ));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        bc,
+                        Pos2::new(bc.x + r * 0.22, bc.y - r * 0.12),
+                        Pos2::new(bc.x + r * 0.20, bc.y + r * 0.12),
+                    ],
+                    bow_col,
+                    Stroke::NONE,
+                ));
+                painter.circle_filled(bc, r * 0.08, Color32::from_rgb(252, 82, 94));
+                painter.circle_filled(
+                    Pos2::new(head.x + sign * r * 0.23, head.y - r * 0.12),
+                    2.6,
+                    Color32::from_rgb(32, 30, 36),
+                );
+                painter.circle_filled(
+                    Pos2::new(head.x + sign * r * 0.21, head.y - r * 0.14),
+                    0.9,
+                    Color32::WHITE,
+                );
+            }
+            // Tiny pink nose + pink tongue blep
+            painter.circle_filled(Pos2::new(head.x, head.y + r * 0.02), 2.1, Color32::from_rgb(242, 128, 152));
+            painter.circle_filled(Pos2::new(head.x + r * 0.06, head.y + r * 0.14), 2.3, Color32::from_rgb(238, 108, 138));
+
+            // Cupped human heart hands below face
+            let hand_col = Color32::from_rgb(248, 210, 174);
+            let hand_st = Stroke::new(1.1, Color32::from_rgb(176, 124, 92));
+            painter.circle_filled(Pos2::new(c.x - r * 0.34, c.y + r * 0.48), r * 0.28, hand_col);
+            painter.circle_filled(Pos2::new(c.x + r * 0.34, c.y + r * 0.48), r * 0.28, hand_col);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x - r * 0.50, c.y + r * 0.50),
+                    Pos2::new(c.x + r * 0.50, c.y + r * 0.50),
+                    Pos2::new(c.x, c.y + r * 0.86),
+                ],
+                hand_col,
+                hand_st,
+            ));
+            painter.circle_stroke(Pos2::new(c.x - r * 0.34, c.y + r * 0.48), r * 0.28, hand_st);
+            painter.circle_stroke(Pos2::new(c.x + r * 0.34, c.y + r * 0.48), r * 0.28, hand_st);
         }
         StickerVisualMotif::RedCalloutLoop => {
             let red = Stroke::new(2.2, Color32::from_rgb(242, 42, 54));
@@ -746,47 +868,66 @@ pub(super) fn paint_sticker_card_artwork(
             painter.line_segment([Pos2::new(c.x - r * 0.30, c.y + r * 0.26), Pos2::new(c.x + r * 0.30, c.y + r * 0.18)], red);
         }
         StickerVisualMotif::CherryBlossom => {
-            let outer_col = Color32::from_rgb(248, 174, 206);
-            let inner_col = Color32::from_rgb(240, 108, 162);
+            let outer_col = Color32::from_rgb(255, 224, 236);
+            let mid_col = Color32::from_rgb(250, 152, 190);
+            let deep_col = Color32::from_rgb(224, 72, 126);
             for i in 0..5 {
                 let ang = (i as f32) * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
-                let pc = Pos2::new(c.x + ang.cos() * r * 0.46, c.y + ang.sin() * r * 0.46);
-                painter.circle_filled(pc, r * 0.40, outer_col);
-                let ic = Pos2::new(c.x + ang.cos() * r * 0.30, c.y + ang.sin() * r * 0.30);
-                painter.circle_filled(ic, r * 0.22, inner_col);
+                let left_a = ang - 0.18;
+                let right_a = ang + 0.18;
+                painter.circle_filled(Pos2::new(c.x + left_a.cos() * r * 0.58, c.y + left_a.sin() * r * 0.58), r * 0.33, outer_col);
+                painter.circle_filled(Pos2::new(c.x + right_a.cos() * r * 0.58, c.y + right_a.sin() * r * 0.58), r * 0.33, outer_col);
+                painter.circle_filled(Pos2::new(c.x + ang.cos() * r * 0.42, c.y + ang.sin() * r * 0.42), r * 0.31, mid_col);
+                painter.circle_filled(Pos2::new(c.x + ang.cos() * r * 0.24, c.y + ang.sin() * r * 0.24), r * 0.18, deep_col);
             }
-            painter.circle_filled(c, r * 0.22, Color32::from_rgb(252, 224, 96));
+            for i in 0..8 {
+                let sa = (i as f32) * std::f32::consts::TAU / 8.0;
+                let tip = Pos2::new(c.x + sa.cos() * r * 0.28, c.y + sa.sin() * r * 0.28);
+                painter.line_segment([c, tip], Stroke::new(1.0, Color32::from_rgb(212, 58, 108)));
+                painter.circle_filled(tip, 1.5, Color32::from_rgb(252, 230, 118));
+            }
+            painter.circle_filled(c, r * 0.14, deep_col);
         }
         StickerVisualMotif::EmojiChef => {
-            // Yellow emoji face
-            let face_c = Pos2::new(c.x, c.y + r * 0.18);
-            painter.circle_filled(face_c, r * 0.62, col);
-            painter.circle_stroke(face_c, r * 0.62, Stroke::new(1.2, Color32::from_rgb(198, 148, 22)));
-            // Crisp white chef toque hat above face
-            for dx in [-r * 0.32, 0.0, r * 0.32] {
-                painter.circle_filled(Pos2::new(c.x + dx, c.y - r * 0.52), r * 0.26, Color32::WHITE);
+            let face_c = Pos2::new(c.x - r * 0.04, c.y + r * 0.18);
+            // Crisp white die-cut sticker outline halo
+            painter.circle_filled(face_c, r * 0.72, Color32::WHITE);
+            for dx in [-r * 0.34, 0.0, r * 0.34] {
+                painter.circle_filled(Pos2::new(c.x - r * 0.06 + dx, c.y - r * 0.54), r * 0.34, Color32::WHITE);
             }
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(c.x, c.y - r * 0.32), Vec2::new(r * 0.96, r * 0.28)),
-                CornerRadius::same(2),
-                Color32::WHITE,
-            );
-            // Winking eyes + chef kiss hand
-            let dark = Color32::from_rgb(38, 30, 18);
+            painter.circle_filled(Pos2::new(face_c.x + r * 0.54, face_c.y + r * 0.28), r * 0.30, Color32::WHITE);
+
+            // Golden gradient emoji head
+            painter.circle_filled(face_c, r * 0.64, col);
+            painter.circle_filled(Pos2::new(face_c.x - r * 0.16, face_c.y - r * 0.16), r * 0.34, Color32::from_rgb(255, 228, 108));
+            painter.circle_stroke(face_c, r * 0.64, Stroke::new(1.2, Color32::from_rgb(198, 148, 22)));
+
+            // Pleated white chef toque hat + brim shadow
+            let hat_shade = Stroke::new(1.1, Color32::from_rgb(206, 210, 218));
+            for dx in [-r * 0.30, 0.0, r * 0.30] {
+                let l_c = Pos2::new(c.x - r * 0.06 + dx, c.y - r * 0.52);
+                painter.circle_filled(l_c, r * 0.27, Color32::WHITE);
+                painter.circle_stroke(l_c, r * 0.27, hat_shade);
+            }
+            let band = Rect::from_center_size(Pos2::new(c.x - r * 0.06, c.y - r * 0.31), Vec2::new(r * 1.02, r * 0.28));
+            painter.rect_filled(band, CornerRadius::same(3), Color32::WHITE);
             painter.line_segment(
-                [Pos2::new(face_c.x - r * 0.30, face_c.y - r * 0.08), Pos2::new(face_c.x - r * 0.10, face_c.y - r * 0.08)],
-                Stroke::new(1.5, dark),
+                [Pos2::new(band.min.x + 2.0, band.max.y - 1.0), Pos2::new(band.max.x - 2.0, band.max.y - 1.0)],
+                hat_shade,
             );
-            painter.line_segment(
-                [Pos2::new(face_c.x + r * 0.10, face_c.y - r * 0.08), Pos2::new(face_c.x + r * 0.30, face_c.y - r * 0.08)],
-                Stroke::new(1.5, dark),
-            );
-            painter.circle_filled(Pos2::new(face_c.x + r * 0.36, face_c.y + r * 0.34), r * 0.20, col);
-            painter.circle_stroke(
-                Pos2::new(face_c.x + r * 0.36, face_c.y + r * 0.34),
-                r * 0.20,
-                Stroke::new(1.1, Color32::from_rgb(198, 148, 22)),
-            );
+
+            // Serene curved closed eyes, raised brows, kiss mouth & 👌 chef pinch hand
+            let dark = Color32::from_rgb(42, 30, 16);
+            painter.line_segment([Pos2::new(face_c.x - r * 0.32, face_c.y - r * 0.16), Pos2::new(face_c.x - r * 0.10, face_c.y - r * 0.22)], Stroke::new(1.2, dark));
+            painter.line_segment([Pos2::new(face_c.x + r * 0.08, face_c.y - r * 0.22), Pos2::new(face_c.x + r * 0.30, face_c.y - r * 0.16)], Stroke::new(1.2, dark));
+            painter.line_segment([Pos2::new(face_c.x - r * 0.32, face_c.y - r * 0.04), Pos2::new(face_c.x - r * 0.10, face_c.y + r * 0.02)], Stroke::new(1.5, dark));
+            painter.line_segment([Pos2::new(face_c.x + r * 0.10, face_c.y + r * 0.02), Pos2::new(face_c.x + r * 0.32, face_c.y - r * 0.04)], Stroke::new(1.5, dark));
+            painter.circle_filled(Pos2::new(face_c.x + r * 0.12, face_c.y + r * 0.24), 2.5, Color32::from_rgb(176, 86, 36));
+
+            let hand_c = Pos2::new(face_c.x + r * 0.50, face_c.y + r * 0.26);
+            painter.circle_filled(hand_c, r * 0.22, col);
+            painter.circle_stroke(hand_c, r * 0.22, Stroke::new(1.1, Color32::from_rgb(198, 148, 22)));
+            painter.circle_stroke(Pos2::new(hand_c.x - r * 0.04, hand_c.y + r * 0.04), r * 0.08, Stroke::new(1.2, dark));
         }
         StickerVisualMotif::PanahArrow => {
             let thick = Stroke::new(3.0, col);
