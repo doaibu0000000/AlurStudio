@@ -3291,4 +3291,24 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(style.bubble_style_index, Some(0));
     style.reset_bubble();
     assert_eq!(style.bubble_style_index, None);
+
+    // `Text > Effects` domain category & reset helpers.
+    assert_eq!(
+        TextEffectCategory::ALL,
+        &[
+            TextEffectCategory::Trending,
+            TextEffectCategory::Christmas,
+            TextEffectCategory::NewYear,
+            TextEffectCategory::Classic,
+            TextEffectCategory::New,
+            TextEffectCategory::Hits,
+        ]
+    );
+    assert!(TextEffectCategory::Trending.has_none_tile());
+    assert!(TextEffectCategory::Classic.has_none_tile());
+    assert!(!TextEffectCategory::Christmas.has_none_tile());
+    assert_eq!(style.text_effect_index, None);
+    style.text_effect_index = Some(2);
+    style.reset_text_effect();
+    assert_eq!(style.text_effect_index, None);
 }
