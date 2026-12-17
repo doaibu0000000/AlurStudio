@@ -22083,3 +22083,81 @@ fn capcut_10_sticker_rgba_rasterizer_produces_distinct_pngs_across_motifs() {
     let _ = std::fs::remove_file(&blossom.0);
     let _ = std::fs::remove_file(&chef.0);
 }
+
+#[test]
+fn capcut_10_stickers_sticky_shapes_footer_and_accent_icons_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerStickyShapes", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    // With `Stickers` expanded at scroll=0, `Shapes` is docked sticky at `panel_rect.max.y - 30.0`.
+    let sticky_pos = Pos2::new(panel_rect.min.x + 42.0, panel_rect.max.y - 18.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(sticky_pos)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.11,
+        vec![
+            egui::Event::PointerMoved(sticky_pos),
+            egui::Event::PointerButton {
+                pos: sticky_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.12,
+        vec![
+            egui::Event::PointerMoved(sticky_pos),
+            egui::Event::PointerButton {
+                pos: sticky_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(st.selected_sticker_nav, capcut_core::editor::StickerTreeSelection::Shapes);
+
+    // Selecting `Christmas` and `Vision Board` renders their custom tree & palette accents cleanly.
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Stickers,
+        capcut_core::editor::StickerTreeChild::StickersChristmas,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Stickers,
+        capcut_core::editor::StickerTreeChild::StickersVisionBoard,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+}
