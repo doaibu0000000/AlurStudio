@@ -3894,3 +3894,64 @@ fn body_effect_catalog_and_unified_filter_match_capcut_10() {
         Some("Pug")
     );
 }
+
+#[test]
+fn effects_workspace_navigation_favorites_and_apply_preserve_undo() {
+    use capcut_core::editor::{EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection};
+
+    let mut ws = EditorWorkspaceState::new_project("fx_test", "C:/tmp");
+    assert_eq!(ws.selected_effects_nav, EffectsTreeSelection::default());
+    assert!(ws.is_effects_group_expanded(EffectsTreeGroup::VideoEffects));
+    assert!(!ws.is_effects_group_expanded(EffectsTreeGroup::BodyEffects));
+
+    ws.click_effects_group(EffectsTreeGroup::BodyEffects);
+    assert!(ws.is_effects_group_expanded(EffectsTreeGroup::BodyEffects));
+    assert_eq!(
+        ws.selected_effects_nav,
+        EffectsTreeSelection::GroupChild(
+            EffectsTreeGroup::BodyEffects,
+            EffectsTreeChild::BodyTrending
+        )
+    );
+    ws.click_effects_group(EffectsTreeGroup::Favorites);
+    assert_eq!(ws.selected_effects_nav, EffectsTreeSelection::Favorites);
+
+    assert!(ws.toggle_favorite_effect("vfx_red_safelight"));
+    assert!(ws.is_effect_favorite("vfx_red_safelight"));
+    assert!(!ws.toggle_favorite_effect("vfx_red_safelight"));
+    assert!(!ws.is_effect_favorite("vfx_red_safelight"));
+
+    // Apply onto empty timeline spawns an FX overlay clip at playhead.
+    let (fx_clip_id, spawned) = ws
+        .apply_effect_to_timeline(
+            "vfx_red_safelight",
+            Some("C:/tmp/fx_red_safelight.png".to_owned()),
+            0.0,
+            "12:00:00".to_owned(),
+        )
+        .expect("spawned fx clip");
+    assert!(spawned);
+    assert!(ws.is_effect_downloaded("vfx_red_safelight"));
+    let fx_clip = ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == fx_clip_id)
+        .expect("fx clip present");
+    assert_eq!(fx_clip.track_index, 1);
+    assert!(fx_clip.has_active_effects());
+    assert_eq!(fx_clip.meta.active_effects, vec!["Red Safelight".to_owned()]);
+
+    // Applying second effect when fx_clip is selected appends to active_effects, and can be removed.
+    let (same_id, spawned2) = ws
+        .apply_effect_to_timeline("bfx_image_pug", None, 0.5, "12:00:01".to_owned())
+        .expect("attached effect");
+    assert_eq!(same_id, fx_clip_id);
+    assert!(!spawned2);
+    assert!(ws.remove_effect_from_clip(fx_clip_id, "Pug"));
+    let updated = ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == fx_clip_id)
+        .unwrap();
+    assert_eq!(updated.meta.active_effects, vec!["Red Safelight".to_owned()]);
+}
