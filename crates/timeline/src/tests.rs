@@ -3742,4 +3742,21 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
             flagged_titles: vec!["Positive Campaign.wav".to_owned()],
         }
     );
+
+    // `Stickers` catalog (Stickers, Shapes, GIPHY, AI styles).
+    assert!(STICKER_CATALOG.len() >= 18);
+    assert_eq!(SHAPE_CATALOG.len(), 8);
+    assert_eq!(GIPHY_CATALOG.len(), 8);
+    assert!(find_sticker_item("stk_panah_neon_arrow").is_some());
+    assert!(find_sticker_item("shp_square").is_some());
+    let panah = filter_sticker_catalog(StickerCatalogKind::Sticker, None, "panah", false);
+    assert_eq!(panah.len(), 1);
+    let com_stickers = filter_sticker_catalog(
+        StickerCatalogKind::Sticker,
+        Some(capcut_core::editor::StickerTreeChild::StickersTrending),
+        "",
+        true,
+    );
+    assert!(com_stickers.iter().all(|s| s.commercial_free));
+    assert_eq!(AI_STICKER_SHOWCASE_PROMPTS[0], "a cupcake with a cherry on top");
 }
