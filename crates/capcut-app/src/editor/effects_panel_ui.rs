@@ -5,20 +5,26 @@
 use capcut_core::editor::{EditorPalette, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
-    Vec2,
+    Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{
+    EditorWorkspaceState, EffectItemSpec, EffectVisualMotif, filter_effects_catalog,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
-use super::text_yours_ui::{fit_label_ellipsis, paint_panel_search_box};
+use super::media_import;
+use super::text_effects_ui::paint_star_glyph;
+use super::text_yours_ui::{fit_label_ellipsis, paint_panel_search_box, update_grid_scroll};
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Effects` tab.
 #[derive(Clone, Default)]
 pub(super) struct EffectsUiState {
     pub search_query: String,
+    pub cat_scroll_y: f32,
+    pub selected_preview_id: Option<String>,
 }
 
 /// Temp storage ID for `EffectsUiState` (used by editor & deterministic UI tests).
@@ -267,12 +273,12 @@ pub(super) fn show_effects_panel_content(
     ui: &mut egui::Ui,
     content_rect: Rect,
     state: &mut EditorWorkspaceState,
-    _ui_state: &mut EditorUiState,
+    ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     uv: Rect,
-    _now: f64,
+    now: f64,
 ) {
     let id = effects_ui_state_id();
     let mut fx_ui = ui
@@ -284,39 +290,424 @@ pub(super) fn show_effects_panel_content(
     let body = content_rect.shrink2(Vec2::new(14.0, 12.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
         ui.set_clip_rect(content_rect);
-        if selection != EffectsTreeSelection::Favorites {
-            let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
-            paint_panel_search_box(
-                ui,
-                search_r,
-                &mut fx_ui.search_query,
-                "People are searching Retro",
-                editor_icons.media_bar_search.id(),
-                cleartype_text,
-                uv,
-                "ed_fx_search_box",
-            );
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(body.min.x, search_r.max.y + 18.0),
-                selection.display_label(),
-                12.0,
-                CtWeight::Medium,
-                rgb(EditorPalette::TEXT_PRIMARY),
-                panel_bg,
-            );
-        } else {
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(body.min.x, body.min.y + 12.0),
-                "Favorites",
-                12.0,
-                CtWeight::Medium,
-                rgb(EditorPalette::TEXT_PRIMARY),
-                panel_bg,
-            );
+        match selection {
+            EffectsTreeSelection::Favorites => {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(body.min.x, body.min.y + 12.0),
+                    "Favorites",
+                    12.0,
+                    CtWeight::Medium,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    panel_bg,
+                );
+            }
+            EffectsTreeSelection::GroupChild(group, child) => {
+                let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
+                paint_panel_search_box(
+                    ui,
+                    search_r,
+                    &mut fx_ui.search_query,
+                    "People are searching Retro",
+                    editor_icons.media_bar_search.id(),
+                    cleartype_text,
+                    uv,
+                    "ed_fx_search_box",
+                );
+                let heading_y = search_r.max.y + 18.0;
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(body.min.x, heading_y),
+                    child.label(),
+                    12.0,
+                    CtWeight::Medium,
+                    rgb(EditorPalette::TEXT_PRIMARY),
+                    panel_bg,
+                );
+
+                let grid_top = heading_y + 14.0;
+                let grid_r = Rect::from_min_max(
+                    Pos2::new(body.min.x, grid_top),
+                    Pos2::new(body.max.x, content_rect.max.y - 8.0),
+                );
+                let q = fx_ui.search_query.trim();
+                let category_filter = if q.is_empty() { Some(child) } else { None };
+                let kind_filter = match group {
+                    EffectsTreeGroup::VideoEffects => Some(timeline::EffectsCatalogKind::Video),
+                    EffectsTreeGroup::BodyEffects => Some(timeline::EffectsCatalogKind::Body),
+                    EffectsTreeGroup::Favorites => None,
+                };
+                let items = filter_effects_catalog(kind_filter, category_filter, q, false);
+                if grid_r.is_positive() {
+                    if let Some(clicked_id) = paint_effect_card_grid(
+                        ui,
+                        grid_r,
+                        &items,
+                        state,
+                        ui_state,
+                        editor_icons,
+                        cleartype_text,
+                        panel_bg,
+                        uv,
+                        now,
+                        &mut fx_ui.cat_scroll_y,
+                        fx_ui.selected_preview_id.as_deref(),
+                        "ed_fx_cat_grid",
+                    ) {
+                        fx_ui.selected_preview_id = Some(clicked_id);
+                    }
+                }
+            }
         }
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, fx_ui));
+}
+
+/// Shared 3-column CapCut `Effects` thumbnail grid with card artwork, title row,
+/// `Pro` badge, hover `☆/★` favorite star, and `[⬇]` / cyan `[+]` apply trigger.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_effect_card_grid(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[&'static EffectItemSpec],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    selected_id: Option<&str>,
+    id_salt: &'static str,
+) -> Option<String> {
+    let gap = 10.0_f32;
+    let title_h = 20.0_f32;
+    let cols = 3usize;
+    let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
+        .clamp(68.0, 96.0);
+    let row_pitch = card_w + title_h + 6.0;
+    let rows = items.len().div_ceil(cols);
+    let total_h = (rows as f32) * row_pitch + 4.0;
+    update_grid_scroll(ui, body_r, total_h, scroll_y);
+
+    let mut preview_clicked: Option<String> = None;
+    let mut toggle_fav: Option<&'static EffectItemSpec> = None;
+    let mut apply_spec: Option<&'static EffectItemSpec> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+        ui.set_clip_rect(body_r);
+        let grid_top = (body_r.min.y - *scroll_y).round();
+
+        for (idx, &spec) in items.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let thumb_r = Rect::from_min_size(
+                Pos2::new(
+                    (body_r.min.x + (col as f32) * (card_w + gap)).round(),
+                    (grid_top + (row as f32) * row_pitch).round(),
+                ),
+                Vec2::splat(card_w),
+            );
+            let title_r = Rect::from_min_size(
+                Pos2::new(thumb_r.min.x, thumb_r.max.y + 3.0),
+                Vec2::new(card_w, 16.0),
+            );
+            let act_r = Rect::from_min_size(
+                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
+                Vec2::splat(18.0),
+            );
+            let star_r = Rect::from_min_size(
+                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.min.y + 4.0).round()),
+                Vec2::splat(18.0),
+            );
+
+            let card_resp = ui.interact(
+                thumb_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "card", idx)),
+                Sense::click(),
+            );
+            let act_resp = ui.interact(
+                act_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "act", idx)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "star", idx)),
+                Sense::click(),
+            );
+
+            let hovered = card_resp.hovered() || act_resp.hovered() || star_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let is_selected = selected_id == Some(spec.id);
+            paint_effect_thumbnail(ui.painter(), thumb_r, spec);
+
+            if hovered || is_selected {
+                ui.painter().rect_stroke(
+                    thumb_r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+
+            if spec.pro {
+                ui.painter().image(
+                    editor_icons.proj_vip_diamond.id(),
+                    Rect::from_min_size(thumb_r.min + Vec2::splat(5.0), Vec2::splat(12.0)),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+
+            let is_fav = state.is_effect_favorite(spec.id);
+            if hovered || is_fav {
+                ui.painter().circle_filled(
+                    star_r.center(),
+                    8.5,
+                    Color32::from_rgba_unmultiplied(18, 18, 22, 195),
+                );
+                paint_star_glyph(
+                    ui.painter(),
+                    star_r.center(),
+                    4.8,
+                    if is_fav {
+                        Color32::from_rgb(0xFF, 0xC8, 0x3D)
+                    } else {
+                        Color32::from_rgb(0xC0, 0xC0, 0xCC)
+                    },
+                    is_fav,
+                );
+            }
+
+            let downloaded = state.is_effect_downloaded(spec.id);
+            if downloaded || hovered || is_selected {
+                let bcol = if act_resp.hovered() {
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().circle_filled(act_r.center(), 9.0, bcol);
+                ui.painter()
+                    .image(editor_icons.media_card_add.id(), act_r, uv, Color32::WHITE);
+            } else {
+                ui.painter().circle_filled(
+                    act_r.center(),
+                    8.5,
+                    Color32::from_rgba_unmultiplied(18, 18, 22, 195),
+                );
+                let dc = act_r.center();
+                let dst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xCC));
+                ui.painter()
+                    .line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 2.5)], dst);
+                ui.painter()
+                    .line_segment([Pos2::new(dc.x - 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
+                ui.painter()
+                    .line_segment([Pos2::new(dc.x + 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
+            }
+
+            let title_fg = if is_selected {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                rgb(EditorPalette::TEXT_SECONDARY)
+            };
+            let title_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                spec.title,
+                10.5,
+                CtWeight::Regular,
+                title_fg,
+                panel_bg,
+                card_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(title_r.min.x, title_r.center().y.round()),
+                &title_disp,
+                10.5,
+                CtWeight::Regular,
+                title_fg,
+                panel_bg,
+            );
+
+            if star_resp.clicked() {
+                toggle_fav = Some(spec);
+            } else if act_resp.clicked() || card_resp.double_clicked() {
+                apply_spec = Some(spec);
+            } else if card_resp.clicked() {
+                state.mark_effect_downloaded(spec.id);
+                preview_clicked = Some(spec.id.to_owned());
+            }
+        }
+    });
+
+    if let Some(spec) = toggle_fav {
+        state.toggle_favorite_effect(spec.id);
+    } else if let Some(spec) = apply_spec {
+        let playhead = state.timeline_playhead_secs;
+        let saved = media_import::local_time_hms();
+        if let Some((_clip_id, spawned_overlay)) =
+            state.apply_effect_to_timeline(spec.id, None, playhead, saved)
+        {
+            let msg = if spawned_overlay {
+                format!("Added FX: {}", spec.title)
+            } else {
+                format!("Applied effect: {}", spec.title)
+            };
+            ui_state.show_toast(msg, now);
+        }
+        preview_clicked = Some(spec.id.to_owned());
+    }
+
+    preview_clicked
+}
+
+/// Paints stylized procedural thumbnail artwork for each CapCut 10.0 `EffectVisualMotif`.
+fn paint_effect_thumbnail(painter: &egui::Painter, rect: Rect, spec: &EffectItemSpec) {
+    let [br, bg_c, bb] = spec.bg_rgb;
+    let [ar, ag, ab] = spec.accent_rgb;
+    let base = Color32::from_rgb(br, bg_c, bb);
+    let accent = Color32::from_rgb(ar, ag, ab);
+    painter.rect_filled(rect, CornerRadius::same(8), base);
+
+    let c = rect.center();
+    let w = rect.width();
+    let h = rect.height();
+    let r = w * 0.24;
+
+    match spec.motif {
+        EffectVisualMotif::PortraitGlow | EffectVisualMotif::CoolAuraBlur => {
+            painter.circle_filled(
+                Pos2::new(c.x, c.y - h * 0.08),
+                r * 1.1,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 70),
+            );
+            painter.circle_filled(
+                Pos2::new(c.x, c.y - h * 0.1),
+                r * 0.62,
+                Color32::from_rgb(232, 200, 180),
+            );
+            painter.rect_filled(
+                Rect::from_center_size(
+                    Pos2::new(c.x, c.y + h * 0.25),
+                    Vec2::new(w * 0.44, h * 0.34),
+                ),
+                CornerRadius::same(6),
+                accent,
+            );
+        }
+        EffectVisualMotif::GoldSparks | EffectVisualMotif::NeonSparkle => {
+            for (dx, dy, rad) in [
+                (-0.22, -0.20, 2.8),
+                (0.20, -0.14, 3.2),
+                (-0.10, 0.08, 2.2),
+                (0.25, 0.16, 2.6),
+                (0.02, -0.24, 2.0),
+            ] {
+                let p = Pos2::new(c.x + w * dx, c.y + h * dy);
+                painter.circle_filled(p, rad * 2.1, Color32::from_rgba_unmultiplied(ar, ag, ab, 55));
+                painter.circle_filled(p, rad, accent);
+            }
+            painter.circle_stroke(c, r * 0.75, Stroke::new(1.5, accent));
+        }
+        EffectVisualMotif::ButterbearFrame => {
+            painter.rect_filled(
+                rect.shrink(w * 0.12),
+                CornerRadius::same(4),
+                Color32::from_rgb(245, 224, 198),
+            );
+            painter.circle_filled(
+                Pos2::new(rect.max.x - w * 0.20, rect.min.y + h * 0.22),
+                r * 0.36,
+                accent,
+            );
+        }
+        EffectVisualMotif::CityscapeSunset => {
+            painter.circle_filled(Pos2::new(c.x, c.y - h * 0.12), r * 0.9, accent);
+            for (bx, bw, bh) in [(-0.28, 0.14, 0.38), (-0.08, 0.16, 0.52), (0.14, 0.18, 0.44)] {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(c.x + w * bx, rect.max.y - h * bh),
+                        Pos2::new(c.x + w * (bx + bw), rect.max.y),
+                    ),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(28, 30, 40),
+                );
+            }
+        }
+        EffectVisualMotif::EarthZoom | EffectVisualMotif::Zoom3d => {
+            painter.circle_filled(c, r * 0.95, accent);
+            painter.circle_stroke(c, r * 1.28, Stroke::new(1.2, Color32::from_rgba_unmultiplied(ar, ag, ab, 120)));
+        }
+        EffectVisualMotif::PinkBandSplit | EffectVisualMotif::ClockCloneSplit | EffectVisualMotif::RecolorSlash => {
+            painter.rect_filled(
+                Rect::from_center_size(c, Vec2::new(w * 0.94, h * 0.18)),
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 180),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x - w * 0.3, rect.min.y + 4.0), Pos2::new(c.x + w * 0.3, rect.max.y - 4.0)],
+                Stroke::new(1.6, accent),
+            );
+        }
+        EffectVisualMotif::GlowingBodyLines | EffectVisualMotif::ElectricStorm | EffectVisualMotif::StrokeOutline => {
+            painter.circle_filled(Pos2::new(c.x, c.y - h * 0.14), r * 0.42, Color32::from_rgb(232, 224, 218));
+            painter.circle_stroke(c, r * 1.05, Stroke::new(2.0, accent));
+            painter.line_segment(
+                [Pos2::new(c.x - w * 0.28, c.y + h * 0.12), Pos2::new(c.x + w * 0.26, c.y - h * 0.18)],
+                Stroke::new(2.2, Color32::WHITE),
+            );
+        }
+        EffectVisualMotif::SelfieFlash | EffectVisualMotif::SelfieHearts | EffectVisualMotif::SelfieLove => {
+            painter.circle_filled(c, r * 0.85, Color32::from_rgb(228, 198, 182));
+            painter.circle_filled(
+                Pos2::new(c.x - r * 0.55, c.y - r * 0.72),
+                r * 0.30,
+                accent,
+            );
+            painter.circle_filled(
+                Pos2::new(c.x + r * 0.58, c.y - r * 0.62),
+                r * 0.26,
+                accent,
+            );
+        }
+        EffectVisualMotif::PugMask | EffectVisualMotif::StylizedAvatarMan | EffectVisualMotif::PiggyMask => {
+            painter.circle_filled(c, r * 1.05, accent);
+            painter.circle_filled(
+                Pos2::new(c.x - r * 0.34, c.y - r * 0.12),
+                r * 0.16,
+                Color32::from_rgb(28, 28, 34),
+            );
+            painter.circle_filled(
+                Pos2::new(c.x + r * 0.34, c.y - r * 0.12),
+                r * 0.16,
+                Color32::from_rgb(28, 28, 34),
+            );
+        }
+        _ => {
+            painter.circle_filled(
+                c,
+                r * 0.9,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 95),
+            );
+            painter.circle_stroke(c, r * 0.9, Stroke::new(1.5, accent));
+        }
+    }
+
+    // Soft bottom vignette for crisp action-button contrast.
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 24.0), rect.max),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 8,
+            se: 8,
+        },
+        Color32::from_rgba_unmultiplied(10, 10, 14, 72),
+    );
 }
