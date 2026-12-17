@@ -93,4 +93,19 @@ mod tests {
         assert_eq!(EffectsTreeChild::BodyImage.group(), EffectsTreeGroup::BodyEffects);
         assert!(EffectsTreeChild::VideoNewYear.category_accent_rgb().is_some());
     }
+
+    #[test]
+    fn transitions_tab_tree_groups_and_children_match_capcut_10() {
+        assert_eq!(TransitionTreeGroup::ALL.len(), 2);
+        assert!(!TransitionTreeGroup::Favorites.has_children());
+        assert_eq!(TransitionTreeGroup::Transitions.children().len(), 18);
+        assert_eq!(
+            TransitionTreeSelection::default(),
+            TransitionTreeSelection::Category(TransitionTreeChild::Trending)
+        );
+        assert_eq!(TransitionTreeSelection::default().display_label(), "Trending");
+        assert_eq!(TransitionTreeSelection::Favorites.group(), TransitionTreeGroup::Favorites);
+        assert!(TransitionTreeChild::NewYear.category_accent_rgb().is_some());
+        assert!(TransitionTreeChild::New.category_accent_rgb().is_some());
+    }
 }
