@@ -4032,7 +4032,7 @@ fn paint_slider_num_stepper_kf(
 }
 
 /// Paints a `#00C1CD` cyan pill switch (`36×18`, returning `true` when clicked).
-fn paint_cyan_switch(ui: &mut egui::Ui, rect: Rect, id_salt: &str, on: bool) -> bool {
+pub(super) fn paint_cyan_switch(ui: &mut egui::Ui, rect: Rect, id_salt: &str, on: bool) -> bool {
     let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
