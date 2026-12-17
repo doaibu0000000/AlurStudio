@@ -12464,3 +12464,71 @@ fn capcut_10_text_effects_all_18_artwork_styles_and_categories_render_cleanly() 
         "all 42 presets must render rich multi-layer ART shapes"
     );
 }
+
+#[test]
+fn capcut_10_text_effects_player_canvas_renders_and_rotates_cleanly() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextEffectsPlayer", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    fn count_shape_matches(shape: &egui::Shape, pred: &dyn Fn(&egui::Shape) -> bool) -> usize {
+        let self_hit = usize::from(pred(shape));
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                self_hit
+                    + shapes
+                        .iter()
+                        .map(|inner| count_shape_matches(inner, pred))
+                        .sum::<usize>()
+            }
+            _ => self_hit,
+        }
+    }
+    let count_texts = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+        shapes
+            .iter()
+            .map(|s| count_shape_matches(&s.shape, &|sh| matches!(sh, egui::Shape::Text(_))))
+            .sum()
+    };
+    let count_paths = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+        shapes
+            .iter()
+            .map(|s| count_shape_matches(&s.shape, &|sh| matches!(sh, egui::Shape::Path(_))))
+            .sum()
+    };
+
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let mut raw_plain = egui::RawInput::default();
+    raw_plain.screen_rect = Some(player_rect);
+    let mut out_plain = ctx.run_ui(raw_plain, |ui| {
+        show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out_plain.textures_delta.clear();
+    let plain_texts = count_texts(&out_plain.shapes);
+    let plain_paths = count_paths(&out_plain.shapes);
+
+    // Apply `GoldGlitter` (`trend_gold_sparkle`, idx 0) + `15°` rotation and verify multi-layer glyph passes + sparkle Paths render.
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.apply_text_effect(Some(0));
+        ts.rotation_deg = 15.0;
+        clip.rotation_deg = Some(15.0);
+    }
+    let mut raw_fx = egui::RawInput::default();
+    raw_fx.screen_rect = Some(player_rect);
+    let mut out_fx = ctx.run_ui(raw_fx, |ui| {
+        show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out_fx.textures_delta.clear();
+    let fx_texts = count_texts(&out_fx.shapes);
+    let fx_paths = count_paths(&out_fx.shapes);
+    assert!(
+        fx_texts > plain_texts && fx_paths > plain_paths,
+        "active GoldSparkle Text Effect must emit extra Text outline/glow layers and diamond sparkle Paths (plain texts={plain_texts}, fx texts={fx_texts}; plain paths={plain_paths}, fx paths={fx_paths})"
+    );
+}

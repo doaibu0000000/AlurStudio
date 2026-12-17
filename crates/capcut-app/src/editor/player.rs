@@ -1622,8 +1622,18 @@ fn paint_centered_caption_line(
     style: &::timeline::CaptionStyle,
     opacity_mul: f32,
 ) -> Vec2 {
+    let active_effect = style
+        .text_effect_index
+        .and_then(|idx| ::timeline::TEXT_EFFECT_PRESETS.get(idx));
+    let effect_plan = active_effect.map(|spec| {
+        let fx_scale = (font_id.size / 18.0).clamp(0.75, 4.5);
+        super::text_effects_ui::text_effect_render_plan(spec, fx_scale, opacity_mul)
+    });
     let mod_alpha = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
-    let eff_fill = Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a()));
+    let eff_fill = effect_plan.as_ref().map_or_else(
+        || Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a())),
+        |p| p.fill_color,
+    );
     let fg_galley = layout_caption_line(painter, line, font_id, eff_fill, italic, char_spacing_px);
     let sz = fg_galley.size();
     let aligned_x = match alignment {
@@ -1659,6 +1669,7 @@ fn paint_centered_caption_line(
             italic,
             char_spacing_px,
             style.curve_strength,
+            effect_plan.as_ref(),
         );
     }
     let draw_galley_at = |galley: std::sync::Arc<egui::Galley>, p: Pos2| {
@@ -1670,6 +1681,29 @@ fn paint_centered_caption_line(
             painter.add(egui::Shape::Text(shape));
         }
     };
+
+    if let Some(plan) = effect_plan.as_ref() {
+        for pass in &plan.passes {
+            let p_gal = layout_caption_line(painter, line, font_id, pass.color, italic, char_spacing_px);
+            if pass.ring_radius > 0.05 {
+                let r = pass.ring_radius;
+                for (dx, dy) in [
+                    (-r, 0.0),
+                    (r, 0.0),
+                    (0.0, -r),
+                    (0.0, r),
+                    (-r * 0.72, -r * 0.72),
+                    (r * 0.72, -r * 0.72),
+                    (-r * 0.72, r * 0.72),
+                    (r * 0.72, r * 0.72),
+                ] {
+                    draw_galley_at(p_gal.clone(), local_pos + pass.offset + Vec2::new(dx, dy));
+                }
+            } else {
+                draw_galley_at(p_gal, local_pos + pass.offset);
+            }
+        }
+    }
 
     if style.glow_enabled {
         let [gr, gg, gb, ga] = style.glow_color_rgba;
@@ -1712,7 +1746,7 @@ fn paint_centered_caption_line(
             char_spacing_px,
         );
         draw_galley_at(sh_gal, local_pos + base_off);
-    } else if !style.background_enabled && style.bubble_style_index.is_none() {
+    } else if !style.background_enabled && style.bubble_style_index.is_none() && effect_plan.is_none() {
         let ambient = layout_caption_line(
             painter,
             line,
@@ -1764,6 +1798,21 @@ fn paint_centered_caption_line(
     }
 
     draw_galley_at(fg_galley, local_pos);
+    if let Some(plan) = effect_plan.as_ref() {
+        let local_center = Pos2::new(local_pos.x + sz.x * 0.5, local_pos.y + sz.y * 0.5);
+        let half_w = (sz.x * 0.48).max(8.0);
+        let half_h = (sz.y * 0.42).max(6.0);
+        for orn in &plan.ornaments {
+            let pt = rot_pt(
+                local_center + Vec2::new(orn.norm_offset.x * half_w, orn.norm_offset.y * half_h),
+            );
+            if orn.is_star {
+                super::text_effects_ui::paint_diamond_sparkle(painter, pt, orn.size, orn.color);
+            } else {
+                painter.circle_filled(pt, orn.size, orn.color);
+            }
+        }
+    }
     if underline {
         let uy = local_pos.y + sz.y - 1.5;
         painter.line_segment(
@@ -1791,6 +1840,7 @@ fn paint_curved_caption_line(
     italic: bool,
     char_spacing_px: f32,
     curve_strength: f32,
+    effect_plan: Option<&super::text_effects_ui::TextEffectRenderPlan>,
 ) -> Vec2 {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() <= 1 || sz.x <= 1.0 {
@@ -1829,6 +1879,20 @@ fn paint_curved_caption_line(
             rot_center.x - (gw * 0.5) * total_ang.cos() + (sz.y * 0.5) * total_ang.sin(),
             rot_center.y - (gw * 0.5) * total_ang.sin() - (sz.y * 0.5) * total_ang.cos(),
         );
+        if let Some(plan) = effect_plan {
+            for pass in plan.passes.iter().take(2) {
+                let pgal = layout_caption_line(painter, gs, font_id, pass.color, italic, 0.0);
+                let off = pass.offset
+                    + if pass.ring_radius > 0.05 {
+                        Vec2::new(pass.ring_radius * 0.55, pass.ring_radius * 0.55)
+                    } else {
+                        Vec2::ZERO
+                    };
+                let pass_shape = egui::epaint::TextShape::new(top_left + off, pgal, Color32::TRANSPARENT)
+                    .with_angle(total_ang);
+                painter.add(egui::Shape::Text(pass_shape));
+            }
+        }
         let shape = egui::epaint::TextShape::new(top_left, cgal, Color32::TRANSPARENT)
             .with_angle(total_ang);
         painter.add(egui::Shape::Text(shape));
