@@ -2,7 +2,9 @@
 //! Left navigation tree (`Yours`, `Stickers` [35 categories], `Shapes`, `GIPHY`)
 //! and right-hand view modules.
 
-use capcut_core::editor::{EditorPalette, StickerTreeChild, StickerTreeGroup, StickerTreeSelection};
+use capcut_core::editor::{
+    EditorPalette, StickerCategoryAccent, StickerTreeChild, StickerTreeGroup, StickerTreeSelection,
+};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
     Stroke, StrokeKind, Vec2,
@@ -55,6 +57,132 @@ pub(super) fn stickers_ui_state_id() -> egui::Id {
     egui::Id::NULL.with("ed_stickers_ui_state")
 }
 
+fn paint_sticker_category_accent(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    accent: StickerCategoryAccent,
+    pill_scale: f32,
+) {
+    match accent {
+        StickerCategoryAccent::None => {}
+        StickerCategoryAccent::NewPill([r, g, b]) => {
+            let nr = Rect::from_center_size(
+                Pos2::new(anchor.x + 5.0, anchor.y),
+                Vec2::new(16.0 * pill_scale, 9.0 * pill_scale),
+            );
+            painter.rect_filled(nr, CornerRadius::same(2), Color32::from_rgb(r, g, b));
+            painter.text(
+                nr.center(),
+                Align2::CENTER_CENTER,
+                "NEW",
+                FontId::new(6.0 * pill_scale, FontFamily::Proportional),
+                Color32::from_rgb(0x0B, 0x18, 0x1A),
+            );
+        }
+        StickerCategoryAccent::ChristmasTree([r, g, b]) => {
+            let green = Color32::from_rgb(r, g, b);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(anchor.x, anchor.y - 5.5),
+                    Pos2::new(anchor.x + 4.2, anchor.y - 0.5),
+                    Pos2::new(anchor.x - 4.2, anchor.y - 0.5),
+                ],
+                green,
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(anchor.x, anchor.y - 2.5),
+                    Pos2::new(anchor.x + 5.0, anchor.y + 3.0),
+                    Pos2::new(anchor.x - 5.0, anchor.y + 3.0),
+                ],
+                green,
+                Stroke::NONE,
+            ));
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(anchor.x, anchor.y + 4.2), Vec2::new(2.2, 2.2)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(138, 86, 48),
+            );
+        }
+        StickerCategoryAccent::VisionPalette([r, g, b]) => {
+            painter.circle_filled(anchor, 5.2, Color32::from_rgb(232, 212, 186));
+            painter.circle_filled(Pos2::new(anchor.x - 1.8, anchor.y - 1.6), 1.3, Color32::from_rgb(r, g, b));
+            painter.circle_filled(Pos2::new(anchor.x + 1.8, anchor.y - 1.6), 1.3, Color32::from_rgb(56, 198, 224));
+            painter.circle_filled(Pos2::new(anchor.x + 1.6, anchor.y + 1.6), 1.3, Color32::from_rgb(246, 202, 68));
+            painter.circle_filled(Pos2::new(anchor.x - 1.6, anchor.y + 1.8), 1.2, Color32::from_rgb(46, 46, 52));
+        }
+        StickerCategoryAccent::Dot([r, g, b]) => {
+            painter.circle_filled(anchor, 3.2 * pill_scale, Color32::from_rgb(r, g, b));
+        }
+    }
+}
+
+fn paint_stickers_group_row(
+    ui: &mut egui::Ui,
+    clip_rect: Rect,
+    group_rect: Rect,
+    group: StickerTreeGroup,
+    state: &mut EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let expanded = state.is_sticker_group_expanded(group);
+    let hit = group_rect.intersect(clip_rect);
+    let resp = if hit.is_positive() {
+        ui.interact(hit, egui::Id::NULL.with(("ed_stk_grp", group as usize)), Sense::click())
+    } else {
+        ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_stk_grp", group as usize)), Sense::hover())
+    };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        state.click_sticker_group(group);
+    }
+    let is_group_active = state.is_sticker_group_active(group);
+    let group_bg = if resp.hovered() {
+        Color32::from_rgb(0x45, 0x45, 0x48)
+    } else if is_group_active {
+        rgb(EditorPalette::TREE_ACTIVE_BG)
+    } else {
+        rgb(EditorPalette::TREE_GROUP_BG)
+    };
+    ui.painter().rect_filled(group_rect, CornerRadius::same(4), group_bg);
+    let text_fg = if is_group_active {
+        rgb(EditorPalette::BRAND_CYAN)
+    } else {
+        rgb(EditorPalette::TEXT_PRIMARY)
+    };
+    let weight = if is_group_active { CtWeight::Medium } else { CtWeight::Regular };
+    let right_reserve = if group.has_children() { 22.0 } else { 10.0 };
+    let max_lbl_w = (group_rect.width() - right_reserve).max(24.0);
+    let disp_lbl = fit_label_ellipsis(ui, cleartype_text, group.label(), 11.0, weight, text_fg, group_bg, max_lbl_w);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
+        &disp_lbl,
+        11.0,
+        weight,
+        text_fg,
+        group_bg,
+    );
+    if disp_lbl != group.label() {
+        resp.on_hover_text(group.label());
+    }
+    if group.has_children() {
+        paint_small_chevron(
+            ui.painter(),
+            Pos2::new(group_rect.max.x - 11.0, group_rect.center().y.round()),
+            expanded,
+            if is_group_active {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                Color32::from_rgb(0xB8, 0xB8, 0xBE)
+            },
+        );
+    }
+}
+
 /// Renders CapCut 10.0 Panel 1 `Stickers` left navigation tree (`Yours`, `Stickers`, `Shapes`, `GIPHY`).
 pub(super) fn show_stickers_left_tree(
     ui: &mut egui::Ui,
@@ -65,7 +193,11 @@ pub(super) fn show_stickers_left_tree(
     panel_bg: Color32,
 ) {
     let mut tree_row_count: usize = 0;
+    let mut shapes_natural_row_idx: usize = 0;
     for g in StickerTreeGroup::ALL {
+        if g.is_footer_docked() {
+            shapes_natural_row_idx = tree_row_count;
+        }
         tree_row_count += 1;
         if state.is_sticker_group_expanded(g) {
             tree_row_count += g.children().len();
@@ -83,196 +215,128 @@ pub(super) fn show_stickers_left_tree(
         ui_state.sticker_tree_scroll_y = ui_state.sticker_tree_scroll_y.clamp(0.0, tree_max_scroll);
     }
 
+    let sticky_row_top = (tree_rect.max.y - 30.0).round();
+    let shapes_natural_y = (tree_rect.min.y + 15.0 + (shapes_natural_row_idx as f32) * 32.0
+        - ui_state.sticker_tree_scroll_y)
+        .round();
+    let shapes_docked = shapes_natural_y > sticky_row_top;
+    let scroll_clip = if shapes_docked {
+        Rect::from_min_max(tree_rect.min, Pos2::new(tree_rect.max.x, (sticky_row_top - 4.0).max(tree_rect.min.y + 40.0)))
+    } else {
+        tree_rect
+    };
+
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 15.0 - ui_state.sticker_tree_scroll_y).round();
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
+        let mut y = (tree_rect.min.y + 15.0 - ui_state.sticker_tree_scroll_y).round();
 
-        for group in StickerTreeGroup::ALL {
-            let expanded = state.is_sticker_group_expanded(group);
-            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
-            let hit = group_rect.intersect(tree_rect);
-            let resp = if hit.is_positive() {
-                ui.interact(
-                    hit,
-                    egui::Id::NULL.with(("ed_stk_grp", group as usize)),
-                    Sense::click(),
-                )
-            } else {
-                ui.interact(
-                    Rect::NOTHING,
-                    egui::Id::NULL.with(("ed_stk_grp", group as usize)),
-                    Sense::hover(),
-                )
-            };
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
-                state.click_sticker_group(group);
-            }
-            let group_bg = if resp.hovered() {
-                Color32::from_rgb(0x45, 0x45, 0x48)
-            } else {
-                rgb(EditorPalette::TREE_GROUP_BG)
-            };
-            ui.painter()
-                .rect_filled(group_rect, CornerRadius::same(4), group_bg);
-            let is_group_active = state.is_sticker_group_active(group);
-            let text_fg = if is_group_active {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                rgb(EditorPalette::TEXT_PRIMARY)
-            };
-            let weight = if is_group_active {
-                CtWeight::Medium
-            } else {
-                CtWeight::Regular
-            };
-            let right_reserve = if group.has_children() { 22.0 } else { 10.0 };
-            let max_lbl_w = (group_rect.width() - right_reserve).max(24.0);
-            let disp_lbl = fit_label_ellipsis(
-                ui,
-                cleartype_text,
-                group.label(),
-                11.0,
-                weight,
-                text_fg,
-                group_bg,
-                max_lbl_w,
-            );
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
-                &disp_lbl,
-                11.0,
-                weight,
-                text_fg,
-                group_bg,
-            );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_clip), |ui| {
+            ui.set_clip_rect(scroll_clip);
+            for group in StickerTreeGroup::ALL {
+                let expanded = state.is_sticker_group_expanded(group);
+                if !(group.is_footer_docked() && shapes_docked) {
+                    let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                    paint_stickers_group_row(ui, scroll_clip, group_rect, group, state, cleartype_text);
+                }
+                y += 32.0;
 
-            if group.has_children() {
-                paint_small_chevron(
-                    ui.painter(),
-                    Pos2::new(group_rect.max.x - 11.0, group_rect.center().y.round()),
-                    expanded,
-                    if is_group_active {
-                        rgb(EditorPalette::BRAND_CYAN)
-                    } else {
-                        Color32::from_rgb(0xB8, 0xB8, 0xBE)
-                    },
-                );
-            }
-
-            y += 32.0;
-
-            if expanded {
-                for &child in group.children() {
-                    let child_rect =
-                        Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
-                    let chit = child_rect.intersect(tree_rect);
-                    let cresp = if chit.is_positive() {
-                        ui.interact(
-                            chit,
-                            egui::Id::NULL.with(("ed_stk_child", child as usize)),
-                            Sense::click(),
-                        )
-                    } else {
-                        ui.interact(
-                            Rect::NOTHING,
-                            egui::Id::NULL.with(("ed_stk_child", child as usize)),
-                            Sense::hover(),
-                        )
-                    };
-                    let selected =
-                        state.selected_sticker_nav == StickerTreeSelection::GroupChild(group, child);
-                    if cresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if cresp.clicked() {
-                        state.select_sticker_child(group, child);
-                    }
-                    let cbg = if selected {
-                        let c = if cresp.hovered() {
-                            Color32::from_rgb(0x45, 0x45, 0x48)
+                if expanded {
+                    for &child in group.children() {
+                        let child_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                        let chit = child_rect.intersect(scroll_clip);
+                        let cresp = if chit.is_positive() {
+                            ui.interact(chit, egui::Id::NULL.with(("ed_stk_child", child as usize)), Sense::click())
                         } else {
-                            rgb(EditorPalette::TREE_ACTIVE_BG)
+                            ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_stk_child", child as usize)), Sense::hover())
                         };
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else if cresp.hovered() {
-                        let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else {
-                        panel_bg
-                    };
-                    let cfg = if selected {
-                        rgb(EditorPalette::BRAND_CYAN)
-                    } else {
-                        rgb(EditorPalette::TEXT_SECONDARY)
-                    };
-                    let cweight = if selected {
-                        CtWeight::Medium
-                    } else {
-                        CtWeight::Regular
-                    };
-                    let has_accent = child.category_accent_rgb().is_some();
-                    let right_pad = if has_accent { 20.0 } else { 10.0 };
-                    let cmax_w = (child_rect.width() - 8.0 - right_pad).max(24.0);
-                    let cdisp = fit_label_ellipsis(
-                        ui,
-                        cleartype_text,
-                        child.label(),
-                        11.0,
-                        cweight,
-                        cfg,
-                        cbg,
-                        cmax_w,
-                    );
-                    let txt_w = cleartype_text.measure_width(ui, &cdisp, 11.0, cweight, cfg, cbg);
-                    cleartype_text.paint_left_center_w(
-                        ui,
-                        Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
-                        &cdisp,
-                        11.0,
-                        cweight,
-                        cfg,
-                        cbg,
-                    );
-                    if let Some([r, g, b]) = child.category_accent_rgb() {
-                        let badge_x = (child_rect.min.x + 8.0 + txt_w + 6.0)
-                            .min(child_rect.max.x - 12.0);
-                        let cy = child_rect.center().y.round();
-                        if child == StickerTreeChild::StickersNew {
-                            let nr = Rect::from_center_size(Pos2::new(badge_x + 4.0, cy), Vec2::new(16.0, 9.0));
-                            ui.painter().rect_filled(nr, CornerRadius::same(2), Color32::from_rgb(r, g, b));
-                            ui.painter().text(
-                                nr.center(),
-                                Align2::CENTER_CENTER,
-                                "NEW",
-                                FontId::new(6.0, FontFamily::Proportional),
-                                Color32::from_rgb(0x0B, 0x18, 0x1A),
-                            );
+                        let selected =
+                            state.selected_sticker_nav == StickerTreeSelection::GroupChild(group, child);
+                        if cresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if cresp.clicked() {
+                            state.select_sticker_child(group, child);
+                        }
+                        let cbg = if selected {
+                            let c = if cresp.hovered() {
+                                Color32::from_rgb(0x45, 0x45, 0x48)
+                            } else {
+                                rgb(EditorPalette::TREE_ACTIVE_BG)
+                            };
+                            ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                            c
+                        } else if cresp.hovered() {
+                            let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
+                            ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
+                            c
                         } else {
-                            ui.painter().circle_filled(
-                                Pos2::new(badge_x, cy),
-                                3.2,
-                                Color32::from_rgb(r, g, b),
+                            panel_bg
+                        };
+                        let cfg = if selected {
+                            rgb(EditorPalette::BRAND_CYAN)
+                        } else {
+                            rgb(EditorPalette::TEXT_SECONDARY)
+                        };
+                        let cweight = if selected { CtWeight::Medium } else { CtWeight::Regular };
+                        let accent = child.category_accent();
+                        let has_accent = !matches!(accent, StickerCategoryAccent::None);
+                        let right_pad = if has_accent { 20.0 } else { 10.0 };
+                        let cmax_w = (child_rect.width() - 8.0 - right_pad).max(24.0);
+                        let cdisp = fit_label_ellipsis(ui, cleartype_text, child.label(), 11.0, cweight, cfg, cbg, cmax_w);
+                        let txt_w = cleartype_text.measure_width(ui, &cdisp, 11.0, cweight, cfg, cbg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
+                            &cdisp,
+                            11.0,
+                            cweight,
+                            cfg,
+                            cbg,
+                        );
+                        if cdisp != child.label() {
+                            cresp.on_hover_text(child.label());
+                        }
+                        if has_accent {
+                            let badge_x = (child_rect.min.x + 8.0 + txt_w + 8.0).min(child_rect.max.x - 12.0);
+                            paint_sticker_category_accent(
+                                ui.painter(),
+                                Pos2::new(badge_x, child_rect.center().y.round()),
+                                accent,
+                                1.0,
                             );
                         }
+                        y += 32.0;
                     }
-                    y += 32.0;
                 }
             }
+        });
+
+        if shapes_docked {
+            let footer_bg_r = Rect::from_min_max(
+                Pos2::new(tree_rect.min.x, (sticky_row_top - 4.0).max(tree_rect.min.y)),
+                tree_rect.max,
+            );
+            ui.painter().rect_filled(footer_bg_r, CornerRadius::ZERO, panel_bg);
+            let docked_r = Rect::from_min_size(Pos2::new(row_x, sticky_row_top), Vec2::new(row_w, 24.0));
+            paint_stickers_group_row(
+                ui,
+                tree_rect,
+                docked_r,
+                StickerTreeGroup::Shapes,
+                state,
+                cleartype_text,
+            );
         }
 
         if tree_max_scroll > 0.0 {
-            let track_h = (tree_rect.height() - 16.0).max(20.0);
+            let track_top = tree_rect.min.y + 8.0;
+            let track_bot = if shapes_docked { sticky_row_top - 8.0 } else { tree_rect.max.y - 8.0 };
+            let track_h = (track_bot - track_top).max(20.0);
             let thumb_h = (track_h * (tree_rect.height() / tree_content_h)).max(20.0);
             let ratio = ui_state.sticker_tree_scroll_y / tree_max_scroll;
-            let ty = tree_rect.min.y + 8.0 + (track_h - thumb_h) * ratio;
+            let ty = track_top + (track_h - thumb_h) * ratio;
             let sb = Rect::from_min_size(Pos2::new(tree_rect.max.x - 4.0, ty), Vec2::new(2.5, thumb_h));
             ui.painter()
                 .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
@@ -596,23 +660,14 @@ fn show_stickers_category_panel(
         panel_bg,
     );
     if sst.cat_search.trim().is_empty() {
-        if let Some([r, g, b]) = child.category_accent_rgb() {
-            let dot_x = left_x + head_w + 8.0;
-            if child == StickerTreeChild::StickersNew {
-                let nr = Rect::from_center_size(Pos2::new(dot_x + 6.0, head_y), Vec2::new(18.0, 10.0));
-                ui.painter()
-                    .rect_filled(nr, CornerRadius::same(2), Color32::from_rgb(r, g, b));
-                ui.painter().text(
-                    nr.center(),
-                    Align2::CENTER_CENTER,
-                    "NEW",
-                    FontId::new(6.5, FontFamily::Proportional),
-                    Color32::from_rgb(0x0B, 0x18, 0x1A),
-                );
-            } else {
-                ui.painter()
-                    .circle_filled(Pos2::new(dot_x, head_y), 3.8, Color32::from_rgb(r, g, b));
-            }
+        let accent = child.category_accent();
+        if !matches!(accent, StickerCategoryAccent::None) {
+            paint_sticker_category_accent(
+                ui.painter(),
+                Pos2::new(left_x + head_w + 10.0, head_y),
+                accent,
+                1.12,
+            );
         }
     }
 
