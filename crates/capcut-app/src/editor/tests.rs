@@ -17473,6 +17473,38 @@ fn capcut_10_stickers_left_tree_navigation_and_badges_works() {
 }
 
 #[test]
+fn capcut_10_sticker_png_rasterizer_writes_valid_rgba_png_and_inserts_overlay() {
+    let (png_path, w, h) = super::sticker_raster::ensure_sticker_png(
+        "test_shp_triangle",
+        ::timeline::StickerVisualMotif::ShapeOutline(::timeline::StickerShapeKind::Triangle),
+        [240, 240, 244],
+    )
+    .expect("png generated");
+    assert_eq!((w, h), (160, 160));
+    let bytes = std::fs::read(&png_path).expect("png readable");
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(bytes.windows(4).any(|win| win == b"IHDR"));
+    assert!(bytes.windows(4).any(|win| win == b"IDAT"));
+    assert!(bytes.ends_with(b"IEND\xAE\x42\x60\x82"));
+
+    let mut st = EditorWorkspaceState::new_project("StickerRaster", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    super::sticker_raster::insert_sticker_png_to_overlay_track(
+        &mut st,
+        &mut ui_st,
+        png_path,
+        "Triangle.png".to_owned(),
+        3.0,
+        w,
+        h,
+        "Triangle",
+        0.5,
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 1);
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
