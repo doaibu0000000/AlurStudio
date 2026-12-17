@@ -953,6 +953,14 @@ pub(super) fn show_player_panel(
                 );
             }
 
+            // Live CapCut 10.0 AI Avatar presenter + background composite synced to playhead.
+            super::text_ai_avatar_ui::paint_player_ai_avatar_overlay(
+                &canvas_painter,
+                base_rect,
+                display_timeline_sample_secs,
+                state,
+            );
+
             // Live CapCut 10.0 active caption / bilingual subtitle overlay synced to playhead
             // (`EditControl.qml`: rotated text, cyan snap guides, `1px` white box, top-left `×`,
             // `9×9` corner scale dots, `4×12` left/right wrap-width pills, bottom rotate handle,
@@ -6060,6 +6068,12 @@ pub(super) fn show_player_fullscreen_overlay(
                 canvas_h,
                 frame_phys,
                 ui_state.player_fullscreen_seeking,
+            );
+            super::text_ai_avatar_ui::paint_player_ai_avatar_overlay(
+                &stage_painter,
+                base_rect,
+                display_timeline_secs,
+                state,
             );
             let active_social = if safe_area_valid {
                 ui_state.player_safe_area

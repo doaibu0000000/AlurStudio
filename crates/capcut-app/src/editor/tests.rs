@@ -15400,3 +15400,261 @@ fn capcut_10_text_ai_avatar_create_with_video_wizard_modal_work() {
             .video_wizard_open
     );
 }
+
+#[test]
+fn capcut_10_text_ai_avatar_step2_speech_and_player_compositor_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiAvatarStep2", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let vid = st.add_imported_media(
+        "C:/Videos/bg.mp4".to_owned(),
+        "bg.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        6.0,
+        1280,
+        720,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline_on_track(vid, 0.0, 1.0, 0, 0.0, false, "10:00:00".to_owned());
+    let tid = st.add_default_text_clip(1.0, 5.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        clip.text = "Hello world".to_owned();
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_ai_avatar(Some("amara_lifestyle"));
+    }
+    st.text_inspector_tab = 4; // `AI avatars`
+    st.timeline_playhead_secs = 2.0;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 520.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 680.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let sep_y = (body_top + 14.0 + 28.0).round();
+    let content_top = sep_y + 10.0;
+
+    // 1. Click footer `Next` on Step 1 -> enters `(2) Add speech` and defaults voice from preset.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.6,
+        Pos2::new(right_x - 34.0, panel_rect.max.y - 20.0),
+    );
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .step,
+        text_ai_avatar_ui::AiAvatarWizardStep::AddSpeech
+    );
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .tts_voice_id
+            .as_deref(),
+        Some("id_icha_pro")
+    );
+
+    // 2. Click `Back` returns to Step 1, then click `(2) Add speech` pill returns to Step 2.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.7,
+        Pos2::new(right_x - 118.0, panel_rect.max.y - 20.0),
+    );
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .step,
+        text_ai_avatar_ui::AiAvatarWizardStep::ChooseAvatar
+    );
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(left_x + 170.0, body_top + 24.0),
+    );
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .step,
+        text_ai_avatar_ui::AiAvatarWizardStep::AddSpeech
+    );
+
+    // 3. Edit speech script text & switch voice to row 1 (`quiet_girl`).
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.9,
+        Pos2::new(left_x + 80.0, content_top + 120.0),
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.95,
+        vec![egui::Event::Text("!".to_owned())],
+    );
+    assert!(st.selected_text_clip().unwrap().text.contains('!'));
+
+    let voice_row1_pos = Pos2::new(left_x + 80.0, content_top + 196.0 + 34.0 + 15.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, voice_row1_pos);
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .tts_voice_id
+            .as_deref(),
+        Some("quiet_girl")
+    );
+
+    // 4. Verify live Player compositor layout across all 4 `AiAvatarFrameMode` values + backgrounds.
+    let frame_rect = Rect::from_min_size(Pos2::new(600.0, 80.0), Vec2::new(480.0, 270.0));
+    let mut rects = Vec::new();
+    for &fm in &::timeline::AiAvatarFrameMode::ALL {
+        if let Some(clip) = st.selected_text_clip_mut() {
+            let ts = clip.text_style.as_mut().unwrap();
+            ts.ai_avatar_frame = fm;
+            ts.ai_avatar_bg = if fm == ::timeline::AiAvatarFrameMode::CircleFrame {
+                ::timeline::AiAvatarBackground::SolidColor([0x2B, 0x8F, 0x9E, 0xFF])
+            } else {
+                ::timeline::AiAvatarBackground::None
+            };
+        }
+        let lay = text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 2.0, &st)
+            .expect("active AI avatar layout at 2.0s");
+        assert_eq!(lay.clip_id, tid);
+        assert_eq!(lay.frame_mode, fm);
+        assert_eq!(lay.circle_clip, fm == ::timeline::AiAvatarFrameMode::CircleFrame);
+        if fm == ::timeline::AiAvatarFrameMode::CircleFrame {
+            assert!((lay.avatar_rect.center().x - frame_rect.center().x).abs() < 1.0);
+        }
+        rects.push(lay.avatar_rect);
+    }
+    assert!(rects[0].height() != rects[2].height());
+    // Circle frame with `Background::None` uses bottom-right PiP placement.
+    if let Some(clip) = st.selected_text_clip_mut() {
+        clip.text_style.as_mut().unwrap().ai_avatar_bg = ::timeline::AiAvatarBackground::None;
+    }
+    let pip_lay = text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 2.0, &st).unwrap();
+    assert!(pip_lay.avatar_rect.center().x > frame_rect.center().x);
+    assert!(text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.0, &st).is_none());
+
+    // 5. Click `Generate` CTA -> marks `ai_avatar_applied = true` & synthesizes speech WAV on Audio Track.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        Pos2::new(right_x - 38.0, panel_rect.max.y - 20.0),
+    );
+    assert!(
+        st.selected_text_clip()
+            .unwrap()
+            .text_style
+            .as_ref()
+            .unwrap()
+            .ai_avatar_applied
+    );
+    let mut created = false;
+    for tick in 0..160 {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2 + tick as f64 * 0.05, vec![]);
+        if st.timeline_clips.iter().any(|c| ::timeline::is_audio_track_index(c.track_index)) {
+            created = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(created, "AI avatar Generate must add synthesized WAV clip onto Audio Track");
+    let audio_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| ::timeline::is_audio_track_index(c.track_index))
+        .unwrap();
+    assert!((audio_clip.start_secs - 1.0).abs() < 1e-6);
+    if let Some(asset) = st.media_by_id(audio_clip.media_id) {
+        let _ = std::fs::remove_file(&asset.path);
+    }
+}
