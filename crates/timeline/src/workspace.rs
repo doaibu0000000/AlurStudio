@@ -5,7 +5,8 @@ use capcut_core::editor::{
     AudioTreeSelection, EditorLayoutMode, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
     ImportedMediaAsset, MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup,
     ProjectDetails, ProjectInspectorTab, StickerTreeChild, StickerTreeGroup, StickerTreeSelection,
-    TextTreeChild, TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
+    TextTreeChild, TextTreeGroup, TextTreeSelection, TransitionTreeChild, TransitionTreeGroup,
+    TransitionTreeSelection, VideoBasicSubTab, VideoInspectorTab,
 };
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
@@ -38,6 +39,8 @@ pub struct EditorWorkspaceState {
     pub expanded_sticker_groups: [bool; 4],
     pub selected_effects_nav: EffectsTreeSelection,
     pub expanded_effects_groups: [bool; 3],
+    pub selected_transition_nav: TransitionTreeSelection,
+    pub transitions_group_expanded: bool,
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -111,6 +114,10 @@ pub struct EditorWorkspaceState {
     pub favorite_effect_ids: HashSet<String>,
     /// Downloaded/cached `Effects` preset IDs (`[⬇]` -> `[+]`).
     pub downloaded_effect_ids: HashSet<String>,
+    /// Starred `Transitions` preset IDs displayed inside `Transitions > Favorites`.
+    pub favorite_transition_ids: HashSet<String>,
+    /// Downloaded/cached `Transitions` preset IDs (`[⬇]` -> `[+]`).
+    pub downloaded_transition_ids: HashSet<String>,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -277,6 +284,9 @@ impl EditorWorkspaceState {
             // CapCut 10.0 `Effects` left tree defaults to `Video effects > Trending` expanded.
             selected_effects_nav: EffectsTreeSelection::default(),
             expanded_effects_groups: [false, true, false],
+            // CapCut 10.0 `Transitions` left tree defaults to `Transitions > Trending` expanded (`f_005`).
+            selected_transition_nav: TransitionTreeSelection::default(),
+            transitions_group_expanded: true,
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -322,6 +332,8 @@ impl EditorWorkspaceState {
             next_generated_sticker_id: 1,
             favorite_effect_ids: HashSet::new(),
             downloaded_effect_ids: HashSet::new(),
+            favorite_transition_ids: HashSet::new(),
+            downloaded_transition_ids: HashSet::new(),
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -935,6 +947,44 @@ impl EditorWorkspaceState {
             self.expanded_effects_groups[group as usize] = true;
             self.selected_effects_nav = EffectsTreeSelection::GroupChild(group, child);
         }
+    }
+
+    /// Returns whether a `Transitions` tab top-level left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_transition_group_expanded(&self, group: TransitionTreeGroup) -> bool {
+        matches!(group, TransitionTreeGroup::Transitions) && self.transitions_group_expanded
+    }
+
+    /// Returns whether a `Transitions` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_transition_group_active(&self, group: TransitionTreeGroup) -> bool {
+        self.selected_transition_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Transitions` tab left navigation tree:
+    /// `Favorites` selects directly; `Transitions` toggles collapse/expansion and selects
+    /// `Trending` when opened from `Favorites`.
+    pub fn click_transition_group(&mut self, group: TransitionTreeGroup) {
+        match group {
+            TransitionTreeGroup::Favorites => {
+                self.selected_transition_nav = TransitionTreeSelection::Favorites;
+            }
+            TransitionTreeGroup::Transitions => {
+                self.transitions_group_expanded = !self.transitions_group_expanded;
+                if self.transitions_group_expanded
+                    && self.selected_transition_nav.group() != TransitionTreeGroup::Transitions
+                {
+                    self.selected_transition_nav =
+                        TransitionTreeSelection::Category(TransitionTreeChild::Trending);
+                }
+            }
+        }
+    }
+
+    /// Selects a leaf category under `Transitions` (`Trending` .. `Mask`).
+    pub fn select_transition_child(&mut self, child: TransitionTreeChild) {
+        self.transitions_group_expanded = true;
+        self.selected_transition_nav = TransitionTreeSelection::Category(child);
     }
 
     /// Sanitizes and applies a renamed project title matching `MainWindowStyleTitleBar.qml`.
@@ -2780,6 +2830,135 @@ impl EditorWorkspaceState {
             .meta
             .active_effects
             .retain(|e| e != title);
+        true
+    }
+
+    /// Toggles `★` favorite state for a `Transitions` preset (`Transitions > Favorites`).
+    pub fn toggle_favorite_transition(&mut self, transition_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_transition_ids, transition_id)
+    }
+
+    #[must_use]
+    pub fn is_transition_favorite(&self, transition_id: &str) -> bool {
+        self.favorite_transition_ids.contains(transition_id)
+    }
+
+    /// Marks a `Transitions` preset as locally cached (`[⬇]` -> `[+]`).
+    pub fn mark_transition_downloaded(&mut self, transition_id: &str) {
+        self.downloaded_transition_ids
+            .insert(transition_id.to_owned());
+    }
+
+    #[must_use]
+    pub fn is_transition_downloaded(&self, transition_id: &str) -> bool {
+        self.downloaded_transition_ids.contains(transition_id)
+    }
+
+    /// Applies a `Transitions` preset onto the best target visual clip boundary on Timeline:
+    /// 1) Closest incoming cut clip near `playhead_secs` (`start_secs > 0.05`) on an unlocked video/photo track,
+    /// 2) Selected visual clip (`selected_timeline_clip_id`),
+    /// 3) Visual clip at `playhead_secs`, or second/first unlocked Main Track visual clip.
+    /// Returns the modified `clip_id` with atomic Undo/Redo support.
+    pub fn apply_transition_to_timeline(
+        &mut self,
+        transition_id: &str,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<u64> {
+        let spec = crate::transitions_library::find_transition_preset(transition_id)?;
+        self.mark_transition_downloaded(spec.id);
+
+        let is_visual_eligible = |ws: &EditorWorkspaceState, c: &TimelineClip| -> bool {
+            if ws.is_track_locked(c.track_index) || crate::track::is_audio_track_index(c.track_index)
+            {
+                return false;
+            }
+            ws.imported_media.iter().any(|m| {
+                m.id == c.media_id
+                    && matches!(m.kind, MediaAssetKind::Video | MediaAssetKind::Photo)
+                    && !m.path.starts_with("fx://")
+            })
+        };
+
+        let mut cut_candidates: Vec<(f64, usize)> = self
+            .timeline_clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| is_visual_eligible(self, c) && c.start_secs > 0.05)
+            .map(|(i, c)| ((c.start_secs - playhead_secs).abs(), i))
+            .filter(|(dist, _)| *dist <= 2.0)
+            .collect();
+        cut_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let target_idx = cut_candidates
+            .first()
+            .map(|(_, i)| *i)
+            .or_else(|| {
+                self.selected_timeline_clip_id.and_then(|sel| {
+                    self.timeline_clips
+                        .iter()
+                        .position(|c| c.id == sel && is_visual_eligible(self, c))
+                })
+            })
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| is_visual_eligible(self, c) && c.start_secs > 0.05)
+                    .min_by(|a, b| a.1.start_secs.total_cmp(&b.1.start_secs))
+                    .map(|(i, _)| i)
+            })
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .position(|c| is_visual_eligible(self, c))
+            })?;
+
+        let clip_id = self.timeline_clips[target_idx].id;
+        let max_dur = (self.timeline_clips[target_idx].duration_secs() * 0.8).max(0.1);
+        let dur = spec.default_duration_secs.min(max_dur);
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips[target_idx].meta.in_transition = Some(crate::clip::ClipTransitionSpec {
+            preset_id: spec.id.to_owned(),
+            title: spec.title.to_owned(),
+            duration_secs: dur,
+        });
+        self.select_single_timeline_clip(clip_id);
+        self.auto_saved_time = Some(saved_hms);
+        Some(clip_id)
+    }
+
+    /// Updates incoming transition duration (`0.1s..=5.0s`) on `clip_id` with Undo support.
+    pub fn set_clip_transition_duration(&mut self, clip_id: u64, duration_secs: f64) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        if self.timeline_clips[idx].meta.in_transition.is_none() {
+            return false;
+        }
+        let max_dur = (self.timeline_clips[idx].duration_secs() * 0.9).clamp(0.1, 5.0);
+        let clamped = duration_secs.clamp(0.1, max_dur);
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        if let Some(tr) = &mut self.timeline_clips[idx].meta.in_transition {
+            tr.duration_secs = clamped;
+        }
+        true
+    }
+
+    /// Removes any attached incoming transition on `clip_id` with Undo support.
+    pub fn remove_clip_transition(&mut self, clip_id: u64) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        if self.timeline_clips[idx].meta.in_transition.is_none() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips[idx].meta.in_transition = None;
         true
     }
 
