@@ -18448,3 +18448,115 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
         vec!["Red Safelight".to_owned()]
     );
 }
+
+#[test]
+fn capcut_10_effects_favorites_pills_empty_cta_and_starred_grid_work() {
+    use capcut_core::editor::{EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EffectsFav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Effects;
+    st.click_effects_group(EffectsTreeGroup::Favorites);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+
+    // 1. Switch to `Body effects` pill -> click empty state `View body effects` CTA link
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(body_min_x + 140.0, body_min_y + 12.0),
+    );
+    let body_r = Rect::from_min_max(
+        Pos2::new(body_min_x, body_min_y + 34.0),
+        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+    );
+    let cta_pos = Pos2::new(body_r.center().x + 82.0, body_r.center().y + 6.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, cta_pos);
+    assert_eq!(
+        st.selected_effects_nav,
+        EffectsTreeSelection::GroupChild(
+            EffectsTreeGroup::BodyEffects,
+            EffectsTreeChild::BodyTrending
+        )
+    );
+
+    // 2. Star `Flash` and `Red Safelight`, return to `Favorites`, apply starred `Flash` under `Body effects` pill!
+    st.toggle_favorite_effect("bfx_selfie_flash");
+    st.toggle_favorite_effect("vfx_red_safelight");
+    st.click_effects_group(EffectsTreeGroup::Favorites);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
+
+    let card_w = (((body_r.width() - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let add_fav0 = Pos2::new(body_min_x + card_w - 13.0, body_r.min.y + card_w - 13.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, add_fav0);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["Flash".to_owned()]);
+}

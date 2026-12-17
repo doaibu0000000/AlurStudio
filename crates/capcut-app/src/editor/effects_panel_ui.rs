@@ -8,7 +8,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, EffectItemSpec, EffectVisualMotif, filter_effects_catalog,
+    EditorWorkspaceState, EffectItemSpec, EffectVisualMotif, EffectsCatalogKind,
+    all_effect_presets, filter_effects_catalog,
 };
 
 use crate::app::rgb;
@@ -16,13 +17,20 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
 use super::text_effects_ui::paint_star_glyph;
-use super::text_yours_ui::{fit_label_ellipsis, paint_panel_search_box, update_grid_scroll};
+use super::text_yours_ui::{
+    fit_label_ellipsis, paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
+    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
+};
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Effects` tab.
 #[derive(Clone, Default)]
 pub(super) struct EffectsUiState {
     pub search_query: String,
+    pub fav_kind_tab: usize,
+    pub fav_scroll_y: f32,
+    pub fav_commercial_only: bool,
+    pub fav_filter_open: bool,
     pub cat_scroll_y: f32,
     pub selected_preview_id: Option<String>,
 }
@@ -292,14 +300,17 @@ pub(super) fn show_effects_panel_content(
         ui.set_clip_rect(content_rect);
         match selection {
             EffectsTreeSelection::Favorites => {
-                cleartype_text.paint_left_center_w(
+                show_effects_favorites_view(
                     ui,
-                    Pos2::new(body.min.x, body.min.y + 12.0),
-                    "Favorites",
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    body,
+                    state,
+                    ui_state,
+                    &mut fx_ui,
+                    editor_icons,
+                    cleartype_text,
                     panel_bg,
+                    uv,
+                    now,
                 );
             }
             EffectsTreeSelection::GroupChild(group, child) => {
@@ -362,6 +373,141 @@ pub(super) fn show_effects_panel_content(
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, fx_ui));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_effects_favorites_view(
+    ui: &mut egui::Ui,
+    body: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    fx_ui: &mut EffectsUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pill_y = body.min.y;
+    let mut px = body.min.x;
+    for (idx, label) in [(0usize, "Video effects"), (1usize, "Body effects")] {
+        let pill_r = Rect::from_min_size(Pos2::new(px, pill_y), Vec2::new(92.0, 24.0));
+        let presp = ui.interact(
+            pill_r,
+            egui::Id::NULL.with(("ed_fx_fav_pill", idx)),
+            Sense::click(),
+        );
+        if presp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if presp.clicked() {
+            fx_ui.fav_kind_tab = idx;
+            fx_ui.fav_scroll_y = 0.0;
+        }
+        let active = fx_ui.fav_kind_tab == idx;
+        let bg = if active {
+            Color32::from_rgb(0x36, 0x38, 0x3E)
+        } else if presp.hovered() {
+            Color32::from_rgb(0x2A, 0x2C, 0x31)
+        } else {
+            Color32::from_rgb(0x23, 0x25, 0x29)
+        };
+        let fg = if active {
+            rgb(EditorPalette::TEXT_PRIMARY)
+        } else {
+            rgb(EditorPalette::TEXT_SECONDARY)
+        };
+        ui.painter().rect_filled(pill_r, CornerRadius::same(12), bg);
+        cleartype_text.paint_center_w(
+            ui,
+            pill_r.center(),
+            label,
+            10.5,
+            if active { CtWeight::Medium } else { CtWeight::Regular },
+            fg,
+            bg,
+        );
+        px += 100.0;
+    }
+
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        body.max.x,
+        pill_y,
+        fx_ui.fav_commercial_only,
+        &mut fx_ui.fav_filter_open,
+        "ed_fx_fav_flt_btn",
+    );
+    if fx_ui.fav_filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            &mut fx_ui.fav_commercial_only,
+            &mut fx_ui.fav_filter_open,
+            cleartype_text,
+            "ed_fx_fav_flt_pop",
+        );
+    }
+
+    let list_r = Rect::from_min_max(Pos2::new(body.min.x, pill_y + 34.0), body.max);
+    let target_kind = if fx_ui.fav_kind_tab == 1 {
+        EffectsCatalogKind::Body
+    } else {
+        EffectsCatalogKind::Video
+    };
+    let fav_items: Vec<&'static EffectItemSpec> = all_effect_presets()
+        .filter(|spec| {
+            spec.kind == target_kind
+                && state.is_effect_favorite(spec.id)
+                && (!fx_ui.fav_commercial_only || spec.commercial_free)
+        })
+        .collect();
+
+    if fav_items.is_empty() {
+        let cta_lbl = if fx_ui.fav_kind_tab == 1 {
+            "View body effects"
+        } else {
+            "View video effects"
+        };
+        if paint_favorites_empty_with_cta(
+            ui,
+            list_r,
+            cleartype_text,
+            panel_bg,
+            cta_lbl,
+            "ed_fx_fav_cta",
+        ) {
+            if fx_ui.fav_kind_tab == 1 {
+                state.select_effects_child(
+                    EffectsTreeGroup::BodyEffects,
+                    EffectsTreeChild::BodyTrending,
+                );
+            } else {
+                state.select_effects_child(
+                    EffectsTreeGroup::VideoEffects,
+                    EffectsTreeChild::VideoTrending,
+                );
+            }
+        }
+    } else if list_r.is_positive() {
+        if let Some(clicked_id) = paint_effect_card_grid(
+            ui,
+            list_r,
+            &fav_items,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            &mut fx_ui.fav_scroll_y,
+            fx_ui.selected_preview_id.as_deref(),
+            "ed_fx_fav_grid",
+        ) {
+            fx_ui.selected_preview_id = Some(clicked_id);
+        }
+    }
 }
 
 /// Shared 3-column CapCut `Effects` thumbnail grid with card artwork, title row,
