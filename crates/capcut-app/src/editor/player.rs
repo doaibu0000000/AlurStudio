@@ -1577,6 +1577,31 @@ where
 /// `#FFFFFF` geometric Medium glyphs (switching to SemiBold font when `Bold` is toggled on).
 /// Supports arbitrary box rotation (`rotation_deg`) around `pivot_center` using `TextShape::with_angle`.
 #[allow(clippy::too_many_arguments)]
+fn layout_caption_line(
+    painter: &egui::Painter,
+    line: &str,
+    font_id: &egui::FontId,
+    color: Color32,
+    italic: bool,
+) -> std::sync::Arc<egui::Galley> {
+    if !italic {
+        return painter.layout_no_wrap(line.to_owned(), font_id.clone(), color);
+    }
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        line,
+        0.0,
+        egui::TextFormat {
+            font_id: font_id.clone(),
+            color,
+            italics: true,
+            ..Default::default()
+        },
+    );
+    painter.layout_job(job)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_centered_caption_line(
     painter: &egui::Painter,
     line: &str,
@@ -1587,24 +1612,31 @@ fn paint_centered_caption_line(
     rotation_deg: f32,
     fill: Color32,
     underline: bool,
+    italic: bool,
 ) -> Vec2 {
-    let fg_galley = painter.layout_no_wrap(line.to_owned(), font_id.clone(), fill);
+    let fg_galley = layout_caption_line(painter, line, font_id, fill, italic);
     let sz = fg_galley.size();
     let local_pos = Pos2::new((center_x - sz.x * 0.5).round(), y.round());
-    let ambient = painter.layout_no_wrap(
-        line.to_owned(),
-        font_id.clone(),
+    let ambient = layout_caption_line(
+        painter,
+        line,
+        font_id,
         Color32::from_rgba_unmultiplied(0, 0, 0, 18),
+        italic,
     );
-    let drop_near = painter.layout_no_wrap(
-        line.to_owned(),
-        font_id.clone(),
+    let drop_near = layout_caption_line(
+        painter,
+        line,
+        font_id,
         Color32::from_rgba_unmultiplied(0, 0, 0, 44),
+        italic,
     );
-    let drop_far = painter.layout_no_wrap(
-        line.to_owned(),
-        font_id.clone(),
+    let drop_far = layout_caption_line(
+        painter,
+        line,
+        font_id,
         Color32::from_rgba_unmultiplied(0, 0, 0, 22),
+        italic,
     );
 
     if rotation_deg.abs() < 1e-4 {
@@ -1686,31 +1718,34 @@ pub(super) fn resolve_caption_font_family(font_family: &str, bold: bool) -> egui
 #[must_use]
 pub(super) fn caption_overlay_metrics(frame_rect: Rect, style_font_size: f32) -> (f32, f32, f32) {
     let is_portrait = frame_rect.width() < frame_rect.height();
-    let clamped_size = style_font_size.clamp(4.0, 36.0);
+    let clamped_size = style_font_size.clamp(4.0, 400.0);
     let base_px = if is_portrait {
-        (frame_rect.height() * 0.00295 * clamped_size).clamp(10.0, 40.0)
+        (frame_rect.height() * 0.00295 * clamped_size).clamp(10.0, 220.0)
     } else {
-        (frame_rect.height() * 0.0040 * clamped_size).clamp(11.0, 44.0)
+        (frame_rect.height() * 0.0040 * clamped_size).clamp(11.0, 220.0)
     };
     let line_pitch = (base_px * 1.10).round().max(10.0);
     let default_y_frac = if is_portrait { 0.768 } else { 0.845 };
     (base_px, line_pitch, default_y_frac)
 }
 
-/// Resolved per-caption layout and rotated `EditControl.qml` handle geometry on the Player canvas.
-struct CaptionPlayerBoxLayout {
-    clip_id: u64,
-    primary_lines: Vec<String>,
+/// Resolved per-caption/text layout and rotated `EditControl.qml` handle geometry on the Player canvas.
+pub(super) struct CaptionPlayerBoxLayout {
+    pub(super) clip_id: u64,
+    pub(super) is_text_overlay: bool,
+    pub(super) primary_lines: Vec<String>,
     bi_lines: Vec<String>,
-    font_id: egui::FontId,
+    pub(super) font_id: egui::FontId,
     bi_font_id: egui::FontId,
     line_pitch: f32,
     bi_pitch: f32,
     bi_gap: f32,
     scale: f32,
     pos_offset_norm: [f32; 2],
-    default_y_frac: f32,
-    draw_rect: Rect,
+    pub(super) default_y_frac: f32,
+    pub(super) underline: bool,
+    pub(super) italic: bool,
+    pub(super) draw_rect: Rect,
     geom: PlayerEditControlGeometry,
     left_pill_center: Pos2,
     right_pill_center: Pos2,
@@ -1718,8 +1753,8 @@ struct CaptionPlayerBoxLayout {
 
 /// Computes exact screen-space text wrap lines, bounding rect, and CapCut 10.0 `EditControl.qml`
 /// handle positions (top-left `×`, 3 corner dots, left/right `4×12` wrap-width pills, bottom
-/// rotate handle) for every active visible caption at `playhead_secs`.
-fn resolve_active_caption_box_layouts(
+/// rotate handle) for every active visible caption/text clip at `playhead_secs`.
+pub(super) fn resolve_active_caption_box_layouts(
     painter: &egui::Painter,
     frame_rect: Rect,
     playhead_secs: f64,
@@ -1733,33 +1768,36 @@ fn resolve_active_caption_box_layouts(
     if active.is_empty() || !frame_rect.is_positive() {
         return Vec::new();
     }
-    let style = &state.caption_style;
+    let fallback_style = &state.caption_style;
     let is_portrait = frame_rect.width() < frame_rect.height();
-    let (raw_base_px, _, default_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
-    let family = resolve_caption_font_family(&style.font_family, style.bold);
 
     let mut out = Vec::with_capacity(active.len());
     let mut stacked_auto_y: Option<f32> = None;
 
     for clip in active {
+        let style = clip.effective_style(fallback_style);
+        let is_text_overlay = clip.is_text_overlay();
+        let (raw_base_px, _, cap_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
+        let default_y_frac = if is_text_overlay { 0.50 } else { cap_y_frac };
+        let family = resolve_caption_font_family(&style.font_family, style.bold);
+
         let scale = clip.effective_scale(style);
         let pos_offset_norm = clip.effective_pos_offset(style);
         let fixed_width_norm = clip.effective_fixed_width_norm(style);
         let rotation_deg = clip.effective_rotation_deg(style);
 
-        let scaled_base_px = (raw_base_px * scale).clamp(6.0, 140.0);
+        let scaled_base_px = (raw_base_px * scale).clamp(6.0, 260.0);
         let line_pitch = (scaled_base_px * 1.10).round().max(6.0);
-        let bi_px = (scaled_base_px * 0.84).clamp(5.5, 110.0);
+        let bi_px = (scaled_base_px * 0.84).clamp(5.5, 220.0);
         let bi_pitch = (bi_px * 1.12).round().max(5.5);
         let font_id = egui::FontId::new(scaled_base_px, family.clone());
-        let bi_font_id = egui::FontId::new(bi_px, family.clone());
+        let bi_font_id = egui::FontId::new(bi_px, family);
 
         let display_primary = style.transform_text(&clip.text);
         let (primary_lines, explicit_inner_w) = if let Some(fw_norm) = fixed_width_norm {
             let inner_w = (fw_norm * frame_rect.width() * scale).max(22.0);
             let lines = wrap_caption_to_fixed_width(&display_primary, inner_w, |s| {
-                painter
-                    .layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE)
+                layout_caption_line(painter, s, &font_id, Color32::WHITE, style.italic)
                     .size()
                     .x
             });
@@ -1768,8 +1806,7 @@ fn resolve_active_caption_box_layouts(
             let auto_w = (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
                 .max(60.0 * scale);
             let lines = split_caption_balanced_lines(&display_primary, auto_w, |s| {
-                painter
-                    .layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE)
+                layout_caption_line(painter, s, &font_id, Color32::WHITE, style.italic)
                     .size()
                     .x
             });
@@ -1778,9 +1815,7 @@ fn resolve_active_caption_box_layouts(
         let primary_metrics: Vec<Vec2> = primary_lines
             .iter()
             .map(|l| {
-                painter
-                    .layout_no_wrap(l.clone(), font_id.clone(), Color32::WHITE)
-                    .size()
+                layout_caption_line(painter, l, &font_id, Color32::WHITE, style.italic).size()
             })
             .collect();
 
@@ -1793,8 +1828,7 @@ fn resolve_active_caption_box_layouts(
                 let txt = style.transform_text(s);
                 if let Some(inner_w) = explicit_inner_w {
                     wrap_caption_to_fixed_width(&txt, inner_w, |seg| {
-                        painter
-                            .layout_no_wrap(seg.to_owned(), bi_font_id.clone(), Color32::WHITE)
+                        layout_caption_line(painter, seg, &bi_font_id, Color32::WHITE, style.italic)
                             .size()
                             .x
                     })
@@ -1803,8 +1837,7 @@ fn resolve_active_caption_box_layouts(
                         (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
                             .max(60.0 * scale);
                     split_caption_balanced_lines(&txt, auto_w, |seg| {
-                        painter
-                            .layout_no_wrap(seg.to_owned(), bi_font_id.clone(), Color32::WHITE)
+                        layout_caption_line(painter, seg, &bi_font_id, Color32::WHITE, style.italic)
                             .size()
                             .x
                     })
@@ -1814,9 +1847,7 @@ fn resolve_active_caption_box_layouts(
         let bi_metrics: Vec<Vec2> = bi_lines
             .iter()
             .map(|l| {
-                painter
-                    .layout_no_wrap(l.clone(), bi_font_id.clone(), Color32::WHITE)
-                    .size()
+                layout_caption_line(painter, l, &bi_font_id, Color32::WHITE, style.italic).size()
             })
             .collect();
 
@@ -1845,7 +1876,7 @@ fn resolve_active_caption_box_layouts(
         let center_x = frame_rect.center().x + pos_offset_norm[0] * frame_rect.width();
         let raw_center_y =
             frame_rect.min.y + frame_rect.height() * default_y_frac + pos_offset_norm[1] * frame_rect.height();
-        let center_y = if clip.pos_offset_norm.is_none() {
+        let center_y = if !is_text_overlay && clip.pos_offset_norm.is_none() {
             if let Some(prev_top) = stacked_auto_y {
                 prev_top - box_h * 0.5 - 8.0
             } else {
@@ -1854,7 +1885,7 @@ fn resolve_active_caption_box_layouts(
         } else {
             raw_center_y
         };
-        if clip.pos_offset_norm.is_none() {
+        if !is_text_overlay && clip.pos_offset_norm.is_none() {
             stacked_auto_y = Some(center_y - box_h * 0.5);
         }
 
@@ -1868,6 +1899,7 @@ fn resolve_active_caption_box_layouts(
 
         out.push(CaptionPlayerBoxLayout {
             clip_id: clip.id,
+            is_text_overlay,
             primary_lines,
             bi_lines,
             font_id,
@@ -1878,6 +1910,8 @@ fn resolve_active_caption_box_layouts(
             scale,
             pos_offset_norm,
             default_y_frac,
+            underline: style.underline,
+            italic: style.italic,
             draw_rect,
             geom,
             left_pill_center,
@@ -1962,10 +1996,15 @@ fn update_player_caption_edit_interaction(
                             let nx = ((snapped_center.x - base_rect.center().x)
                                 / base_rect.width().max(1.0))
                             .clamp(-0.55, 0.55);
+                            let (ny_min, ny_max) = if cur_layout.is_text_overlay {
+                                (-0.52_f32, 0.52_f32)
+                            } else {
+                                (-0.85_f32, 0.35_f32)
+                            };
                             let ny = ((snapped_center.y
                                 - (base_rect.min.y + base_rect.height() * default_y_frac))
                                 / base_rect.height().max(1.0))
-                            .clamp(-0.85, 0.35);
+                            .clamp(ny_min, ny_max);
                             state.apply_caption_player_transform(
                                 drag.clip_id,
                                 Some([nx, ny]),
@@ -2445,10 +2484,9 @@ fn paint_player_caption_overlay(
         }
     }
 
-    let style = &state.caption_style;
     let mut selected_gizmo: Option<&CaptionPlayerBoxLayout> = None;
 
-    // 2. Render all active caption text lines bottom-to-top.
+    // 2. Render all active caption & text overlay lines.
     for layout in &layouts {
         let mut cursor_y = (layout.draw_rect.min.y + 4.0).round();
         let cx = layout.draw_rect.center().x;
@@ -2465,7 +2503,8 @@ fn paint_player_caption_overlay(
                 pivot,
                 rot_deg,
                 Color32::WHITE,
-                style.underline,
+                layout.underline,
+                layout.italic,
             );
             if idx + 1 < layout.primary_lines.len() {
                 cursor_y += layout.line_pitch;
@@ -2486,6 +2525,7 @@ fn paint_player_caption_overlay(
                     rot_deg,
                     Color32::from_rgb(0xEC, 0xF0, 0xF5),
                     false,
+                    layout.italic,
                 );
                 if idx + 1 < layout.bi_lines.len() {
                     cursor_y += layout.bi_pitch;
