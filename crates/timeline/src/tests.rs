@@ -3225,3 +3225,55 @@ fn default_text_clip_add_style_isolation_undo_and_preset_save_work() {
     assert!(st.redo_timeline());
     assert_eq!(st.caption_clips.len(), 3);
 }
+
+#[test]
+fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
+    let mut style = CaptionClip::default_text_style();
+    assert_eq!(style.alignment, CaptionTextAlignment::Center);
+    assert!(!style.alignment.is_vertical());
+    assert_eq!(style.color_rgba, [255, 255, 255, 255]);
+    assert_eq!(style.char_spacing, 0.0);
+    assert_eq!(style.line_spacing, 0.0);
+    assert!(style.uniform_scale);
+    assert!(style.blend_enabled);
+    assert!((style.opacity - 100.0).abs() < 1e-6);
+    assert_eq!(TEXT_PRESET_STYLES.len(), 22);
+
+    // Selecting preset style 4 (`Yellow Comic`: yellow fill + black outline) toggles stroke cleanly.
+    style.apply_preset_style(Some(4));
+    assert_eq!(style.preset_style_index, Some(4));
+    assert_eq!(style.color_rgba, [255, 234, 0, 255]);
+    assert!(style.stroke_enabled);
+    assert_eq!(style.stroke_color_rgba, [0, 0, 0, 255]);
+    assert!(!style.background_enabled);
+
+    // Selecting preset style 19 (`Magenta Glow`) swaps stroke for glow cleanly.
+    style.apply_preset_style(Some(19));
+    assert!(!style.stroke_enabled);
+    assert!(style.glow_enabled);
+    assert_eq!(style.glow_color_rgba, [255, 24, 140, 255]);
+
+    // Selecting None (`⊘`) clears preset effects and restores opaque white fill.
+    style.apply_preset_style(None);
+    assert_eq!(style.preset_style_index, None);
+    assert_eq!(style.color_rgba, [255, 255, 255, 255]);
+    assert!(!style.glow_enabled && !style.stroke_enabled && !style.background_enabled && !style.shadow_enabled);
+
+    // Transform / curve resets restore defaults cleanly.
+    style.alignment = CaptionTextAlignment::VerticalRight;
+    assert!(style.alignment.is_vertical());
+    style.pos_offset_norm = [0.25, -0.15];
+    style.scale = 1.75;
+    style.uniform_scale = false;
+    style.rotation_deg = 22.5;
+    style.reset_transform();
+    assert_eq!(style.pos_offset_norm, [0.0, 0.0]);
+    assert!((style.scale - 1.0).abs() < 1e-6);
+    assert!(style.uniform_scale);
+    assert!(style.rotation_deg.abs() < 1e-6);
+
+    style.curve_enabled = true;
+    style.curve_strength = 60.0;
+    style.reset_curve();
+    assert!(!style.curve_enabled && style.curve_strength.abs() < 1e-6);
+}
