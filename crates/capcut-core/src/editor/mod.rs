@@ -144,4 +144,26 @@ mod tests {
         assert_eq!(TemplateTreeChild::Olahraga.label(), "olahraga");
         assert_eq!(TemplateTreeChild::Anime.label(), "Anime");
     }
+
+    #[test]
+    fn templates_tab_filter_dropdown_types_match_capcut_10() {
+        assert_eq!(TemplateOrientationFilter::ALL.len(), 3);
+        assert_eq!(TemplateOrientationFilter::default().label(), "All");
+        assert_eq!(TemplateOrientationFilter::Landscape.label(), "Landscape");
+        assert_eq!(TemplateOrientationFilter::Portrait.label(), "Portrait");
+
+        assert_eq!(TemplateClipsFilter::PRESETS.len(), 7);
+        assert_eq!(TemplateClipsFilter::default().preset_label(), "No limit");
+        assert!(TemplateClipsFilter::Range1To3.matches_clip_count(2));
+        assert!(!TemplateClipsFilter::Range1To3.matches_clip_count(5));
+        assert!(TemplateClipsFilter::Custom { min: 4, max: 6 }.matches_clip_count(5));
+        assert_eq!(TemplateClipsFilter::Custom { min: 4, max: 6 }.pill_value_label(), "4-6");
+
+        assert_eq!(TemplateDurationFilter::ALL.len(), 6);
+        assert_eq!(TemplateDurationFilter::Sec0To15.label(), "0-15 seconds");
+        assert_eq!(TemplateDurationFilter::Over3Min.label(), ">3 minutes");
+        assert!(TemplateDurationFilter::Sec0To15.matches_duration_secs(12.0));
+        assert!(!TemplateDurationFilter::Sec0To15.matches_duration_secs(24.0));
+        assert!(TemplateDurationFilter::Over3Min.matches_duration_secs(195.0));
+    }
 }

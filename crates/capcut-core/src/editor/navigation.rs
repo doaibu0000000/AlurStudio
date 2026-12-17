@@ -1744,3 +1744,147 @@ impl TemplateTreeSelection {
         }
     }
 }
+
+/// Orientation filter dropdown options inside CapCut 10.0 `Templates` (`All`, `Landscape`, `Portrait`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemplateOrientationFilter {
+    #[default]
+    All,
+    Landscape,
+    Portrait,
+}
+
+impl TemplateOrientationFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Landscape, Self::Portrait];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Landscape => "Landscape",
+            Self::Portrait => "Portrait",
+        }
+    }
+}
+
+/// Clip-count filter dropdown options inside CapCut 10.0 `Templates` (`No limit`, presets, `Custom`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemplateClipsFilter {
+    #[default]
+    NoLimit,
+    One,
+    Two,
+    Range1To3,
+    Range3To5,
+    Range5To10,
+    Range10To20,
+    Custom {
+        min: u16,
+        max: u16,
+    },
+}
+
+impl TemplateClipsFilter {
+    pub const PRESETS: [Self; 7] = [
+        Self::NoLimit,
+        Self::One,
+        Self::Two,
+        Self::Range1To3,
+        Self::Range3To5,
+        Self::Range5To10,
+        Self::Range10To20,
+    ];
+
+    #[must_use]
+    pub const fn preset_label(self) -> &'static str {
+        match self {
+            Self::NoLimit => "No limit",
+            Self::One => "1",
+            Self::Two => "2",
+            Self::Range1To3 => "1-3",
+            Self::Range3To5 => "3-5",
+            Self::Range5To10 => "5-10",
+            Self::Range10To20 => "10-20",
+            Self::Custom { .. } => "Custom",
+        }
+    }
+
+    #[must_use]
+    pub fn pill_value_label(self) -> String {
+        match self {
+            Self::Custom { min, max } => {
+                let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+                format!("{lo}-{hi}")
+            }
+            _ => self.preset_label().to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub const fn matches_clip_count(self, clips: u16) -> bool {
+        match self {
+            Self::NoLimit => true,
+            Self::One => clips == 1,
+            Self::Two => clips == 2,
+            Self::Range1To3 => clips >= 1 && clips <= 3,
+            Self::Range3To5 => clips >= 3 && clips <= 5,
+            Self::Range5To10 => clips >= 5 && clips <= 10,
+            Self::Range10To20 => clips >= 10 && clips <= 20,
+            Self::Custom { min, max } => {
+                let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
+                if lo == 0 && hi == 0 {
+                    true
+                } else {
+                    clips >= lo && clips <= hi
+                }
+            }
+        }
+    }
+}
+
+/// Duration filter dropdown options inside CapCut 10.0 `Templates` (`t_031.png`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemplateDurationFilter {
+    #[default]
+    NoLimit,
+    Sec0To15,
+    Sec15To30,
+    Sec30To60,
+    Min1To3,
+    Over3Min,
+}
+
+impl TemplateDurationFilter {
+    pub const ALL: [Self; 6] = [
+        Self::NoLimit,
+        Self::Sec0To15,
+        Self::Sec15To30,
+        Self::Sec30To60,
+        Self::Min1To3,
+        Self::Over3Min,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NoLimit => "No limit",
+            Self::Sec0To15 => "0-15 seconds",
+            Self::Sec15To30 => "15-30 seconds",
+            Self::Sec30To60 => "30-60 seconds",
+            Self::Min1To3 => "1-3 minutes",
+            Self::Over3Min => ">3 minutes",
+        }
+    }
+
+    #[must_use]
+    pub const fn matches_duration_secs(self, secs: f32) -> bool {
+        match self {
+            Self::NoLimit => true,
+            Self::Sec0To15 => secs >= 0.0 && secs <= 15.0,
+            Self::Sec15To30 => secs > 15.0 && secs <= 30.0,
+            Self::Sec30To60 => secs > 30.0 && secs <= 60.0,
+            Self::Min1To3 => secs > 60.0 && secs <= 180.0,
+            Self::Over3Min => secs > 180.0,
+        }
+    }
+}
