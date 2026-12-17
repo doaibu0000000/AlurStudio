@@ -51,6 +51,7 @@ mod playback;
 mod player;
 mod sticker_raster;
 mod stickers_panel_ui;
+mod templates_panel_ui;
 mod text_ai_avatar_ui;
 mod text_animation_ui;
 mod text_bubble_ui;
@@ -543,6 +544,7 @@ pub struct EditorUiState {
     pub effects_tree_scroll_y: f32,
     pub transition_tree_scroll_y: f32,
     pub filter_tree_scroll_y: f32,
+    pub template_tree_scroll_y: f32,
     pub default_text_card_selected: bool,
     pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
