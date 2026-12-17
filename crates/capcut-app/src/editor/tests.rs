@@ -12414,3 +12414,26 @@ fn capcut_10_text_effects_category_pills_grid_selection_star_and_clear_work() {
         ::timeline::TextEffectCategory::Christmas
     );
 }
+
+#[test]
+fn capcut_10_text_effects_trending_and_christmas_art_render_cleanly() {
+    let ctx = egui::Context::default();
+    let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(64.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0)));
+    let mut out = ctx.run_ui(raw, |ui| {
+        for spec in ::timeline::TEXT_EFFECT_PRESETS {
+            if matches!(
+                spec.category,
+                ::timeline::TextEffectCategory::Trending | ::timeline::TextEffectCategory::Christmas
+            ) {
+                text_effects_ui::paint_text_effect_art(ui.painter(), card, spec);
+            }
+        }
+    });
+    out.textures_delta.clear();
+    assert!(
+        out.shapes.len() > 80,
+        "Trending and Christmas layered ART renderers should emit multi-layer glow, outline, and ornament shapes"
+    );
+}

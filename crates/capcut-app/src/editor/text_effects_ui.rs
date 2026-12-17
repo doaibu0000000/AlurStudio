@@ -13,7 +13,7 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, TEXT_EFFECT_PRESETS, TextEffectCategory, TextEffectSpec,
-    text_effects_matching,
+    TextEffectStyleKind, text_effects_matching,
 };
 
 use crate::app::rgb;
@@ -751,38 +751,162 @@ fn paint_text_effect_card(
     }
 }
 
-/// Base stylized `ART` preview inside effect card (enhanced with all 18 effect renderers in PR 6-7).
+/// Renders stylized `ART` preview artwork inside an effect card for `Trending` & `Christmas`
+/// archetypes (extended across the remaining 9 archetypes in PR 7).
 pub(super) fn paint_text_effect_art(painter: &egui::Painter, cr: Rect, spec: &TextEffectSpec) {
     let [fr, fg, fb, fa] = spec.fill_rgba;
+    let [sr, sg, sb, sa] = spec.secondary_rgba;
     let [or, og, ob, oa] = spec.outline_rgba;
     let [gr, gg, gb, _] = spec.glow_rgba;
     let fill = Color32::from_rgba_unmultiplied(fr, fg, fb, fa);
+    let secondary = Color32::from_rgba_unmultiplied(sr, sg, sb, sa);
     let outline = Color32::from_rgba_unmultiplied(or, og, ob, oa);
-    let glow = Color32::from_rgba_unmultiplied(gr, gg, gb, 92);
+    let glow = Color32::from_rgba_unmultiplied(gr, gg, gb, 96);
 
     let center = Pos2::new(cr.center().x, cr.center().y - 3.0);
-    let font = egui::FontId::new((cr.height() * 0.34).clamp(15.0, 22.0), egui::FontFamily::Proportional);
-    for dx in [-1.5_f32, 0.0, 1.5] {
-        for dy in [-1.5_f32, 0.0, 1.5] {
-            if dx != 0.0 || dy != 0.0 {
-                painter.text(
-                    center + Vec2::new(dx * 1.4, dy * 1.4),
-                    egui::Align2::CENTER_CENTER,
-                    "ART",
-                    font.clone(),
-                    glow,
-                );
-                painter.text(
-                    center + Vec2::new(dx * 0.8, dy * 0.8),
-                    egui::Align2::CENTER_CENTER,
-                    "ART",
-                    font.clone(),
-                    outline,
-                );
+    let font = egui::FontId::new(
+        (cr.height() * 0.34).clamp(15.0, 22.0),
+        egui::FontFamily::Proportional,
+    );
+
+    match spec.kind {
+        TextEffectStyleKind::GoldGlitter => {
+            paint_text_ring(painter, center, &font, "ART", 2.6, glow);
+            paint_text_offset(painter, center, Vec2::new(1.2, 1.5), &font, "ART", outline);
+            paint_text_ring(painter, center, &font, "ART", 1.1, secondary);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            paint_diamond_sparkle(painter, center + Vec2::new(-16.0, -9.5), 4.2, fill);
+            paint_diamond_sparkle(painter, center + Vec2::new(16.0, -7.5), 3.4, Color32::WHITE);
+            paint_diamond_sparkle(painter, center + Vec2::new(4.0, 8.5), 2.8, secondary);
+        }
+        TextEffectStyleKind::NeonChrome => {
+            paint_text_ring(painter, center, &font, "ART", 3.0, Color32::from_rgba_unmultiplied(gr, gg, gb, 64));
+            paint_text_offset(painter, center, Vec2::new(-1.8, -1.2), &font, "ART", outline);
+            paint_text_offset(painter, center, Vec2::new(1.8, 1.2), &font, "ART", secondary);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            paint_diamond_sparkle(painter, center + Vec2::new(-12.0, -10.5), 3.8, outline);
+        }
+        TextEffectStyleKind::FireGlow => {
+            paint_text_ring(painter, center, &font, "ART", 3.2, Color32::from_rgba_unmultiplied(gr, gg, gb, 84));
+            paint_text_ring(painter, center, &font, "ART", 1.7, secondary);
+            paint_text_ring(painter, center, &font, "ART", 0.9, outline);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            for (dx, dy, r) in [(-11.0, -11.5, 1.4), (0.0, -13.0, 1.1), (12.0, -10.5, 1.3)] {
+                painter.circle_filled(center + Vec2::new(dx, dy), r, outline);
             }
         }
+        TextEffectStyleKind::RainbowPrism => {
+            paint_text_offset(painter, center, Vec2::new(1.6, 1.8), &font, "ART", outline);
+            paint_text_ring(painter, center, &font, "ART", 1.5, secondary);
+            paint_text_ring(painter, center, &font, "ART", 0.7, fill);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, Color32::WHITE);
+        }
+        TextEffectStyleKind::NeonGreen => {
+            paint_text_ring(painter, center, &font, "ART", 3.0, Color32::from_rgba_unmultiplied(gr, gg, gb, 62));
+            paint_text_ring(painter, center, &font, "ART", 1.6, secondary);
+            paint_text_ring(painter, center, &font, "ART", 0.8, outline);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+        }
+        TextEffectStyleKind::ComicBlueStar => {
+            paint_text_offset(painter, center, Vec2::new(2.0, 2.2), &font, "ART", outline);
+            paint_text_ring(painter, center, &font, "ART", 1.3, Color32::WHITE);
+            paint_text_offset(painter, center, Vec2::new(0.0, 0.8), &font, "ART", secondary);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            paint_diamond_sparkle(painter, center + Vec2::new(17.5, -7.5), 4.6, glow);
+        }
+        TextEffectStyleKind::CandyCane => {
+            paint_text_ring(painter, center, &font, "ART", 2.2, outline);
+            paint_text_offset(painter, center, Vec2::new(1.2, 1.5), &font, "ART", secondary);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            for dx in [-10.0_f32, 0.0, 10.0] {
+                painter.circle_filled(center + Vec2::new(dx, -9.5), 1.3, Color32::WHITE);
+            }
+        }
+        TextEffectStyleKind::SnowGold => {
+            paint_text_ring(painter, center, &font, "ART", 2.4, glow);
+            paint_text_ring(painter, center, &font, "ART", 1.4, outline);
+            paint_text_offset(painter, center, Vec2::new(0.0, -0.7), &font, "ART", secondary);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            paint_diamond_sparkle(painter, center + Vec2::new(0.0, -11.5), 3.4, secondary);
+        }
+        TextEffectStyleKind::RubyFrost => {
+            paint_text_ring(painter, center, &font, "ART", 2.8, glow);
+            paint_text_ring(painter, center, &font, "ART", 1.5, outline);
+            paint_text_ring(painter, center, &font, "ART", 0.7, secondary);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+            paint_diamond_sparkle(painter, center + Vec2::new(-14.5, -9.5), 3.2, Color32::WHITE);
+            paint_diamond_sparkle(painter, center + Vec2::new(15.0, -8.5), 2.8, secondary);
+        }
+        _ => {
+            paint_text_ring(painter, center, &font, "ART", 2.1, glow);
+            paint_text_ring(painter, center, &font, "ART", 1.1, outline);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+        }
     }
-    painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+}
+
+pub(super) fn paint_text_offset(
+    painter: &egui::Painter,
+    center: Pos2,
+    offset: Vec2,
+    font: &egui::FontId,
+    text: &str,
+    color: Color32,
+) {
+    painter.text(center + offset, egui::Align2::CENTER_CENTER, text, font.clone(), color);
+}
+
+pub(super) fn paint_text_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    font: &egui::FontId,
+    text: &str,
+    radius: f32,
+    color: Color32,
+) {
+    for (dx, dy) in [
+        (-radius, 0.0),
+        (radius, 0.0),
+        (0.0, -radius),
+        (0.0, radius),
+        (-radius * 0.72, -radius * 0.72),
+        (radius * 0.72, -radius * 0.72),
+        (-radius * 0.72, radius * 0.72),
+        (radius * 0.72, radius * 0.72),
+    ] {
+        painter.text(
+            center + Vec2::new(dx, dy),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font.clone(),
+            color,
+        );
+    }
+}
+
+pub(super) fn paint_diamond_sparkle(
+    painter: &egui::Painter,
+    c: Pos2,
+    arm: f32,
+    color: Color32,
+) {
+    let w = (arm * 0.28).max(0.8);
+    let pts = vec![
+        Pos2::new(c.x, c.y - arm),
+        Pos2::new(c.x + w, c.y - w),
+        Pos2::new(c.x + arm, c.y),
+        Pos2::new(c.x + w, c.y + w),
+        Pos2::new(c.x, c.y + arm),
+        Pos2::new(c.x - w, c.y + w),
+        Pos2::new(c.x - arm, c.y),
+        Pos2::new(c.x - w, c.y - w),
+    ];
+    painter.add(egui::Shape::closed_line(pts.clone(), Stroke::new(0.8, color)));
+    painter.add(egui::Shape::convex_polygon(
+        vec![pts[0], pts[2], pts[4], pts[6]],
+        color,
+        Stroke::NONE,
+    ));
 }
 
 fn paint_pro_diamond(painter: &egui::Painter, c: Pos2) {
