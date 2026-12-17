@@ -3234,6 +3234,44 @@ pub const TEXT_PRESET_STYLES: &[TextPresetStyleSpec] = &[
     },
 ];
 
+/// CapCut 10.0 `Text > Tracking` mode card selection (`None` | `Motion tracking`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextTrackingMode {
+    #[default]
+    None,
+    MotionTracking,
+}
+
+/// CapCut 10.0 `Motion tracking` direction selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextTrackingDirection {
+    #[default]
+    Both,
+    Forward,
+    Backward,
+}
+
+impl TextTrackingDirection {
+    pub const ALL: &[Self] = &[Self::Forward, Self::Backward, Self::Both];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Forward => "Forward",
+            Self::Backward => "Backward",
+            Self::Both => "Both",
+        }
+    }
+}
+
+/// Sampled target-lock motion tracking keyframe attached to a Text/Caption overlay clip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextMotionTrackKeyframe {
+    pub time_secs: f64,
+    pub pos_offset_norm: [f32; 2],
+    pub scale_mul: f32,
+}
+
 /// Minimum uniform scale factor for Player caption transform (`EditControl.qml` corner dots).
 pub const CAPTION_SCALE_MIN: f32 = 0.2;
 /// Maximum uniform scale factor for Player caption transform (`EditControl.qml` corner dots).
@@ -3320,6 +3358,15 @@ pub struct CaptionStyle {
     /// `Curve` section enable toggle + arc curvature (`-100.0..=100.0`).
     pub curve_enabled: bool,
     pub curve_strength: f32,
+    /// `Text > Tracking` tab state (`None` | `Motion tracking`, target ROI, tracked keyframes).
+    pub tracking_enabled: bool,
+    pub tracking_mode: TextTrackingMode,
+    pub tracking_direction: TextTrackingDirection,
+    pub tracking_scale_enabled: bool,
+    pub tracking_distance_enabled: bool,
+    pub tracking_roi: [f32; 4],
+    pub tracking_applied: bool,
+    pub tracking_keyframes: Vec<TextMotionTrackKeyframe>,
 }
 
 impl Default for CaptionStyle {
@@ -3375,6 +3422,14 @@ impl Default for CaptionStyle {
             shadow_angle_deg: -45.0,
             curve_enabled: false,
             curve_strength: 0.0,
+            tracking_enabled: true,
+            tracking_mode: TextTrackingMode::None,
+            tracking_direction: TextTrackingDirection::Both,
+            tracking_scale_enabled: true,
+            tracking_distance_enabled: true,
+            tracking_roi: [0.5, 0.45, 0.24, 0.28],
+            tracking_applied: false,
+            tracking_keyframes: Vec::new(),
         }
     }
 }
@@ -3543,6 +3598,33 @@ impl CaptionStyle {
             TextAnimationKind::Out => self.out_anim_duration_secs,
             TextAnimationKind::Loop => self.loop_anim_speed_secs,
         }
+    }
+
+    /// Selects `None` or `Motion tracking` on `Text > Tracking` (resets keyframes when cleared).
+    pub fn set_motion_tracking_mode(&mut self, mode: TextTrackingMode) {
+        self.tracking_mode = mode;
+        if mode == TextTrackingMode::None {
+            self.reset_motion_tracking();
+        } else {
+            self.tracking_enabled = true;
+        }
+    }
+
+    /// Commits sorted tracked keyframes onto this text/caption style.
+    pub fn apply_motion_tracking_keyframes(&mut self, mut keyframes: Vec<TextMotionTrackKeyframe>) {
+        keyframes.sort_by(|a, b| a.time_secs.total_cmp(&b.time_secs));
+        self.tracking_enabled = true;
+        self.tracking_mode = TextTrackingMode::MotionTracking;
+        self.tracking_applied = !keyframes.is_empty();
+        self.tracking_keyframes = keyframes;
+    }
+
+    /// Clears motion tracking mode back to `None` and removes tracked keyframes.
+    pub fn reset_motion_tracking(&mut self) {
+        self.tracking_mode = TextTrackingMode::None;
+        self.tracking_applied = false;
+        self.tracking_keyframes.clear();
+        self.tracking_roi = [0.5, 0.45, 0.24, 0.28];
     }
 
     pub fn reset_curve(&mut self) {

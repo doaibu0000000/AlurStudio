@@ -3405,4 +3405,30 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(f_mid.rotation_delta_deg.abs() > 0.1, "Loop Swing should oscillate rotation");
     let f_end = evaluate_text_animation(0.0, 4.0, 3.9, &tw_style);
     assert!(f_end.alpha_mul < 0.5, "Out Fade should dim opacity near clip end");
+
+    // `Text > Tracking` domain defaults, mode toggle, keyframes, and reset.
+    let mut track_style = CaptionStyle::default();
+    assert!(track_style.tracking_enabled);
+    assert_eq!(track_style.tracking_mode, TextTrackingMode::None);
+    assert_eq!(TextTrackingDirection::ALL.len(), 3);
+    track_style.set_motion_tracking_mode(TextTrackingMode::MotionTracking);
+    assert_eq!(track_style.tracking_mode, TextTrackingMode::MotionTracking);
+    track_style.apply_motion_tracking_keyframes(vec![
+        TextMotionTrackKeyframe {
+            time_secs: 2.0,
+            pos_offset_norm: [0.2, -0.1],
+            scale_mul: 1.2,
+        },
+        TextMotionTrackKeyframe {
+            time_secs: 0.5,
+            pos_offset_norm: [-0.1, 0.05],
+            scale_mul: 1.0,
+        },
+    ]);
+    assert!(track_style.tracking_applied);
+    assert_eq!(track_style.tracking_keyframes.len(), 2);
+    assert!((track_style.tracking_keyframes[0].time_secs - 0.5).abs() < 1e-6);
+    track_style.reset_motion_tracking();
+    assert_eq!(track_style.tracking_mode, TextTrackingMode::None);
+    assert!(!track_style.tracking_applied && track_style.tracking_keyframes.is_empty());
 }
