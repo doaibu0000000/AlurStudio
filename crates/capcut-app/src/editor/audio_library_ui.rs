@@ -15,8 +15,9 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    AudioLibraryKind, AudioLibraryTrackSpec, EditorWorkspaceState, MUSIC_TRACK_CATALOG,
-    SEED_AUDIO_SHOWCASE_PROMPTS, SOUND_EFFECT_CATALOG, SeedAudioModel, filter_audio_catalog,
+    AudioCopyrightOutcome, AudioLibraryKind, AudioLibraryTrackSpec, EditorWorkspaceState,
+    MUSIC_TRACK_CATALOG, SEED_AUDIO_SHOWCASE_PROMPTS, SOUND_EFFECT_CATALOG, SeedAudioModel,
+    filter_audio_catalog,
 };
 
 use crate::app::rgb;
@@ -83,6 +84,7 @@ pub(super) struct AudioLibraryUiState {
     pub brand_music_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub preview_playing_id: Option<String>,
+    pub copyright_last_outcome: Option<AudioCopyrightOutcome>,
 }
 
 /// Temp storage ID for `AudioLibraryUiState` (used by editor & deterministic UI tests).
@@ -629,14 +631,14 @@ pub(super) fn show_audio_panel_content(
             );
         }
         AudioTreeSelection::Copyright => {
-            cleartype_text.paint_center_w(
+            show_audio_copyright_panel(
                 ui,
-                content_rect.center(),
-                "Audio · Copyright",
-                12.5,
-                CtWeight::SemiBold,
-                rgb(EditorPalette::TEXT_SECONDARY),
+                content_rect,
+                state,
+                ui_state,
+                cleartype_text,
                 panel_bg,
+                now,
             );
         }
         AudioTreeSelection::GroupChild(group, child) => {
@@ -2498,4 +2500,172 @@ fn paint_seed_history_body(
     } else if let Some(id) = del_id {
         state.remove_generated_audio_entry(&id);
     }
+}
+
+fn show_audio_copyright_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    now: f64,
+) {
+    let st_id = audio_library_ui_state_id();
+    let mut ast = ui
+        .ctx()
+        .data(|d| d.get_temp::<AudioLibraryUiState>(st_id))
+        .unwrap_or_default();
+
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let card_w = (right_x - left_x).max(120.0);
+    let top_y = (content_rect.min.y + 12.0).round();
+
+    let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, 112.0));
+    let card_bg = Color32::from_rgb(0x2B, 0x2B, 0x2F);
+    ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
+
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 14.0, card_r.min.y + 24.0),
+        "Copyright",
+        13.0,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        card_bg,
+    );
+
+    let chk_r = Rect::from_min_size(
+        Pos2::new((card_r.max.x - 78.0).round(), (card_r.center().y - 14.0).round()),
+        Vec2::new(64.0, 28.0),
+    );
+    let text_max_w = (chk_r.min.x - (card_r.min.x + 14.0) - 10.0).max(60.0);
+    let desc_col = Color32::from_rgb(0x9C, 0x9C, 0xA6);
+    for (li, line) in [
+        "Before sharing a video to TikTok, check",
+        "whether the sounds in it have copyright",
+        "issues to prevent it from being muted.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let disp = fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            line,
+            10.5,
+            CtWeight::Regular,
+            desc_col,
+            card_bg,
+            text_max_w,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(card_r.min.x + 14.0, card_r.min.y + 48.0 + (li as f32) * 16.0),
+            &disp,
+            10.5,
+            CtWeight::Regular,
+            desc_col,
+            card_bg,
+        );
+    }
+
+    let chk_resp = ui.interact(chk_r, egui::Id::NULL.with("ed_aud_copyright_check_btn"), Sense::click());
+    if chk_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let chk_bg = if chk_resp.hovered() {
+        Color32::from_rgb(0x4A, 0x4A, 0x52)
+    } else {
+        Color32::from_rgb(0x3B, 0x3B, 0x40)
+    };
+    ui.painter().rect_filled(chk_r, CornerRadius::same(6), chk_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        chk_r.center(),
+        "Check",
+        11.5,
+        CtWeight::Medium,
+        Color32::WHITE,
+        chk_bg,
+    );
+    if chk_resp.clicked() {
+        let outcome = state.check_timeline_audio_copyright();
+        let msg = match &outcome {
+            AudioCopyrightOutcome::NoSoundOnTimeline => {
+                "Couldn't run copyright check for video without sound".to_owned()
+            }
+            AudioCopyrightOutcome::Passed { checked_clips } => {
+                format!("No copyright issues found ({checked_clips} clip(s) checked)")
+            }
+            AudioCopyrightOutcome::IssuesFound { flagged_titles } => {
+                format!("Commercial license required: {}", flagged_titles.join(", "))
+            }
+        };
+        ast.copyright_last_outcome = Some(outcome);
+        ui_state.show_toast(msg, now);
+    }
+
+    if let Some(outcome) = ast.copyright_last_outcome.clone() {
+        let res_top = card_r.max.y + 12.0;
+        let (title, sub, accent) = match outcome {
+            AudioCopyrightOutcome::NoSoundOnTimeline => (
+                "No sound detected on timeline".to_owned(),
+                "Couldn't run copyright check for video without sound".to_owned(),
+                Color32::from_rgb(0xB8, 0xB8, 0xC4),
+            ),
+            AudioCopyrightOutcome::Passed { checked_clips } => (
+                "Passed copyright check".to_owned(),
+                format!("{checked_clips} active audio clip(s) verified safe for TikTok sharing"),
+                rgb(EditorPalette::BRAND_CYAN),
+            ),
+            AudioCopyrightOutcome::IssuesFound { flagged_titles } => (
+                "Review flagged audio tracks".to_owned(),
+                format!("Commercial license needed: {}", flagged_titles.join(", ")),
+                Color32::from_rgb(0xFF, 0xB8, 0x3D),
+            ),
+        };
+        let res_r = Rect::from_min_size(Pos2::new(left_x, res_top), Vec2::new(card_w, 64.0));
+        let res_bg = Color32::from_rgb(0x25, 0x25, 0x29);
+        ui.painter().rect(
+            res_r,
+            CornerRadius::same(6),
+            res_bg,
+            Stroke::new(1.0, Color32::from_rgb(0x34, 0x34, 0x3B)),
+            StrokeKind::Inside,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(res_r.min.x + 12.0, res_r.min.y + 20.0),
+            &title,
+            11.5,
+            CtWeight::SemiBold,
+            accent,
+            res_bg,
+        );
+        let s_disp = fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            &sub,
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0xA4, 0xA4, 0xB0),
+            res_bg,
+            (res_r.width() - 24.0).max(40.0),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(res_r.min.x + 12.0, res_r.min.y + 42.0),
+            &s_disp,
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0xA4, 0xA4, 0xB0),
+            res_bg,
+        );
+    }
+
+    let _ = panel_bg;
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
 }
