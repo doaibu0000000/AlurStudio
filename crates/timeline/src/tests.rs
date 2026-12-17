@@ -4434,3 +4434,55 @@ fn ai_avatar_studio_tool_presets_cover_fashion_translate_and_dialogue() {
     assert!(DIALOGUE_SCENE_STYLES.len() >= 4);
     assert!(find_dialogue_scene_style("dlg_podcast").is_some());
 }
+
+#[test]
+fn ai_avatar_studio_workspace_fashion_translate_dialogue_and_undo_work() {
+    use capcut_core::editor::AiAvatarTreeItem;
+
+    let mut ws = EditorWorkspaceState::new_project("AvTools", "C:/Drafts");
+    assert_eq!(ws.selected_ai_avatar_tool, AiAvatarTreeItem::AvatarLibrary);
+
+    let fm_cid = ws
+        .apply_fashion_model_to_timeline("fm_streetwear", "Neon Hoodie", 0.0, "12:00:00".to_owned())
+        .expect("applied fashion model");
+    assert_eq!(
+        ws.timeline_clips
+            .iter()
+            .find(|c| c.id == fm_cid)
+            .unwrap()
+            .active_effect_badges(),
+        vec!["Fashion: Urban Streetwear"]
+    );
+
+    let tr_cid = ws
+        .apply_video_translation_to_timeline("id", true, 0.5, "12:00:01".to_owned())
+        .expect("translated clip");
+    assert_eq!(tr_cid, fm_cid);
+    assert!(ws.timeline_clips[0]
+        .active_effect_badges()
+        .contains(&"Translated: Indonesian"));
+    assert!(ws.timeline_clips[0]
+        .active_effect_badges()
+        .contains(&"Lip-sync"));
+
+    let lines = vec![
+        "First turn script".to_owned(),
+        "Second speaker response".to_owned(),
+        "Closing thought".to_owned(),
+    ];
+    let (_dlg_first, count) = ws
+        .apply_ai_dialogue_scene_to_timeline(
+            "dlg_podcast",
+            "Amara",
+            "Rania",
+            &lines,
+            4.5,
+            "12:00:02".to_owned(),
+        )
+        .expect("dialogue turns");
+    assert_eq!(count, 3);
+    assert_eq!(ws.timeline_clips.len(), 4);
+
+    assert!(ws.undo_timeline());
+    assert_eq!(ws.timeline_clips.len(), 1);
+}
