@@ -13922,3 +13922,116 @@ fn capcut_10_text_tts_subtab_toggle_and_search_box_work() {
         .search_query;
     assert_eq!(q, "Adam");
 }
+
+#[test]
+fn capcut_10_text_tts_category_strip_favorites_and_drawer_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTtsCategories", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 3; // `Text to speech`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let sep_y = (body_top + 12.0 + 24.0 + 12.0 + 28.0 + 12.0).round();
+    let row_y = (sep_y + 10.0).round();
+
+    // 1. Click `★` Favorites toggle -> `active_category == Favorites`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 14.0, row_y + 12.0));
+    let fav_cat = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .active_category;
+    assert_eq!(fav_cat, ::timeline::TtsVoiceCategory::Favorites);
+
+    // 2. Click first pill (`Trending`) -> `active_category == Trending`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + 28.0 + 8.0 + 24.0, row_y + 12.0));
+    let tr_cat = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .active_category;
+    assert_eq!(tr_cat, ::timeline::TtsVoiceCategory::Trending);
+
+    // 3. Click expand drawer chevron -> `category_drawer_open == true`, then pick `Korean` on row 2.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(right_x - 11.0, row_y + 12.0));
+    let drawer_open = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .category_drawer_open;
+    assert!(drawer_open);
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 20.0, row_y + 24.0 + 8.0 + 12.0));
+    let kr_cat = ctx
+        .data(|d| d.get_temp::<text_to_speech_ui::TextToSpeechUiState>(text_to_speech_ui::text_tts_ui_state_id()))
+        .unwrap()
+        .active_category;
+    assert_eq!(kr_cat, ::timeline::TtsVoiceCategory::Korean);
+}
