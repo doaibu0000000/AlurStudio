@@ -22954,3 +22954,71 @@ fn capcut_10_filter_thumbs_cover_featured_rows_and_all_32_categories() {
         assert_eq!(rgba[3], 0);
     }
 }
+
+#[test]
+fn capcut_10_filters_tree_accents_plain_new_and_bottom_fade_render_cleanly() {
+    fn collect_shapes(
+        shape: &egui::epaint::Shape,
+        rects: &mut Vec<egui::epaint::RectShape>,
+        polys: &mut usize,
+    ) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => rects.push(r.clone()),
+            egui::epaint::Shape::Path(_) => *polys += 1,
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    collect_shapes(s, rects, polys);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltTreeFade", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+
+    let tree_rect = Rect::from_min_size(Pos2::new(8.0, 96.0), Vec2::new(120.0, 290.0));
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+        ..Default::default()
+    };
+    input.time = Some(0.1);
+    let panel_bg = super::rgb(EditorPalette::PANEL_BG);
+    let mut out = ctx.run_ui(input, |ui| {
+        super::filters_panel_ui::show_filters_left_tree(
+            ui,
+            tree_rect,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            panel_bg,
+        );
+    });
+    out.textures_delta.clear();
+
+    let mut rects = Vec::new();
+    let mut polys = 0usize;
+    for cs in &out.shapes {
+        collect_shapes(&cs.shape, &mut rects, &mut polys);
+    }
+
+    assert!(polys >= 2, "Expected Christmas tree triangle polygons, got {polys}");
+    let legacy_new_pill = Color32::from_rgb(0, 196, 224);
+    assert!(
+        !rects.iter().any(|r| r.fill == legacy_new_pill),
+        "CapCut 10.0 Filters NEW row must render plain text without cyan pill badge"
+    );
+    let fade_bands = rects
+        .iter()
+        .filter(|r| {
+            r.rect.width() >= 119.0
+                && r.rect.height() <= 4.0
+                && r.fill.a() > 0
+                && r.fill.a() < 255
+        })
+        .count();
+    assert!(fade_bands >= 5, "Expected 5 bottom fade bands, got {fade_bands}");
+}

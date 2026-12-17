@@ -1,10 +1,12 @@
 //! CapCut 10.0 Panel 1 `Filters` tab (`MediaMainTab::Filters`):
 //! Left navigation tree (`Favorites`, `Filters` [32 categories]) and right-hand view dispatcher.
 
-use capcut_core::editor::{EditorPalette, FilterTreeChild, FilterTreeGroup, FilterTreeSelection};
+use capcut_core::editor::{
+    EditorPalette, FilterCategoryAccent, FilterPanelMetrics, FilterTreeChild, FilterTreeGroup,
+    FilterTreeSelection,
+};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Vec2,
+    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
     EditorWorkspaceState, FilterColorGradeKind, FilterItemSpec, all_filter_presets,
@@ -66,7 +68,9 @@ pub(super) fn show_filters_left_tree(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 15.0 - ui_state.filter_tree_scroll_y).round();
+        let mut y = (tree_rect.min.y + FilterPanelMetrics::TREE_TOP_PADDING
+            - ui_state.filter_tree_scroll_y)
+            .round();
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
 
@@ -146,7 +150,7 @@ pub(super) fn show_filters_left_tree(
                 );
             }
 
-            y += 32.0;
+            y += FilterPanelMetrics::TREE_ROW_PITCH;
 
             if expanded {
                 for &child in group.children() {
@@ -199,7 +203,8 @@ pub(super) fn show_filters_left_tree(
                     } else {
                         CtWeight::Regular
                     };
-                    let has_accent = child.category_accent_rgb().is_some();
+                    let accent = child.category_accent();
+                    let has_accent = !matches!(accent, FilterCategoryAccent::None);
                     let right_pad = if has_accent { 20.0 } else { 10.0 };
                     let cmax_w = (child_rect.width() - 8.0 - right_pad).max(24.0);
                     let cdisp = fit_label_ellipsis(
@@ -222,37 +227,35 @@ pub(super) fn show_filters_left_tree(
                         cfg,
                         cbg,
                     );
-                    if let Some([r, g, b]) = child.category_accent_rgb() {
-                        let badge_x = (child_rect.min.x + 8.0 + txt_w + 6.0)
-                            .min(child_rect.max.x - 12.0);
-                        let cy = child_rect.center().y.round();
-                        if child == FilterTreeChild::New {
-                            let nr = Rect::from_center_size(
-                                Pos2::new(badge_x + 4.0, cy),
-                                Vec2::new(16.0, 9.0),
-                            );
-                            ui.painter().rect_filled(
-                                nr,
-                                CornerRadius::same(2),
-                                Color32::from_rgb(r, g, b),
-                            );
-                            ui.painter().text(
-                                nr.center(),
-                                Align2::CENTER_CENTER,
-                                "NEW",
-                                FontId::new(6.0, FontFamily::Proportional),
-                                Color32::from_rgb(0x0B, 0x18, 0x1A),
-                            );
-                        } else {
-                            ui.painter().circle_filled(
-                                Pos2::new(badge_x, cy),
-                                3.2,
-                                Color32::from_rgb(r, g, b),
-                            );
-                        }
+                    if has_accent {
+                        let badge_x =
+                            (child_rect.min.x + 8.0 + txt_w + 8.0).min(child_rect.max.x - 12.0);
+                        paint_filter_category_accent(
+                            ui.painter(),
+                            Pos2::new(badge_x, child_rect.center().y.round()),
+                            accent,
+                        );
                     }
-                    y += 32.0;
+                    y += FilterPanelMetrics::TREE_ROW_PITCH;
                 }
+            }
+        }
+
+        if tree_max_scroll > 0.0 && ui_state.filter_tree_scroll_y < tree_max_scroll - 0.5 {
+            let fade_h = 12.0_f32;
+            let fade_steps = 5usize;
+            let fade_start = (tree_rect.max.y - fade_h).max(tree_rect.min.y);
+            let band_h = (tree_rect.max.y - fade_start) / fade_steps as f32;
+            for step in 0..fade_steps {
+                let t = (step as f32 + 0.5) / fade_steps as f32;
+                let alpha = (t * t * 230.0).round().clamp(0.0, 230.0) as u8;
+                let y0 = fade_start + band_h * step as f32;
+                let y1 = (y0 + band_h + 0.5).min(tree_rect.max.y);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(Pos2::new(tree_rect.min.x, y0), Pos2::new(tree_rect.max.x, y1)),
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), alpha),
+                );
             }
         }
 
@@ -264,6 +267,57 @@ pub(super) fn show_filters_left_tree(
             ui_state.filter_tree_scroll_y,
         );
     });
+}
+
+/// Paints crisp CapCut 10.0 vector tree suffix glyphs beside `Christmas` (`🎄`) and `New Year` (`🎇`).
+fn paint_filter_category_accent(
+    painter: &egui::Painter,
+    center: Pos2,
+    accent: FilterCategoryAccent,
+) {
+    match accent {
+        FilterCategoryAccent::None => {}
+        FilterCategoryAccent::ChristmasTree => {
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(center.x, center.y + 4.0), Vec2::new(2.2, 2.4)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(138, 86, 48),
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(center.x, center.y - 5.2),
+                    Pos2::new(center.x - 3.6, center.y - 0.6),
+                    Pos2::new(center.x + 3.6, center.y - 0.6),
+                ],
+                Color32::from_rgb(66, 178, 88),
+                Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(center.x, center.y - 2.6),
+                    Pos2::new(center.x - 4.4, center.y + 3.0),
+                    Pos2::new(center.x + 4.4, center.y + 3.0),
+                ],
+                Color32::from_rgb(52, 152, 74),
+                Stroke::NONE,
+            ));
+            painter.circle_filled(Pos2::new(center.x, center.y - 5.2), 1.1, Color32::from_rgb(246, 206, 68));
+        }
+        FilterCategoryAccent::Fireworks => {
+            let glow = Color32::from_rgb(246, 186, 78);
+            let spark = Color32::from_rgb(228, 108, 148);
+            for angle_deg in [0.0_f32, 45.0, 90.0, 135.0] {
+                let rad = angle_deg.to_radians();
+                let dx = rad.cos() * 4.4;
+                let dy = rad.sin() * 4.4;
+                painter.line_segment(
+                    [Pos2::new(center.x - dx, center.y - dy), Pos2::new(center.x + dx, center.y + dy)],
+                    Stroke::new(1.1, if angle_deg as i32 % 90 == 0 { glow } else { spark }),
+                );
+            }
+            painter.circle_filled(center, 1.8, Color32::from_rgb(255, 224, 138));
+        }
+    }
 }
 
 /// Top-level content dispatcher for CapCut 10.0 Panel 1 `Filters` tab.
