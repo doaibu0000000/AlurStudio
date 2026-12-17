@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use capcut_core::editor::{
-    normalize_media_path_key, AudioInspectorTab, AudioTreeChild, AudioTreeGroup,
+    normalize_media_path_key, AiAvatarTreeItem, AudioInspectorTab, AudioTreeChild, AudioTreeGroup,
     AudioTreeSelection, EditorLayoutMode, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
     FilterTreeChild, FilterTreeGroup, FilterTreeSelection, ImportedMediaAsset, MediaAssetKind,
     MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab,
@@ -10,7 +10,10 @@ use capcut_core::editor::{
     TransitionTreeGroup, TransitionTreeSelection, VideoBasicSubTab, VideoInspectorTab,
 };
 
-use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
+use crate::ai_avatar::{
+    find_dialogue_scene_style, find_fashion_model, find_translate_lang, CustomAiAvatar,
+    CustomAiAvatarSource,
+};
 use crate::audio_library::{
     find_audio_track, AudioCopyrightOutcome, GeneratedAudioEntry, SeedAudioModel,
 };
@@ -47,6 +50,7 @@ pub struct EditorWorkspaceState {
     pub selected_template_nav: TemplateTreeSelection,
     pub templates_yours_expanded: bool,
     pub templates_group_expanded: bool,
+    pub selected_ai_avatar_tool: AiAvatarTreeItem,
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -308,6 +312,7 @@ impl EditorWorkspaceState {
             selected_template_nav: TemplateTreeSelection::default(),
             templates_yours_expanded: false,
             templates_group_expanded: true,
+            selected_ai_avatar_tool: AiAvatarTreeItem::default(),
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -3333,6 +3338,227 @@ impl EditorWorkspaceState {
         self.is_playing = false;
         self.auto_saved_time = Some(saved_hms);
         Some((first_id, rendered_slots))
+    }
+
+    fn append_ai_studio_clip(
+        &mut self,
+        mid: u64,
+        track_index: usize,
+        start_secs: f64,
+        dur: f64,
+        custom_label: String,
+        effect_badge: String,
+    ) -> u64 {
+        let clip_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+        let mut meta = crate::clip::ClipExtendedMeta::default();
+        meta.custom_label = Some(custom_label);
+        meta.active_effects.push(effect_badge);
+        self.timeline_clips.push(TimelineClip {
+            id: clip_id,
+            media_id: mid,
+            track_index,
+            start_secs,
+            trim_in_secs: 0.0,
+            trim_out_secs: dur,
+            transform: capcut_core::editor::VideoTransform::default(),
+            transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+            blend: capcut_core::editor::VideoBlendSettings::default(),
+            volume_db: 0.0,
+            disabled: false,
+            quick_tools: crate::clip::ClipQuickTools::default(),
+            meta,
+        });
+        clip_id
+    }
+
+    /// Generates a CapCut 10.0 `AI avatar > Fashion model` showcase clip on an overlay track.
+    pub fn apply_fashion_model_to_timeline(
+        &mut self,
+        preset_id: &str,
+        garment_name: &str,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<u64> {
+        let spec = find_fashion_model(preset_id)?;
+        let dur = 4.0_f64;
+        let start = playhead_secs.max(0.0);
+        let garment = garment_name.trim();
+        let display_garment = if garment.is_empty() { spec.pose } else { garment };
+        let mid = self.add_imported_media(
+            format!("fx://ai_avatar/fashion/{}.png", spec.id),
+            format!("{} - {}.png", spec.name, display_garment),
+            MediaAssetKind::Photo,
+            dur,
+            1080,
+            1920,
+            30.0,
+            saved_hms.clone(),
+        );
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        let track = self.allocate_free_overlay_track(start, dur);
+        let clip_id = self.append_ai_studio_clip(
+            mid,
+            track,
+            start,
+            dur,
+            format!("Fashion: {} ({})", spec.name, display_garment),
+            format!("Fashion: {}", spec.name),
+        );
+        self.sync_overlay_tracks();
+        self.select_single_timeline_clip(clip_id);
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        Some(clip_id)
+    }
+
+    /// Applies CapCut 10.0 `AI avatar > Video translator` localization to an active video clip,
+    /// or creates a localized sample presenter overlay clip when timeline is empty.
+    pub fn apply_video_translation_to_timeline(
+        &mut self,
+        lang_code: &str,
+        lip_sync: bool,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<u64> {
+        let lang = find_translate_lang(lang_code)?;
+        let playhead = playhead_secs.max(0.0);
+        let badge = format!("Translated: {}", lang.label);
+
+        let target_idx = self
+            .selected_timeline_clip_id
+            .and_then(|sel| self.timeline_clips.iter().position(|c| c.id == sel))
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, c)| playhead >= c.start_secs && playhead < c.end_secs())
+                    .map(|(i, _)| i)
+            });
+
+        if let Some(idx) = target_idx {
+            let clip_id = self.timeline_clips[idx].id;
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+            let eff = &mut self.timeline_clips[idx].meta.active_effects;
+            eff.retain(|e| !e.starts_with("Translated:") && e != "Lip-sync");
+            eff.push(badge);
+            if lip_sync {
+                eff.push("Lip-sync".to_owned());
+            }
+            self.auto_saved_time = Some(saved_hms);
+            return Some(clip_id);
+        }
+
+        let dur = 4.0_f64;
+        let mid = self.add_imported_media(
+            format!("fx://ai_avatar/translate/{}.png", lang.code),
+            format!("Translated ({}).png", lang.label),
+            MediaAssetKind::Video,
+            dur,
+            1920,
+            1080,
+            30.0,
+            saved_hms.clone(),
+        );
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        let track = self.allocate_free_overlay_track(playhead, dur);
+        let clip_id = self.append_ai_studio_clip(
+            mid,
+            track,
+            playhead,
+            dur,
+            format!("Video translator: {}", lang.label),
+            badge,
+        );
+        if lip_sync {
+            if let Some(c) = self.timeline_clips.last_mut() {
+                c.meta.active_effects.push("Lip-sync".to_owned());
+            }
+        }
+        self.sync_overlay_tracks();
+        self.select_single_timeline_clip(clip_id);
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        Some(clip_id)
+    }
+
+    /// Generates an alternating multi-turn `AI dialogue scene` timeline sequence with Undo/Redo.
+    pub fn apply_ai_dialogue_scene_to_timeline(
+        &mut self,
+        style_id: &str,
+        speaker_a: &str,
+        speaker_b: &str,
+        dialogue_lines: &[String],
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, usize)> {
+        let style = find_dialogue_scene_style(style_id)?;
+        let turn_dur = (f64::from(style.turn_duration_ms) / 1000.0).max(1.0);
+        let spk_a = if speaker_a.trim().is_empty() { "Host A" } else { speaker_a.trim() };
+        let spk_b = if speaker_b.trim().is_empty() { "Guest B" } else { speaker_b.trim() };
+
+        let lines: Vec<String> = dialogue_lines
+            .iter()
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .take(4)
+            .collect();
+        let lines = if lines.is_empty() {
+            vec![
+                "Welcome to today's quick breakdown!".to_owned(),
+                "Thanks for having me, let's dive right in.".to_owned(),
+            ]
+        } else {
+            lines
+        };
+
+        let mut cursor = playhead_secs.max(0.0);
+        let mut prepared = Vec::with_capacity(lines.len());
+        for (idx, line) in lines.iter().enumerate() {
+            let speaker = if idx % 2 == 0 { spk_a } else { spk_b };
+            let mid = self.add_imported_media(
+                format!("fx://ai_avatar/dialogue/{}_{}.png", style.id, idx + 1),
+                format!("{} - Turn {}.png", speaker, idx + 1),
+                MediaAssetKind::Photo,
+                turn_dur,
+                1920,
+                1080,
+                30.0,
+                saved_hms.clone(),
+            );
+            prepared.push((idx, speaker.to_owned(), line.clone(), mid));
+        }
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let track = self.allocate_free_overlay_track(cursor, turn_dur * (prepared.len() as f64));
+        let mut first_id = 0_u64;
+        let count = prepared.len();
+        for (_idx, speaker, line, mid) in prepared {
+            let short_line: String = line.chars().take(24).collect();
+            let cid = self.append_ai_studio_clip(
+                mid,
+                track,
+                cursor,
+                turn_dur,
+                format!("{speaker}: {short_line}"),
+                format!("Dialogue: {}", style.label),
+            );
+            if first_id == 0 {
+                first_id = cid;
+            }
+            cursor += turn_dur;
+        }
+        self.sync_overlay_tracks();
+        self.select_single_timeline_clip(first_id);
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        Some((first_id, count))
     }
 
     /// Evaluates active timeline clips with audible sound for CapCut 10.0 `Audio > Copyright > Check`.
