@@ -5823,7 +5823,19 @@ pub(super) fn show_text_panel_content(
 
                 if add_resp.clicked() || card_resp.double_clicked() {
                     ui_state.default_text_card_selected = true;
-                    ui_state.show_toast("Added Default text to track", now);
+                    if state
+                        .add_default_text_clip(
+                            state.timeline_playhead_secs,
+                            ::timeline::DEFAULT_TEXT_DURATION_SECS,
+                        )
+                        .is_some()
+                    {
+                        state.auto_saved_time = Some(media_import::local_time_hms());
+                        ui_state.reset_player_cache();
+                        ui_state.show_toast("Added Default text to track", now);
+                    } else {
+                        ui_state.show_toast("Unlock the text track to add text", now);
+                    }
                 } else if card_resp.clicked() {
                     ui_state.default_text_card_selected = true;
                 } else if ui.input(|i| {

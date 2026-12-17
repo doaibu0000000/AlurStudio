@@ -6344,12 +6344,25 @@ fn paint_caption_clip_bar(
     ui.painter().rect_filled(bar_r, CornerRadius::same(4), fill);
     // Match CapCut 10.0 (`media_1797351516677_3e540011.png`): hide `A≡` badge completely on
     // ultra-narrow bars (`< 14px`), and clip `A≡` + caption text strictly inside wider bars.
+    // Freeform `Text` clips (`Default text`) render the label directly without an `A≡` icon.
     if bar_r.width() >= 14.0 {
         let text_clip = bar_r.shrink2(Vec2::new(3.5, 2.0)).intersect(canvas_clip);
         if text_clip.width() >= 6.0 {
             ui.scope_builder(egui::UiBuilder::new().max_rect(text_clip), |ui| {
                 ui.set_clip_rect(text_clip);
                 let cy = bar_r.center().y.round();
+                if clip.is_text_overlay() {
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(text_clip.min.x + 2.0, cy),
+                        &clip.text,
+                        10.0,
+                        CtWeight::Medium,
+                        Color32::WHITE,
+                        fill,
+                    );
+                    return;
+                }
                 let ax = text_clip.min.x + 1.0;
                 cleartype_text.paint_left_center_w(
                     ui,

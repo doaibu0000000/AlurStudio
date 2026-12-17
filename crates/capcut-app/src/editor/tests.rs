@@ -3285,10 +3285,14 @@ fn capcut_10_text_tab_default_text_card_layout_and_interaction() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(empty_pt));
     assert!(!ui_st.default_text_card_selected);
 
-    // Click cyan `+` button -> selects card and emits toast.
+    // Click cyan `+` button -> selects card, inserts real Default text clip on timeline, and emits toast.
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(actual_layout.add_btn_rect.center()));
     assert!(ui_st.default_text_card_selected);
     assert!(ui_st.status_toast.as_ref().is_some_and(|(m, _)| m.contains("Default text")));
+    assert_eq!(st.caption_clips.len(), 1);
+    assert!(st.selected_overlay_is_text());
+    assert_eq!(st.caption_clips[0].text, "Default text");
+    assert!((st.caption_clips[0].duration_secs() - ::timeline::DEFAULT_TEXT_DURATION_SECS).abs() < 1e-6);
 
     // Click `Yours` row in left tree (`top_margin 15 + pitch 32 = y + 47`, row height 24 -> center y + 59).
     let yours_pt = Pos2::new(
