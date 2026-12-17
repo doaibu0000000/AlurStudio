@@ -27,10 +27,9 @@ use crate::media_playback::VideoPlaybackEngine;
 use super::caption_inspector_ui::paint_cyan_switch;
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph};
 use super::text_yours_ui::{
-    paint_brand_hex_settings_glyph, paint_brand_kit_no_access_modal,
-    paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_favorites_empty_with_cta, paint_pill_tab, paint_refresh_circle_glyph,
-    update_grid_scroll,
+    paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
+    paint_commercial_filter_popup, paint_favorites_empty_with_cta, paint_pill_tab,
+    paint_refresh_circle_glyph, update_grid_scroll,
 };
 use super::tts_worker::paint_audition_equalizer;
 use super::{media_import, paint_small_chevron, EditorIconTextures, EditorUiState};
@@ -1622,97 +1621,19 @@ fn show_audio_brand_music_panel(
         .data(|d| d.get_temp::<AudioLibraryUiState>(st_id))
         .unwrap_or_default();
 
-    let left_x = (content_rect.min.x + 13.0).round();
-    let right_x = (content_rect.max.x - 14.0).round();
-    let top_y = (content_rect.min.y + 10.0).round();
-
-    cleartype_text.paint_left_center_w(
+    paint_brand_empty_space_panel(
         ui,
-        Pos2::new(left_x, top_y + 10.0),
+        content_rect,
         &state.brand_space_name,
-        11.5,
-        CtWeight::Regular,
-        Color32::from_rgb(0xE0, 0xE0, 0xE8),
+        ui_state,
+        cleartype_text,
         panel_bg,
+        &mut ast.brand_music_refresh_count,
+        &mut ast.no_access_modal_open,
+        "Brand music synced",
+        "ed_aud_brand_music",
+        now,
     );
-
-    let gear_r = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), top_y), Vec2::splat(20.0));
-    let div_x = (gear_r.min.x - 8.0).round();
-    let ref_r = Rect::from_min_size(Pos2::new((div_x - 26.0).round(), top_y), Vec2::splat(20.0));
-    let ref_resp = ui.interact(ref_r, egui::Id::NULL.with("ed_aud_brand_refresh_btn"), Sense::click());
-    let gear_resp = ui.interact(gear_r, egui::Id::NULL.with("ed_aud_brand_gear_btn"), Sense::click());
-    if ref_resp.hovered() || gear_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    paint_refresh_circle_glyph(
-        ui.painter(),
-        ref_r.center(),
-        if ref_resp.hovered() {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xBC, 0xBC, 0xC6)
-        },
-    );
-    ui.painter().line_segment(
-        [Pos2::new(div_x, top_y + 4.0), Pos2::new(div_x, top_y + 16.0)],
-        Stroke::new(1.0, Color32::from_rgb(0x40, 0x40, 0x46)),
-    );
-    paint_brand_hex_settings_glyph(
-        ui.painter(),
-        gear_r.center(),
-        if gear_resp.hovered() {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xBC, 0xBC, 0xC6)
-        },
-    );
-    if ref_resp.clicked() {
-        ast.brand_music_refresh_count += 1;
-        ui_state.show_toast("Brand music synced", now);
-    }
-    if gear_resp.clicked() {
-        ast.no_access_modal_open = true;
-    }
-
-    let cx = content_rect.center().x.round();
-    let cy = (content_rect.center().y + 4.0).round();
-    let icon_col = Color32::from_rgb(0x5C, 0x5C, 0x64);
-    let st = Stroke::new(1.5, icon_col);
-    let folder = Rect::from_center_size(Pos2::new(cx, cy - 22.0), Vec2::new(28.0, 20.0));
-    ui.painter()
-        .rect_stroke(folder, CornerRadius::same(4), st, StrokeKind::Inside);
-    ui.painter().line_segment(
-        [
-            Pos2::new(folder.min.x + 3.0, folder.min.y - 3.5),
-            Pos2::new(folder.center().x + 2.0, folder.min.y - 3.5),
-        ],
-        st,
-    );
-    ui.painter().circle_stroke(Pos2::new(folder.max.x - 7.0, folder.center().y), 2.5, st);
-
-    let msg_col = Color32::from_rgb(0x78, 0x78, 0x82);
-    cleartype_text.paint_center_w(
-        ui,
-        Pos2::new(cx, cy + 6.0),
-        "Your brand assets will appear here. Upload media in Brand",
-        10.5,
-        CtWeight::Regular,
-        msg_col,
-        panel_bg,
-    );
-    cleartype_text.paint_center_w(
-        ui,
-        Pos2::new(cx, cy + 21.0),
-        "kit.",
-        10.5,
-        CtWeight::Regular,
-        msg_col,
-        panel_bg,
-    );
-
-    if ast.no_access_modal_open {
-        paint_brand_kit_no_access_modal(ui.ctx(), &mut ast.no_access_modal_open, cleartype_text);
-    }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
 }
