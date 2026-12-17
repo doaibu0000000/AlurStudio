@@ -413,6 +413,46 @@ pub(super) fn paint_favorites_empty_with_cta(
     resp.clicked()
 }
 
+/// Shared cyan empty-state CTA button shown when catalog search/commercial filters yield no matches.
+pub(super) fn paint_empty_search_reset_cta(
+    ui: &mut egui::Ui,
+    grid_r: Rect,
+    msg: &str,
+    id: egui::Id,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) -> bool {
+    let cy = grid_r.center().y.round();
+    let w = (cleartype_text.measure_width(
+        ui,
+        msg,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::BRAND_CYAN),
+        panel_bg,
+    ) + 24.0)
+        .clamp(220.0, grid_r.width().max(220.0));
+    let reset_r = Rect::from_center_size(Pos2::new(grid_r.center().x, cy), Vec2::new(w, 26.0));
+    let rresp = ui.interact(reset_r, id, Sense::click());
+    if rresp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_center_w(
+        ui,
+        reset_r.center(),
+        msg,
+        11.0,
+        CtWeight::Regular,
+        if rresp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        },
+        panel_bg,
+    );
+    rresp.clicked()
+}
+
 pub(super) fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scroll_y: &mut f32) {
     let max_s = (content_h - rect.height()).max(0.0);
     if ui.rect_contains_pointer(rect) && max_s > 0.0 {

@@ -18,7 +18,8 @@ use super::media_import;
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
+    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_panel_search_box,
+    update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -411,29 +412,14 @@ fn show_filters_category_browser(
     }
 
     if items.is_empty() {
-        let reset_r = Rect::from_center_size(grid_r.center(), Vec2::new(236.0, 26.0));
-        let rresp = ui.interact(
-            reset_r,
-            egui::Id::NULL.with(("ed_flt_cat_empty_reset", child as usize)),
-            Sense::click(),
-        );
-        if rresp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        cleartype_text.paint_center_w(
+        if paint_empty_search_reset_cta(
             ui,
-            reset_r.center(),
+            grid_r,
             "No matching filters. Clear search/filter",
-            11.0,
-            CtWeight::Regular,
-            if rresp.hovered() {
-                rgb(EditorPalette::BRAND_CYAN_HOVER)
-            } else {
-                rgb(EditorPalette::BRAND_CYAN)
-            },
+            egui::Id::NULL.with(("ed_flt_cat_empty_reset", child as usize)),
+            cleartype_text,
             panel_bg,
-        );
-        if rresp.clicked() {
+        ) {
             flt_ui.search_query.clear();
             flt_ui.cat_commercial_only = false;
             flt_ui.cat_scroll_y = 0.0;

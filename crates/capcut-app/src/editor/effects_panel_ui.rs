@@ -19,7 +19,8 @@ use super::media_import;
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
+    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_panel_search_box,
+    update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -526,31 +527,14 @@ pub(super) fn show_effects_catalog_browser(
     }
 
     if items.is_empty() {
-        let msg = "No matching effects. Clear search/filter";
-        let cy = grid_r.center().y.round();
-        let reset_r = Rect::from_center_size(Pos2::new(grid_r.center().x, cy), Vec2::new(220.0, 26.0));
-        let rresp = ui.interact(
-            reset_r,
-            egui::Id::NULL.with((grid_salt, "empty_reset")),
-            Sense::click(),
-        );
-        if rresp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        cleartype_text.paint_center_w(
+        if paint_empty_search_reset_cta(
             ui,
-            reset_r.center(),
-            msg,
-            11.0,
-            CtWeight::Regular,
-            if rresp.hovered() {
-                rgb(EditorPalette::BRAND_CYAN_HOVER)
-            } else {
-                rgb(EditorPalette::BRAND_CYAN)
-            },
+            grid_r,
+            "No matching effects. Clear search/filter",
+            egui::Id::NULL.with((grid_salt, "empty_reset")),
+            cleartype_text,
             panel_bg,
-        );
-        if rresp.clicked() {
+        ) {
             search_query.clear();
             *commercial_only = false;
             *scroll_y = 0.0;
