@@ -994,6 +994,7 @@ fn import_caption_file_into_state(
 pub(super) fn render_generate_ai_font_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
@@ -1056,10 +1057,18 @@ pub(super) fn render_generate_ai_font_panel(
         bg,
     );
     if r.clicked() {
-        if prompt.trim().is_empty() {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
             ui_state.show_toast("Enter a prompt to generate an AI font", now);
         } else {
-            ui_state.show_toast(format!("Generating AI font: {}", prompt.trim()), now);
+            let fid = state.add_saved_ai_font(trimmed, super::media_import::local_time_hms());
+            if let Some(created_font) = state.saved_ai_fonts.iter().find(|f| f.id == fid).cloned() {
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    super::text_yours_ui::apply_saved_ai_font_to_clip(clip, &created_font, false);
+                    ui_state.reset_player_cache();
+                }
+            }
+            ui_state.show_toast(format!("Generated AI font: {trimmed}"), now);
         }
     }
 }
