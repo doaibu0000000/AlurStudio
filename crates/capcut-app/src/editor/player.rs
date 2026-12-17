@@ -1702,8 +1702,17 @@ pub(super) fn resolve_caption_font_family(font_family: &str, bold: bool) -> egui
             }
         }
         "Consolas" => egui::FontFamily::Monospace,
-        _ => {
+        "System" => {
             if bold {
+                egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
+            } else {
+                egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+            }
+        }
+        other => {
+            if let Some(fam) = super::font_catalog::resolve_loaded_egui_font_family(other, bold) {
+                fam
+            } else if bold {
                 egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
             } else {
                 egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
@@ -1779,6 +1788,11 @@ pub(super) fn resolve_active_caption_box_layouts(
         let is_text_overlay = clip.is_text_overlay();
         let (raw_base_px, _, cap_y_frac) = caption_overlay_metrics(frame_rect, style.font_size);
         let default_y_frac = if is_text_overlay { 0.50 } else { cap_y_frac };
+        super::font_catalog::ensure_caption_font_loaded(
+            painter.ctx(),
+            &style.font_family,
+            style.bold,
+        );
         let family = resolve_caption_font_family(&style.font_family, style.bold);
 
         let scale = clip.effective_scale(style);

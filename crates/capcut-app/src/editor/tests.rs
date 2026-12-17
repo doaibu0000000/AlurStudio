@@ -10982,3 +10982,45 @@ fn capcut_10_text_font_picker_sections_recent_download_badges_and_stars() {
     );
     assert!(!ui_st.font_picker.recently_used_expanded);
 }
+
+#[test]
+fn font_catalog_loads_windows_ttf_bytes_into_egui_and_player_resolver() {
+    use super::font_catalog::{
+        ensure_caption_font_loaded, resolve_loaded_egui_font_family, resolve_picker_preview_font,
+        FontCatalogEntry, FontPreviewStyle,
+    };
+    use super::player::resolve_caption_font_family;
+
+    let ctx = egui::Context::default();
+    ensure_caption_font_loaded(&ctx, "Georgia", false);
+    ensure_caption_font_loaded(&ctx, "GRAINSTORM", false);
+
+    // Real Windows `Georgia` font loads its DirectWrite TTF bytes and binds a custom `WinFont::*` family.
+    let georgia_fam = resolve_caption_font_family("Georgia", false);
+    assert_ne!(
+        georgia_fam,
+        egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into()),
+        "Georgia should resolve to its loaded Windows TTF family"
+    );
+    assert_eq!(resolve_loaded_egui_font_family("Georgia", false), Some(georgia_fam.clone()));
+
+    // Preset `GRAINSTORM` (`ItalicSerif`) resolves cleanly to a loaded italic serif preview.
+    let entry = FontCatalogEntry {
+        name: "GRAINSTORM".to_owned(),
+        is_preset: true,
+        is_pro: true,
+        commercial_free: true,
+        preview_style: FontPreviewStyle::ItalicSerif,
+    };
+    let (preview_fam, italic) = resolve_picker_preview_font(&ctx, &entry);
+    assert!(italic);
+    assert_eq!(preview_fam, georgia_fam);
+
+    // Core `System`, `Segoe UI`, and `Consolas` contracts stay unchanged.
+    assert_eq!(
+        resolve_caption_font_family("System", false),
+        egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+    );
+    assert_eq!(resolve_caption_font_family("Segoe UI", false), egui::FontFamily::Proportional);
+    assert_eq!(resolve_caption_font_family("Consolas", false), egui::FontFamily::Monospace);
+}
