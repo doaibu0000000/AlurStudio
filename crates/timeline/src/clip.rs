@@ -1,3 +1,4 @@
+use crate::ai_avatar::{AiAvatarBackground, AiAvatarFrameMode};
 use capcut_core::editor::{
     ScalarKeyframe, TransformKeyframes, VideoBlendSettings, VideoEnhanceQualityLevel,
     VideoOpticalFlowFps, VideoReduceNoiseLevel, VideoStabilizeLevel, VideoTransform,
@@ -3471,6 +3472,12 @@ pub struct CaptionStyle {
     pub tts_voice_id: Option<String>,
     pub tts_custom_voice_id: Option<String>,
     pub tts_audio_clip_id: Option<u64>,
+    /// `Text > AI avatars` presenter selection, crop frame, background, and applied flag.
+    pub ai_avatar_id: Option<String>,
+    pub ai_avatar_custom_id: Option<String>,
+    pub ai_avatar_frame: AiAvatarFrameMode,
+    pub ai_avatar_bg: AiAvatarBackground,
+    pub ai_avatar_applied: bool,
 }
 
 impl Default for CaptionStyle {
@@ -3537,6 +3544,11 @@ impl Default for CaptionStyle {
             tts_voice_id: None,
             tts_custom_voice_id: None,
             tts_audio_clip_id: None,
+            ai_avatar_id: None,
+            ai_avatar_custom_id: None,
+            ai_avatar_frame: AiAvatarFrameMode::default(),
+            ai_avatar_bg: AiAvatarBackground::default(),
+            ai_avatar_applied: false,
         }
     }
 }
@@ -3760,6 +3772,31 @@ impl CaptionStyle {
         self.tts_voice_id = None;
         self.tts_custom_voice_id = None;
         self.tts_audio_clip_id = None;
+    }
+
+    /// Selects a built-in `AI avatars` presenter ID.
+    pub fn set_ai_avatar(&mut self, avatar_id: Option<&str>) {
+        self.ai_avatar_id = avatar_id.map(str::to_owned);
+        if self.ai_avatar_id.is_some() {
+            self.ai_avatar_custom_id = None;
+        }
+    }
+
+    /// Selects a user-created `My avatars` custom AI avatar ID.
+    pub fn set_custom_ai_avatar(&mut self, custom_id: Option<&str>) {
+        self.ai_avatar_custom_id = custom_id.map(str::to_owned);
+        if self.ai_avatar_custom_id.is_some() {
+            self.ai_avatar_id = None;
+        }
+    }
+
+    /// Clears `AI avatars` selection, framing, and backdrop settings back to defaults.
+    pub fn reset_ai_avatar(&mut self) {
+        self.ai_avatar_id = None;
+        self.ai_avatar_custom_id = None;
+        self.ai_avatar_frame = AiAvatarFrameMode::FullBody;
+        self.ai_avatar_bg = AiAvatarBackground::None;
+        self.ai_avatar_applied = false;
     }
 
     /// Applies the active `Case` (`TT` / `tt` / `Tt`) transformation to a caption string.
