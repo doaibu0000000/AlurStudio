@@ -44,6 +44,12 @@ pub enum StickerVisualMotif {
     FilmFrame,
     PanahArrow,
     CupcakeCherry,
+    SmpteColorBars,
+    CatHeartHands,
+    RedCalloutLoop,
+    ScribbleHeart,
+    PandaWave,
+    SparkleFrame,
     ShapeOutline(StickerShapeKind),
 }
 
