@@ -22,7 +22,8 @@ use super::text_yours_ui::{
     fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
-    paint_panel_search_box, update_grid_scroll, update_left_tree_scroll,
+    paint_panel_search_box, paint_vertical_scroll_fade, update_grid_scroll,
+    update_left_tree_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -243,21 +244,17 @@ pub(super) fn show_filters_left_tree(
         }
 
         if tree_max_scroll > 0.0 && ui_state.filter_tree_scroll_y < tree_max_scroll - 0.5 {
-            let fade_h = 12.0_f32;
-            let fade_steps = 5usize;
-            let fade_start = (tree_rect.max.y - fade_h).max(tree_rect.min.y);
-            let band_h = (tree_rect.max.y - fade_start) / fade_steps as f32;
-            for step in 0..fade_steps {
-                let t = (step as f32 + 0.5) / fade_steps as f32;
-                let alpha = (t * t * 230.0).round().clamp(0.0, 230.0) as u8;
-                let y0 = fade_start + band_h * step as f32;
-                let y1 = (y0 + band_h + 0.5).min(tree_rect.max.y);
-                ui.painter().rect_filled(
-                    Rect::from_min_max(Pos2::new(tree_rect.min.x, y0), Pos2::new(tree_rect.max.x, y1)),
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), alpha),
-                );
-            }
+            let fade_start = (tree_rect.max.y - 12.0).max(tree_rect.min.y);
+            paint_vertical_scroll_fade(
+                ui.painter(),
+                tree_rect.min.x,
+                tree_rect.max.x,
+                fade_start,
+                tree_rect.max.y,
+                5,
+                230.0,
+                panel_bg,
+            );
         }
 
         paint_left_tree_scrollbar(
@@ -736,119 +733,6 @@ pub(super) fn paint_filter_card_grid(
     }
 
     preview_clicked
-}
-
-/// Paints color-graded scenic/portrait card thumbnails per CapCut `FilterColorGradeKind`.
-#[allow(dead_code)]
-fn paint_filter_thumbnail(painter: &egui::Painter, rect: Rect, spec: &FilterItemSpec) {
-    let [br, bg_c, bb] = spec.bg_rgb;
-    let [tr, tg, tb] = spec.tint_rgb;
-    let base = Color32::from_rgb(br, bg_c, bb);
-    let tint = Color32::from_rgb(tr, tg, tb);
-    painter.rect_filled(rect, CornerRadius::same(8), base);
-
-    let c = rect.center();
-    let w = rect.width();
-    let h = rect.height();
-    let r = w * 0.22;
-
-    match spec.grade {
-        FilterColorGradeKind::TealFilm | FilterColorGradeKind::CoolMint => {
-            painter.rect_filled(
-                Rect::from_min_max(rect.min, Pos2::new(rect.max.x, c.y + h * 0.08)),
-                CornerRadius {
-                    nw: 8,
-                    ne: 8,
-                    sw: 0,
-                    se: 0,
-                },
-                Color32::from_rgba_unmultiplied(tr, tg, tb, 140),
-            );
-            painter.circle_filled(
-                Pos2::new(c.x, c.y - h * 0.14),
-                r * 0.55,
-                Color32::from_rgb(232, 246, 248),
-            );
-        }
-        FilterColorGradeKind::WarmSun | FilterColorGradeKind::WarmCream => {
-            painter.circle_filled(
-                Pos2::new(c.x - w * 0.14, c.y - h * 0.12),
-                r * 1.15,
-                Color32::from_rgba_unmultiplied(tr, tg, tb, 125),
-            );
-            painter.rect_filled(
-                Rect::from_min_max(Pos2::new(rect.min.x, c.y + h * 0.14), rect.max),
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 8,
-                    se: 8,
-                },
-                Color32::from_rgba_unmultiplied(84, 58, 42, 130),
-            );
-        }
-        FilterColorGradeKind::Monochrome | FilterColorGradeKind::DigitalNoir => {
-            painter.rect_filled(
-                Rect::from_min_max(Pos2::new(c.x, rect.min.y), rect.max),
-                CornerRadius {
-                    nw: 0,
-                    sw: 0,
-                    ne: 8,
-                    se: 8,
-                },
-                Color32::from_rgb(42, 44, 48),
-            );
-            painter.circle_filled(
-                Pos2::new(c.x, c.y - h * 0.06),
-                r * 0.72,
-                Color32::from_rgb(218, 220, 226),
-            );
-        }
-        FilterColorGradeKind::NightNeon => {
-            for (bx, bw, bh) in [(-0.26, 0.12, 0.44), (-0.04, 0.14, 0.62), (0.18, 0.14, 0.48)] {
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(c.x + w * bx, rect.max.y - h * bh),
-                        Pos2::new(c.x + w * (bx + bw), rect.max.y),
-                    ),
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(16, 20, 26),
-                );
-            }
-            painter.line_segment(
-                [Pos2::new(rect.min.x + 8.0, c.y), Pos2::new(rect.max.x - 8.0, c.y)],
-                Stroke::new(2.0, tint),
-            );
-        }
-        FilterColorGradeKind::VintageGrain | FilterColorGradeKind::RetroCcd => {
-            painter.rect_stroke(
-                rect.shrink(6.0),
-                CornerRadius::same(4),
-                Stroke::new(1.2, tint),
-                StrokeKind::Inside,
-            );
-            painter.circle_filled(c, r * 0.85, Color32::from_rgba_unmultiplied(tr, tg, tb, 110));
-        }
-        FilterColorGradeKind::Early2000s | FilterColorGradeKind::FlashStudio => {
-            painter.circle_filled(c, r * 1.15, Color32::from_rgba_unmultiplied(tr, tg, tb, 115));
-            painter.circle_filled(c, r * 0.55, Color32::from_rgb(252, 240, 248));
-        }
-        FilterColorGradeKind::LowKeyStark | FilterColorGradeKind::VibrantPop => {
-            painter.circle_filled(c, r * 0.92, Color32::from_rgb(228, 198, 182));
-            painter.circle_stroke(c, r * 1.25, Stroke::new(1.6, tint));
-        }
-    }
-
-    painter.rect_filled(
-        Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 24.0), rect.max),
-        CornerRadius {
-            nw: 0,
-            ne: 0,
-            sw: 8,
-            se: 8,
-        },
-        Color32::from_rgba_unmultiplied(10, 10, 14, 72),
-    );
 }
 
 /// Renders live color-grade tint/vignette/contrast wash and `FLT` pill on the Player

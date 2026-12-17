@@ -27,7 +27,7 @@ use super::text_yours_ui::{
     fit_label_ellipsis, paint_brand_empty_space_panel, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta_with_caption, paint_favorites_empty_with_cta,
-    paint_panel_search_box, update_grid_scroll,
+    paint_panel_search_box, paint_vertical_scroll_fade, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -321,27 +321,17 @@ pub(super) fn show_stickers_left_tree(
             let footer_top = (sticky_row_top - 4.0).max(tree_rect.min.y);
             // Soft vertical alpha ramp above the sticky Shapes footer so clipped
             // scrolling category labels (e.g. Butterbear) fade cleanly into panel_bg.
-            let fade_h = 16.0_f32;
-            let fade_steps = 6usize;
-            let fade_start = (footer_top - fade_h).max(tree_rect.min.y);
-            if footer_top > fade_start {
-                let band_h = (footer_top - fade_start) / fade_steps as f32;
-                for step in 0..fade_steps {
-                    let t = (step as f32 + 0.5) / fade_steps as f32;
-                    let alpha = (t * t * 245.0).round().clamp(0.0, 245.0) as u8;
-                    let y0 = fade_start + band_h * step as f32;
-                    let y1 = (y0 + band_h + 0.5).min(footer_top);
-                    let band_r = Rect::from_min_max(
-                        Pos2::new(tree_rect.min.x, y0),
-                        Pos2::new(tree_rect.max.x, y1),
-                    );
-                    ui.painter().rect_filled(
-                        band_r,
-                        CornerRadius::ZERO,
-                        Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), alpha),
-                    );
-                }
-            }
+            let fade_start = (footer_top - 16.0).max(tree_rect.min.y);
+            paint_vertical_scroll_fade(
+                ui.painter(),
+                tree_rect.min.x,
+                tree_rect.max.x,
+                fade_start,
+                footer_top,
+                6,
+                245.0,
+                panel_bg,
+            );
             let footer_bg_r = Rect::from_min_max(
                 Pos2::new(tree_rect.min.x, footer_top),
                 tree_rect.max,
