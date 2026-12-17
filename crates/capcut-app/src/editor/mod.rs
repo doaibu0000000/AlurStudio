@@ -46,6 +46,7 @@ mod media_generate_ui;
 mod media_panel;
 mod playback;
 mod player;
+mod text_ai_avatar_ui;
 mod text_animation_ui;
 mod text_bubble_ui;
 mod text_effects_ui;
