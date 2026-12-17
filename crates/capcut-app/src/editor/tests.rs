@@ -11881,3 +11881,152 @@ fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
     });
     out.textures_delta.clear();
 }
+
+#[test]
+fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextBubbleGrid", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Switch to `Bubble` sub-tab (`index == 1` for `Text` clip).
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 330.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let bubble_subtab_pt = Pos2::new(panel_rect.center().x, body_top + 24.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, bubble_subtab_pt);
+    assert_eq!(st.text_inspector_subtab, 1);
+
+    // 1. Click card (0, 1) -> `Diary Note` (index 0) selects cleanly.
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let div_y = (body_top + 12.0 + 24.0 + 10.0).round();
+    let filter_y = (div_y + 10.0).round();
+    let grid_top = filter_y + 22.0 + 12.0;
+    let gap = 10.0;
+    let card_sz = ((right_x - left_x - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.2,
+        Pos2::new(left_x + card_sz + gap + card_sz * 0.5, grid_top + card_sz * 0.5),
+    );
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .bubble_style_index,
+        Some(0)
+    );
+
+    // 2. Open `All` filter dropdown (`#2B2B2E`) and select `Commercial`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(right_x - 20.0, filter_y + 11.0));
+    let flt_pop = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_bubble_filter_rect")))
+        .unwrap_or(Rect::NOTHING);
+    assert!(flt_pop.is_positive(), "All filter pill must open popup menu");
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.4,
+        Pos2::new(flt_pop.center().x, flt_pop.min.y + 4.0 + 27.0 + 13.0),
+    );
+    // In `Commercial` mode there is no Clear (`⊘`) slot at (0, 0); slot 0 is `Diary Note`, slot 3 is `Good Morning Cloud` (idx 3).
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        Pos2::new(left_x + 3.0 * (card_sz + gap) + card_sz * 0.5, grid_top + card_sz * 0.5),
+    );
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .bubble_style_index,
+        Some(3)
+    );
+
+    // 3. Clicking `Reset` in the bottom footer clears `bubble_style_index` back to None!
+    let footer_center_y = panel_rect.max.y - EditorLayoutMetrics::DETAILS_FOOTER_HEIGHT * 0.5;
+    let reset_btn_pt = Pos2::new(panel_rect.max.x - 12.0 - 32.0, footer_center_y);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, reset_btn_pt);
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .bubble_style_index,
+        None
+    );
+}
