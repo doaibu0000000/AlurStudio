@@ -18248,3 +18248,111 @@ fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     assert_eq!(st.caption_clips.len(), 2);
     assert_eq!(st.selected_text_clip().unwrap().text, "Gold metallic");
 }
+
+#[test]
+fn capcut_10_effects_left_tree_navigation_and_badges_work() {
+    use capcut_core::editor::{EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EffectsNav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Effects;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(
+        st.selected_effects_nav,
+        EffectsTreeSelection::GroupChild(
+            EffectsTreeGroup::VideoEffects,
+            EffectsTreeChild::VideoTrending
+        )
+    );
+    assert!(st.is_effects_group_expanded(EffectsTreeGroup::VideoEffects));
+    assert!(!st.is_effects_group_expanded(EffectsTreeGroup::BodyEffects));
+
+    let tab_bar_h = 51.0_f32;
+    let tree_x = panel_rect.min.x + 1.0 + 48.0;
+    let tree_top = panel_rect.min.y + tab_bar_h + 15.0;
+
+    // Click `Favorites` row (row 0 -> top + 12px)
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(tree_x, tree_top + 12.0));
+    assert_eq!(st.selected_effects_nav, EffectsTreeSelection::Favorites);
+
+    // Click `Magic cutout` child row after re-selecting `Video effects > Trending`
+    st.select_effects_child(EffectsTreeGroup::VideoEffects, EffectsTreeChild::VideoTrending);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(tree_x, tree_top + 7.0 * 32.0 + 12.0),
+    );
+    assert_eq!(
+        st.selected_effects_nav,
+        EffectsTreeSelection::GroupChild(
+            EffectsTreeGroup::VideoEffects,
+            EffectsTreeChild::VideoMagicCutout
+        )
+    );
+}
