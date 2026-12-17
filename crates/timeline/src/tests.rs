@@ -3311,4 +3311,21 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     style.text_effect_index = Some(2);
     style.reset_text_effect();
     assert_eq!(style.text_effect_index, None);
+
+    // `Text > Effects` Trending & Christmas catalog + search/commercial filters.
+    let trending = text_effects_matching(Some(TextEffectCategory::Trending), "", false);
+    assert!(trending.len() >= 8);
+    let xmas = text_effects_matching(Some(TextEffectCategory::Christmas), "", false);
+    assert!(xmas.len() >= 8);
+    let commercial_trending = text_effects_matching(Some(TextEffectCategory::Trending), "", true);
+    assert!(commercial_trending.iter().all(|(_, s)| s.commercial_free));
+    assert!(commercial_trending.len() < trending.len());
+    let search_fire = text_effects_matching(None, "magma", false);
+    assert_eq!(search_fire.len(), 1);
+    assert_eq!(search_fire[0].1.id, "trend_inferno_ember");
+
+    style.apply_text_effect(Some(trending[0].0));
+    assert_eq!(style.text_effect_index, Some(trending[0].0));
+    style.apply_text_effect(Some(9999));
+    assert_eq!(style.text_effect_index, None);
 }
