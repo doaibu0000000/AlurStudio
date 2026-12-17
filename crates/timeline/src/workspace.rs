@@ -9,6 +9,9 @@ use capcut_core::editor::{
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
 use crate::clip::{SavedTextPreset, TextOverlayKind, CaptionClip, CaptionStyle, TimelineClip};
+use crate::text_library::{
+    build_ai_font_from_prompt, default_brand_text_presets, BrandTextPreset, SavedAiFont,
+};
 use crate::tts::CustomTtsVoice;
 use crate::track::{
     audio_track_index, is_overlay_track_index, AudioTrackHeaderState, MainTrackHeaderState,
@@ -55,6 +58,16 @@ pub struct EditorWorkspaceState {
     pub text_inspector_subtab: usize,
     /// Presets saved via `Save as preset` in Text/Caption Inspector.
     pub text_presets: Vec<SavedTextPreset>,
+    /// Starred `Text effects` preset IDs displayed inside `Text > Yours > Favorites`.
+    pub favorite_text_effect_ids: HashSet<String>,
+    /// Starred `Text template` preset IDs displayed inside `Text > Yours > Favorites`.
+    pub favorite_text_template_ids: HashSet<String>,
+    /// User-generated custom AI fonts (`Generate AI font`) listed inside `Text > Yours > AI fonts`.
+    pub saved_ai_fonts: Vec<SavedAiFont>,
+    pub next_saved_ai_font_id: u64,
+    /// Active Brand Space display title and read-only Brand Kit text presets inside `Text > Yours > Presets`.
+    pub brand_space_name: String,
+    pub brand_text_presets: Vec<BrandTextPreset>,
     /// Starred built-in `Text to speech` voice preset IDs.
     pub favorite_tts_voice_ids: HashSet<String>,
     /// User-created custom voices (`Custom voices` tab, 10s+ audio sample).
@@ -245,6 +258,12 @@ impl EditorWorkspaceState {
             text_inspector_tab: 0,
             text_inspector_subtab: 0,
             text_presets: Vec::new(),
+            favorite_text_effect_ids: HashSet::new(),
+            favorite_text_template_ids: HashSet::new(),
+            saved_ai_fonts: Vec::new(),
+            next_saved_ai_font_id: 1,
+            brand_space_name: "Personal brand space".to_owned(),
+            brand_text_presets: default_brand_text_presets(),
             favorite_tts_voice_ids: HashSet::new(),
             custom_tts_voices: Vec::new(),
             next_custom_tts_voice_id: 1,
@@ -2192,6 +2211,53 @@ impl EditorWorkspaceState {
         let before = self.custom_ai_avatars.len();
         self.custom_ai_avatars.retain(|a| a.id != id);
         self.custom_ai_avatars.len() < before
+    }
+
+    fn toggle_favorite_id(set: &mut HashSet<String>, id: &str) -> bool {
+        if set.contains(id) {
+            set.remove(id);
+            false
+        } else {
+            set.insert(id.to_owned());
+            true
+        }
+    }
+
+    /// Toggles `★` favorite state for a `Text effects` preset ID (`Text > Yours > Favorites`).
+    pub fn toggle_favorite_text_effect(&mut self, effect_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_text_effect_ids, effect_id)
+    }
+
+    #[must_use]
+    pub fn is_text_effect_favorite(&self, effect_id: &str) -> bool {
+        self.favorite_text_effect_ids.contains(effect_id)
+    }
+
+    /// Toggles `★` favorite state for a `Text template` preset ID (`Text > Yours > Favorites`).
+    pub fn toggle_favorite_text_template(&mut self, template_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_text_template_ids, template_id)
+    }
+
+    #[must_use]
+    pub fn is_text_template_favorite(&self, template_id: &str) -> bool {
+        self.favorite_text_template_ids.contains(template_id)
+    }
+
+    /// Registers a generated AI font entry inside `Text > Yours > AI fonts`.
+    pub fn add_saved_ai_font(&mut self, prompt: &str, created_label: String) -> String {
+        let idx = self.next_saved_ai_font_id;
+        self.next_saved_ai_font_id += 1;
+        let id = format!("ai_font_{idx}");
+        let entry = build_ai_font_from_prompt(id.clone(), prompt, created_label);
+        self.saved_ai_fonts.push(entry);
+        id
+    }
+
+    /// Removes a generated AI font entry by `id`.
+    pub fn remove_saved_ai_font(&mut self, id: &str) -> bool {
+        let before = self.saved_ai_fonts.len();
+        self.saved_ai_fonts.retain(|f| f.id != id);
+        self.saved_ai_fonts.len() < before
     }
 }
 

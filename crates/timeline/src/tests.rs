@@ -3616,4 +3616,29 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(ws_av.custom_ai_avatars[0].source, CustomAiAvatarSource::Photo);
     assert!(ws_av.remove_custom_ai_avatar(&cav));
     assert!(ws_av.custom_ai_avatars.is_empty());
+
+    // `Text > Yours` Favorites, Text template catalog, Brand presets, and Saved AI fonts CRUD.
+    assert!(TEXT_TEMPLATE_PRESETS.len() >= 10);
+    assert!(find_text_template("tpl_headline_pop").is_some());
+    assert!(!filter_text_templates(Some(TextTemplateCategory::Title), false).is_empty());
+    assert!(filter_text_templates(None, true).iter().all(|t| t.commercial_free));
+    assert!(!filter_text_effects_for_tree_child(capcut_core::editor::TextTreeChild::EffectsNeon).is_empty());
+
+    assert!(ws_av.toggle_favorite_text_effect("trend_gold_sparkle"));
+    assert!(ws_av.is_text_effect_favorite("trend_gold_sparkle"));
+    assert!(!ws_av.toggle_favorite_text_effect("trend_gold_sparkle"));
+
+    assert!(ws_av.toggle_favorite_text_template("tpl_headline_pop"));
+    assert!(ws_av.is_text_template_favorite("tpl_headline_pop"));
+    assert!(!ws_av.toggle_favorite_text_template("tpl_headline_pop"));
+
+    assert_eq!(ws_av.brand_text_presets.len(), 2);
+    assert_eq!(ws_av.brand_text_presets[0].name, "brand_text_1");
+    assert_eq!(ws_av.brand_text_presets[1].name, "brand_text_2");
+
+    let fid = ws_av.add_saved_ai_font("Neon cyber 3D chrome", "12:00:00".to_owned());
+    assert_eq!(ws_av.saved_ai_fonts.len(), 1);
+    assert_eq!(ws_av.saved_ai_fonts[0].effect_id.as_deref(), Some("trend_neon_chrome"));
+    assert!(ws_av.remove_saved_ai_font(&fid));
+    assert!(ws_av.saved_ai_fonts.is_empty());
 }
