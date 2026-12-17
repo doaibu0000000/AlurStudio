@@ -4125,3 +4125,18 @@ fn transitions_workspace_navigation_favorites_apply_duration_and_undo_work() {
         .in_transition
         .is_some());
 }
+
+#[test]
+fn primary_filter_catalog_covers_featured_through_cool_filter() {
+    use capcut_core::editor::FilterTreeChild;
+
+    let featured = crate::primary_filters_for_category(FilterTreeChild::Featured);
+    assert_eq!(featured[0].title, "Aqua Film");
+    assert!(featured.iter().any(|f| f.title == "Fresh Morning"));
+    assert!(featured.iter().any(|f| f.title == "Low-Key Stark"));
+
+    let tools = crate::primary_filters_for_category(FilterTreeChild::Tools);
+    assert!(tools.iter().any(|f| f.title == "4K"));
+    assert!(tools.iter().any(|f| f.title == "Opti-clear"));
+    assert!(tools.iter().any(|f| f.title == "Backlight Fix"));
+}
