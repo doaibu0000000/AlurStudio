@@ -17987,6 +17987,137 @@ fn capcut_10_stickers_ai_generated_showcase_adjust_and_generate_works() {
 }
 
 #[test]
+fn capcut_10_stickers_tab_full_categories_shapes_giphy_ai_and_favorites_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerFullE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+    let initial_credits = st.credits_balance;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (content_min_y + 10.0).round();
+    let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+
+    // 1. Default `Stickers > Trending`: star first card & insert onto overlay track.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let cat_body_top = (top_y + 52.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(left_x + card_size - 35.0, cat_body_top + card_size - 13.0));
+    assert!(st.is_sticker_favorite("stk_equalizer_bars"));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(left_x + card_size - 13.0, cat_body_top + card_size - 13.0));
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 1);
+
+    // 2. `Yours > Favorites` displays the starred sticker & Brand stickers opens No access modal.
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Yours,
+        capcut_core::editor::StickerTreeChild::Favorites,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Yours,
+        capcut_core::editor::StickerTreeChild::BrandStickers,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, Pos2::new(panel_rect.max.x - 24.0, content_min_y + 20.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.45, Pos2::new(screen.center().x, screen.center().y + 61.0));
+
+    // 3. `Shapes` leaf: add Square PNG overlay at playhead -> auto-stacks onto overlay track 2!
+    st.click_sticker_group(capcut_core::editor::StickerTreeGroup::Shapes);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let shape_body_top = (content_min_y + 12.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, Pos2::new(left_x + card_size - 13.0, shape_body_top + card_size - 13.0));
+    assert_eq!(st.timeline_clips.len(), 2);
+    assert_eq!(st.timeline_clips[1].track_index, 2);
+
+    // 4. `GIPHY > GIFs`: add Applause Clap PNG overlay onto overlay track 3!
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Giphy,
+        capcut_core::editor::StickerTreeChild::GiphyGifs,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, vec![]);
+    let giphy_body_top = (top_y + 34.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.65, Pos2::new(left_x + card_size - 13.0, giphy_body_top + card_size - 13.0));
+    assert_eq!(st.timeline_clips.len(), 3);
+    assert_eq!(st.timeline_clips[2].track_index, 3);
+
+    // 5. `Stickers > AI generated`: Showcase + Generate deducts 4 credits & stacks overlay track 4!
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Stickers,
+        capcut_core::editor::StickerTreeChild::StickersAiGenerated,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.75, Pos2::new(right_x - 50.0, top_y + 64.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(right_x - 50.0, top_y + 178.0));
+    assert_eq!(st.generated_stickers.len(), 1);
+    assert_eq!(st.credits_balance, initial_credits - 4);
+    assert_eq!(st.timeline_clips.len(), 4);
+    assert_eq!(st.timeline_clips[3].track_index, 4);
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
