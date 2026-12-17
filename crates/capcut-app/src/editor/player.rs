@@ -1712,7 +1712,7 @@ fn paint_centered_caption_line(
             char_spacing_px,
         );
         draw_galley_at(sh_gal, local_pos + base_off);
-    } else if !style.background_enabled {
+    } else if !style.background_enabled && style.bubble_style_index.is_none() {
         let ambient = layout_caption_line(
             painter,
             line,
@@ -2095,8 +2095,14 @@ pub(super) fn resolve_active_caption_box_layouts(
             .max(24.0);
         let content_h = (p_h + bi_gap + b_h).max(14.0);
 
-        let box_w = content_w + 14.0;
-        let box_h = content_h + 8.0;
+        let has_bubble = style
+            .bubble_style_index
+            .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i))
+            .is_some();
+        let pad_x = if has_bubble { 26.0 * scale } else { 14.0 };
+        let pad_y = if has_bubble { 18.0 * scale } else { 8.0 };
+        let box_w = content_w + pad_x;
+        let box_h = content_h + pad_y;
         let center_x = frame_rect.center().x + pos_offset_norm[0] * frame_rect.width();
         let raw_center_y =
             frame_rect.min.y + frame_rect.height() * default_y_frac + pos_offset_norm[1] * frame_rect.height();
@@ -2720,13 +2726,47 @@ fn paint_player_caption_overlay(
             0.0
         };
         if opacity_mul > 0.001 {
-            let mut cursor_y = (layout.draw_rect.min.y + 4.0).round();
+            let active_bubble = layout
+                .style
+                .bubble_style_index
+                .and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i));
+            let top_pad = if active_bubble.is_some() {
+                (9.0 * layout.scale).round()
+            } else {
+                4.0
+            };
+            let mut cursor_y = (layout.draw_rect.min.y + top_pad).round();
             let cx = layout.draw_rect.center().x;
-            let box_left_x = layout.draw_rect.min.x + 7.0;
-            let box_right_x = layout.draw_rect.max.x - 7.0;
+            let side_pad = if active_bubble.is_some() {
+                (13.0 * layout.scale).round()
+            } else {
+                7.0
+            };
+            let box_left_x = layout.draw_rect.min.x + side_pad;
+            let box_right_x = layout.draw_rect.max.x - side_pad;
             let pivot = layout.geom.center;
             let rot_deg = layout.geom.rotation_deg;
-            let [cr, cg, cb, ca] = layout.style.color_rgba;
+
+            if let Some(spec) = active_bubble {
+                super::text_bubble_ui::paint_bubble_shape(
+                    painter,
+                    layout.draw_rect,
+                    spec,
+                    rot_deg,
+                    pivot,
+                    opacity_mul,
+                );
+            }
+
+            let [cr, cg, cb, ca] = match active_bubble {
+                Some(spec)
+                    if layout.style.color_rgba == [255, 255, 255, 255]
+                        && layout.style.preset_style_index.is_none() =>
+                {
+                    spec.text_rgba
+                }
+                _ => layout.style.color_rgba,
+            };
             let primary_fill = Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
 
             if layout.style.background_enabled {
