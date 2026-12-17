@@ -846,16 +846,27 @@ pub(super) fn show_player_panel(
                 })
                 .flatten();
             let marquee_dragging = ui_state.timeline_marquee.as_ref().is_some_and(|m| m.active);
-            let (caption_consumed, caption_hovered_handle) = update_player_caption_edit_interaction(
+            let txt_roi_consumed = super::text_tracking_ui::update_text_tracking_roi_interaction(
                 ui,
                 canvas_rect,
                 base_rect,
                 display_timeline_sample_secs,
-                minimap_rect,
-                marquee_dragging,
                 state,
-                ui_state,
             );
+            let (caption_consumed, caption_hovered_handle) = if txt_roi_consumed {
+                (true, None)
+            } else {
+                update_player_caption_edit_interaction(
+                    ui,
+                    canvas_rect,
+                    base_rect,
+                    display_timeline_sample_secs,
+                    minimap_rect,
+                    marquee_dragging,
+                    state,
+                    ui_state,
+                )
+            };
             let basic_fx_consumed = if caption_consumed {
                 ui_state.basic_fx_gizmo_drag = None;
                 false
@@ -958,6 +969,14 @@ pub(super) fn show_player_panel(
                 editor_icons,
                 cleartype_text,
                 marquee_dragging,
+            );
+            super::text_tracking_ui::paint_text_tracking_roi_overlay(
+                ui,
+                &canvas_painter,
+                base_rect,
+                display_timeline_sample_secs,
+                state,
+                cleartype_text,
             );
 
             // CapCut 10.0 `EditControl.qml` + `EditPanel.qml`: cyan alignment snap guides,
