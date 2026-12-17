@@ -22357,3 +22357,162 @@ fn capcut_10_stickers_empty_search_recovery_and_zero_credit_guard_work() {
     assert!(st.generated_stickers.is_empty());
     assert_eq!(st.credits_balance, 0);
 }
+
+#[test]
+fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickersAuditE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.brand_space_name = "doa ibu778 ruang".to_owned();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (content_min_y + 10.0).round();
+    let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+    let body_top = (top_y + 52.0).round();
+
+    // 1. Default `Trending` card 1 (`Cat Heart Hands`, col=1, row=0) inserts onto track 1 with label & badge.
+    let card1_x = (left_x + card_size + 10.0).round();
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.1,
+        Pos2::new(card1_x + card_size - 13.0, body_top + card_size - 13.0),
+    );
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 1);
+    assert_eq!(st.timeline_clips[0].meta.custom_label.as_deref(), Some("Cat Heart Hands"));
+    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec!["Sticker: Cat Heart Hands"]);
+    assert!(st.is_sticker_downloaded("stk_cat_heart_hands"));
+
+    // 2. Sticky bottom `Shapes` pill opens Shapes view; clicking Square (`col=0, row=0`) stacks track 2.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(panel_rect.min.x + 44.0, panel_rect.max.y - 18.0));
+    assert_eq!(st.selected_sticker_nav, capcut_core::editor::StickerTreeSelection::Shapes);
+    let shapes_top = (content_min_y + 12.0).round();
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(left_x + card_size - 13.0, shapes_top + card_size - 13.0),
+    );
+    assert_eq!(st.timeline_clips.len(), 2);
+    assert_eq!(st.timeline_clips[1].track_index, 2);
+    assert_eq!(st.timeline_clips[1].active_effect_badges(), vec!["Sticker: Square"]);
+
+    // 3. Switch to `Christmas`, type search "panah", then clear via `×` button in search box.
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Stickers,
+        capcut_core::editor::StickerTreeChild::StickersChristmas,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.45, Pos2::new(left_x + 48.0, top_y + 12.0));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![egui::Event::Text("panah".to_owned())]);
+    let st_id = super::stickers_panel_ui::stickers_ui_state_id();
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<super::stickers_panel_ui::StickersUiState>(st_id))
+            .unwrap()
+            .cat_search,
+        "panah"
+    );
+    let flt_left = right_x - 30.0;
+    let search_right = flt_left - 6.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(search_right - 12.0, top_y + 12.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<super::stickers_panel_ui::StickersUiState>(st_id))
+            .unwrap()
+            .cat_search
+            .is_empty()
+    );
+
+    // 4. `GIPHY > Stickers` card 3 (`Curved Red Arrow`, col=0, row=1) stacks onto track 3, then Undo/Redo.
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Giphy,
+        capcut_core::editor::StickerTreeChild::GiphyStickers,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    let giphy_top = (top_y + 34.0).round();
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.8,
+        Pos2::new(left_x + card_size - 13.0, giphy_top + card_size + 10.0 + card_size - 13.0),
+    );
+    assert_eq!(st.timeline_clips.len(), 3);
+    assert_eq!(st.timeline_clips[2].track_index, 3);
+    assert_eq!(st.timeline_clips[2].active_effect_badges(), vec!["Sticker: Curved Red Arrow"]);
+
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 2);
+    assert!(st.redo_timeline());
+    assert_eq!(st.timeline_clips.len(), 3);
+}
