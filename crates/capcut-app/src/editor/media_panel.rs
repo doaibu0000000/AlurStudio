@@ -6170,6 +6170,20 @@ pub(super) fn show_text_panel_content(
                 now,
             );
         }
+        TextTreeSelection::GroupChild(TextTreeGroup::TextEffects | TextTreeGroup::TextTemplate, child) => {
+            super::text_yours_ui::show_text_left_effects_or_template_panel(
+                ui,
+                content_rect,
+                child,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
         other => {
             let heading = format!("Text · {}", other.display_label());
             cleartype_text.paint_center_w(

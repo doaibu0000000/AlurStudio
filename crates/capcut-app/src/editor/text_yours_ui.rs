@@ -8,7 +8,8 @@ use eframe::egui::{
 };
 use timeline::{
     CaptionClip, DEFAULT_TEXT_DURATION_SECS, EditorWorkspaceState, TEXT_EFFECT_PRESETS,
-    TextEffectSpec, TextTemplateSpec, filter_text_templates, find_text_effect_index_by_id,
+    TextEffectSpec, TextTemplateCategory, TextTemplateSpec, filter_text_effects_for_tree_child,
+    filter_text_templates, find_text_effect_index_by_id,
 };
 
 use crate::app::rgb;
@@ -32,6 +33,7 @@ pub(super) struct TextYoursUiState {
     pub commercial_only: bool,
     pub filter_popup_open: bool,
     pub scroll_y: f32,
+    pub gallery_scroll_y: f32,
 }
 
 /// Temp storage ID for `TextYoursUiState` (used by editor & deterministic UI tests).
@@ -107,37 +109,7 @@ pub(super) fn show_text_yours_favorites_panel(
         yst.filter_popup_open = false;
     }
 
-    let flt_r = Rect::from_min_size(Pos2::new((right_x - 38.0).round(), top_y), Vec2::new(38.0, 24.0));
-    let flt_resp = ui.interact(flt_r, egui::Id::NULL.with("ed_txt_fav_filter_btn"), Sense::click());
-    if flt_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let flt_bg = if yst.filter_popup_open || yst.commercial_only {
-        Color32::from_rgb(0x42, 0x42, 0x48)
-    } else if flt_resp.hovered() {
-        Color32::from_rgb(0x36, 0x36, 0x3C)
-    } else {
-        Color32::from_rgb(0x28, 0x28, 0x2C)
-    };
-    ui.painter().rect_filled(flt_r, CornerRadius::same(6), flt_bg);
-    paint_filter_funnel_glyph(
-        ui.painter(),
-        Pos2::new(flt_r.min.x + 12.0, flt_r.center().y),
-        if yst.commercial_only {
-            rgb(EditorPalette::BRAND_CYAN)
-        } else {
-            Color32::from_rgb(0xD4, 0xD4, 0xDC)
-        },
-    );
-    paint_drawer_chevron(
-        ui.painter(),
-        Pos2::new(flt_r.max.x - 10.0, flt_r.center().y),
-        yst.filter_popup_open,
-        Color32::from_rgb(0xB8, 0xB8, 0xC2),
-    );
-    if flt_resp.clicked() {
-        yst.filter_popup_open = !yst.filter_popup_open;
-    }
+    let flt_r = paint_commercial_filter_button(ui, right_x, top_y, &mut yst);
 
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 32.0).round()),
@@ -750,4 +722,135 @@ pub(super) fn paint_text_template_gallery_grid(
             ui_state.show_toast(format!("Applied template \"{}\"", spec.name), now);
         }
     }
+}
+
+fn paint_commercial_filter_button(
+    ui: &mut egui::Ui,
+    right_x: f32,
+    top_y: f32,
+    yst: &mut TextYoursUiState,
+) -> Rect {
+    let flt_r = Rect::from_min_size(Pos2::new((right_x - 38.0).round(), top_y), Vec2::new(38.0, 24.0));
+    let flt_resp = ui.interact(flt_r, egui::Id::NULL.with("ed_txt_fav_filter_btn"), Sense::click());
+    if flt_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let flt_bg = if yst.filter_popup_open || yst.commercial_only {
+        Color32::from_rgb(0x42, 0x42, 0x48)
+    } else if flt_resp.hovered() {
+        Color32::from_rgb(0x36, 0x36, 0x3C)
+    } else {
+        Color32::from_rgb(0x28, 0x28, 0x2C)
+    };
+    ui.painter().rect_filled(flt_r, CornerRadius::same(6), flt_bg);
+    paint_filter_funnel_glyph(
+        ui.painter(),
+        Pos2::new(flt_r.min.x + 12.0, flt_r.center().y),
+        if yst.commercial_only {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0xD4, 0xD4, 0xDC)
+        },
+    );
+    paint_drawer_chevron(
+        ui.painter(),
+        Pos2::new(flt_r.max.x - 10.0, flt_r.center().y),
+        yst.filter_popup_open,
+        Color32::from_rgb(0xB8, 0xB8, 0xC2),
+    );
+    if flt_resp.clicked() {
+        yst.filter_popup_open = !yst.filter_popup_open;
+    }
+    flt_r
+}
+
+/// Renders populated left-sidebar `Text > Text effects` or `Text > Text template` galleries
+/// with `★` star buttons synced to `Text > Yours > Favorites`, `+` Add-to-track, and `Commercial` filter.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_text_left_effects_or_template_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    child: TextTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = text_yours_ui_state_id();
+    let mut yst = ui
+        .ctx()
+        .data(|d| d.get_temp::<TextYoursUiState>(st_id))
+        .unwrap_or_default();
+
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, top_y + 12.0),
+        child.label(),
+        11.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        panel_bg,
+    );
+    let flt_r = paint_commercial_filter_button(ui, right_x, top_y, &mut yst);
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 32.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 80.0)),
+    );
+
+    if let Some(tpl_cat) = TextTemplateCategory::from_tree_child(child) {
+        let items = filter_text_templates(Some(tpl_cat), yst.commercial_only);
+        paint_text_template_gallery_grid(
+            ui,
+            body_r,
+            &items,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            &mut yst.gallery_scroll_y,
+            "ed_txt_left_tpl",
+        );
+    } else {
+        let items: Vec<(usize, &'static TextEffectSpec)> = filter_text_effects_for_tree_child(child)
+            .into_iter()
+            .filter(|(_, s)| !yst.commercial_only || s.commercial_free)
+            .collect();
+        let fallback;
+        let show_items = if items.is_empty() && !yst.commercial_only {
+            fallback = TEXT_EFFECT_PRESETS.iter().enumerate().take(6).collect::<Vec<_>>();
+            &fallback[..]
+        } else {
+            &items[..]
+        };
+        paint_text_effect_gallery_grid(
+            ui,
+            body_r,
+            show_items,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            &mut yst.gallery_scroll_y,
+            "ed_txt_left_fx",
+        );
+    }
+
+    if yst.filter_popup_open {
+        paint_favorites_filter_popup(ui.ctx(), flt_r, &mut yst, cleartype_text);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }
