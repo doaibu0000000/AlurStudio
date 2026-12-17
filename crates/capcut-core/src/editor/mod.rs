@@ -166,4 +166,18 @@ mod tests {
         assert!(!TemplateDurationFilter::Sec0To15.matches_duration_secs(24.0));
         assert!(TemplateDurationFilter::Over3Min.matches_duration_secs(195.0));
     }
+
+    #[test]
+    fn ai_avatar_panel_tree_items_and_pro_badges_match_capcut_10() {
+        assert_eq!(AiAvatarTreeItem::ALL.len(), 6);
+        assert_eq!(AiAvatarTreeItem::default(), AiAvatarTreeItem::AvatarLibrary);
+        assert!(!AiAvatarTreeItem::AvatarLibrary.is_pro());
+        assert!(AiAvatarTreeItem::PhotoToAvatar.is_pro());
+        assert!(AiAvatarTreeItem::VideoToAvatar.is_pro());
+        assert!(AiAvatarTreeItem::FashionModel.is_pro());
+        assert!(AiAvatarTreeItem::VideoTranslator.is_pro());
+        assert!(AiAvatarTreeItem::AiDialogueScene.is_pro());
+        assert_eq!(AiAvatarTreeItem::FashionModel.label(), "Fashion model");
+        assert_eq!(AiAvatarTreeItem::AiDialogueScene.label(), "AI dialogue scene");
+    }
 }

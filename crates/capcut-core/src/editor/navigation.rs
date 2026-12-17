@@ -1888,3 +1888,46 @@ impl TemplateDurationFilter {
         }
     }
 }
+
+/// Left sidebar navigation entries inside CapCut 10.0 Panel 1 `AI avatar` tab
+/// (`Avatar library`, `Photo to avatar`, `Video to avatar`, `Fashion model`,
+/// `Video translator`, `AI dialogue scene`) observed in `vid_722`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AiAvatarTreeItem {
+    #[default]
+    AvatarLibrary,
+    PhotoToAvatar,
+    VideoToAvatar,
+    FashionModel,
+    VideoTranslator,
+    AiDialogueScene,
+}
+
+impl AiAvatarTreeItem {
+    pub const ALL: [Self; 6] = [
+        Self::AvatarLibrary,
+        Self::PhotoToAvatar,
+        Self::VideoToAvatar,
+        Self::FashionModel,
+        Self::VideoTranslator,
+        Self::AiDialogueScene,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AvatarLibrary => "Avatar library",
+            Self::PhotoToAvatar => "Photo to avatar",
+            Self::VideoToAvatar => "Video to avatar",
+            Self::FashionModel => "Fashion model",
+            Self::VideoTranslator => "Video translator",
+            Self::AiDialogueScene => "AI dialogue scene",
+        }
+    }
+
+    /// Returns `true` when CapCut 10.0 shows the corner `Pro` diamond badge on this nav item.
+    #[must_use]
+    pub const fn is_pro(self) -> bool {
+        !matches!(self, Self::AvatarLibrary)
+    }
+}
