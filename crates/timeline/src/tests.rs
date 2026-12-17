@@ -3376,4 +3376,16 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(find_text_animation("in_glitter_unfurl").is_some());
     assert!(find_text_animation("in_left_slide_in").is_some());
     assert!(find_text_animation("in_heart_hoop_in").is_some());
+
+    // Verify all 3 `Animation` categories (`In`, `Out`, `Loop`) have unique IDs and full presets.
+    let mut anim_ids = std::collections::HashSet::new();
+    for spec in TEXT_ANIMATION_PRESETS {
+        assert!(anim_ids.insert(spec.id), "duplicate TextAnimationSpec id: {}", spec.id);
+    }
+    assert!(text_animations_matching(TextAnimationKind::Out, "", false).len() >= 16);
+    assert!(text_animations_matching(TextAnimationKind::Loop, "", false).len() >= 16);
+    style.apply_text_animation(TextAnimationKind::Out, Some("out_fade_out"));
+    style.apply_text_animation(TextAnimationKind::Loop, Some("loop_swing"));
+    assert_eq!(style.active_text_animation_id(TextAnimationKind::Out), Some("out_fade_out"));
+    assert_eq!(style.active_text_animation_id(TextAnimationKind::Loop), Some("loop_swing"));
 }
