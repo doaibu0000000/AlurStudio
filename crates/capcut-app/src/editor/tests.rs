@@ -10359,3 +10359,56 @@ fn two_hour_4000_captions_timeline_lod_coalescing_and_zoomed_in_culling() {
         "4,000-caption LOD + drag target + zoomed culling took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn player_default_text_overlay_renders_centered_at_font_size_15_isolated_from_captions() {
+    use super::player::resolve_active_caption_box_layouts;
+
+    let ctx = egui::Context::default();
+    let mut st = EditorWorkspaceState::new_project("PlayerDefaultText", "C:/Drafts");
+    // Caption subtitle at bottom-third (`font_size = 10`).
+    st.apply_generated_captions(
+        vec![::timeline::CaptionClip {
+            id: 0,
+            lane_index: 0,
+            start_secs: 0.0,
+            end_secs: 3.0,
+            text: "Subtitle line".to_owned(),
+            ..Default::default()
+        }],
+        false,
+    );
+    // Default text overlay centered (`font_size = 15`, `underline = true`, `italic = true`).
+    let tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.underline = true;
+        ts.italic = true;
+    }
+
+    let frame_rect = Rect::from_min_size(Pos2::new(720.0, 80.0), Vec2::new(500.0, 280.0));
+    let mut layouts = Vec::new();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0))),
+            ..Default::default()
+        },
+        |ui| {
+            layouts = resolve_active_caption_box_layouts(ui.painter(), frame_rect, 1.0, &st);
+        },
+    )
+    .textures_delta
+    .clear();
+
+    assert_eq!(layouts.len(), 2);
+    let cap = layouts.iter().find(|l| !l.is_text_overlay).unwrap();
+    let txt = layouts.iter().find(|l| l.clip_id == tid).unwrap();
+    assert!(txt.is_text_overlay);
+    assert!((txt.default_y_frac - 0.50).abs() < 1e-5);
+    assert!((txt.draw_rect.center().y - frame_rect.center().y).abs() <= 1.5);
+    assert!(txt.font_id.size > cap.font_id.size, "Default text (15) must render larger than Caption (10)");
+    assert!(txt.underline && txt.italic);
+    assert!(!cap.underline && !cap.italic);
+}
