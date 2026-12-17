@@ -1619,8 +1619,12 @@ fn paint_centered_caption_line(
     alignment: ::timeline::CaptionTextAlignment,
     box_left_x: f32,
     box_right_x: f32,
+    style: &::timeline::CaptionStyle,
+    opacity_mul: f32,
 ) -> Vec2 {
-    let fg_galley = layout_caption_line(painter, line, font_id, fill, italic, char_spacing_px);
+    let mod_alpha = |a: u8| -> u8 { ((a as f32) * opacity_mul).round().clamp(0.0, 255.0) as u8 };
+    let eff_fill = Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), mod_alpha(fill.a()));
+    let fg_galley = layout_caption_line(painter, line, font_id, eff_fill, italic, char_spacing_px);
     let sz = fg_galley.size();
     let aligned_x = match alignment {
         ::timeline::CaptionTextAlignment::Left => box_left_x,
@@ -1628,76 +1632,132 @@ fn paint_centered_caption_line(
         _ => center_x - sz.x * 0.5,
     };
     let local_pos = Pos2::new(aligned_x.round(), y.round());
-    let ambient = layout_caption_line(
-        painter,
-        line,
-        font_id,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 18),
-        italic,
-        char_spacing_px,
-    );
-    let drop_near = layout_caption_line(
-        painter,
-        line,
-        font_id,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 44),
-        italic,
-        char_spacing_px,
-    );
-    let drop_far = layout_caption_line(
-        painter,
-        line,
-        font_id,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 22),
-        italic,
-        char_spacing_px,
-    );
 
-    if rotation_deg.abs() < 1e-4 {
-        for (dx, dy) in [(-1.4, -0.6), (1.4, -0.6), (-1.4, 1.4), (1.4, 1.4)] {
-            painter.galley(local_pos + Vec2::new(dx, dy), ambient.clone(), Color32::TRANSPARENT);
+    let is_rot = rotation_deg.abs() >= 1e-4;
+    let angle = rotation_deg.to_radians();
+    let (s, c) = angle.sin_cos();
+    let rot_pt = |p: Pos2| -> Pos2 {
+        if !is_rot {
+            return p;
         }
-        painter.galley(local_pos + Vec2::new(0.0, 1.1), drop_near, Color32::TRANSPARENT);
-        painter.galley(local_pos + Vec2::new(0.0, 2.2), drop_far, Color32::TRANSPARENT);
-        painter.galley(local_pos, fg_galley, Color32::TRANSPARENT);
-        if underline {
-            let uy = (local_pos.y + sz.y - 1.5).round();
-            painter.line_segment(
-                [Pos2::new(local_pos.x, uy), Pos2::new(local_pos.x + sz.x, uy)],
-                Stroke::new(1.2, fill),
-            );
-        }
-    } else {
-        let angle = rotation_deg.to_radians();
-        let (s, c) = angle.sin_cos();
-        let rot_pt = |p: Pos2| -> Pos2 {
-            let d = p - pivot_center;
-            Pos2::new(
-                pivot_center.x + d.x * c - d.y * s,
-                pivot_center.y + d.x * s + d.y * c,
-            )
-        };
-        let draw_rot = |galley: std::sync::Arc<egui::Galley>, p: Pos2| {
+        let d = p - pivot_center;
+        Pos2::new(
+            pivot_center.x + d.x * c - d.y * s,
+            pivot_center.y + d.x * s + d.y * c,
+        )
+    };
+    let draw_galley_at = |galley: std::sync::Arc<egui::Galley>, p: Pos2| {
+        if !is_rot {
+            painter.galley(p, galley, Color32::TRANSPARENT);
+        } else {
             let shape = egui::epaint::TextShape::new(rot_pt(p), galley, Color32::TRANSPARENT)
                 .with_angle(angle);
             painter.add(egui::Shape::Text(shape));
-        };
+        }
+    };
+
+    if style.glow_enabled {
+        let [gr, gg, gb, ga] = style.glow_color_rgba;
+        let glow_alpha = mod_alpha(((ga as f32) * (style.glow_intensity / 100.0) * 0.34).round() as u8);
+        let glow_col = Color32::from_rgba_unmultiplied(gr, gg, gb, glow_alpha);
+        let glow_galley = layout_caption_line(painter, line, font_id, glow_col, italic, char_spacing_px);
+        let r = (style.glow_range * 0.08 * (font_id.size / 18.0).clamp(0.7, 3.0)).clamp(1.2, 10.0);
+        for (dx, dy) in [
+            (-r, 0.0),
+            (r, 0.0),
+            (0.0, -r),
+            (0.0, r),
+            (-r * 0.7, -r * 0.7),
+            (r * 0.7, -r * 0.7),
+            (-r * 0.7, r * 0.7),
+            (r * 0.7, r * 0.7),
+        ] {
+            draw_galley_at(glow_galley.clone(), local_pos + Vec2::new(dx, dy));
+        }
+    } else if style.shadow_enabled {
+        let [sr, sg, sb, sa] = style.shadow_color_rgba;
+        let sh_a = mod_alpha(((sa as f32) * (style.shadow_opacity / 100.0)).round() as u8);
+        let rad = style.shadow_angle_deg.to_radians();
+        let dist = (style.shadow_distance * 0.16 * (font_id.size / 18.0).clamp(0.6, 3.0)).clamp(0.5, 24.0);
+        let base_off = Vec2::new(rad.cos() * dist, -rad.sin() * dist);
+        let blur = (style.shadow_blur * 0.06).clamp(0.0, 6.0);
+        if blur > 0.6 {
+            let pass_col = Color32::from_rgba_unmultiplied(sr, sg, sb, ((sh_a as f32) * 0.45) as u8);
+            let sg_gal = layout_caption_line(painter, line, font_id, pass_col, italic, char_spacing_px);
+            for (bx, by) in [(-blur, 0.0), (blur, 0.0), (0.0, -blur), (0.0, blur)] {
+                draw_galley_at(sg_gal.clone(), local_pos + base_off + Vec2::new(bx, by));
+            }
+        }
+        let sh_gal = layout_caption_line(
+            painter,
+            line,
+            font_id,
+            Color32::from_rgba_unmultiplied(sr, sg, sb, sh_a),
+            italic,
+            char_spacing_px,
+        );
+        draw_galley_at(sh_gal, local_pos + base_off);
+    } else if !style.background_enabled {
+        let ambient = layout_caption_line(
+            painter,
+            line,
+            font_id,
+            Color32::from_rgba_unmultiplied(0, 0, 0, mod_alpha(18)),
+            italic,
+            char_spacing_px,
+        );
+        let drop_near = layout_caption_line(
+            painter,
+            line,
+            font_id,
+            Color32::from_rgba_unmultiplied(0, 0, 0, mod_alpha(44)),
+            italic,
+            char_spacing_px,
+        );
+        let drop_far = layout_caption_line(
+            painter,
+            line,
+            font_id,
+            Color32::from_rgba_unmultiplied(0, 0, 0, mod_alpha(22)),
+            italic,
+            char_spacing_px,
+        );
         for (dx, dy) in [(-1.4, -0.6), (1.4, -0.6), (-1.4, 1.4), (1.4, 1.4)] {
-            draw_rot(ambient.clone(), local_pos + Vec2::new(dx, dy));
+            draw_galley_at(ambient.clone(), local_pos + Vec2::new(dx, dy));
         }
-        draw_rot(drop_near, local_pos + Vec2::new(0.0, 1.1));
-        draw_rot(drop_far, local_pos + Vec2::new(0.0, 2.2));
-        draw_rot(fg_galley, local_pos);
-        if underline {
-            let uy = local_pos.y + sz.y - 1.5;
-            painter.line_segment(
-                [
-                    rot_pt(Pos2::new(local_pos.x, uy)),
-                    rot_pt(Pos2::new(local_pos.x + sz.x, uy)),
-                ],
-                Stroke::new(1.2, fill),
-            );
+        draw_galley_at(drop_near, local_pos + Vec2::new(0.0, 1.1));
+        draw_galley_at(drop_far, local_pos + Vec2::new(0.0, 2.2));
+    }
+
+    if style.stroke_enabled && style.stroke_thickness > 0.1 {
+        let [kr, kg, kb, ka] = style.stroke_color_rgba;
+        let st_col = Color32::from_rgba_unmultiplied(kr, kg, kb, mod_alpha(ka));
+        let st_gal = layout_caption_line(painter, line, font_id, st_col, italic, char_spacing_px);
+        let t = (style.stroke_thickness * 0.055 * (font_id.size / 18.0).clamp(0.7, 3.0)).clamp(0.8, 6.0);
+        for (dx, dy) in [
+            (-t, 0.0),
+            (t, 0.0),
+            (0.0, -t),
+            (0.0, t),
+            (-t * 0.72, -t * 0.72),
+            (t * 0.72, -t * 0.72),
+            (-t * 0.72, t * 0.72),
+            (t * 0.72, t * 0.72),
+        ] {
+            draw_galley_at(st_gal.clone(), local_pos + Vec2::new(dx, dy));
         }
+    }
+
+    draw_galley_at(fg_galley, local_pos);
+    if underline {
+        let uy = local_pos.y + sz.y - 1.5;
+        painter.line_segment(
+            [
+                rot_pt(Pos2::new(local_pos.x, uy)),
+                rot_pt(Pos2::new(local_pos.x + sz.x, uy)),
+            ],
+            Stroke::new(1.2, eff_fill),
+        );
     }
     sz
 }
@@ -2579,61 +2639,101 @@ fn paint_player_caption_overlay(
 
     // 2. Render all active caption & text overlay lines.
     for layout in &layouts {
-        let mut cursor_y = (layout.draw_rect.min.y + 4.0).round();
-        let cx = layout.draw_rect.center().x;
-        let box_left_x = layout.draw_rect.min.x + 7.0;
-        let box_right_x = layout.draw_rect.max.x - 7.0;
-        let pivot = layout.geom.center;
-        let rot_deg = layout.geom.rotation_deg;
-        let [cr, cg, cb, ca] = layout.style.color_rgba;
-        let primary_fill = Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
+        let opacity_mul = if layout.style.blend_enabled {
+            (layout.style.opacity / 100.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if opacity_mul > 0.001 {
+            let mut cursor_y = (layout.draw_rect.min.y + 4.0).round();
+            let cx = layout.draw_rect.center().x;
+            let box_left_x = layout.draw_rect.min.x + 7.0;
+            let box_right_x = layout.draw_rect.max.x - 7.0;
+            let pivot = layout.geom.center;
+            let rot_deg = layout.geom.rotation_deg;
+            let [cr, cg, cb, ca] = layout.style.color_rgba;
+            let primary_fill = Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
 
-        for (idx, line) in layout.primary_lines.iter().enumerate() {
-            let sz = paint_centered_caption_line(
-                painter,
-                line,
-                &layout.font_id,
-                cx,
-                cursor_y,
-                pivot,
-                rot_deg,
-                primary_fill,
-                layout.underline,
-                layout.italic,
-                layout.char_spacing_px,
-                layout.style.alignment,
-                box_left_x,
-                box_right_x,
-            );
-            if idx + 1 < layout.primary_lines.len() {
-                cursor_y += layout.line_pitch;
-            } else {
-                cursor_y += sz.y;
+            if layout.style.background_enabled {
+                let [br, bg, bb, ba] = layout.style.background_color_rgba;
+                let bg_alpha = ((ba as f32) * (layout.style.background_opacity / 100.0) * opacity_mul)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let plate_col = Color32::from_rgba_unmultiplied(br, bg, bb, bg_alpha);
+                let pad_x = (layout.style.background_padding_w * 0.25 * layout.scale).clamp(2.0, 24.0);
+                let pad_y = (layout.style.background_padding_h * 0.20 * layout.scale).clamp(1.0, 18.0);
+                let bg_rect = layout.draw_rect.expand2(Vec2::new(pad_x, pad_y));
+                let radius = (layout.style.background_radius * 0.35).clamp(0.0, 16.0);
+                if rot_deg.abs() < 1e-4 {
+                    painter.rect_filled(bg_rect, CornerRadius::same(radius.round() as u8), plate_col);
+                } else {
+                    let ang = rot_deg.to_radians();
+                    let (sa, ca_ang) = ang.sin_cos();
+                    let rot_c = |p: Pos2| {
+                        let d = p - pivot;
+                        Pos2::new(pivot.x + d.x * ca_ang - d.y * sa, pivot.y + d.x * sa + d.y * ca_ang)
+                    };
+                    let corners = vec![
+                        rot_c(bg_rect.left_top()),
+                        rot_c(bg_rect.right_top()),
+                        rot_c(bg_rect.right_bottom()),
+                        rot_c(bg_rect.left_bottom()),
+                    ];
+                    painter.add(egui::Shape::convex_polygon(corners, plate_col, Stroke::NONE));
+                }
             }
-        }
-        if !layout.bi_lines.is_empty() {
-            cursor_y += layout.bi_gap;
-            for (idx, line) in layout.bi_lines.iter().enumerate() {
+
+            for (idx, line) in layout.primary_lines.iter().enumerate() {
                 let sz = paint_centered_caption_line(
                     painter,
                     line,
-                    &layout.bi_font_id,
+                    &layout.font_id,
                     cx,
                     cursor_y,
                     pivot,
                     rot_deg,
-                    Color32::from_rgba_unmultiplied(0xEC, 0xF0, 0xF5, ca),
-                    false,
+                    primary_fill,
+                    layout.underline,
                     layout.italic,
-                    layout.char_spacing_px * 0.84,
+                    layout.char_spacing_px,
                     layout.style.alignment,
                     box_left_x,
                     box_right_x,
+                    &layout.style,
+                    opacity_mul,
                 );
-                if idx + 1 < layout.bi_lines.len() {
-                    cursor_y += layout.bi_pitch;
+                if idx + 1 < layout.primary_lines.len() {
+                    cursor_y += layout.line_pitch;
                 } else {
                     cursor_y += sz.y;
+                }
+            }
+            if !layout.bi_lines.is_empty() {
+                cursor_y += layout.bi_gap;
+                for (idx, line) in layout.bi_lines.iter().enumerate() {
+                    let sz = paint_centered_caption_line(
+                        painter,
+                        line,
+                        &layout.bi_font_id,
+                        cx,
+                        cursor_y,
+                        pivot,
+                        rot_deg,
+                        Color32::from_rgba_unmultiplied(0xEC, 0xF0, 0xF5, ca),
+                        false,
+                        layout.italic,
+                        layout.char_spacing_px * 0.84,
+                        layout.style.alignment,
+                        box_left_x,
+                        box_right_x,
+                        &layout.style,
+                        opacity_mul,
+                    );
+                    if idx + 1 < layout.bi_lines.len() {
+                        cursor_y += layout.bi_pitch;
+                    } else {
+                        cursor_y += sz.y;
+                    }
                 }
             }
         }

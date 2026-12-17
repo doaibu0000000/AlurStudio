@@ -11114,7 +11114,7 @@ fn capcut_10_text_basic_sticky_editor_color_spacing_and_alignment_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -220.0),
+                delta: Vec2::new(0.0, -165.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
@@ -11191,4 +11191,176 @@ fn capcut_10_text_basic_sticky_editor_color_spacing_and_alignment_work() {
             .alignment,
         ::timeline::CaptionTextAlignment::VerticalCenter
     );
+}
+
+#[test]
+fn capcut_10_text_basic_preset_styles_grid_and_render_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextPresetStylesGrid", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Tall panel so the full `Preset style` grid (`14` collapsed / `23` expanded) is directly visible after a scroll.
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 560.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    // Scroll slightly so `Preset style` + toggle chevron sit comfortably inside `scroll_rect`.
+    let scroll_pt = Pos2::new(panel_rect.center().x, panel_rect.min.y + 300.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        vec![
+            egui::Event::PointerMoved(scroll_pt),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -180.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    // Let egui's smooth-scroll easing finish before sampling settled geometry.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.15, vec![]);
+    let scroll_val = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let card_w = ((inner_w - 6.0 * 6.0 - 2.0) / 7.0).floor().clamp(28.0, 44.0);
+    let base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_val;
+    // Font (38) + Font size (51) + Pattern (38) + Case (38) + Color (38) + Char/Line (38) + Alignment (38) + div+hdr (35) = +314
+    let grid_y = base_y + 38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 35.0;
+
+    // 1. Click card 5 (`Yellow Comic`, col 5 row 0 -> spec idx 4) -> stroke enabled + yellow fill.
+    let card5_pt = Pos2::new(left_x + 5.0 * (card_w + 6.0) + card_w * 0.5, grid_y + 17.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, card5_pt);
+    let ts1 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(ts1.preset_style_index, Some(4));
+    assert!(ts1.stroke_enabled);
+    assert_eq!(ts1.color_rgba, [255, 234, 0, 255]);
+
+    // 2. Click expand chevron (`▾` below row 2: grid_h = 34 + 7 + 34 = 75 -> +4 +9 = +88) to expand all 23 cards.
+    let expand_id = egui::Id::NULL.with("ed_cap_preset_styles_expanded");
+    assert!(!ctx.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false));
+    let tog_pt = Pos2::new(left_x + inner_w * 0.5, grid_y + 75.0 + 4.0 + 9.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, tog_pt);
+    assert!(
+        ctx.data(|d| d.get_temp::<bool>(expand_id)).unwrap_or(false),
+        "Preset style chevron must expand full 4-row gallery"
+    );
+
+    // Scroll down after expanding so Row 3 (`Gold Glow`) sits cleanly inside `scroll_rect`.
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.35,
+        vec![
+            egui::Event::PointerMoved(scroll_pt),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -120.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.38, vec![]);
+    let scroll_after = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    let grid_y_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 + 20.0 - scroll_after
+        + (38.0 + 51.0 + 38.0 + 38.0 + 38.0 + 38.0 + 38.0 + 35.0);
+
+    // 3. Click card 22 (spec idx 21 = `Gold Glow`, row 3 col 1) -> glow enabled cleanly!
+    let card22_pt = Pos2::new(
+        left_x + 1.0 * (card_w + 6.0) + card_w * 0.5,
+        grid_y_after + 3.0 * (34.0 + 7.0) + 17.0,
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, card22_pt);
+    let ts2 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(ts2.preset_style_index, Some(21));
+    assert!(ts2.glow_enabled);
+    assert!(!ts2.stroke_enabled);
+
+    // 4. Click card 0 (`⊘` clear) -> resets preset_style_index to None and clears glow.
+    let clear_pt = Pos2::new(left_x + card_w * 0.5, grid_y_after + 17.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, clear_pt);
+    let ts3 = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(ts3.preset_style_index, None);
+    assert!(!ts3.glow_enabled);
 }
