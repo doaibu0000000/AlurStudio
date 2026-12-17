@@ -141,9 +141,9 @@ fn paint_stickers_group_row(
     }
     let is_group_active = state.is_sticker_group_active(group);
     let group_bg = if resp.hovered() {
-        Color32::from_rgb(0x45, 0x45, 0x48)
+        Color32::from_rgb(0x40, 0x40, 0x45)
     } else if is_group_active {
-        rgb(EditorPalette::TREE_ACTIVE_BG)
+        Color32::from_rgb(0x30, 0x30, 0x34)
     } else {
         rgb(EditorPalette::TREE_GROUP_BG)
     };
@@ -259,16 +259,14 @@ pub(super) fn show_stickers_left_tree(
                         if cresp.clicked() {
                             state.select_sticker_child(group, child);
                         }
-                        let cbg = if selected {
-                            let c = if cresp.hovered() {
-                                Color32::from_rgb(0x45, 0x45, 0x48)
+                        // CapCut 10.0 left tree keeps the selected child borderless on panel_bg
+                        // (pure cyan label without an opaque grey box) and only fills on hover.
+                        let cbg = if cresp.hovered() {
+                            let c = if selected {
+                                Color32::from_rgb(0x30, 0x30, 0x34)
                             } else {
-                                rgb(EditorPalette::TREE_ACTIVE_BG)
+                                Color32::from_rgb(0x28, 0x28, 0x2C)
                             };
-                            ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                            c
-                        } else if cresp.hovered() {
-                            let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
                             ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
                             c
                         } else {
@@ -314,8 +312,32 @@ pub(super) fn show_stickers_left_tree(
         });
 
         if shapes_docked {
+            let footer_top = (sticky_row_top - 4.0).max(tree_rect.min.y);
+            // Soft vertical alpha ramp above the sticky Shapes footer so clipped
+            // scrolling category labels (e.g. Butterbear) fade cleanly into panel_bg.
+            let fade_h = 16.0_f32;
+            let fade_steps = 6usize;
+            let fade_start = (footer_top - fade_h).max(tree_rect.min.y);
+            if footer_top > fade_start {
+                let band_h = (footer_top - fade_start) / fade_steps as f32;
+                for step in 0..fade_steps {
+                    let t = (step as f32 + 0.5) / fade_steps as f32;
+                    let alpha = (t * t * 245.0).round().clamp(0.0, 245.0) as u8;
+                    let y0 = fade_start + band_h * step as f32;
+                    let y1 = (y0 + band_h + 0.5).min(footer_top);
+                    let band_r = Rect::from_min_max(
+                        Pos2::new(tree_rect.min.x, y0),
+                        Pos2::new(tree_rect.max.x, y1),
+                    );
+                    ui.painter().rect_filled(
+                        band_r,
+                        CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), alpha),
+                    );
+                }
+            }
             let footer_bg_r = Rect::from_min_max(
-                Pos2::new(tree_rect.min.x, (sticky_row_top - 4.0).max(tree_rect.min.y)),
+                Pos2::new(tree_rect.min.x, footer_top),
                 tree_rect.max,
             );
             ui.painter().rect_filled(footer_bg_r, CornerRadius::ZERO, panel_bg);
