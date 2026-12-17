@@ -22,7 +22,7 @@ use super::sticker_raster::{
 };
 use super::text_effects_ui::paint_star_glyph;
 use super::text_yours_ui::{
-    paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
+    fit_label_ellipsis, paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
     paint_commercial_filter_popup, paint_favorites_empty_with_cta, paint_panel_search_box,
     update_grid_scroll,
 };
@@ -54,30 +54,6 @@ pub(super) struct StickersUiState {
 /// Temp storage ID for `StickersUiState` (used by editor & deterministic UI tests).
 pub(super) fn stickers_ui_state_id() -> egui::Id {
     egui::Id::NULL.with("ed_stickers_ui_state")
-}
-
-pub(super) fn fit_label_ellipsis(
-    ui: &egui::Ui,
-    cleartype_text: &mut ClearTypeTextCache,
-    raw: &str,
-    size: f32,
-    weight: CtWeight,
-    fg: Color32,
-    bg: Color32,
-    max_w: f32,
-) -> String {
-    if cleartype_text.measure_width(ui, raw, size, weight, fg, bg) <= max_w {
-        return raw.to_owned();
-    }
-    let mut out = String::new();
-    for ch in raw.chars() {
-        let cand = format!("{out}{ch}...");
-        if cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) > max_w {
-            break;
-        }
-        out.push(ch);
-    }
-    format!("{out}...")
 }
 
 /// Renders CapCut 10.0 Panel 1 `Stickers` left navigation tree (`Yours`, `Stickers`, `Shapes`, `GIPHY`).
