@@ -751,96 +751,202 @@ fn paint_text_effect_card(
     }
 }
 
-/// Renders stylized `ART` preview artwork inside an effect card for `Trending` & `Christmas`
-/// archetypes (extended across the remaining 9 archetypes in PR 7).
-pub(super) fn paint_text_effect_art(painter: &egui::Painter, cr: Rect, spec: &TextEffectSpec) {
-    let [fr, fg, fb, fa] = spec.fill_rgba;
-    let [sr, sg, sb, sa] = spec.secondary_rgba;
-    let [or, og, ob, oa] = spec.outline_rgba;
-    let [gr, gg, gb, _] = spec.glow_rgba;
-    let fill = Color32::from_rgba_unmultiplied(fr, fg, fb, fa);
-    let secondary = Color32::from_rgba_unmultiplied(sr, sg, sb, sa);
-    let outline = Color32::from_rgba_unmultiplied(or, og, ob, oa);
-    let glow = Color32::from_rgba_unmultiplied(gr, gg, gb, 96);
+/// Single stroke ring or extruded shadow pass emitted behind foreground glyphs.
+pub(super) struct EffectPass {
+    pub offset: Vec2,
+    pub ring_radius: f32,
+    pub color: Color32,
+}
 
+/// Decorative sparkle star or particle orb anchored relative to the text bounding box.
+pub(super) struct EffectOrnament {
+    /// Normalized `(u, v)` offset relative to `(half_w, half_h)` around text center.
+    pub norm_offset: Vec2,
+    pub size: f32,
+    pub color: Color32,
+    pub is_star: bool,
+}
+
+/// Shared multi-layer rendering plan used by both `Text > Effects` card thumbnails and Player canvas.
+pub(super) struct TextEffectRenderPlan {
+    pub passes: Vec<EffectPass>,
+    pub fill_color: Color32,
+    pub ornaments: Vec<EffectOrnament>,
+}
+
+/// Builds the complete multi-layer pass + ornament plan for all 18 `TextEffectStyleKind` styles.
+pub(super) fn text_effect_render_plan(
+    spec: &TextEffectSpec,
+    scale: f32,
+    alpha_mul: f32,
+) -> TextEffectRenderPlan {
+    let mul_rgba = |[r, g, b, a]: [u8; 4], extra_alpha: f32| -> Color32 {
+        let aa = ((a as f32) * alpha_mul * extra_alpha).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgba_unmultiplied(r, g, b, aa)
+    };
+    let s = scale.clamp(0.4, 8.0);
+    let fill = mul_rgba(spec.fill_rgba, 1.0);
+    let secondary = mul_rgba(spec.secondary_rgba, 1.0);
+    let outline = mul_rgba(spec.outline_rgba, 1.0);
+    let glow_soft = mul_rgba(spec.glow_rgba, 0.36);
+    let glow_mid = mul_rgba(spec.glow_rgba, 0.56);
+    let mut passes = Vec::with_capacity(6);
+    let mut ornaments = Vec::new();
+
+    match spec.kind {
+        TextEffectStyleKind::GoldGlitter => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 2.6 * s, color: glow_soft });
+            passes.push(EffectPass { offset: Vec2::new(1.2 * s, 1.5 * s), ring_radius: 0.0, color: outline });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.1 * s, color: secondary });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(-0.88, -0.78), size: 4.2 * s, color: fill, is_star: true });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.88, -0.62), size: 3.4 * s, color: mul_rgba([255, 255, 255, 255], 1.0), is_star: true });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.22, 0.75), size: 2.8 * s, color: secondary, is_star: true });
+        }
+        TextEffectStyleKind::NeonChrome => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.0 * s, color: mul_rgba(spec.glow_rgba, 0.28) });
+            passes.push(EffectPass { offset: Vec2::new(-1.8 * s, -1.2 * s), ring_radius: 0.0, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(1.8 * s, 1.2 * s), ring_radius: 0.0, color: secondary });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(-0.68, -0.84), size: 3.8 * s, color: outline, is_star: true });
+        }
+        TextEffectStyleKind::FireGlow => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.2 * s, color: glow_mid });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.7 * s, color: secondary });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 0.9 * s, color: outline });
+            for (u, v, sz) in [(-0.62, -0.92, 1.4), (0.0, -1.04, 1.1), (0.68, -0.86, 1.3)] {
+                ornaments.push(EffectOrnament { norm_offset: Vec2::new(u, v), size: sz * s, color: outline, is_star: false });
+            }
+        }
+        TextEffectStyleKind::RainbowPrism => {
+            passes.push(EffectPass { offset: Vec2::new(1.6 * s, 1.8 * s), ring_radius: 0.0, color: outline });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.6 * s, color: secondary });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 0.75 * s, color: fill });
+        }
+        TextEffectStyleKind::NeonGreen => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.1 * s, color: mul_rgba(spec.glow_rgba, 0.28) });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.6 * s, color: secondary });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 0.8 * s, color: outline });
+        }
+        TextEffectStyleKind::ComicBlueStar => {
+            passes.push(EffectPass { offset: Vec2::new(2.0 * s, 2.2 * s), ring_radius: 0.0, color: outline });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.3 * s, color: mul_rgba([255, 255, 255, 255], 1.0) });
+            passes.push(EffectPass { offset: Vec2::new(0.0, 0.85 * s), ring_radius: 0.0, color: secondary });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.96, -0.64), size: 4.6 * s, color: mul_rgba(spec.glow_rgba, 0.95), is_star: true });
+        }
+        TextEffectStyleKind::CandyCane => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 2.2 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(1.2 * s, 1.5 * s), ring_radius: 0.0, color: secondary });
+            for u in [-0.56_f32, 0.0, 0.56] {
+                ornaments.push(EffectOrnament { norm_offset: Vec2::new(u, -0.82), size: 1.3 * s, color: mul_rgba([255, 255, 255, 255], 0.92), is_star: false });
+            }
+        }
+        TextEffectStyleKind::SnowGold => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 2.4 * s, color: glow_soft });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.4 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(0.0, -0.75 * s), ring_radius: 0.0, color: secondary });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.0, -0.92), size: 3.4 * s, color: secondary, is_star: true });
+        }
+        TextEffectStyleKind::RubyFrost => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 2.8 * s, color: glow_soft });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.5 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 0.7 * s, color: secondary });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(-0.82, -0.78), size: 3.2 * s, color: mul_rgba([255, 255, 255, 255], 1.0), is_star: true });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.84, -0.70), size: 2.8 * s, color: secondary, is_star: true });
+        }
+        TextEffectStyleKind::SparkleGold => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.2 * s, color: glow_mid });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.5 * s, color: secondary });
+            passes.push(EffectPass { offset: Vec2::new(0.9 * s, 1.1 * s), ring_radius: 0.0, color: outline });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(-0.78, -0.85), size: 4.4 * s, color: mul_rgba([255, 248, 224, 255], 1.0), is_star: true });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.86, 0.42), size: 3.6 * s, color: secondary, is_star: true });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.18, -0.96), size: 1.3 * s, color: fill, is_star: false });
+        }
+        TextEffectStyleKind::FrostGlacier => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 2.9 * s, color: glow_mid });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.6 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(-0.7 * s, -0.6 * s), ring_radius: 0.0, color: secondary });
+            for (u, v, star) in [(-0.84, -0.64, true), (0.88, -0.74, true), (0.34, 0.80, false)] {
+                ornaments.push(EffectOrnament { norm_offset: Vec2::new(u, v), size: (if star { 3.1 } else { 1.4 }) * s, color: mul_rgba([240, 250, 255, 255], 0.95), is_star: star });
+            }
+        }
+        TextEffectStyleKind::GoldWhiteOutline => {
+            passes.push(EffectPass { offset: Vec2::new(1.5 * s, 1.8 * s), ring_radius: 0.0, color: glow_soft });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.7 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(-0.5 * s, -0.5 * s), ring_radius: 0.0, color: secondary });
+        }
+        TextEffectStyleKind::CrimsonExtrude => {
+            passes.push(EffectPass { offset: Vec2::new(2.2 * s, 2.4 * s), ring_radius: 0.0, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(1.2 * s, 1.3 * s), ring_radius: 0.0, color: secondary });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.2 * s, color: secondary });
+        }
+        TextEffectStyleKind::LimeSplash => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 2.5 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(1.4 * s, 1.6 * s), ring_radius: 0.0, color: secondary });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.0 * s, color: secondary });
+            for (u, v, sz) in [(-0.92, -0.68, 2.0), (-0.72, 0.78, 1.5), (0.94, -0.56, 2.1), (0.82, 0.72, 1.6)] {
+                ornaments.push(EffectOrnament { norm_offset: Vec2::new(u, v), size: sz * s, color: secondary, is_star: false });
+            }
+        }
+        TextEffectStyleKind::CyberViolet => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.1 * s, color: glow_mid });
+            passes.push(EffectPass { offset: Vec2::new(1.4 * s, 1.4 * s), ring_radius: 0.0, color: secondary });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.15 * s, color: outline });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(-0.88, -0.82), size: 3.2 * s, color: outline, is_star: true });
+        }
+        TextEffectStyleKind::BronzeBevel => {
+            passes.push(EffectPass { offset: Vec2::new(1.8 * s, 2.0 * s), ring_radius: 0.0, color: secondary });
+            passes.push(EffectPass { offset: Vec2::new(-0.9 * s, -0.9 * s), ring_radius: 0.0, color: outline });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.0 * s, color: secondary });
+        }
+        TextEffectStyleKind::AcidLime => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.2 * s, color: glow_mid });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.8 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 0.9 * s, color: secondary });
+        }
+        TextEffectStyleKind::PastelGlow => {
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 3.0 * s, color: glow_mid });
+            passes.push(EffectPass { offset: Vec2::ZERO, ring_radius: 1.35 * s, color: outline });
+            passes.push(EffectPass { offset: Vec2::new(0.8 * s, 1.0 * s), ring_radius: 0.0, color: secondary });
+            ornaments.push(EffectOrnament { norm_offset: Vec2::new(0.86, -0.78), size: 3.2 * s, color: mul_rgba([255, 255, 255, 255], 0.95), is_star: true });
+        }
+    }
+
+    let fg_color = if matches!(spec.kind, TextEffectStyleKind::RainbowPrism) {
+        mul_rgba([255, 255, 255, 255], 1.0)
+    } else {
+        fill
+    };
+    TextEffectRenderPlan {
+        passes,
+        fill_color: fg_color,
+        ornaments,
+    }
+}
+
+/// Renders stylized `ART` preview artwork inside an effect card for all 18 `TextEffectStyleKind` styles.
+pub(super) fn paint_text_effect_art(painter: &egui::Painter, cr: Rect, spec: &TextEffectSpec) {
     let center = Pos2::new(cr.center().x, cr.center().y - 3.0);
     let font = egui::FontId::new(
         (cr.height() * 0.34).clamp(15.0, 22.0),
         egui::FontFamily::Proportional,
     );
+    let plan = text_effect_render_plan(spec, 1.0, 1.0);
+    for pass in &plan.passes {
+        if pass.ring_radius > 0.05 {
+            paint_text_ring(painter, center + pass.offset, &font, "ART", pass.ring_radius, pass.color);
+        } else {
+            paint_text_offset(painter, center, pass.offset, &font, "ART", pass.color);
+        }
+    }
+    painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, plan.fill_color);
 
-    match spec.kind {
-        TextEffectStyleKind::GoldGlitter => {
-            paint_text_ring(painter, center, &font, "ART", 2.6, glow);
-            paint_text_offset(painter, center, Vec2::new(1.2, 1.5), &font, "ART", outline);
-            paint_text_ring(painter, center, &font, "ART", 1.1, secondary);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            paint_diamond_sparkle(painter, center + Vec2::new(-16.0, -9.5), 4.2, fill);
-            paint_diamond_sparkle(painter, center + Vec2::new(16.0, -7.5), 3.4, Color32::WHITE);
-            paint_diamond_sparkle(painter, center + Vec2::new(4.0, 8.5), 2.8, secondary);
-        }
-        TextEffectStyleKind::NeonChrome => {
-            paint_text_ring(painter, center, &font, "ART", 3.0, Color32::from_rgba_unmultiplied(gr, gg, gb, 64));
-            paint_text_offset(painter, center, Vec2::new(-1.8, -1.2), &font, "ART", outline);
-            paint_text_offset(painter, center, Vec2::new(1.8, 1.2), &font, "ART", secondary);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            paint_diamond_sparkle(painter, center + Vec2::new(-12.0, -10.5), 3.8, outline);
-        }
-        TextEffectStyleKind::FireGlow => {
-            paint_text_ring(painter, center, &font, "ART", 3.2, Color32::from_rgba_unmultiplied(gr, gg, gb, 84));
-            paint_text_ring(painter, center, &font, "ART", 1.7, secondary);
-            paint_text_ring(painter, center, &font, "ART", 0.9, outline);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            for (dx, dy, r) in [(-11.0, -11.5, 1.4), (0.0, -13.0, 1.1), (12.0, -10.5, 1.3)] {
-                painter.circle_filled(center + Vec2::new(dx, dy), r, outline);
-            }
-        }
-        TextEffectStyleKind::RainbowPrism => {
-            paint_text_offset(painter, center, Vec2::new(1.6, 1.8), &font, "ART", outline);
-            paint_text_ring(painter, center, &font, "ART", 1.5, secondary);
-            paint_text_ring(painter, center, &font, "ART", 0.7, fill);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, Color32::WHITE);
-        }
-        TextEffectStyleKind::NeonGreen => {
-            paint_text_ring(painter, center, &font, "ART", 3.0, Color32::from_rgba_unmultiplied(gr, gg, gb, 62));
-            paint_text_ring(painter, center, &font, "ART", 1.6, secondary);
-            paint_text_ring(painter, center, &font, "ART", 0.8, outline);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-        }
-        TextEffectStyleKind::ComicBlueStar => {
-            paint_text_offset(painter, center, Vec2::new(2.0, 2.2), &font, "ART", outline);
-            paint_text_ring(painter, center, &font, "ART", 1.3, Color32::WHITE);
-            paint_text_offset(painter, center, Vec2::new(0.0, 0.8), &font, "ART", secondary);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            paint_diamond_sparkle(painter, center + Vec2::new(17.5, -7.5), 4.6, glow);
-        }
-        TextEffectStyleKind::CandyCane => {
-            paint_text_ring(painter, center, &font, "ART", 2.2, outline);
-            paint_text_offset(painter, center, Vec2::new(1.2, 1.5), &font, "ART", secondary);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            for dx in [-10.0_f32, 0.0, 10.0] {
-                painter.circle_filled(center + Vec2::new(dx, -9.5), 1.3, Color32::WHITE);
-            }
-        }
-        TextEffectStyleKind::SnowGold => {
-            paint_text_ring(painter, center, &font, "ART", 2.4, glow);
-            paint_text_ring(painter, center, &font, "ART", 1.4, outline);
-            paint_text_offset(painter, center, Vec2::new(0.0, -0.7), &font, "ART", secondary);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            paint_diamond_sparkle(painter, center + Vec2::new(0.0, -11.5), 3.4, secondary);
-        }
-        TextEffectStyleKind::RubyFrost => {
-            paint_text_ring(painter, center, &font, "ART", 2.8, glow);
-            paint_text_ring(painter, center, &font, "ART", 1.5, outline);
-            paint_text_ring(painter, center, &font, "ART", 0.7, secondary);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
-            paint_diamond_sparkle(painter, center + Vec2::new(-14.5, -9.5), 3.2, Color32::WHITE);
-            paint_diamond_sparkle(painter, center + Vec2::new(15.0, -8.5), 2.8, secondary);
-        }
-        _ => {
-            paint_text_ring(painter, center, &font, "ART", 2.1, glow);
-            paint_text_ring(painter, center, &font, "ART", 1.1, outline);
-            painter.text(center, egui::Align2::CENTER_CENTER, "ART", font, fill);
+    let half_w = (cr.width() * 0.28).max(12.0);
+    let half_h = (cr.height() * 0.19).max(9.0);
+    for orn in &plan.ornaments {
+        let pos = center + Vec2::new(orn.norm_offset.x * half_w, orn.norm_offset.y * half_h);
+        if orn.is_star {
+            paint_diamond_sparkle(painter, pos, orn.size, orn.color);
+        } else {
+            painter.circle_filled(pos, orn.size, orn.color);
         }
     }
 }
