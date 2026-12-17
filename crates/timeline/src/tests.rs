@@ -3431,4 +3431,40 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     track_style.reset_motion_tracking();
     assert_eq!(track_style.tracking_mode, TextTrackingMode::None);
     assert!(!track_style.tracking_applied && track_style.tracking_keyframes.is_empty());
+
+    // Evaluator linear interpolation + pure-Rust SAD luma tracker bridge (`Both` direction around anchor frame).
+    let (w, h) = (32_usize, 32_usize);
+    let mut frames = Vec::with_capacity(5);
+    for step in 0..5_usize {
+        let mut buf = vec![16_u8; w * h];
+        let bx = 6 + step * 3;
+        let by = 10 + step * 2;
+        for r in by..(by + 8).min(h) {
+            for c in bx..(bx + 8).min(w) {
+                buf[r * w + c] = 240;
+            }
+        }
+        frames.push(buf);
+    }
+    // Anchor at frame 2 (`bx=12, by=14`, center=`(16, 18)` in `32x32` -> `(0.5, 0.5625)`).
+    let anchor_roi = [16.0 / 32.0, 18.0 / 32.0, 0.25, 0.25];
+    let kfs = compute_text_tracking_keyframes_from_luma(
+        &frames,
+        w,
+        h,
+        0.0,
+        2.0,
+        2,
+        anchor_roi,
+        TextTrackingDirection::Both,
+    );
+    assert_eq!(kfs.len(), 5);
+    track_style.apply_motion_tracking_keyframes(kfs);
+    let (off_start, sc_start) = evaluate_text_motion_tracking(&track_style, 0.0);
+    let (off_mid, _) = evaluate_text_motion_tracking(&track_style, 1.0);
+    let (off_end, _) = evaluate_text_motion_tracking(&track_style, 2.0);
+    assert!((sc_start - 1.0).abs() < 1e-6);
+    assert!(off_start[0] < -0.10, "frame 0 left of anchor: got {:?}", off_start);
+    assert!(off_mid[0].abs() < 0.04, "anchor frame ~0 offset: got {:?}", off_mid);
+    assert!(off_end[0] > 0.10, "frame 4 right of anchor: got {:?}", off_end);
 }
