@@ -622,7 +622,6 @@ pub struct EditorUiState {
     /// True while dragging the `Default text` card from `Text > Add text` onto the Timeline.
     pub dragging_default_text: bool,
     /// CapCut 10.0 `Font` picker popup state (search, `All`/`Commercial`, `Recently used`, `Presets`, stars).
-    #[allow(dead_code)] // Wired into `caption_inspector_ui` in next PR.
     font_picker: font_catalog::FontPickerState,
     /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
     media_marquee: Option<MediaMarqueeState>,
