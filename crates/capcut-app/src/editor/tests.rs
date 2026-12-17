@@ -16507,3 +16507,135 @@ fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(card0_min.x + 86.0 - 11.0, card0_min.y + 11.0));
     assert!(st.saved_ai_fonts.is_empty());
 }
+
+#[test]
+fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    st.active_media_tab = MediaMainTab::Text;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let tree_x = panel_rect.min.x + 56.0;
+    let tree_top = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 15.0).round();
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let top_y = (content_min_y + 10.0).round();
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 32.0).round()),
+        Pos2::new(right_x, (panel_rect.max.y - 6.0).max(top_y + 80.0)),
+    );
+
+    // 1. Click `Yours` group -> opens `Favorites`, click `View text effects` -> star Commercial effect `trend_inferno_ember` (slot 2).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(tree_x, tree_top + 32.0 + 12.0));
+    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(body_r.center().x + 88.0, body_r.center().y.round() + 6.0));
+    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending));
+
+    let star2 = Pos2::new(left_x + 1.0 + 2.0 * (86.0 + 12.0) + 86.0 - 11.0, body_r.min.y + 4.0 + 11.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, star2);
+    assert!(st.is_text_effect_favorite("trend_inferno_ember"));
+
+    // 2. Click `Favorites` in sidebar, filter by `Commercial`, apply favorited commercial effect!
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(tree_x, tree_top + 64.0 + 12.0));
+    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new((panel_rect.max.x - 12.0).round() - 19.0, top_y + 12.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new((panel_rect.max.x - 12.0).round() - 60.0, top_y + 24.0 + 4.0 + 6.0 + 27.0 + 13.0));
+    let fav_card0 = Pos2::new(left_x + 1.0 + 36.0, body_r.min.y + 4.0 + 36.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, fav_card0);
+    assert_eq!(
+        st.selected_text_clip().unwrap().effective_style(&st.caption_style).text_effect_index,
+        Some(2)
+    );
+
+    // 3. Click `Presets` in sidebar -> open Brand Kit `No access` modal -> close with `OK`, then click `brand_text_2`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(tree_x, tree_top + 96.0 + 12.0));
+    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new((right_x - 20.0).round() + 10.0, top_y + 10.0));
+    let mrect = Rect::from_center_size(screen.center(), Vec2::new(300.0, 192.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(mrect.center().x, mrect.max.y - 35.0));
+    let bp2_pos = Pos2::new((content_min_x + 13.0).round() + 86.0 + 12.0 + 36.0, (content_min_y + 12.0 + 28.0).round() + 36.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, bp2_pos);
+    assert!((st.selected_text_clip().unwrap().effective_style(&st.caption_style).font_size - 16.0).abs() < 1e-5);
+
+    // 4. Generate AI font (`Gold metallic`), switch to `Yours > AI fonts`, refresh, and add new clip via `+`.
+    st.click_text_group(TextTreeGroup::GenerateAiFont);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, vec![]);
+    let inner_w = (panel_rect.width() - EditorLayoutMetrics::MEDIA_TREE_WIDTH - 28.0).max(160.0);
+    let gen_left_x = (content_min_x + 14.0).round();
+    let box_y = (content_min_y + 16.0 + 26.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.75, Pos2::new(gen_left_x + 40.0, box_y + 24.0));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, vec![egui::Event::Text("Gold metallic".to_owned())]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.85, Pos2::new(gen_left_x + inner_w - 46.0, box_y + 98.0 + 14.0));
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, Pos2::new(tree_x, tree_top + 128.0 + 12.0));
+    assert_eq!(st.selected_text_nav, TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts));
+    let ai_top = (top_y + 28.0).round();
+    let ai_add = Pos2::new(left_x + 1.0 + 86.0 - 13.0, ai_top + 4.0 + 86.0 - 13.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 2.0, ai_add);
+    assert_eq!(st.caption_clips.len(), 2);
+    assert_eq!(st.selected_text_clip().unwrap().text, "Gold metallic");
+}
