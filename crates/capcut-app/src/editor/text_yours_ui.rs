@@ -414,25 +414,44 @@ pub(super) fn paint_favorites_empty_with_cta(
 }
 
 /// Shared cyan empty-state CTA button shown when catalog search/commercial filters yield no matches.
-pub(super) fn paint_empty_search_reset_cta(
+/// Paints an empty-search/filter reset CTA link centered inside `grid_r`, optionally preceded by a muted caption line.
+pub(super) fn paint_empty_search_reset_cta_with_caption(
     ui: &mut egui::Ui,
     grid_r: Rect,
-    msg: &str,
+    caption: Option<&str>,
+    cta_label: &str,
     id: egui::Id,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
 ) -> bool {
     let cy = grid_r.center().y.round();
+    if let Some(muted_caption) = caption {
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(grid_r.center().x, cy - 10.0),
+            muted_caption,
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            panel_bg,
+        );
+    }
+    let cta_weight = if caption.is_some() {
+        CtWeight::Medium
+    } else {
+        CtWeight::Regular
+    };
     let w = (cleartype_text.measure_width(
         ui,
-        msg,
+        cta_label,
         11.0,
-        CtWeight::Regular,
+        cta_weight,
         rgb(EditorPalette::BRAND_CYAN),
         panel_bg,
     ) + 24.0)
-        .clamp(220.0, grid_r.width().max(220.0));
-    let reset_r = Rect::from_center_size(Pos2::new(grid_r.center().x, cy), Vec2::new(w, 26.0));
+        .clamp(150.0, grid_r.width().max(150.0));
+    let cta_y = if caption.is_some() { cy + 12.0 } else { cy };
+    let reset_r = Rect::from_center_size(Pos2::new(grid_r.center().x, cta_y), Vec2::new(w, 24.0));
     let rresp = ui.interact(reset_r, id, Sense::click());
     if rresp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -440,9 +459,9 @@ pub(super) fn paint_empty_search_reset_cta(
     cleartype_text.paint_center_w(
         ui,
         reset_r.center(),
-        msg,
+        cta_label,
         11.0,
-        CtWeight::Regular,
+        cta_weight,
         if rresp.hovered() {
             rgb(EditorPalette::BRAND_CYAN_HOVER)
         } else {
@@ -451,6 +470,17 @@ pub(super) fn paint_empty_search_reset_cta(
         panel_bg,
     );
     rresp.clicked()
+}
+
+pub(super) fn paint_empty_search_reset_cta(
+    ui: &mut egui::Ui,
+    grid_r: Rect,
+    msg: &str,
+    id: egui::Id,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) -> bool {
+    paint_empty_search_reset_cta_with_caption(ui, grid_r, None, msg, id, cleartype_text, panel_bg)
 }
 
 pub(super) fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scroll_y: &mut f32) {
