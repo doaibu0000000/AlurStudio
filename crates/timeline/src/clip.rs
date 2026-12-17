@@ -3467,6 +3467,10 @@ pub struct CaptionStyle {
     pub tracking_roi: [f32; 4],
     pub tracking_applied: bool,
     pub tracking_keyframes: Vec<TextMotionTrackKeyframe>,
+    /// `Text to speech` selected voice ID, optional custom cloned voice ID, and generated audio clip ID.
+    pub tts_voice_id: Option<String>,
+    pub tts_custom_voice_id: Option<String>,
+    pub tts_audio_clip_id: Option<u64>,
 }
 
 impl Default for CaptionStyle {
@@ -3530,6 +3534,9 @@ impl Default for CaptionStyle {
             tracking_roi: [0.5, 0.45, 0.24, 0.28],
             tracking_applied: false,
             tracking_keyframes: Vec::new(),
+            tts_voice_id: None,
+            tts_custom_voice_id: None,
+            tts_audio_clip_id: None,
         }
     }
 }
@@ -3730,6 +3737,29 @@ impl CaptionStyle {
     pub fn reset_curve(&mut self) {
         self.curve_enabled = false;
         self.curve_strength = 0.0;
+    }
+
+    /// Selects a built-in `Text to speech` voice preset ID on this clip/caption style.
+    pub fn set_tts_voice(&mut self, voice_id: Option<&str>) {
+        self.tts_voice_id = voice_id.map(str::to_owned);
+        if self.tts_voice_id.is_some() {
+            self.tts_custom_voice_id = None;
+        }
+    }
+
+    /// Selects a user-created `Custom voices` profile ID on this clip/caption style.
+    pub fn set_custom_tts_voice(&mut self, custom_id: Option<&str>) {
+        self.tts_custom_voice_id = custom_id.map(str::to_owned);
+        if self.tts_custom_voice_id.is_some() {
+            self.tts_voice_id = None;
+        }
+    }
+
+    /// Clears `Text to speech` voice association metadata.
+    pub fn clear_tts_voice(&mut self) {
+        self.tts_voice_id = None;
+        self.tts_custom_voice_id = None;
+        self.tts_audio_clip_id = None;
     }
 
     /// Applies the active `Case` (`TT` / `tt` / `Tt`) transformation to a caption string.

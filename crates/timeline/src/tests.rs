@@ -3467,4 +3467,24 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(off_start[0] < -0.10, "frame 0 left of anchor: got {:?}", off_start);
     assert!(off_mid[0].abs() < 0.04, "anchor frame ~0 offset: got {:?}", off_mid);
     assert!(off_end[0] > 0.10, "frame 4 right of anchor: got {:?}", off_end);
+
+    // `Text to speech` domain catalog categories, lookup, and `CaptionStyle` slots.
+    assert_eq!(TEXT_TO_SPEECH_CATEGORIES.len(), 28);
+    assert_eq!(TEXT_TO_SPEECH_CATEGORIES[0], TtsVoiceCategory::Trending);
+    assert_eq!(TEXT_TO_SPEECH_CATEGORIES[27], TtsVoiceCategory::Anime);
+    assert!(TEXT_TO_SPEECH_VOICES.len() >= 40);
+    let adam = find_tts_voice("adam_narration").expect("Adam voice in catalog");
+    assert_eq!(adam.name, "Adam");
+    assert!((-3..=3).contains(&adam.sapi_rate));
+    assert!((0.75..=1.35).contains(&adam.pitch_ratio));
+
+    let mut tts_style = CaptionStyle::default();
+    assert!(tts_style.tts_voice_id.is_none());
+    tts_style.set_tts_voice(Some("adam_narration"));
+    assert_eq!(tts_style.tts_voice_id.as_deref(), Some("adam_narration"));
+    tts_style.set_custom_tts_voice(Some("custom_1"));
+    assert!(tts_style.tts_voice_id.is_none());
+    assert_eq!(tts_style.tts_custom_voice_id.as_deref(), Some("custom_1"));
+    tts_style.clear_tts_voice();
+    assert!(tts_style.tts_voice_id.is_none() && tts_style.tts_custom_voice_id.is_none());
 }
