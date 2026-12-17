@@ -290,7 +290,6 @@ impl TextTreeGroup {
             Self::Yours => &[
                 TextTreeChild::Favorites,
                 TextTreeChild::MyPresets,
-                TextTreeChild::BrandPresets,
                 TextTreeChild::AiFonts,
             ],
             Self::TextEffects => &[
@@ -351,7 +350,7 @@ impl TextTreeChild {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Favorites => "Favorites",
-            Self::MyPresets => "My presets",
+            Self::MyPresets => "Presets",
             Self::BrandPresets => "Brand presets",
             Self::AiFonts => "AI fonts",
             Self::EffectsTrending | Self::TemplateTrending => "Trending",
