@@ -6,8 +6,6 @@
 //! search, `All`/`Commercial` filtering, `Recently used` history, favorites (`☆`), and download
 //! tracking (`↓`).
 
-#![allow(dead_code)] // Wired into `caption_inspector_ui` and `player` in subsequent PRs.
-
 use std::collections::HashSet;
 
 /// Visual preview family fallback for CapCut preset fonts before local TTF download.

@@ -10820,7 +10820,8 @@ fn capcut_10_text_font_picker_shell_search_and_commercial_filter() {
         vec![egui::Event::Text("georgia".to_owned())],
     );
     assert_eq!(ui_st.font_picker.search_query, "georgia");
-    let first_row_pt = Pos2::new(pop_rect.min.x + 80.0, pop_rect.min.y + 76.0 + 14.0);
+    // Row 0 is `Presets ▾` header (`24px`), row 1 is `"Georgia"` (`28px`).
+    let first_row_pt = Pos2::new(pop_rect.min.x + 80.0, pop_rect.min.y + 76.0 + 24.0 + 14.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, first_row_pt);
     assert!(!ui_st.font_picker.open);
     assert_eq!(
@@ -10830,4 +10831,154 @@ fn capcut_10_text_font_picker_shell_search_and_commercial_filter() {
             .font_family,
         "Georgia"
     );
+}
+
+#[test]
+fn capcut_10_text_font_picker_sections_recent_download_badges_and_stars() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FontPickerSections", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 420.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // Prime frame & open Font Picker.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let font_combo_pt = Pos2::new(
+        panel_rect.min.x + 12.0 + 104.0 + 60.0,
+        divider_y + 1.0 + 9.0 + 64.0 + 28.0 + 11.0,
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, font_combo_pt);
+    let pop_rect = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")))
+        .unwrap_or(Rect::NOTHING);
+
+    // 1. Clicking `[↓]` on `GRAINSTORM` (header 24 + `System` 28 + `Poppins-Bd` 28 + half of `GRAINSTORM` 14)
+    //    downloads the preset without closing the popup.
+    let list_top = pop_rect.min.y + 76.0;
+    let row_w = pop_rect.width() - 12.0 - 8.0; // scrollbar visible
+    let star_center_x = pop_rect.min.x + 6.0 + row_w - 13.0;
+    let dl_center_x = star_center_x - 20.0;
+    let grainstorm_y = list_top + 24.0 + 28.0 + 28.0 + 14.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.2,
+        Pos2::new(dl_center_x, grainstorm_y),
+    );
+    assert!(ui_st.font_picker.open, "downloading preset must keep popup open");
+    assert!(
+        ui_st.font_picker.downloaded_presets.contains("GRAINSTORM"),
+        "download icon click must mark GRAINSTORM downloaded"
+    );
+
+    // 2. Clicking `[☆]` favorite star on `System` toggles favorite without closing popup.
+    let system_y = list_top + 24.0 + 14.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.3,
+        Pos2::new(star_center_x, system_y),
+    );
+    assert!(ui_st.font_picker.open, "starring font must keep popup open");
+    assert!(ui_st.font_picker.is_favorite("System"));
+
+    // 3. Clicking `Poppins-Bd` promotes it into `Recently used`; collapsing `Recently used` works cleanly.
+    let poppins_y = list_top + 24.0 + 28.0 + 14.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.4,
+        Pos2::new(pop_rect.min.x + 80.0, poppins_y),
+    );
+    assert!(!ui_st.font_picker.open);
+    assert_eq!(
+        ui_st.font_picker.recently_used.first().map(String::as_str),
+        Some("Poppins-Bd")
+    );
+
+    // Reopen and click `Recently used` section header (row 0 at `list_top + 12`) to collapse it.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, font_combo_pt);
+    assert!(ui_st.font_picker.recently_used_expanded);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.6,
+        Pos2::new(pop_rect.min.x + 60.0, list_top + 12.0),
+    );
+    assert!(!ui_st.font_picker.recently_used_expanded);
 }
