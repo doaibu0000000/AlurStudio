@@ -37,6 +37,7 @@ use crate::video_inspector;
 
 
 mod adjustment_panel_ui;
+mod audio_library_ui;
 mod auto_captions_engine;
 mod caption_inspector_ui;
 mod captions_panel_ui;
@@ -532,6 +533,7 @@ pub struct EditorUiState {
     pub media_tab_scroll_x: f32,
     pub media_tree_scroll_y: f32,
     pub text_tree_scroll_y: f32,
+    pub audio_tree_scroll_y: f32,
     pub default_text_card_selected: bool,
     pub media_grid_scroll_y: f32,
     pub media_import_menu_open: bool,
