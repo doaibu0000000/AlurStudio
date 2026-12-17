@@ -4021,3 +4021,107 @@ fn clip_in_transition_meta_and_normalized_progress_window_work() {
     assert!(clip.transition_progress_at(3.5).is_none());
     assert!(clip.meta.clone_for_split().in_transition.is_none());
 }
+
+#[test]
+fn transitions_workspace_navigation_favorites_apply_duration_and_undo_work() {
+    use capcut_core::editor::{TransitionTreeChild, TransitionTreeGroup, TransitionTreeSelection};
+
+    let mut ws = EditorWorkspaceState::new_project("TrWs", "C:/tmp");
+    assert_eq!(ws.selected_transition_nav, TransitionTreeSelection::default());
+    assert!(ws.is_transition_group_expanded(TransitionTreeGroup::Transitions));
+
+    ws.click_transition_group(TransitionTreeGroup::Favorites);
+    assert_eq!(ws.selected_transition_nav, TransitionTreeSelection::Favorites);
+    ws.select_transition_child(TransitionTreeChild::Blur);
+    assert_eq!(
+        ws.selected_transition_nav,
+        TransitionTreeSelection::Category(TransitionTreeChild::Blur)
+    );
+
+    assert!(ws.toggle_favorite_transition("tr_card_spin"));
+    assert!(ws.is_transition_favorite("tr_card_spin"));
+    assert!(!ws.toggle_favorite_transition("tr_card_spin"));
+
+    // Empty timeline returns None cleanly without panicking.
+    assert!(ws
+        .apply_transition_to_timeline("tr_card_spin", 0.0, "12:00:00".to_owned())
+        .is_none());
+
+    // Place two adjacent Main Track clips at [0..3s] and [3..6s].
+    let m1 = ws.add_imported_media(
+        "C:/tmp/a.mp4".to_owned(),
+        "a.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        3.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:01".to_owned(),
+    );
+    let m2 = ws.add_imported_media(
+        "C:/tmp/b.mp4".to_owned(),
+        "b.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        3.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:01".to_owned(),
+    );
+    let c1 = ws.add_media_to_timeline(m1, 0.0, 1.0, "12:00:02".to_owned()).unwrap();
+    ws.timeline_playhead_secs = 3.0;
+    let c2 = ws.add_media_to_timeline(m2, 0.0, 1.0, "12:00:03".to_owned()).unwrap();
+    assert_ne!(c1, c2);
+
+    // Apply near boundary t = 2.9s targets second clip (c2 starting at 3.0s).
+    let applied_id = ws
+        .apply_transition_to_timeline("tr_motion_blur", 2.9, "12:00:04".to_owned())
+        .expect("applied to c2 boundary");
+    assert_eq!(applied_id, c2);
+    assert!(ws.is_transition_downloaded("tr_motion_blur"));
+    assert_eq!(
+        ws.timeline_clips
+            .iter()
+            .find(|c| c.id == c2)
+            .unwrap()
+            .meta
+            .in_transition
+            .as_ref()
+            .map(|t| t.title.as_str()),
+        Some("Motion Blur")
+    );
+
+    assert!(ws.set_clip_transition_duration(c2, 1.1));
+    assert!(
+        (ws.timeline_clips
+            .iter()
+            .find(|c| c.id == c2)
+            .unwrap()
+            .meta
+            .in_transition
+            .as_ref()
+            .unwrap()
+            .duration_secs
+            - 1.1)
+            .abs()
+            < 1e-6
+    );
+    assert!(ws.remove_clip_transition(c2));
+    assert!(ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == c2)
+        .unwrap()
+        .meta
+        .in_transition
+        .is_none());
+    assert!(ws.undo_timeline());
+    assert!(ws
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == c2)
+        .unwrap()
+        .meta
+        .in_transition
+        .is_some());
+}
