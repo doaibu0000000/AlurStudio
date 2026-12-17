@@ -1812,6 +1812,70 @@ pub(super) fn show_text_yours_ai_fonts_panel(
 
 /// Measures and truncates `raw` with `"..."` when wider than `max_w`.
 #[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+enum LabelElideMode {
+    Trailing,
+    Middle,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fit_label_with_mode(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    raw: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+    mode: LabelElideMode,
+) -> String {
+    if cleartype_text.measure_width(ui, raw, size, weight, fg, bg) <= max_w {
+        return raw.to_owned();
+    }
+    let chars: Vec<char> = raw.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    match mode {
+        LabelElideMode::Trailing => {
+            let mut out = String::new();
+            for ch in chars {
+                let cand = format!("{out}{ch}...");
+                if cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) > max_w {
+                    break;
+                }
+                out.push(ch);
+            }
+            format!("{out}...")
+        }
+        LabelElideMode::Middle => {
+            for kept in (2..chars.len()).rev() {
+                let head = kept.div_ceil(2);
+                let tail = kept - head;
+                let head_str: String = chars[..head].iter().collect();
+                let tail_str: String = chars[chars.len() - tail..].iter().collect();
+                let cand = format!("{head_str}...{tail_str}");
+                if cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) <= max_w {
+                    return cand;
+                }
+            }
+            fit_label_with_mode(
+                ui,
+                cleartype_text,
+                raw,
+                size,
+                weight,
+                fg,
+                bg,
+                max_w,
+                LabelElideMode::Trailing,
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fit_label_ellipsis(
     ui: &egui::Ui,
     cleartype_text: &mut ClearTypeTextCache,
@@ -1822,18 +1886,42 @@ pub(super) fn fit_label_ellipsis(
     bg: Color32,
     max_w: f32,
 ) -> String {
-    if cleartype_text.measure_width(ui, raw, size, weight, fg, bg) <= max_w {
-        return raw.to_owned();
-    }
-    let mut out = String::new();
-    for ch in raw.chars() {
-        let cand = format!("{out}{ch}...");
-        if cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) > max_w {
-            break;
-        }
-        out.push(ch);
-    }
-    format!("{out}...")
+    fit_label_with_mode(
+        ui,
+        cleartype_text,
+        raw,
+        size,
+        weight,
+        fg,
+        bg,
+        max_w,
+        LabelElideMode::Trailing,
+    )
+}
+
+/// Truncates `raw` in the center (`"Hardw...ecord"`) to fit `max_w` matching CapCut card captions.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(super) fn fit_label_middle_ellipsis(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    raw: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> String {
+    fit_label_with_mode(
+        ui,
+        cleartype_text,
+        raw,
+        size,
+        weight,
+        fg,
+        bg,
+        max_w,
+        LabelElideMode::Middle,
+    )
 }
 
 /// Shared dark CapCut Panel 1 search box with magnifying glass, placeholder truncation,
