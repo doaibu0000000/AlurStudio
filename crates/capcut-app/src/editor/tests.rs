@@ -12822,3 +12822,21 @@ fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
         None
     );
 }
+
+#[test]
+fn capcut_10_text_animation_in_thumbnails_render_cleanly() {
+    let ctx = egui::Context::default();
+    let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(66.0, 52.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0)));
+    let mut out = ctx.run_ui(raw, |ui| {
+        for (_, spec) in ::timeline::text_animations_matching(::timeline::TextAnimationKind::In, "", false) {
+            text_animation_ui::paint_text_animation_art(ui.painter(), card, spec);
+        }
+    });
+    out.textures_delta.clear();
+    assert!(
+        out.shapes.len() > 80,
+        "In animation thumbnails should emit multi-layer ABC123, particle, wave, cursor, and glitch shapes"
+    );
+}

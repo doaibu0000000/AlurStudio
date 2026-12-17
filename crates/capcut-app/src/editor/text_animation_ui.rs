@@ -11,16 +11,16 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, TEXT_ANIMATION_PRESETS, TextAnimationKind, TextAnimationSpec,
-    text_animations_matching,
+    EditorWorkspaceState, TEXT_ANIMATION_PRESETS, TextAnimationKind, TextAnimationMotion,
+    TextAnimationSpec, text_animations_matching,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{
-    paint_download_badge, paint_empty_favorites_state, paint_pro_diamond, paint_search_loupe,
-    paint_star_glyph,
+    paint_diamond_sparkle, paint_download_badge, paint_empty_favorites_state, paint_pro_diamond,
+    paint_search_loupe, paint_star_glyph,
 };
 
 /// Temp storage ID for `TextAnimationUiState` (exposed for deterministic Inspector UI tests).
@@ -719,19 +719,167 @@ fn paint_anim_card_chrome(
     }
 }
 
-/// Base `ABC123` card thumbnail preview (expanded with bespoke 25 motion archetypes in PR 8-9).
+/// Renders stylized `ABC123` motion thumbnail artwork inside an `Animation` card (`In` part 1 +
+/// remaining `Out`/`Loop` motions completed in PR 9).
 pub(super) fn paint_text_animation_art(
     painter: &egui::Painter,
     cr: Rect,
     spec: &TextAnimationSpec,
 ) {
     let [r, g, b, _] = spec.accent_rgba;
-    let glow = Color32::from_rgba_unmultiplied(r, g, b, 110);
+    let accent = Color32::from_rgb(r, g, b);
+    let soft = Color32::from_rgba_unmultiplied(r, g, b, 92);
+    let mist = Color32::from_rgba_unmultiplied(r, g, b, 42);
     let center = Pos2::new(cr.center().x, cr.center().y - 3.0);
-    let font = egui::FontId::new(
-        (cr.height() * 0.25).clamp(11.0, 14.0),
-        egui::FontFamily::Proportional,
-    );
-    painter.text(center + Vec2::new(1.0, 1.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), glow);
-    painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+    let fsz = (cr.height() * 0.25).clamp(11.0, 14.0);
+    let font = egui::FontId::new(fsz, egui::FontFamily::Proportional);
+
+    match spec.motion {
+        TextAnimationMotion::SprayParticle => {
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(center.x, center.y - 3.0), Vec2::new(cr.width() * 0.68, 8.0)),
+                CornerRadius::same(4),
+                mist,
+            );
+            for (dx, dy, rad) in [
+                (-16.0, -7.0, 1.4),
+                (-7.0, -9.0, 1.2),
+                (5.0, -8.5, 1.5),
+                (15.0, -6.5, 1.3),
+                (-11.0, 7.0, 1.1),
+                (11.0, 6.5, 1.2),
+            ] {
+                painter.circle_filled(center + Vec2::new(dx, dy), rad, accent);
+            }
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, soft);
+            painter.text(
+                center + Vec2::new(-8.0, 0.0),
+                egui::Align2::CENTER_CENTER,
+                "AB",
+                egui::FontId::new(fsz, egui::FontFamily::Proportional),
+                Color32::WHITE,
+            );
+        }
+        TextAnimationMotion::SmokeReveal => {
+            for (dx, dy, rad) in [(-10.0, -2.0, 11.0), (4.0, -5.0, 13.0), (14.0, 1.0, 9.0)] {
+                painter.circle_filled(center + Vec2::new(dx, dy), rad, mist);
+            }
+            painter.text(center + Vec2::new(1.5, 1.0), egui::Align2::CENTER_CENTER, "ABC", font.clone(), soft);
+            painter.text(
+                center + Vec2::new(-6.0, 0.0),
+                egui::Align2::CENTER_CENTER,
+                "A",
+                font,
+                Color32::from_rgba_unmultiplied(244, 246, 250, 220),
+            );
+        }
+        TextAnimationMotion::SqueezeFocus => {
+            painter.rect_filled(
+                Rect::from_center_size(center, Vec2::new(cr.width() * 0.72, 12.0)),
+                CornerRadius::same(4),
+                mist,
+            );
+            painter.text(center + Vec2::new(-2.2, 0.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center + Vec2::new(2.2, 0.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::Typewriter => {
+            painter.text(
+                Pos2::new(center.x - 10.0, center.y),
+                egui::Align2::CENTER_CENTER,
+                "A",
+                font,
+                Color32::WHITE,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x - 2.0, center.y - 6.5), Pos2::new(center.x - 2.0, center.y + 6.5)],
+                Stroke::new(1.6, Color32::WHITE),
+            );
+        }
+        TextAnimationMotion::TypewriterCursor => {
+            painter.text(
+                Pos2::new(center.x - 8.0, center.y),
+                egui::Align2::CENTER_CENTER,
+                "AB",
+                font.clone(),
+                accent,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x + 2.0, center.y + 6.0), Pos2::new(center.x + 12.0, center.y + 6.0)],
+                Stroke::new(1.8, accent),
+            );
+            painter.text(
+                center + Vec2::new(0.0, 1.0),
+                egui::Align2::CENTER_CENTER,
+                "AB_",
+                font,
+                mist,
+            );
+        }
+        TextAnimationMotion::ZoomPop => {
+            let big = egui::FontId::new(fsz * 1.18, egui::FontFamily::Proportional);
+            painter.text(center + Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, "ABC123", big, soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::SlantedOpen => {
+            painter.line_segment(
+                [center + Vec2::new(-16.0, -10.0), center + Vec2::new(16.0, 10.0)],
+                Stroke::new(1.8, accent),
+            );
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::SpaceFlip => {
+            painter.text(center + Vec2::new(-3.0, -4.0), egui::Align2::CENTER_CENTER, "ABC", font.clone(), mist);
+            painter.text(center + Vec2::new(3.0, 3.0), egui::Align2::CENTER_CENTER, "123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::WaveMotion => {
+            let mut pts = Vec::with_capacity(9);
+            for i in 0..9 {
+                let u = (i as f32) / 8.0 - 0.5;
+                pts.push(Pos2::new(center.x + u * cr.width() * 0.68, center.y + 7.5 + (u * 7.0).sin() * 2.8));
+            }
+            painter.add(egui::Shape::line(pts, Stroke::new(1.5, accent)));
+            painter.text(center + Vec2::new(0.0, -2.0), egui::Align2::CENTER_CENTER, "ABC123", font, accent);
+        }
+        TextAnimationMotion::Glitch => {
+            painter.text(
+                center + Vec2::new(-2.0, -0.8),
+                egui::Align2::CENTER_CENTER,
+                "ABC123",
+                font.clone(),
+                Color32::from_rgba_unmultiplied(64, 244, 255, 190),
+            );
+            painter.text(
+                center + Vec2::new(2.0, 0.8),
+                egui::Align2::CENTER_CENTER,
+                "ABC123",
+                font.clone(),
+                Color32::from_rgba_unmultiplied(255, 64, 128, 190),
+            );
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::Bounce => {
+            let pts = vec![
+                center + Vec2::new(-18.0, 6.0),
+                center + Vec2::new(-6.0, -8.0),
+                center + Vec2::new(8.0, 4.0),
+                center + Vec2::new(18.0, -5.0),
+            ];
+            painter.add(egui::Shape::line(pts, Stroke::new(1.1, soft)));
+            painter.text(center + Vec2::new(0.0, -2.0), egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+        TextAnimationMotion::StarFlow => {
+            painter.line_segment(
+                [center + Vec2::new(-16.0, 4.0), center + Vec2::new(14.0, -4.0)],
+                Stroke::new(1.4, soft),
+            );
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC1~", font, Color32::WHITE);
+            paint_diamond_sparkle(painter, center + Vec2::new(14.0, -6.0), 3.6, accent);
+        }
+        _ => {
+            painter.text(center + Vec2::new(1.2, 1.2), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+        }
+    }
 }
