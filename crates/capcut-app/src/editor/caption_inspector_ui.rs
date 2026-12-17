@@ -2394,6 +2394,16 @@ fn show_caption_text_tab(
             panel_bg,
             is_text,
         );
+    } else if subtabs.get(active_sub) == Some(&"Effects") {
+        super::text_effects_ui::show_text_effects_subtab(
+            ui,
+            main_rect,
+            sub_bar.max.y,
+            state,
+            cleartype_text,
+            panel_bg,
+            is_text,
+        );
     } else {
         let sub_lbl = subtabs.get(active_sub).copied().unwrap_or("Basic");
         cleartype_text.paint_center_w(
@@ -2472,13 +2482,20 @@ fn show_caption_text_tab(
             rst_bg,
         );
         if rst_resp.clicked() {
+            let on_effects = subtabs.get(active_sub).copied() == Some("Effects");
             if is_text {
                 if let Some(clip) = state.selected_text_clip_mut() {
                     let ts = clip
                         .text_style
                         .get_or_insert_with(::timeline::CaptionClip::default_text_style);
-                    ts.reset_bubble();
+                    if on_effects {
+                        ts.reset_text_effect();
+                    } else {
+                        ts.reset_bubble();
+                    }
                 }
+            } else if on_effects {
+                state.caption_style.reset_text_effect();
             } else {
                 state.caption_style.reset_bubble();
             }
