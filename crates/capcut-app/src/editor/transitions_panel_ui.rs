@@ -3,20 +3,29 @@
 
 use capcut_core::editor::{EditorPalette, TransitionTreeChild, TransitionTreeGroup, TransitionTreeSelection};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
+    Stroke, StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{
+    EditorWorkspaceState, TransitionItemSpec, TransitionShaderKind, filter_transitions_catalog,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
-use super::text_yours_ui::{fit_label_ellipsis, paint_panel_search_box};
+use super::media_import;
+use super::text_yours_ui::{
+    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_panel_search_box,
+    update_grid_scroll,
+};
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Transitions` tab.
 #[derive(Clone, Default)]
 pub(super) struct TransitionsUiState {
     pub search_query: String,
+    pub cat_scroll_y: f32,
+    pub selected_preview_id: Option<String>,
 }
 
 /// Temp storage ID for `TransitionsUiState` (used by editor & deterministic UI tests).
@@ -266,12 +275,12 @@ pub(super) fn show_transitions_panel_content(
     ui: &mut egui::Ui,
     content_rect: Rect,
     state: &mut EditorWorkspaceState,
-    _ui_state: &mut EditorUiState,
+    ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     uv: Rect,
-    _now: f64,
+    now: f64,
 ) {
     let id = transitions_ui_state_id();
     let mut tr_ui = ui
@@ -307,18 +316,316 @@ pub(super) fn show_transitions_panel_content(
                     uv,
                     "ed_tr_search_box",
                 );
+                let heading_y = search_r.max.y + 18.0;
                 cleartype_text.paint_left_center_w(
                     ui,
-                    Pos2::new(body.min.x, search_r.max.y + 18.0),
+                    Pos2::new(body.min.x, heading_y),
                     child.label(),
                     12.0,
                     CtWeight::Medium,
                     rgb(EditorPalette::TEXT_PRIMARY),
                     panel_bg,
                 );
+
+                let grid_top = heading_y + 14.0;
+                let grid_r = Rect::from_min_max(
+                    Pos2::new(body.min.x, grid_top),
+                    Pos2::new(body.max.x, content_rect.max.y - 8.0),
+                );
+                let q = tr_ui.search_query.trim();
+                let items = filter_transitions_catalog(if q.is_empty() { Some(child) } else { None }, q, false);
+                if grid_r.is_positive() {
+                    if let Some(clicked_id) = paint_transition_card_grid(
+                        ui,
+                        grid_r,
+                        &items,
+                        state,
+                        ui_state,
+                        editor_icons,
+                        cleartype_text,
+                        panel_bg,
+                        uv,
+                        now,
+                        &mut tr_ui.cat_scroll_y,
+                        tr_ui.selected_preview_id.as_deref(),
+                        "ed_tr_cat_grid",
+                    ) {
+                        tr_ui.selected_preview_id = Some(clicked_id);
+                    }
+                }
             }
         }
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, tr_ui));
+}
+
+/// Shared 3-column CapCut `Transitions` thumbnail grid with cut artwork, title row,
+/// `Pro` diamond badge, `☆/★` favorite star, and `[⬇]` / cyan `[+]` apply trigger.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_transition_card_grid(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[&'static TransitionItemSpec],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    selected_id: Option<&str>,
+    id_salt: &'static str,
+) -> Option<String> {
+    let gap = 10.0_f32;
+    let title_h = 20.0_f32;
+    let cols = 3usize;
+    let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
+        .clamp(68.0, 96.0);
+    let row_pitch = card_w + title_h + 6.0;
+    let rows = items.len().div_ceil(cols);
+    let total_h = (rows as f32) * row_pitch + 4.0;
+    update_grid_scroll(ui, body_r, total_h, scroll_y);
+
+    let mut preview_clicked: Option<String> = None;
+    let mut toggle_fav: Option<&'static TransitionItemSpec> = None;
+    let mut apply_spec: Option<&'static TransitionItemSpec> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+        ui.set_clip_rect(body_r);
+        let grid_top = (body_r.min.y - *scroll_y).round();
+
+        for (idx, &spec) in items.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let thumb_r = Rect::from_min_size(
+                Pos2::new(
+                    (body_r.min.x + (col as f32) * (card_w + gap)).round(),
+                    (grid_top + (row as f32) * row_pitch).round(),
+                ),
+                Vec2::splat(card_w),
+            );
+            let title_r = Rect::from_min_size(
+                Pos2::new(thumb_r.min.x, thumb_r.max.y + 3.0),
+                Vec2::new(card_w, 16.0),
+            );
+            let act_r = Rect::from_min_size(
+                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.max.y - 22.0).round()),
+                Vec2::splat(18.0),
+            );
+            let star_r = Rect::from_min_size(
+                Pos2::new((thumb_r.max.x - 22.0).round(), (thumb_r.min.y + 4.0).round()),
+                Vec2::splat(18.0),
+            );
+
+            let card_resp = ui.interact(
+                thumb_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "card", idx)),
+                Sense::click(),
+            );
+            let act_resp = ui.interact(
+                act_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "act", idx)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "star", idx)),
+                Sense::click(),
+            );
+
+            let hovered = card_resp.hovered() || act_resp.hovered() || star_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let is_selected = selected_id == Some(spec.id);
+            paint_transition_thumbnail(ui.painter(), thumb_r, spec);
+
+            if hovered || is_selected {
+                ui.painter().rect_stroke(
+                    thumb_r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+
+            paint_catalog_card_overlay_controls(
+                ui.painter(),
+                thumb_r,
+                star_r,
+                act_r,
+                editor_icons,
+                uv,
+                spec.pro,
+                true,
+                state.is_transition_favorite(spec.id),
+                state.is_transition_downloaded(spec.id),
+                hovered,
+                is_selected,
+                act_resp.hovered(),
+            );
+
+            let title_fg = if is_selected {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                rgb(EditorPalette::TEXT_SECONDARY)
+            };
+            let title_disp = fit_label_ellipsis(
+                ui,
+                cleartype_text,
+                spec.title,
+                10.5,
+                CtWeight::Regular,
+                title_fg,
+                panel_bg,
+                card_w,
+            );
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(title_r.min.x, title_r.center().y.round()),
+                &title_disp,
+                10.5,
+                CtWeight::Regular,
+                title_fg,
+                panel_bg,
+            );
+
+            if star_resp.clicked() {
+                toggle_fav = Some(spec);
+            } else if act_resp.clicked() || card_resp.double_clicked() {
+                apply_spec = Some(spec);
+            } else if card_resp.clicked() {
+                state.mark_transition_downloaded(spec.id);
+                preview_clicked = Some(spec.id.to_owned());
+            }
+        }
+    });
+
+    if let Some(spec) = toggle_fav {
+        state.toggle_favorite_transition(spec.id);
+    } else if let Some(spec) = apply_spec {
+        let playhead = state.timeline_playhead_secs;
+        let saved = media_import::local_time_hms();
+        if state
+            .apply_transition_to_timeline(spec.id, playhead, saved)
+            .is_some()
+        {
+            ui_state.show_toast(format!("Applied transition: {}", spec.title), now);
+        } else {
+            ui_state.show_toast("Add video clips to apply transition", now);
+        }
+        preview_clicked = Some(spec.id.to_owned());
+    }
+
+    preview_clicked
+}
+
+/// Paints stylized procedural thumbnail artwork matching CapCut 10.0 `TransitionShaderKind`.
+fn paint_transition_thumbnail(painter: &egui::Painter, rect: Rect, spec: &TransitionItemSpec) {
+    let [br, bg_c, bb] = spec.bg_rgb;
+    let [ar, ag, ab] = spec.accent_rgb;
+    let base = Color32::from_rgb(br, bg_c, bb);
+    let accent = Color32::from_rgb(ar, ag, ab);
+    painter.rect_filled(rect, CornerRadius::same(8), base);
+
+    let c = rect.center();
+    let w = rect.width();
+    let h = rect.height();
+    let r = w * 0.24;
+
+    match spec.shader {
+        TransitionShaderKind::CardSpin | TransitionShaderKind::PolaroidTilt | TransitionShaderKind::ZipFlip => {
+            let inner = rect.shrink2(Vec2::new(w * 0.16, h * 0.14));
+            painter.rect_filled(inner, CornerRadius::same(4), accent);
+            painter.rect_stroke(
+                inner.translate(Vec2::new(3.0, -3.0)),
+                CornerRadius::same(4),
+                Stroke::new(1.2, Color32::WHITE),
+                StrokeKind::Inside,
+            );
+        }
+        TransitionShaderKind::InterlaceFade | TransitionShaderKind::CrossMix => {
+            for row in [-0.25, -0.05, 0.15] {
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(c.x, c.y + h * row), Vec2::new(w * 0.78, 5.0)),
+                    CornerRadius::same(2),
+                    Color32::from_rgba_unmultiplied(ar, ag, ab, 170),
+                );
+            }
+        }
+        TransitionShaderKind::PullIn | TransitionShaderKind::CameraZoom => {
+            painter.circle_stroke(c, r * 1.15, Stroke::new(1.5, accent));
+            painter.circle_stroke(c, r * 0.72, Stroke::new(1.3, Color32::WHITE));
+            painter.circle_filled(c, r * 0.30, accent);
+        }
+        TransitionShaderKind::SplitSlide | TransitionShaderKind::GrayoutSwipe | TransitionShaderKind::SlashWipe => {
+            painter.rect_filled(
+                Rect::from_min_max(rect.min, Pos2::new(c.x, rect.max.y)),
+                CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ne: 0,
+                    se: 0,
+                },
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 170),
+            );
+            painter.line_segment(
+                [Pos2::new(c.x, rect.min.y + 4.0), Pos2::new(c.x, rect.max.y - 4.0)],
+                Stroke::new(1.6, Color32::WHITE),
+            );
+        }
+        TransitionShaderKind::LightFlash | TransitionShaderKind::ShadowOut => {
+            painter.circle_filled(
+                c,
+                r * 1.25,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 110),
+            );
+            painter.circle_filled(c, r * 0.55, accent);
+        }
+        TransitionShaderKind::Tunnel3d | TransitionShaderKind::SwirlWarp => {
+            for k in 1..=3 {
+                let rad = r * (0.45 * k as f32);
+                painter.circle_stroke(c, rad, Stroke::new(1.3, accent));
+            }
+        }
+        TransitionShaderKind::BlurMorph => {
+            painter.circle_filled(c, r * 1.15, Color32::from_rgba_unmultiplied(ar, ag, ab, 85));
+            painter.circle_filled(
+                Pos2::new(c.x + 5.0, c.y - 3.0),
+                r * 0.75,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 95),
+            );
+        }
+        TransitionShaderKind::GlitchWeave => {
+            for (dy, dx, col) in [
+                (-0.20, -4.0, Color32::from_rgb(0, 224, 240)),
+                (0.0, 5.0, Color32::from_rgb(246, 78, 138)),
+                (0.20, -2.0, accent),
+            ] {
+                painter.rect_filled(
+                    Rect::from_center_size(Pos2::new(c.x + dx, c.y + h * dy), Vec2::new(w * 0.65, 5.0)),
+                    CornerRadius::same(2),
+                    col,
+                );
+            }
+        }
+        TransitionShaderKind::RadialMask => {
+            painter.circle_filled(c, r * 1.05, Color32::from_rgb(28, 30, 38));
+            painter.circle_filled(c, r * 0.78, accent);
+        }
+    }
+
+    // Bottom vignette for action controls + subtle center transition bowtie glyph.
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 24.0), rect.max),
+        CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 8,
+            se: 8,
+        },
+        Color32::from_rgba_unmultiplied(10, 10, 14, 72),
+    );
 }
