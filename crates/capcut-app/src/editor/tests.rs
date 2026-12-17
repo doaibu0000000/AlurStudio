@@ -10412,3 +10412,80 @@ fn player_default_text_overlay_renders_centered_at_font_size_15_isolated_from_ca
     assert!(txt.underline && txt.italic);
     assert!(!cap.underline && !cap.italic);
 }
+
+#[test]
+fn capcut_10_text_inspector_tabs_subtabs_and_cyan_save_preset_match_screenshot() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextInspShell", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Exact 368×325 panel dimensions from CapCut 10.0 screenshot (`img2`).
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 325.0));
+
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+
+    let click_at = |pos: Pos2| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    assert_eq!(st.text_inspector_tab, 0);
+    assert_eq!(st.text_inspector_subtab, 0);
+
+    // Click right-most third subtab (`Effects` in 3-segment `Basic | Bubble | Effects` bar).
+    let inner_w = panel_rect.width() - 24.0;
+    let sub_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 24.0;
+    let effects_x = panel_rect.min.x + 12.0 + inner_w * (5.0 / 6.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, click_at(Pos2::new(effects_x, sub_y)));
+    assert_eq!(st.text_inspector_subtab, 2, "Text subtab bar must have 3 tabs: Basic | Bubble | Effects");
+
+    // Click `Save as preset` cyan button in bottom-right of `36px` footer.
+    let save_pt = Pos2::new(panel_rect.max.x - 12.0 - 44.0, panel_rect.max.y - 18.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, click_at(save_pt));
+    assert_eq!(st.text_presets.len(), 1);
+    assert_eq!(st.text_presets[0].name, "Preset 1");
+    assert!(ui_st.status_toast.as_ref().is_some_and(|(m, _)| m.contains("Preset 1")));
+
+    // Click `Tracking` header tab (3rd tab after `Text` and `Animation`).
+    let tracking_pt = Pos2::new(panel_rect.min.x + 170.0, panel_rect.min.y + 20.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, click_at(tracking_pt));
+    assert_eq!(st.text_inspector_tab, 2, "3rd header tab for Text clip must be Tracking");
+}
