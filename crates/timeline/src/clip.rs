@@ -808,6 +808,248 @@ pub enum CaptionCaseMode {
     Title,
 }
 
+/// CapCut 10.0 `Text > Basic > Alignment` 6-mode layout selector (3 horizontal + 3 vertical).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaptionTextAlignment {
+    Left,
+    #[default]
+    Center,
+    Right,
+    VerticalLeft,
+    VerticalCenter,
+    VerticalRight,
+}
+
+impl CaptionTextAlignment {
+    #[must_use]
+    pub const fn is_vertical(self) -> bool {
+        matches!(
+            self,
+            Self::VerticalLeft | Self::VerticalCenter | Self::VerticalRight
+        )
+    }
+}
+
+/// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextPresetStyleSpec {
+    pub label: &'static str,
+    pub fill_rgba: [u8; 4],
+    pub stroke_rgba: Option<([u8; 4], f32)>,
+    pub background_rgba: Option<([u8; 4], f32)>,
+    pub glow_rgba: Option<([u8; 4], f32, f32)>,
+    pub shadow_rgba: Option<([u8; 4], f32, f32, f32)>,
+    /// Card surface tint inside Inspector thumbnail grid (subtle dark card or bright fill card).
+    pub card_bg_rgba: [u8; 4],
+}
+
+/// All 22 non-empty CapCut 10.0 `Preset style` cards after the clear (`⊘`) card (matching the
+/// 4-row 7-column gallery across CapCut's `Text > Basic > Preset style` inspector section).
+pub const TEXT_PRESET_STYLES: &[TextPresetStyleSpec] = &[
+    // Row 1 (cards 1..=6 after clear)
+    TextPresetStyleSpec {
+        label: "White Black Outline",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: Some(([0, 0, 0, 255], 38.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "White Crisp Stroke",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: Some(([16, 16, 18, 255], 26.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "White Soft Shadow",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: Some(([0, 0, 0, 255], 16.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: Some(([0, 0, 0, 255], 90.0, 14.0, -45.0)),
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "White Hard Drop",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: Some(([0, 0, 0, 255], 100.0, 22.0, -45.0)),
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Yellow Comic",
+        fill_rgba: [255, 234, 0, 255],
+        stroke_rgba: Some(([0, 0, 0, 255], 34.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Red White Rim",
+        fill_rgba: [232, 32, 42, 255],
+        stroke_rgba: Some(([255, 255, 255, 255], 28.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    // Row 2 (cards 7..=13)
+    TextPresetStyleSpec {
+        label: "Orange White Rim",
+        fill_rgba: [255, 114, 24, 255],
+        stroke_rgba: Some(([255, 255, 255, 255], 28.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Blue White Rim",
+        fill_rgba: [26, 136, 245, 255],
+        stroke_rgba: Some(([255, 255, 255, 255], 28.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Neon Green Outline",
+        fill_rgba: [32, 232, 68, 255],
+        stroke_rgba: Some(([0, 0, 0, 255], 34.0)),
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Slate Plate Black",
+        fill_rgba: [12, 12, 14, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([162, 162, 168, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [162, 162, 168, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Slate Plate White",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([148, 148, 154, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [148, 148, 154, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Yellow Plate Black",
+        fill_rgba: [15, 15, 15, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([248, 214, 0, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [248, 214, 0, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Purple Plate White",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([142, 0, 255, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [142, 0, 255, 255],
+    },
+    // Row 3 (cards 14..=20)
+    TextPresetStyleSpec {
+        label: "White Plate Purple",
+        fill_rgba: [128, 18, 255, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([255, 255, 255, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [255, 255, 255, 255],
+    },
+    TextPresetStyleSpec {
+        label: "White Plate Black",
+        fill_rgba: [14, 14, 16, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([255, 255, 255, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [255, 255, 255, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Black Plate White",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([8, 8, 10, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [8, 8, 10, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Black Plate Green",
+        fill_rgba: [32, 240, 72, 255],
+        stroke_rgba: None,
+        background_rgba: Some(([8, 8, 10, 255], 100.0)),
+        glow_rgba: None,
+        shadow_rgba: None,
+        card_bg_rgba: [8, 8, 10, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Black Neon Offset",
+        fill_rgba: [12, 12, 14, 255],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: Some(([28, 240, 92, 255], 100.0, 24.0, -35.0)),
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Gold Red 3D",
+        fill_rgba: [255, 200, 28, 255],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: None,
+        shadow_rgba: Some(([212, 24, 34, 255], 100.0, 24.0, -35.0)),
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Magenta Glow",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: Some(([255, 24, 140, 255], 85.0, 48.0)),
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    // Row 4 (cards 21..=22)
+    TextPresetStyleSpec {
+        label: "Gold Glow",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: Some(([255, 212, 24, 255], 85.0, 48.0)),
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+    TextPresetStyleSpec {
+        label: "Emerald Glow",
+        fill_rgba: [255, 255, 255, 255],
+        stroke_rgba: None,
+        background_rgba: None,
+        glow_rgba: Some(([32, 240, 88, 255], 85.0, 48.0)),
+        shadow_rgba: None,
+        card_bg_rgba: [58, 58, 62, 255],
+    },
+];
+
 /// Minimum uniform scale factor for Player caption transform (`EditControl.qml` corner dots).
 pub const CAPTION_SCALE_MIN: f32 = 0.2;
 /// Maximum uniform scale factor for Player caption transform (`EditControl.qml` corner dots).
@@ -817,7 +1059,7 @@ pub const CAPTION_FIXED_WIDTH_MIN_NORM: f32 = 0.08;
 /// Maximum explicit caption wrap width relative to Player canvas width (`leftHandle`/`rightHandle`).
 pub const CAPTION_FIXED_WIDTH_MAX_NORM: f32 = 1.80;
 
-/// CapCut 10.0 `Captions > Text > Basic` styling state (`frame_032.png`, `frame_038.png`).
+/// CapCut 10.0 `Captions > Text > Basic` & `Text > Basic` styling state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptionStyle {
     pub apply_to_all: bool,
@@ -827,14 +1069,60 @@ pub struct CaptionStyle {
     pub underline: bool,
     pub italic: bool,
     pub case_mode: CaptionCaseMode,
+    /// Primary text fill color (`[R, G, B, A]`, default opaque white `#FFFFFF`).
+    pub color_rgba: [u8; 4],
+    /// Extra horizontal glyph tracking (`Character` spacing in UI units, default `0.0`).
+    pub char_spacing: f32,
+    /// Extra vertical line spacing (`Line` spacing in UI units, default `0.0`).
+    pub line_spacing: f32,
+    /// Text block alignment (`Left`, `Center`, `Right`, `VerticalLeft`, `VerticalCenter`, `VerticalRight`).
+    pub alignment: CaptionTextAlignment,
+    /// Selected index into `TEXT_PRESET_STYLES` (`None` = clear `⊘`).
+    pub preset_style_index: Option<usize>,
     /// Normalized offset `(dx, dy)` relative to player frame size for interactive Player drag.
     pub pos_offset_norm: [f32; 2],
     /// Uniform visual scale factor (`1.0` = 100%, modified by Player corner dots `dotRT`/`dotLB`/`dotRB`).
     pub scale: f32,
+    /// When true, Scale X/Y move together (`Transform > Uniform scale` cyan toggle).
+    pub uniform_scale: bool,
+    /// Independent horizontal scale multiplier used when `uniform_scale` is false (`1.0` = 100%).
+    pub scale_x: f32,
+    /// Independent vertical scale multiplier used when `uniform_scale` is false (`1.0` = 100%).
+    pub scale_y: f32,
     /// Optional explicit wrap-box width relative to player frame width (at `scale == 1.0`),
     /// set when dragging CapCut's left/right vertical white pill handles (`fixedWidthUndo`).
     pub fixed_width_norm: Option<f32>,
     pub rotation_deg: f32,
+    /// `Blend` section enable toggle (`[✓] Blend`).
+    pub blend_enabled: bool,
+    /// Global overlay opacity (`0.0..=100.0`, default `100.0`).
+    pub opacity: f32,
+    /// `Stroke` section enable toggle + parameters.
+    pub stroke_enabled: bool,
+    pub stroke_color_rgba: [u8; 4],
+    pub stroke_thickness: f32,
+    /// `Background` section enable toggle + plate geometry parameters.
+    pub background_enabled: bool,
+    pub background_color_rgba: [u8; 4],
+    pub background_opacity: f32,
+    pub background_radius: f32,
+    pub background_padding_w: f32,
+    pub background_padding_h: f32,
+    /// `Glow` section enable toggle + halo parameters.
+    pub glow_enabled: bool,
+    pub glow_color_rgba: [u8; 4],
+    pub glow_intensity: f32,
+    pub glow_range: f32,
+    /// `Shadow` section enable toggle + drop-shadow parameters.
+    pub shadow_enabled: bool,
+    pub shadow_color_rgba: [u8; 4],
+    pub shadow_opacity: f32,
+    pub shadow_blur: f32,
+    pub shadow_distance: f32,
+    pub shadow_angle_deg: f32,
+    /// `Curve` section enable toggle + arc curvature (`-100.0..=100.0`).
+    pub curve_enabled: bool,
+    pub curve_strength: f32,
 }
 
 impl Default for CaptionStyle {
@@ -847,15 +1135,136 @@ impl Default for CaptionStyle {
             underline: false,
             italic: false,
             case_mode: CaptionCaseMode::Original,
+            color_rgba: [255, 255, 255, 255],
+            char_spacing: 0.0,
+            line_spacing: 0.0,
+            alignment: CaptionTextAlignment::Center,
+            preset_style_index: None,
             pos_offset_norm: [0.0, 0.0],
             scale: 1.0,
+            uniform_scale: true,
+            scale_x: 1.0,
+            scale_y: 1.0,
             fixed_width_norm: None,
             rotation_deg: 0.0,
+            blend_enabled: true,
+            opacity: 100.0,
+            stroke_enabled: false,
+            stroke_color_rgba: [0, 0, 0, 255],
+            stroke_thickness: 20.0,
+            background_enabled: false,
+            background_color_rgba: [0, 0, 0, 255],
+            background_opacity: 100.0,
+            background_radius: 12.0,
+            background_padding_w: 16.0,
+            background_padding_h: 10.0,
+            glow_enabled: false,
+            glow_color_rgba: [255, 255, 255, 255],
+            glow_intensity: 50.0,
+            glow_range: 30.0,
+            shadow_enabled: false,
+            shadow_color_rgba: [0, 0, 0, 255],
+            shadow_opacity: 80.0,
+            shadow_blur: 20.0,
+            shadow_distance: 12.0,
+            shadow_angle_deg: -45.0,
+            curve_enabled: false,
+            curve_strength: 0.0,
         }
     }
 }
 
 impl CaptionStyle {
+    /// Applies a CapCut `Text > Basic > Preset style` card (`None` resets to clean white text).
+    pub fn apply_preset_style(&mut self, index: Option<usize>) {
+        self.reset_stroke();
+        self.reset_background();
+        self.reset_glow();
+        self.reset_shadow();
+        let Some(idx) = index.and_then(|i| (i < TEXT_PRESET_STYLES.len()).then_some(i)) else {
+            self.preset_style_index = None;
+            self.color_rgba = [255, 255, 255, 255];
+            return;
+        };
+        let spec = &TEXT_PRESET_STYLES[idx];
+        self.preset_style_index = Some(idx);
+        self.color_rgba = spec.fill_rgba;
+        if let Some((col, thick)) = spec.stroke_rgba {
+            self.stroke_enabled = true;
+            self.stroke_color_rgba = col;
+            self.stroke_thickness = thick;
+        }
+        if let Some((col, op)) = spec.background_rgba {
+            self.background_enabled = true;
+            self.background_color_rgba = col;
+            self.background_opacity = op;
+        }
+        if let Some((col, intensity, range)) = spec.glow_rgba {
+            self.glow_enabled = true;
+            self.glow_color_rgba = col;
+            self.glow_intensity = intensity;
+            self.glow_range = range;
+        }
+        if let Some((col, op, dist, ang)) = spec.shadow_rgba {
+            self.shadow_enabled = true;
+            self.shadow_color_rgba = col;
+            self.shadow_opacity = op;
+            self.shadow_distance = dist;
+            self.shadow_angle_deg = ang;
+            self.shadow_blur = 12.0;
+        }
+    }
+
+    pub fn reset_transform(&mut self) {
+        self.pos_offset_norm = [0.0, 0.0];
+        self.scale = 1.0;
+        self.uniform_scale = true;
+        self.scale_x = 1.0;
+        self.scale_y = 1.0;
+        self.rotation_deg = 0.0;
+    }
+
+    pub fn reset_blend(&mut self) {
+        self.blend_enabled = true;
+        self.opacity = 100.0;
+    }
+
+    pub fn reset_stroke(&mut self) {
+        self.stroke_enabled = false;
+        self.stroke_color_rgba = [0, 0, 0, 255];
+        self.stroke_thickness = 20.0;
+    }
+
+    pub fn reset_background(&mut self) {
+        self.background_enabled = false;
+        self.background_color_rgba = [0, 0, 0, 255];
+        self.background_opacity = 100.0;
+        self.background_radius = 12.0;
+        self.background_padding_w = 16.0;
+        self.background_padding_h = 10.0;
+    }
+
+    pub fn reset_glow(&mut self) {
+        self.glow_enabled = false;
+        self.glow_color_rgba = [255, 255, 255, 255];
+        self.glow_intensity = 50.0;
+        self.glow_range = 30.0;
+    }
+
+    pub fn reset_shadow(&mut self) {
+        self.shadow_enabled = false;
+        self.shadow_color_rgba = [0, 0, 0, 255];
+        self.shadow_opacity = 80.0;
+        self.shadow_blur = 20.0;
+        self.shadow_distance = 12.0;
+        self.shadow_angle_deg = -45.0;
+    }
+
+    pub fn reset_curve(&mut self) {
+        self.curve_enabled = false;
+        self.curve_strength = 0.0;
+    }
+
     /// Applies the active `Case` (`TT` / `tt` / `Tt`) transformation to a caption string.
     #[must_use]
     pub fn transform_text(&self, raw: &str) -> String {
