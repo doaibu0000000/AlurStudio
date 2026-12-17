@@ -21,6 +21,21 @@ pub enum FilterColorGradeKind {
     FlashStudio,
 }
 
+/// Visual thumbnail scene descriptor for rendering CapCut 10.0 `Filters` preview cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilterThumbScene {
+    StudioTealPortrait,
+    RetroInnSign,
+    DvBlueFashion,
+    CoastalSunhat,
+    NoirFedoraPortrait,
+    SunlitRippleFade,
+    CanyonSky,
+    PalmTwilight,
+    CarWindowCoast,
+    GenericGrade,
+}
+
 /// Static preset metadata for a CapCut 10.0 `Filters` card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FilterItemSpec {
@@ -34,6 +49,25 @@ pub struct FilterItemSpec {
     pub tint_rgb: [u8; 3],
     pub grade: FilterColorGradeKind,
     pub default_intensity_pct: f32,
+}
+
+impl FilterItemSpec {
+    /// Returns the dedicated thumbnail composition scene for this filter preset.
+    #[must_use]
+    pub fn thumb_scene(&self) -> FilterThumbScene {
+        match self.id {
+            "flt_cyber_horror" => FilterThumbScene::StudioTealPortrait,
+            "flt_hardwood_record" => FilterThumbScene::RetroInnSign,
+            "flt_old_dv" => FilterThumbScene::DvBlueFashion,
+            "flt_airy_cool" => FilterThumbScene::CoastalSunhat,
+            "flt_pulp_retro_film" => FilterThumbScene::NoirFedoraPortrait,
+            "flt_ccd_fade" => FilterThumbScene::SunlitRippleFade,
+            "flt_aqua_film" => FilterThumbScene::CanyonSky,
+            "flt_palm_dusk" => FilterThumbScene::PalmTwilight,
+            "flt_coastal_drive" => FilterThumbScene::CarWindowCoast,
+            _ => FilterThumbScene::GenericGrade,
+        }
+    }
 }
 
 /// First batch of CapCut 10.0 `Filters` presets covering `Featured` through `Cool Filter` (`vid_351`).
