@@ -142,7 +142,13 @@ mod tests {
         assert_eq!(FilterTreeSelection::Favorites.group(), FilterTreeGroup::Favorites);
         assert!(FilterTreeChild::Christmas.category_accent_rgb().is_some());
         assert!(FilterTreeChild::NewYear.category_accent_rgb().is_some());
-        assert!(FilterTreeChild::New.category_accent_rgb().is_some());
+        assert_eq!(FilterTreeChild::Christmas.category_accent(), FilterCategoryAccent::ChristmasTree);
+        assert_eq!(FilterTreeChild::NewYear.category_accent(), FilterCategoryAccent::Fireworks);
+        assert_eq!(FilterTreeChild::New.category_accent(), FilterCategoryAccent::None);
+        assert!(FilterTreeChild::New.category_accent_rgb().is_none());
+        assert_eq!(FilterPanelMetrics::SEARCH_BOX_HEIGHT, 24.0);
+        assert_eq!(FilterPanelMetrics::CARD_MAX_SIZE, 108.0);
+        assert_eq!(FilterPanelMetrics::PANEL_TOP_PADDING, 15.0);
     }
 
     #[test]
