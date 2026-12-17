@@ -3014,6 +3014,106 @@ pub fn slice_chars_by_fraction(text: &str, frac: f32, show_cursor: bool) -> Stri
     out
 }
 
+/// Evaluates interpolated `(pos_offset_norm, scale_mul)` from `Motion tracking` keyframes at `playhead_secs`.
+#[must_use]
+pub fn evaluate_text_motion_tracking(style: &CaptionStyle, playhead_secs: f64) -> ([f32; 2], f32) {
+    if !style.tracking_enabled
+        || style.tracking_mode == TextTrackingMode::None
+        || !style.tracking_applied
+        || style.tracking_keyframes.is_empty()
+    {
+        return ([0.0, 0.0], 1.0);
+    }
+    let kfs = &style.tracking_keyframes;
+    let resolve_scale = |s: f32| if style.tracking_scale_enabled { s.clamp(0.4, 2.5) } else { 1.0 };
+    if playhead_secs <= kfs[0].time_secs || kfs.len() == 1 {
+        let off = if style.tracking_distance_enabled {
+            kfs[0].pos_offset_norm
+        } else {
+            [kfs[0].pos_offset_norm[0] * 0.5, kfs[0].pos_offset_norm[1] * 0.5]
+        };
+        return (off, resolve_scale(kfs[0].scale_mul));
+    }
+    let last = kfs.len() - 1;
+    if playhead_secs >= kfs[last].time_secs {
+        let off = if style.tracking_distance_enabled {
+            kfs[last].pos_offset_norm
+        } else {
+            [kfs[last].pos_offset_norm[0] * 0.5, kfs[last].pos_offset_norm[1] * 0.5]
+        };
+        return (off, resolve_scale(kfs[last].scale_mul));
+    }
+    let hi = kfs.partition_point(|k| k.time_secs <= playhead_secs).min(last);
+    let lo = hi.saturating_sub(1);
+    let a = kfs[lo];
+    let b = kfs[hi];
+    let dt = (b.time_secs - a.time_secs).max(1e-6);
+    let frac = ((playhead_secs - a.time_secs) / dt).clamp(0.0, 1.0) as f32;
+    let dx = a.pos_offset_norm[0] + (b.pos_offset_norm[0] - a.pos_offset_norm[0]) * frac;
+    let dy = a.pos_offset_norm[1] + (b.pos_offset_norm[1] - a.pos_offset_norm[1]) * frac;
+    let sc = a.scale_mul + (b.scale_mul - a.scale_mul) * frac;
+    let off = if style.tracking_distance_enabled {
+        [dx, dy]
+    } else {
+        [dx * 0.5, dy * 0.5]
+    };
+    (off, resolve_scale(sc))
+}
+
+/// Converts grayscale video frames + target ROI into relative `TextMotionTrackKeyframe`s by
+/// reusing `video_basic_ops::track_template_sequence_luma`.
+#[must_use]
+pub fn compute_text_tracking_keyframes_from_luma(
+    frames: &[Vec<u8>],
+    w: usize,
+    h: usize,
+    start_secs: f64,
+    fps: f64,
+    anchor_index: usize,
+    roi_norm: [f32; 4],
+    direction: TextTrackingDirection,
+) -> Vec<TextMotionTrackKeyframe> {
+    if frames.is_empty() || fps <= 0.0 {
+        return Vec::new();
+    }
+    let anchor = anchor_index.min(frames.len() - 1);
+    let mut indexed_centers: Vec<(usize, (f32, f32))> = Vec::with_capacity(frames.len());
+
+    if matches!(direction, TextTrackingDirection::Forward | TextTrackingDirection::Both) {
+        let slice = &frames[anchor..];
+        let centers = crate::video_basic_ops::track_template_sequence_luma(slice, w, h, roi_norm);
+        for (i, c) in centers.into_iter().enumerate() {
+            indexed_centers.push((anchor + i, c));
+        }
+    }
+    if matches!(direction, TextTrackingDirection::Backward | TextTrackingDirection::Both)
+        && anchor > 0
+    {
+        let mut rev_slice: Vec<Vec<u8>> = frames[..=anchor].iter().rev().cloned().collect();
+        let centers =
+            crate::video_basic_ops::track_template_sequence_luma(&rev_slice, w, h, roi_norm);
+        rev_slice.clear();
+        for (i, c) in centers.into_iter().enumerate() {
+            let orig_idx = anchor - i;
+            if !(direction == TextTrackingDirection::Both && orig_idx == anchor) {
+                indexed_centers.push((orig_idx, c));
+            }
+        }
+    } else if direction == TextTrackingDirection::Backward {
+        indexed_centers.push((anchor, (roi_norm[0], roi_norm[1])));
+    }
+
+    indexed_centers.sort_by_key(|(idx, _)| *idx);
+    indexed_centers
+        .into_iter()
+        .map(|(idx, (cx, cy))| TextMotionTrackKeyframe {
+            time_secs: start_secs + (idx as f64) / fps,
+            pos_offset_norm: [(cx - roi_norm[0]).clamp(-0.6, 0.6), (cy - roi_norm[1]).clamp(-0.6, 0.6)],
+            scale_mul: 1.0,
+        })
+        .collect()
+}
+
 /// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextPresetStyleSpec {
