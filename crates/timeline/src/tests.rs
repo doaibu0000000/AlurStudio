@@ -3807,6 +3807,7 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(ws_av.remove_generated_sticker_entry(&ai_id));
     assert!(ws_av.generated_stickers.is_empty());
 
+    let before_stk_clips = ws_av.timeline_clips.len();
     let (_smid, scid) = ws_av
         .add_sticker_overlay_clip(
             "C:/tmp/stk_arrow.png".to_owned(),
@@ -3825,6 +3826,12 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
         .expect("sticker clip");
     assert_eq!(sclip.track_index, 1);
     assert!((sclip.transform.scale_x - 38.0).abs() < 0.01);
+    assert_eq!(sclip.meta.custom_label.as_deref(), Some("Panah Neon Arrow"));
+    assert_eq!(sclip.active_effect_badges(), vec!["Sticker: Panah Neon Arrow"]);
+    assert!(ws_av.undo_timeline());
+    assert_eq!(ws_av.timeline_clips.len(), before_stk_clips);
+    assert!(ws_av.redo_timeline());
+    assert_eq!(ws_av.timeline_clips.len(), before_stk_clips + 1);
 }
 
 #[test]

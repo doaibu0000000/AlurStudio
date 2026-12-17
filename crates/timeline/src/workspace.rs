@@ -2738,6 +2738,10 @@ impl EditorWorkspaceState {
     ) -> Option<(u64, u64)> {
         let dur = duration_secs.max(1.0);
         let placed_start = start_secs.max(0.0);
+        let display_name = file_name
+            .strip_suffix(".png")
+            .unwrap_or(&file_name)
+            .to_owned();
         let mid = self.add_imported_media(
             path,
             file_name,
@@ -2759,6 +2763,10 @@ impl EditorWorkspaceState {
         transform.scale_x = 38.0;
         transform.scale_y = 38.0;
 
+        let mut meta = crate::clip::ClipExtendedMeta::default();
+        meta.custom_label = Some(display_name.clone());
+        meta.active_effects.push(format!("Sticker: {display_name}"));
+
         self.timeline_clips.push(TimelineClip {
             id: clip_id,
             media_id: mid,
@@ -2772,7 +2780,7 @@ impl EditorWorkspaceState {
             volume_db: 0.0,
             disabled: false,
             quick_tools: crate::clip::ClipQuickTools::default(),
-            meta: crate::clip::ClipExtendedMeta::default(),
+            meta,
         });
         self.sync_overlay_tracks();
         self.select_single_timeline_clip(clip_id);

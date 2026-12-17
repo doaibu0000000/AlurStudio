@@ -783,8 +783,7 @@ pub fn filter_sticker_catalog(
         StickerCatalogKind::Shape => SHAPE_CATALOG,
         StickerCatalogKind::Giphy => GIPHY_CATALOG,
     };
-    let mut matches: Vec<&'static StickerItemSpec> = list
-        .iter()
+    list.iter()
         .filter(|s| {
             let cat_ok = if !q.is_empty() && kind == StickerCatalogKind::Sticker {
                 true
@@ -797,15 +796,7 @@ pub fn filter_sticker_catalog(
                 || s.keywords.to_ascii_lowercase().contains(&q);
             cat_ok && com_ok && q_ok
         })
-        .collect();
-    if matches.is_empty() && q.is_empty() && category.is_some() {
-        matches = list
-            .iter()
-            .filter(|s| !commercial_only || s.commercial_free)
-            .take(6)
-            .collect();
-    }
-    matches
+        .collect()
 }
 
 /// CapCut 10.0 `Stickers > AI generated > Adjust` style presets (`f_012.png`).
