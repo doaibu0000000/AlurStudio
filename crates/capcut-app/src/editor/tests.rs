@@ -16838,6 +16838,94 @@ fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
 }
 
 #[test]
+fn capcut_10_audio_music_library_search_filter_and_insert_works() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioMusic", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+    let top_y = content_min_y + 10.0;
+    let body_top = top_y + 52.0;
+
+    // 1. Star first Music track (`Vibrant Horizons`) and verify synced favorite state.
+    let star_pos = Pos2::new(panel_rect.max.x - 12.0 - 43.0, body_top + 27.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, star_pos);
+    assert!(st.is_audio_music_favorite("mus_vibrant_horizons"));
+
+    // 2. Search for "gamelan", then add first filtered track onto Audio track -> real WAV waveform extracted.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(content_min_x + 48.0, top_y + 12.0));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.25, vec![egui::Event::Text("gamelan".to_owned())]);
+    let add_pos = Pos2::new(panel_rect.max.x - 12.0 - 17.0, body_top + 27.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, add_pos);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(st.is_audio_downloaded("mus_wonderful_gamelan"));
+    assert!(ui_st.media_waveforms.contains_key(&st.timeline_clips[0].media_id));
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
