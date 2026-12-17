@@ -7,7 +7,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, TransitionItemSpec, TransitionShaderKind, filter_transitions_catalog,
+    EditorWorkspaceState, TRANSITION_CATALOG, TransitionItemSpec, TransitionShaderKind,
+    filter_transitions_catalog,
 };
 
 use crate::app::rgb;
@@ -15,8 +16,9 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_panel_search_box,
-    update_grid_scroll,
+    fit_label_ellipsis, paint_catalog_card_overlay_controls,
+    paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
+    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -24,6 +26,9 @@ use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 #[derive(Clone, Default)]
 pub(super) struct TransitionsUiState {
     pub search_query: String,
+    pub fav_commercial_only: bool,
+    pub fav_filter_open: bool,
+    pub fav_scroll_y: f32,
     pub cat_scroll_y: f32,
     pub selected_preview_id: Option<String>,
 }
@@ -294,14 +299,17 @@ pub(super) fn show_transitions_panel_content(
         ui.set_clip_rect(content_rect);
         match selection {
             TransitionTreeSelection::Favorites => {
-                cleartype_text.paint_left_center_w(
+                show_transitions_favorites_view(
                     ui,
-                    Pos2::new(body.min.x, body.min.y + 12.0),
-                    "Favorites",
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    body,
+                    state,
+                    ui_state,
+                    &mut tr_ui,
+                    editor_icons,
+                    cleartype_text,
                     panel_bg,
+                    uv,
+                    now,
                 );
             }
             TransitionTreeSelection::Category(child) => {
@@ -358,6 +366,81 @@ pub(super) fn show_transitions_panel_content(
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, tr_ui));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_transitions_favorites_view(
+    ui: &mut egui::Ui,
+    body: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    tr_ui: &mut TransitionsUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        body.max.x,
+        body.min.y,
+        tr_ui.fav_commercial_only,
+        &mut tr_ui.fav_filter_open,
+        "ed_tr_fav_flt_btn",
+    );
+    if tr_ui.fav_filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            &mut tr_ui.fav_commercial_only,
+            &mut tr_ui.fav_filter_open,
+            cleartype_text,
+            "ed_tr_fav_flt_pop",
+        );
+    }
+
+    let fav_items: Vec<&'static TransitionItemSpec> = TRANSITION_CATALOG
+        .iter()
+        .filter(|spec| {
+            state.is_transition_favorite(spec.id)
+                && (!tr_ui.fav_commercial_only || spec.commercial_free)
+        })
+        .collect();
+
+    if fav_items.is_empty() {
+        if paint_favorites_empty_with_cta(
+            ui,
+            body,
+            cleartype_text,
+            panel_bg,
+            "View transitions",
+            "ed_tr_fav_cta",
+        ) {
+            state.select_transition_child(TransitionTreeChild::Trending);
+        }
+    } else {
+        let list_r = Rect::from_min_max(Pos2::new(body.min.x, body.min.y + 30.0), body.max);
+        if list_r.is_positive() {
+            if let Some(clicked_id) = paint_transition_card_grid(
+                ui,
+                list_r,
+                &fav_items,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+                &mut tr_ui.fav_scroll_y,
+                tr_ui.selected_preview_id.as_deref(),
+                "ed_tr_fav_grid",
+            ) {
+                tr_ui.selected_preview_id = Some(clicked_id);
+            }
+        }
+    }
 }
 
 /// Shared 3-column CapCut `Transitions` thumbnail grid with cut artwork, title row,

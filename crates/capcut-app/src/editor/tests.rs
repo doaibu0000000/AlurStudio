@@ -19230,3 +19230,130 @@ fn capcut_10_transitions_card_thumbnails_star_and_apply_work() {
         Some("Card Spin")
     );
 }
+
+#[test]
+fn capcut_10_transitions_favorites_empty_cta_and_starred_grid_work() {
+    use capcut_core::editor::{TransitionTreeChild, TransitionTreeGroup, TransitionTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TrFav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Transitions;
+    st.click_transition_group(TransitionTreeGroup::Favorites);
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip1.mp4".to_owned(),
+        "clip1.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body = Rect::from_min_max(
+        Pos2::new(body_min_x, body_min_y),
+        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+    );
+
+    // 1. Click `"View transitions"` empty CTA link -> opens `Transitions > Trending`.
+    let cta_pos = Pos2::new(body.center().x + 80.0, body.center().y + 6.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, cta_pos);
+    assert_eq!(
+        st.selected_transition_nav,
+        TransitionTreeSelection::Category(TransitionTreeChild::Trending)
+    );
+
+    // 2. Star `Pull In`, return to `Favorites`, apply via `+` onto clip `c1`.
+    st.toggle_favorite_transition("tr_pull_in");
+    st.click_transition_group(TransitionTreeGroup::Favorites);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+
+    let list_top = body.min.y + 30.0;
+    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(body_min_x + card_w - 13.0, list_top + card_w - 13.0),
+    );
+    assert_eq!(
+        st.timeline_clips
+            .iter()
+            .find(|c| c.id == c1)
+            .unwrap()
+            .meta
+            .in_transition
+            .as_ref()
+            .map(|t| t.title.as_str()),
+        Some("Pull In")
+    );
+}
