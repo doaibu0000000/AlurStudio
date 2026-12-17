@@ -1385,3 +1385,187 @@ impl TransitionTreeSelection {
         }
     }
 }
+
+/// Top-level collapsible sections inside the CapCut 10.0 Editor `Filters` left navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilterTreeGroup {
+    Favorites,
+    Filters,
+}
+
+/// Leaf categories nested under `FilterTreeGroup::Filters` matching `vid_351` (32 categories).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilterTreeChild {
+    Featured,
+    Christmas,
+    NewYear,
+    New,
+    Hits,
+    Life,
+    Landscape,
+    Portrait,
+    WinterDay,
+    Mono,
+    Movies,
+    Retro,
+    Tools,
+    Alternative,
+    Night,
+    CoolFilter,
+    WarmFilter,
+    Food,
+    PhotoBooth,
+    Ccd,
+    Pet,
+    Natural,
+    Creamy,
+    Digital,
+    Mobile,
+    Film,
+    Sundown,
+    Beach,
+    Action,
+    Early2000s,
+    Finish,
+    Flash,
+}
+
+impl FilterTreeGroup {
+    pub const ALL: &'static [Self] = &[Self::Favorites, Self::Filters];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::Filters => "Filters",
+        }
+    }
+
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        !self.children().is_empty()
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [FilterTreeChild] {
+        match self {
+            Self::Favorites => &[],
+            Self::Filters => &[
+                FilterTreeChild::Featured,
+                FilterTreeChild::Christmas,
+                FilterTreeChild::NewYear,
+                FilterTreeChild::New,
+                FilterTreeChild::Hits,
+                FilterTreeChild::Life,
+                FilterTreeChild::Landscape,
+                FilterTreeChild::Portrait,
+                FilterTreeChild::WinterDay,
+                FilterTreeChild::Mono,
+                FilterTreeChild::Movies,
+                FilterTreeChild::Retro,
+                FilterTreeChild::Tools,
+                FilterTreeChild::Alternative,
+                FilterTreeChild::Night,
+                FilterTreeChild::CoolFilter,
+                FilterTreeChild::WarmFilter,
+                FilterTreeChild::Food,
+                FilterTreeChild::PhotoBooth,
+                FilterTreeChild::Ccd,
+                FilterTreeChild::Pet,
+                FilterTreeChild::Natural,
+                FilterTreeChild::Creamy,
+                FilterTreeChild::Digital,
+                FilterTreeChild::Mobile,
+                FilterTreeChild::Film,
+                FilterTreeChild::Sundown,
+                FilterTreeChild::Beach,
+                FilterTreeChild::Action,
+                FilterTreeChild::Early2000s,
+                FilterTreeChild::Finish,
+                FilterTreeChild::Flash,
+            ],
+        }
+    }
+}
+
+impl FilterTreeChild {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Featured => "Featured",
+            Self::Christmas => "Christmas",
+            Self::NewYear => "New Year",
+            Self::New => "NEW",
+            Self::Hits => "Hits",
+            Self::Life => "Life",
+            Self::Landscape => "Landscape",
+            Self::Portrait => "Portrait",
+            Self::WinterDay => "Winter Day",
+            Self::Mono => "Mono",
+            Self::Movies => "Movies",
+            Self::Retro => "Retro",
+            Self::Tools => "Tools",
+            Self::Alternative => "Alternative",
+            Self::Night => "Night",
+            Self::CoolFilter => "Cool Filter",
+            Self::WarmFilter => "Warm Filter",
+            Self::Food => "Food",
+            Self::PhotoBooth => "Photo Booth",
+            Self::Ccd => "CCD",
+            Self::Pet => "Pet",
+            Self::Natural => "Natural",
+            Self::Creamy => "Creamy",
+            Self::Digital => "Digital",
+            Self::Mobile => "Mobile",
+            Self::Film => "Film",
+            Self::Sundown => "Sundown",
+            Self::Beach => "Beach",
+            Self::Action => "Action",
+            Self::Early2000s => "Early 2000s",
+            Self::Finish => "Finish",
+            Self::Flash => "Flash",
+        }
+    }
+
+    /// Optional CapCut sidebar accent color (`Christmas`, `New Year`, `NEW` cyan badge).
+    #[must_use]
+    pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Christmas => Some([72, 198, 92]),
+            Self::NewYear => Some([192, 114, 246]),
+            Self::New => Some([0, 196, 224]),
+            _ => None,
+        }
+    }
+}
+
+/// Active selection inside the CapCut 10.0 Editor `Filters` left navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterTreeSelection {
+    Favorites,
+    Category(FilterTreeChild),
+}
+
+impl Default for FilterTreeSelection {
+    fn default() -> Self {
+        Self::Category(FilterTreeChild::Featured)
+    }
+}
+
+impl FilterTreeSelection {
+    #[must_use]
+    pub const fn group(self) -> FilterTreeGroup {
+        match self {
+            Self::Favorites => FilterTreeGroup::Favorites,
+            Self::Category(_) => FilterTreeGroup::Filters,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::Category(child) => child.label(),
+        }
+    }
+}

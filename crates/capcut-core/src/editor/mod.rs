@@ -108,4 +108,20 @@ mod tests {
         assert!(TransitionTreeChild::NewYear.category_accent_rgb().is_some());
         assert!(TransitionTreeChild::New.category_accent_rgb().is_some());
     }
+
+    #[test]
+    fn filters_tab_tree_groups_and_children_match_capcut_10() {
+        assert_eq!(FilterTreeGroup::ALL.len(), 2);
+        assert!(!FilterTreeGroup::Favorites.has_children());
+        assert_eq!(FilterTreeGroup::Filters.children().len(), 32);
+        assert_eq!(
+            FilterTreeSelection::default(),
+            FilterTreeSelection::Category(FilterTreeChild::Featured)
+        );
+        assert_eq!(FilterTreeSelection::default().display_label(), "Featured");
+        assert_eq!(FilterTreeSelection::Favorites.group(), FilterTreeGroup::Favorites);
+        assert!(FilterTreeChild::Christmas.category_accent_rgb().is_some());
+        assert!(FilterTreeChild::NewYear.category_accent_rgb().is_some());
+        assert!(FilterTreeChild::New.category_accent_rgb().is_some());
+    }
 }
