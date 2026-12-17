@@ -11646,21 +11646,23 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
             egui::Event::PointerMoved(scroll_pt),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -140.0),
+                delta: Vec2::new(0.0, -80.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Wheel,
             },
         ],
     );
-    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.46, vec![]);
+    for settle_t in [1.45, 1.50, 1.55, 1.65] {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, settle_t, vec![]);
+    }
     let scroll_after = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
         .unwrap_or(0.0);
     let stroke_hdr_after = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_after + 556.0 + 10.0;
 
     let stroke_color_y = stroke_hdr_after + 26.0 + 11.0;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(ctrl_x + 28.0, stroke_color_y));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(ctrl_x + 28.0, stroke_color_y));
     let color_pop = ctx
         .data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_color_popup_rect")))
         .unwrap_or(Rect::NOTHING);
@@ -11671,7 +11673,7 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
         &mut st,
         &mut ui_st,
         &mut ct,
-        1.6,
+        1.8,
         Pos2::new(color_pop.min.x + 10.0 + 2.0 * 27.0 + 11.0, color_pop.min.y + 26.0 + 11.0),
     );
     assert_eq!(
@@ -11679,10 +11681,203 @@ fn capcut_10_text_basic_blend_opacity_and_stroke_work() {
         [242, 29, 45, 255]
     );
 
-    let stroke_th_y = stroke_hdr_after + 26.0 + 36.0;
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(right_x - 38.0 - 8.0, stroke_th_y + 14.0 + 5.0));
+    let scroll_th = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    let stroke_th_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0 - scroll_th + 556.0 + 10.0 + 26.0 + 36.0;
+    let th_pt = Pos2::new(right_x - 38.0 - 8.0, stroke_th_y + 14.0 + 5.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.9, th_pt);
+    let th_val = st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_thickness;
     assert!(
-        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).stroke_thickness - 21.0).abs()
+        (th_val - 21.0).abs() < 1e-4,
+        "stroke_thickness expected 21.0 got {th_val}"
+    );
+}
+
+#[test]
+fn capcut_10_text_basic_background_glow_shadow_and_curve_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextEffectsBottom", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    // Collapse `Transform` & `Blend` so `Background`, `Glow`, `Shadow`, `Curve` sit clearly in view.
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_tf_expanded"), false);
+        d.insert_temp(egui::Id::NULL.with("ed_cap_blend_expanded"), false);
+    });
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 560.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 720.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let scroll_pt = Pos2::new(panel_rect.center().x, panel_rect.min.y + 320.0);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.1,
+        vec![
+            egui::Event::PointerMoved(scroll_pt),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -400.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    for settle_t in [1.14, 1.18, 1.25] {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, settle_t, vec![]);
+    }
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let divider_y = body_top + 12.0 + 24.0 + 12.0;
+    let left_x = (panel_rect.min.x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let scroll_base_y = divider_y + 1.0 + 9.0 + 64.0 + 8.0;
+
+    // Offsets when Transform, Blend, Stroke, Background, Glow, Shadow, Curve start collapsed:
+    // End of collapsed Stroke = 478 (Transform end) + 36 (Blend) + 36 (Stroke) = 550.
+    let sy = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    let bg_hdr_y = scroll_base_y - sy + 550.0 + 10.0;
+    let glow_hdr_y = bg_hdr_y + 26.0 + 10.0;
+    let shadow_hdr_y = glow_hdr_y + 26.0 + 10.0;
+    let curve_hdr_y = shadow_hdr_y + 26.0 + 10.0;
+
+    // 1. Toggle `Background`, `Glow`, `Shadow`, and `Curve` checkboxes cleanly (bottom-to-top so earlier coordinates stay fixed!).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 7.0, curve_hdr_y + 11.0));
+    assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_enabled);
+
+    // Increase Curve `Strength` (`0%` -> `1%`) right under the newly auto-expanded `Curve` header!
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.35,
+        vec![
+            egui::Event::PointerMoved(scroll_pt),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -80.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            },
+        ],
+    );
+    for settle_t in [1.38, 1.42] {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, settle_t, vec![]);
+    }
+    let sy2 = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::NULL.with(("ed_cap_basic_scroll", true))))
+        .unwrap_or(0.0);
+    let curve_hdr_2 = scroll_base_y - sy2 + 550.0 + 36.0 + 36.0 + 36.0 + 10.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.5,
+        Pos2::new(right_x - 38.0 - 8.0, curve_hdr_2 + 26.0 + 14.0 + 5.0),
+    );
+    assert!(
+        (st.selected_text_clip().unwrap().effective_style(&st.caption_style).curve_strength - 1.0).abs()
             < 1e-4
     );
+
+    // 2. Toggle `Shadow`, `Glow`, and `Background` enable checkboxes cleanly and test Player curved render.
+    let shadow_hdr_2 = scroll_base_y - sy2 + 550.0 + 36.0 + 36.0 + 10.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(left_x + 7.0, shadow_hdr_2 + 11.0));
+    assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).shadow_enabled);
+
+    let glow_hdr_2 = scroll_base_y - sy2 + 550.0 + 36.0 + 10.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(left_x + 7.0, glow_hdr_2 + 11.0));
+    assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).glow_enabled);
+
+    let bg_hdr_2 = scroll_base_y - sy2 + 550.0 + 10.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.8, Pos2::new(left_x + 7.0, bg_hdr_2 + 11.0));
+    assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).background_enabled);
+
+    // Verify full Player canvas passes cleanly with Curve + Shadow + Glow + Background active.
+    if let Some(c) = st.selected_text_clip_mut()
+        && let Some(ref mut ts) = c.text_style
+    {
+        ts.curve_strength = 45.0;
+    }
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let mut pr_raw = egui::RawInput::default();
+    pr_raw.screen_rect = Some(player_rect);
+    let mut out = ctx.run_ui(pr_raw, |ui| {
+        show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
 }

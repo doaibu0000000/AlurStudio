@@ -2005,6 +2005,270 @@ fn show_caption_text_tab(
                 y += 42.0;
             }
 
+            // 13. `[ ] Background` section (`Color`, `Opacity`, `Corner radius`, `Width`, `Height`).
+            let (bg_hdr, bg_expanded) = begin_collapsible_effect_section(
+                ui,
+                left_x,
+                inner_w,
+                &mut y,
+                "ed_cap_bg",
+                "Background",
+                cur_style.background_enabled,
+                true,
+                cleartype_text,
+                panel_bg,
+            );
+            let mut bg_exp = bg_expanded;
+            if bg_hdr.toggled_enable {
+                cur_style.background_enabled = !cur_style.background_enabled;
+                if cur_style.background_enabled {
+                    bg_exp = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_bg_expanded"), true));
+                }
+                style_changed = true;
+            }
+            if bg_hdr.toggled_expand {
+                bg_exp = !bg_exp;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_bg_expanded"), bg_exp));
+            }
+            if bg_hdr.reset_clicked {
+                cur_style.reset_background();
+                style_changed = true;
+            }
+            y += 26.0;
+            if bg_exp {
+                color_anchors[2] = paint_color_swatch_row_slot(
+                    ui,
+                    left_x,
+                    ctrl_x,
+                    y,
+                    "ed_cap_bg_color",
+                    "Color",
+                    3,
+                    cur_style.background_color_rgba,
+                    scroll_rect,
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                );
+                y += row_h + 14.0;
+                for (sid, lbl, val, max_v, sfx) in [
+                    ("ed_cap_bg_op", "Opacity", cur_style.background_opacity.round() as i32, 100, "%"),
+                    ("ed_cap_bg_rad", "Corner radius", cur_style.background_radius.round() as i32, 100, "%"),
+                    ("ed_cap_bg_w", "Width", cur_style.background_padding_w.round() as i32, 100, "%"),
+                    ("ed_cap_bg_h", "Height", cur_style.background_padding_h.round() as i32, 100, "%"),
+                ] {
+                    if let Some(nv) = paint_slider_num_stepper_kf(
+                        ui, left_x, right_x, y, sid, lbl, val, 0, max_v, sfx,
+                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover,
+                    ) {
+                        match sid {
+                            "ed_cap_bg_op" => cur_style.background_opacity = nv as f32,
+                            "ed_cap_bg_rad" => cur_style.background_radius = nv as f32,
+                            "ed_cap_bg_w" => cur_style.background_padding_w = nv as f32,
+                            _ => cur_style.background_padding_h = nv as f32,
+                        }
+                        cur_style.background_enabled = true;
+                        style_changed = true;
+                    }
+                    y += 42.0;
+                }
+            }
+
+            // 14. `[ ] Glow` section (`Color`, `Intensity`, `Range`).
+            let (glow_hdr, mut glow_exp) = begin_collapsible_effect_section(
+                ui,
+                left_x,
+                inner_w,
+                &mut y,
+                "ed_cap_glow",
+                "Glow",
+                cur_style.glow_enabled,
+                false,
+                cleartype_text,
+                panel_bg,
+            );
+            if glow_hdr.toggled_enable {
+                cur_style.glow_enabled = !cur_style.glow_enabled;
+                if cur_style.glow_enabled {
+                    glow_exp = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), true));
+                }
+                style_changed = true;
+            }
+            if glow_hdr.toggled_expand {
+                glow_exp = !glow_exp;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_glow_expanded"), glow_exp));
+            }
+            y += 26.0;
+            if glow_exp {
+                color_anchors[3] = paint_color_swatch_row_slot(
+                    ui,
+                    left_x,
+                    ctrl_x,
+                    y,
+                    "ed_cap_glow_color",
+                    "Color",
+                    4,
+                    cur_style.glow_color_rgba,
+                    scroll_rect,
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                );
+                y += row_h + 14.0;
+                for (sid, lbl, val) in [
+                    ("ed_cap_glow_int", "Intensity", cur_style.glow_intensity.round() as i32),
+                    ("ed_cap_glow_rng", "Range", cur_style.glow_range.round() as i32),
+                ] {
+                    if let Some(nv) = paint_slider_num_stepper_kf(
+                        ui, left_x, right_x, y, sid, lbl, val, 0, 100, "%",
+                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover,
+                    ) {
+                        if sid == "ed_cap_glow_int" {
+                            cur_style.glow_intensity = nv as f32;
+                        } else {
+                            cur_style.glow_range = nv as f32;
+                        }
+                        cur_style.glow_enabled = true;
+                        style_changed = true;
+                    }
+                    y += 42.0;
+                }
+            }
+
+            // 15. `[ ] Shadow` section (`Color`, `Opacity`, `Blur`, `Distance`, `Angle`).
+            let (sh_hdr, mut sh_exp) = begin_collapsible_effect_section(
+                ui,
+                left_x,
+                inner_w,
+                &mut y,
+                "ed_cap_shadow",
+                "Shadow",
+                cur_style.shadow_enabled,
+                true,
+                cleartype_text,
+                panel_bg,
+            );
+            if sh_hdr.toggled_enable {
+                cur_style.shadow_enabled = !cur_style.shadow_enabled;
+                if cur_style.shadow_enabled {
+                    sh_exp = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_shadow_expanded"), true));
+                }
+                style_changed = true;
+            }
+            if sh_hdr.toggled_expand {
+                sh_exp = !sh_exp;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_shadow_expanded"), sh_exp));
+            }
+            if sh_hdr.reset_clicked {
+                cur_style.reset_shadow();
+                style_changed = true;
+            }
+            y += 26.0;
+            if sh_exp {
+                color_anchors[4] = paint_color_swatch_row_slot(
+                    ui,
+                    left_x,
+                    ctrl_x,
+                    y,
+                    "ed_cap_shadow_color",
+                    "Color",
+                    5,
+                    cur_style.shadow_color_rgba,
+                    scroll_rect,
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                );
+                y += row_h + 14.0;
+                for (sid, lbl, val, min_v, max_v, sfx) in [
+                    ("ed_cap_sh_op", "Opacity", cur_style.shadow_opacity.round() as i32, 0, 100, "%"),
+                    ("ed_cap_sh_blur", "Blur", cur_style.shadow_blur.round() as i32, 0, 100, "%"),
+                    ("ed_cap_sh_dist", "Distance", cur_style.shadow_distance.round() as i32, 0, 100, ""),
+                    ("ed_cap_sh_ang", "Angle", cur_style.shadow_angle_deg.round() as i32, -180, 180, "°"),
+                ] {
+                    if let Some(nv) = paint_slider_num_stepper_kf(
+                        ui, left_x, right_x, y, sid, lbl, val, min_v, max_v, sfx,
+                        cleartype_text, lbl_fg, panel_bg, box_dark_bg, ctrl_fill, ctrl_hover,
+                    ) {
+                        match sid {
+                            "ed_cap_sh_op" => cur_style.shadow_opacity = nv as f32,
+                            "ed_cap_sh_blur" => cur_style.shadow_blur = nv as f32,
+                            "ed_cap_sh_dist" => cur_style.shadow_distance = nv as f32,
+                            _ => cur_style.shadow_angle_deg = nv as f32,
+                        }
+                        cur_style.shadow_enabled = true;
+                        style_changed = true;
+                    }
+                    y += 42.0;
+                }
+            }
+
+            // 16. `[ ] Curve` section (`Strength` `-100..=100%`).
+            let (cv_hdr, mut cv_exp) = begin_collapsible_effect_section(
+                ui,
+                left_x,
+                inner_w,
+                &mut y,
+                "ed_cap_curve",
+                "Curve",
+                cur_style.curve_enabled,
+                true,
+                cleartype_text,
+                panel_bg,
+            );
+            if cv_hdr.toggled_enable {
+                cur_style.curve_enabled = !cur_style.curve_enabled;
+                if cur_style.curve_enabled {
+                    cv_exp = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_curve_expanded"), true));
+                }
+                style_changed = true;
+            }
+            if cv_hdr.toggled_expand {
+                cv_exp = !cv_exp;
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::NULL.with("ed_cap_curve_expanded"), cv_exp));
+            }
+            if cv_hdr.reset_clicked {
+                cur_style.reset_curve();
+                style_changed = true;
+            }
+            y += 26.0;
+            if cv_exp {
+                let cv_val = cur_style.curve_strength.round() as i32;
+                if let Some(nv) = paint_slider_num_stepper_kf(
+                    ui,
+                    left_x,
+                    right_x,
+                    y,
+                    "ed_cap_cv_str",
+                    "Strength",
+                    cv_val,
+                    -100,
+                    100,
+                    "%",
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    box_dark_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                ) {
+                    cur_style.curve_strength = nv as f32;
+                    cur_style.curve_enabled = true;
+                    style_changed = true;
+                }
+                y += 42.0;
+            }
+
             content_height = y - (scroll_rect.min.y - scroll_y);
         });
 
@@ -3955,6 +4219,42 @@ fn paint_color_swatch_row_slot(
         ui.ctx().data_mut(|d| d.insert_temp(open_id, next_slot));
     }
     swatch_box
+}
+
+/// Draws the divider + collapsible checkbox header for an effect section and returns `(action, expanded)`.
+#[allow(clippy::too_many_arguments)]
+fn begin_collapsible_effect_section(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    inner_w: f32,
+    y: &mut f32,
+    key_prefix: &str,
+    label: &str,
+    enabled: bool,
+    show_reset: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) -> (SectionHeaderAction, bool) {
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(inner_w, 1.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x37, 0x37, 0x37),
+    );
+    *y += 10.0;
+    let exp_id = egui::Id::NULL.with(format!("{key_prefix}_expanded"));
+    let expanded = ui.ctx().data(|d| d.get_temp::<bool>(exp_id)).unwrap_or(enabled);
+    let act = paint_collapsible_section_header(
+        ui,
+        Rect::from_min_size(Pos2::new(left_x, *y), Vec2::new(inner_w, 22.0)),
+        &format!("{key_prefix}_hdr"),
+        label,
+        Some(enabled),
+        expanded,
+        show_reset,
+        cleartype_text,
+        panel_bg,
+    );
+    (act, expanded)
 }
 
 fn format_mm_ss(secs: f64) -> String {
