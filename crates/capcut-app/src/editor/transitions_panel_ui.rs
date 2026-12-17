@@ -802,3 +802,36 @@ fn paint_transition_thumbnail(painter: &egui::Painter, rect: Rect, spec: &Transi
         Color32::from_rgba_unmultiplied(10, 10, 14, 72),
     );
 }
+
+/// Paints the CapCut 10.0 Timeline cut-boundary transition badge (`14x14` dark rounded box
+/// with cyan border + inward bow-tie triangles) at the left edge of a clip segment.
+pub(super) fn paint_timeline_transition_bowtie(painter: &egui::Painter, center: Pos2) {
+    let badge = Rect::from_center_size(center, Vec2::splat(14.0));
+    painter.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(0x1C, 0x20, 0x24));
+    painter.rect_stroke(
+        badge,
+        CornerRadius::same(3),
+        Stroke::new(1.1, rgb(EditorPalette::BRAND_CYAN)),
+        StrokeKind::Inside,
+    );
+    let left_tri = vec![
+        Pos2::new(center.x - 4.0, center.y - 3.5),
+        Pos2::new(center.x - 4.0, center.y + 3.5),
+        Pos2::new(center.x - 0.5, center.y),
+    ];
+    let right_tri = vec![
+        Pos2::new(center.x + 4.0, center.y - 3.5),
+        Pos2::new(center.x + 4.0, center.y + 3.5),
+        Pos2::new(center.x + 0.5, center.y),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        left_tri,
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    painter.add(egui::Shape::convex_polygon(
+        right_tri,
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+}
