@@ -43,6 +43,7 @@ mod auto_captions_engine;
 mod caption_inspector_ui;
 mod captions_panel_ui;
 mod effects_panel_ui;
+mod filter_thumbs;
 mod filters_panel_ui;
 mod font_catalog;
 mod media_context_menu;
