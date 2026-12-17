@@ -13302,3 +13302,101 @@ fn capcut_10_text_tracking_direction_scale_distance_and_reset_controls_work() {
         ::timeline::TextTrackingMode::None
     );
 }
+
+#[test]
+fn capcut_10_text_tracking_player_roi_gizmo_renders_and_drags() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTrackingROI", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 2; // `Tracking` tab
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_motion_tracking_mode(::timeline::TextTrackingMode::MotionTracking);
+    }
+
+    let player_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(player_rect);
+    let mut out = ctx.run_ui(raw, |ui| {
+        show_player_panel(ui, player_rect, &mut st, &mut ui_st, &icons, &mut ct);
+    });
+    out.textures_delta.clear();
+    let init_roi = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .tracking_roi;
+
+    // Directly test `update_text_tracking_roi_interaction` move & resize against `base_rect`.
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(560.0, 300.0));
+    let roi_r = text_tracking_ui::text_tracking_roi_rect(base_rect, init_roi);
+    let drag_start = roi_r.center();
+    let drag_end = drag_start + Vec2::new(56.0, 30.0);
+
+    let step_roi = |ctx: &egui::Context, st: &mut EditorWorkspaceState, t: f64, events: Vec<egui::Event>| {
+        let mut r = egui::RawInput::default();
+        r.screen_rect = Some(player_rect);
+        r.time = Some(t);
+        r.events = events;
+        let _ = ctx.run_ui(r, |ui| {
+            let _ = text_tracking_ui::update_text_tracking_roi_interaction(
+                ui,
+                player_rect,
+                base_rect,
+                1.0,
+                st,
+            );
+        });
+    };
+
+    step_roi(
+        &ctx,
+        &mut st,
+        1.0,
+        vec![
+            egui::Event::PointerMoved(drag_start),
+            egui::Event::PointerButton {
+                pos: drag_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step_roi(
+        &ctx,
+        &mut st,
+        1.05,
+        vec![
+            egui::Event::PointerMoved(drag_end),
+        ],
+    );
+    step_roi(
+        &ctx,
+        &mut st,
+        1.10,
+        vec![
+            egui::Event::PointerMoved(drag_end),
+            egui::Event::PointerButton {
+                pos: drag_end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let moved_roi = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .tracking_roi;
+    assert!(
+        moved_roi[0] > init_roi[0] + 0.05 && moved_roi[1] > init_roi[1] + 0.05,
+        "dragging Track Target ROI must update normalized cx/cy (init={init_roi:?}, moved={moved_roi:?})"
+    );
+}

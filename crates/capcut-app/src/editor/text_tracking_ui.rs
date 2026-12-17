@@ -351,6 +351,169 @@ pub(super) fn show_caption_tracking_tab(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum RoiDragMode {
+    Move { grab_offset: Vec2 },
+    #[default]
+    ResizeBr,
+}
+
+/// Computes the Player screen-space target ROI rectangle from normalized `[cx, cy, rw, rh]`.
+pub(super) fn text_tracking_roi_rect(base_rect: Rect, roi: [f32; 4]) -> Rect {
+    Rect::from_center_size(
+        Pos2::new(
+            base_rect.min.x + roi[0] * base_rect.width(),
+            base_rect.min.y + roi[1] * base_rect.height(),
+        ),
+        Vec2::new(
+            (roi[2] * base_rect.width()).max(22.0),
+            (roi[3] * base_rect.height()).max(22.0),
+        ),
+    )
+}
+
+fn active_tracked_text_roi(
+    state: &EditorWorkspaceState,
+    playhead_secs: f64,
+) -> Option<[f32; 4]> {
+    if state.text_inspector_tab != 2 {
+        return None;
+    }
+    let clip = state.selected_text_clip()?;
+    if !clip.contains_time(playhead_secs) {
+        return None;
+    }
+    let style = clip.effective_style(&state.caption_style);
+    if !style.tracking_enabled || style.tracking_mode != TextTrackingMode::MotionTracking {
+        return None;
+    }
+    Some(style.tracking_roi)
+}
+
+/// Handles dragging & corner-resizing of the `Motion tracking` ROI rectangle on the Player canvas.
+pub(super) fn update_text_tracking_roi_interaction(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    base_rect: Rect,
+    playhead_secs: f64,
+    state: &mut EditorWorkspaceState,
+) -> bool {
+    let Some(roi) = active_tracked_text_roi(state, playhead_secs) else {
+        ui.ctx().data_mut(|d| d.remove_temp::<RoiDragMode>(egui::Id::NULL.with("ed_cap_txt_roi_drag")));
+        return false;
+    };
+    if !base_rect.is_positive() {
+        return false;
+    }
+    let drag_id = egui::Id::NULL.with("ed_cap_txt_roi_drag");
+    let roi_rect = text_tracking_roi_rect(base_rect, roi);
+    let br_handle = Rect::from_center_size(roi_rect.max, Vec2::splat(16.0));
+
+    let ptr = ui.input(|i| i.pointer.interact_pos());
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    let down = ui.input(|i| i.pointer.primary_down());
+
+    if let Some(pos) = ptr
+        && canvas_rect.contains(pos)
+    {
+        if br_handle.contains(pos) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeNwSe);
+            if pressed {
+                ui.ctx().data_mut(|d| d.insert_temp(drag_id, RoiDragMode::ResizeBr));
+                return true;
+            }
+        } else if roi_rect.contains(pos) {
+            ui.ctx().set_cursor_icon(CursorIcon::Move);
+            if pressed {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(drag_id, RoiDragMode::Move { grab_offset: roi_rect.center() - pos })
+                });
+                return true;
+            }
+        }
+    }
+
+    if !down {
+        ui.ctx().data_mut(|d| d.remove_temp::<RoiDragMode>(drag_id));
+        return false;
+    }
+
+    let active_drag = ui.ctx().data(|d| d.get_temp::<RoiDragMode>(drag_id));
+    let (Some(mode), Some(pos)) = (active_drag, ptr) else {
+        return false;
+    };
+    if let Some(clip) = state.selected_text_clip_mut() {
+        let mut ts = clip
+            .text_style
+            .clone()
+            .unwrap_or_else(::timeline::CaptionClip::default_text_style);
+        match mode {
+            RoiDragMode::Move { grab_offset } => {
+                let nc = pos + grab_offset;
+                ts.tracking_roi[0] = ((nc.x - base_rect.min.x) / base_rect.width()).clamp(0.08, 0.92);
+                ts.tracking_roi[1] = ((nc.y - base_rect.min.y) / base_rect.height()).clamp(0.08, 0.92);
+            }
+            RoiDragMode::ResizeBr => {
+                let half_w = ((pos.x - roi_rect.center().x).abs() / base_rect.width()).clamp(0.05, 0.45);
+                let half_h = ((pos.y - roi_rect.center().y).abs() / base_rect.height()).clamp(0.05, 0.45);
+                ts.tracking_roi[2] = (half_w * 2.0).clamp(0.10, 0.90);
+                ts.tracking_roi[3] = (half_h * 2.0).clamp(0.10, 0.90);
+            }
+        }
+        clip.text_style = Some(ts);
+    }
+    true
+}
+
+/// Paints the cyan `Track Target` ROI box and corner reticle handles onto the Player canvas.
+pub(super) fn paint_text_tracking_roi_overlay(
+    ui: &mut egui::Ui,
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let Some(roi) = active_tracked_text_roi(state, playhead_secs) else {
+        return;
+    };
+    if !base_rect.is_positive() {
+        return;
+    }
+    let roi_rect = text_tracking_roi_rect(base_rect, roi);
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    canvas_painter.rect_filled(
+        roi_rect,
+        CornerRadius::same(2),
+        Color32::from_rgba_unmultiplied(0x00, 0xC1, 0xCD, 22),
+    );
+    canvas_painter.rect_stroke(roi_rect, CornerRadius::same(2), Stroke::new(1.5, cyan), StrokeKind::Inside);
+
+    // Inner crosshair center target dot
+    let c = roi_rect.center();
+    canvas_painter.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], Stroke::new(1.3, cyan));
+    canvas_painter.line_segment([c + Vec2::new(0.0, -6.0), c + Vec2::new(0.0, 6.0)], Stroke::new(1.3, cyan));
+
+    // Bottom-right resize knob
+    canvas_painter.circle_filled(roi_rect.max, 5.0, cyan);
+    canvas_painter.circle_stroke(roi_rect.max, 5.0, Stroke::new(1.2, Color32::WHITE));
+
+    let tag_r = Rect::from_min_size(
+        Pos2::new(roi_rect.min.x, (roi_rect.min.y - 18.0).max(base_rect.min.y)),
+        Vec2::new(74.0, 16.0),
+    );
+    canvas_painter.rect_filled(tag_r, CornerRadius::same(3), cyan);
+    cleartype_text.paint_center_w(
+        ui,
+        tag_r.center().round(),
+        "Track Target",
+        9.5,
+        CtWeight::SemiBold,
+        Color32::from_rgb(0x10, 0x10, 0x12),
+        cyan,
+    );
+}
+
 pub(super) fn paint_cyan_checkbox(
     painter: &egui::Painter,
     rect: Rect,
