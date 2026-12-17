@@ -12437,3 +12437,30 @@ fn capcut_10_text_effects_trending_and_christmas_art_render_cleanly() {
         "Trending and Christmas layered ART renderers should emit multi-layer glow, outline, and ornament shapes"
     );
 }
+
+#[test]
+fn capcut_10_text_effects_all_18_artwork_styles_and_categories_render_cleanly() {
+    let ctx = egui::Context::default();
+    let card = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(64.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0)));
+    let mut seen_kinds = std::collections::HashSet::new();
+    let mut out = ctx.run_ui(raw, |ui| {
+        for spec in ::timeline::TEXT_EFFECT_PRESETS {
+            seen_kinds.insert(spec.kind);
+            let plan = text_effects_ui::text_effect_render_plan(spec, 1.0, 0.85);
+            assert!(
+                !plan.passes.is_empty(),
+                "effect {} must produce at least one outer/extrusion pass",
+                spec.id
+            );
+            text_effects_ui::paint_text_effect_art(ui.painter(), card, spec);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(seen_kinds.len(), 18, "all 18 TextEffectStyleKind variants must be exercised");
+    assert!(
+        out.shapes.len() > 400,
+        "all 42 presets must render rich multi-layer ART shapes"
+    );
+}
