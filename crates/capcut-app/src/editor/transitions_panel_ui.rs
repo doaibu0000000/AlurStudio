@@ -29,6 +29,8 @@ pub(super) struct TransitionsUiState {
     pub fav_commercial_only: bool,
     pub fav_filter_open: bool,
     pub fav_scroll_y: f32,
+    pub cat_commercial_only: bool,
+    pub cat_filter_open: bool,
     pub cat_scroll_y: f32,
     pub selected_preview_id: Option<String>,
 }
@@ -313,59 +315,147 @@ pub(super) fn show_transitions_panel_content(
                 );
             }
             TransitionTreeSelection::Category(child) => {
-                let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
-                paint_panel_search_box(
+                show_transitions_category_browser(
                     ui,
-                    search_r,
-                    &mut tr_ui.search_query,
-                    "People are searching pull in",
-                    editor_icons.media_bar_search.id(),
+                    body,
+                    content_rect.max.y - 8.0,
+                    child,
+                    state,
+                    ui_state,
+                    &mut tr_ui,
+                    editor_icons,
                     cleartype_text,
-                    uv,
-                    "ed_tr_search_box",
-                );
-                let heading_y = search_r.max.y + 18.0;
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(body.min.x, heading_y),
-                    child.label(),
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
                     panel_bg,
+                    uv,
+                    now,
                 );
-
-                let grid_top = heading_y + 14.0;
-                let grid_r = Rect::from_min_max(
-                    Pos2::new(body.min.x, grid_top),
-                    Pos2::new(body.max.x, content_rect.max.y - 8.0),
-                );
-                let q = tr_ui.search_query.trim();
-                let items = filter_transitions_catalog(if q.is_empty() { Some(child) } else { None }, q, false);
-                if grid_r.is_positive() {
-                    if let Some(clicked_id) = paint_transition_card_grid(
-                        ui,
-                        grid_r,
-                        &items,
-                        state,
-                        ui_state,
-                        editor_icons,
-                        cleartype_text,
-                        panel_bg,
-                        uv,
-                        now,
-                        &mut tr_ui.cat_scroll_y,
-                        tr_ui.selected_preview_id.as_deref(),
-                        "ed_tr_cat_grid",
-                    ) {
-                        tr_ui.selected_preview_id = Some(clicked_id);
-                    }
-                }
             }
         }
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, tr_ui));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_transitions_category_browser(
+    ui: &mut egui::Ui,
+    body: Rect,
+    bottom_y: f32,
+    child: TransitionTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    tr_ui: &mut TransitionsUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
+    paint_panel_search_box(
+        ui,
+        search_r,
+        &mut tr_ui.search_query,
+        "People are searching pull in",
+        editor_icons.media_bar_search.id(),
+        cleartype_text,
+        uv,
+        "ed_tr_cat_search",
+    );
+
+    let q = tr_ui.search_query.trim().to_owned();
+    let category_filter = if q.is_empty() { Some(child) } else { None };
+    let items = filter_transitions_catalog(category_filter, &q, tr_ui.cat_commercial_only);
+
+    let header_top = search_r.max.y + 8.0;
+    let heading_y = header_top + 12.0;
+    let heading_txt = if q.is_empty() {
+        child.label().to_owned()
+    } else {
+        format!("Search \"{q}\" ({})", items.len())
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, heading_y),
+        &heading_txt,
+        12.0,
+        CtWeight::Medium,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        body.max.x,
+        header_top,
+        tr_ui.cat_commercial_only,
+        &mut tr_ui.cat_filter_open,
+        "ed_tr_cat_flt_btn",
+    );
+    if tr_ui.cat_filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            &mut tr_ui.cat_commercial_only,
+            &mut tr_ui.cat_filter_open,
+            cleartype_text,
+            "ed_tr_cat_flt_pop",
+        );
+    }
+
+    let grid_r = Rect::from_min_max(
+        Pos2::new(body.min.x, header_top + 30.0),
+        Pos2::new(body.max.x, bottom_y),
+    );
+    if !grid_r.is_positive() {
+        return;
+    }
+
+    if items.is_empty() {
+        let reset_r = Rect::from_center_size(grid_r.center(), Vec2::new(236.0, 26.0));
+        let rresp = ui.interact(
+            reset_r,
+            egui::Id::NULL.with(("ed_tr_cat_empty_reset", child as usize)),
+            Sense::click(),
+        );
+        if rresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        cleartype_text.paint_center_w(
+            ui,
+            reset_r.center(),
+            "No matching transitions. Clear search/filter",
+            11.0,
+            CtWeight::Regular,
+            if rresp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            },
+            panel_bg,
+        );
+        if rresp.clicked() {
+            tr_ui.search_query.clear();
+            tr_ui.cat_commercial_only = false;
+            tr_ui.cat_scroll_y = 0.0;
+        }
+    } else if let Some(clicked_id) = paint_transition_card_grid(
+        ui,
+        grid_r,
+        &items,
+        state,
+        ui_state,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        &mut tr_ui.cat_scroll_y,
+        tr_ui.selected_preview_id.as_deref(),
+        "ed_tr_cat_grid",
+    ) {
+        tr_ui.selected_preview_id = Some(clicked_id);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
