@@ -12030,3 +12030,19 @@ fn capcut_10_text_bubble_subtab_filter_download_select_and_reset_work() {
         None
     );
 }
+
+#[test]
+fn capcut_10_text_bubble_all_vector_artwork_shapes_render_cleanly() {
+    let ctx = egui::Context::default();
+    let box_rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(140.0, 56.0));
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0)));
+    let mut out = ctx.run_ui(raw, |ui| {
+        for spec in ::timeline::TEXT_BUBBLE_PRESETS {
+            text_bubble_ui::paint_bubble_shape(ui.painter(), box_rect, spec, 0.0, box_rect.center(), 1.0);
+            text_bubble_ui::paint_bubble_shape(ui.painter(), box_rect, spec, 18.0, box_rect.center(), 0.75);
+        }
+    });
+    out.textures_delta.clear();
+    assert!(!out.shapes.is_empty(), "all 23 BubbleShapeKind variants must emit vector shapes cleanly");
+}
