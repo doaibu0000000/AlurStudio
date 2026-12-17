@@ -22933,3 +22933,24 @@ fn capcut_10_filter_thumbs_row1_rasterize_distinct_rounded_rgba_and_cache() {
     out.textures_delta.clear();
     assert!(out.shapes.len() >= 3);
 }
+
+#[test]
+fn capcut_10_filter_thumbs_cover_featured_rows_and_all_32_categories() {
+    let featured = ::timeline::primary_filters_for_category(capcut_core::editor::FilterTreeChild::Featured);
+    let mut rendered = std::collections::HashSet::new();
+    for spec in featured.iter().take(9) {
+        let rgba = super::filter_thumbs::rasterize_filter_thumb_rgba(spec, 96);
+        assert_eq!(rgba.len(), 96 * 96 * 4);
+        assert_eq!(rgba[3], 0);
+        assert_eq!(rgba[(48 * 96 + 48) * 4 + 3], 255);
+        assert!(rendered.insert(rgba), "duplicate Featured raster for {}", spec.id);
+    }
+
+    for &cat in capcut_core::editor::FilterTreeGroup::Filters.children() {
+        let items = ::timeline::filter_filters_catalog(Some(cat), "", false);
+        let first = items.first().expect("non-empty filter category");
+        let rgba = super::filter_thumbs::rasterize_filter_thumb_rgba(first, 64);
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        assert_eq!(rgba[3], 0);
+    }
+}
