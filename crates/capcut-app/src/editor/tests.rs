@@ -19505,3 +19505,16 @@ fn capcut_10_transitions_category_browser_search_and_commercial_filter_work() {
         Some("Blur Morph")
     );
 }
+
+#[test]
+fn capcut_10_transitions_timeline_bowtie_indicator_and_badge_work() {
+    let ctx = egui::Context::default();
+    let center = Pos2::new(140.0, 220.0);
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0)));
+    let mut out = ctx.run_ui(raw, |ui| {
+        super::transitions_panel_ui::paint_timeline_transition_bowtie(ui.painter(), center);
+    });
+    assert!(out.shapes.len() >= 4);
+    out.textures_delta.clear();
+}

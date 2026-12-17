@@ -5365,6 +5365,35 @@ pub(super) fn paint_timeline_clip(
                     );
                     cursor_x = (b_rect.max.x + 4.0).round();
                 }
+                if let Some(tr) = &clip.meta.in_transition {
+                    if cursor_x < vis_head.max.x {
+                        let tr_txt = format!("{} {:.1}s", tr.title, tr.duration_secs);
+                        let tr_bg = Color32::from_rgb(0x00, 0x5E, 0x66);
+                        let tw = cleartype_text.measure_width(
+                            ui,
+                            &tr_txt,
+                            10.0,
+                            CtWeight::Medium,
+                            fg,
+                            tr_bg,
+                        );
+                        let t_rect = Rect::from_min_size(
+                            Pos2::new(cursor_x, pill_y),
+                            Vec2::new((tw + 6.0).round(), pill_h),
+                        );
+                        ui.painter().rect_filled(t_rect, CornerRadius::same(2), tr_bg);
+                        cleartype_text.paint_left_center_w(
+                            ui,
+                            Pos2::new(t_rect.min.x + 3.0, t_rect.center().y.round()),
+                            &tr_txt,
+                            10.0,
+                            CtWeight::Medium,
+                            fg,
+                            tr_bg,
+                        );
+                        cursor_x = (t_rect.max.x + 4.0).round();
+                    }
+                }
             }
             if cursor_x < vis_head.max.x {
                 // `MainTimeLineSegmentIconLabel.qml` L26, L80 (`spacing: 2`, `width: implicitWidth + 4`).
@@ -5562,6 +5591,17 @@ pub(super) fn paint_timeline_clip(
                 dim_rect,
                 dim_radius,
                 Color32::from_rgba_unmultiplied(0x1B, 0x1B, 0x1C, 155),
+            );
+        }
+    }
+
+    // CapCut 10.0 cut-boundary transition bowtie glyph at the left edge of the incoming clip.
+    if clip.meta.in_transition.is_some() {
+        let marker_center = Pos2::new(rect.min.x, rect.center().y.round());
+        if ui.clip_rect().expand(8.0).contains(marker_center) {
+            super::transitions_panel_ui::paint_timeline_transition_bowtie(
+                ui.painter(),
+                marker_center,
             );
         }
     }
