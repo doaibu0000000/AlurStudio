@@ -1038,7 +1038,7 @@ pub(super) fn paint_diamond_sparkle(
     ));
 }
 
-fn paint_pro_diamond(painter: &egui::Painter, c: Pos2) {
+pub(super) fn paint_pro_diamond(painter: &egui::Painter, c: Pos2) {
     let top = Pos2::new(c.x - 2.6, c.y - 3.0);
     let right_t = Pos2::new(c.x + 2.6, c.y - 3.0);
     let right_m = Pos2::new(c.x + 4.4, c.y - 0.6);
@@ -1051,7 +1051,7 @@ fn paint_pro_diamond(painter: &egui::Painter, c: Pos2) {
     ));
 }
 
-fn paint_download_badge(painter: &egui::Painter, c: Pos2) {
+pub(super) fn paint_download_badge(painter: &egui::Painter, c: Pos2) {
     let stroke = Stroke::new(1.2, Color32::from_rgba_unmultiplied(232, 232, 238, 220));
     painter.line_segment(
         [Pos2::new(c.x, c.y - 3.4), Pos2::new(c.x, c.y + 1.4)],
@@ -1152,7 +1152,7 @@ pub(super) fn paint_star_glyph(
     }
 }
 
-fn paint_empty_favorites_state(
+pub(super) fn paint_empty_favorites_state(
     ui: &mut egui::Ui,
     body_rect: Rect,
     cleartype_text: &mut ClearTypeTextCache,
