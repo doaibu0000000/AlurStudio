@@ -1411,14 +1411,17 @@ pub(super) fn paint_sticker_card_grid(
                 spec.accent_rgb,
             );
 
-            if hovered || is_selected {
-                ui.painter().rect_stroke(
-                    cr,
-                    CornerRadius::same(8),
-                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
-                    StrokeKind::Inside,
-                );
-            }
+            let border_stroke = if hovered || is_selected {
+                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
+            } else {
+                Stroke::new(1.0, Color32::from_rgb(0x34, 0x34, 0x38))
+            };
+            ui.painter().rect_stroke(
+                cr,
+                CornerRadius::same(StickerPanelMetrics::CARD_CORNER_RADIUS),
+                border_stroke,
+                StrokeKind::Inside,
+            );
 
             let is_fav = state.is_sticker_favorite(spec.id);
             let downloaded = state.is_sticker_downloaded(spec.id);

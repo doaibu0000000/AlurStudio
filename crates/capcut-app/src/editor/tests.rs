@@ -22632,3 +22632,89 @@ fn capcut_10_stickers_borderless_active_child_and_sticky_scroll_fade_render_clea
         "Expected 6 vertical fade bands above sticky Shapes footer, got {fade_band_count}"
     );
 }
+
+#[test]
+fn capcut_10_stickers_search_box_full_width_cards_and_pro_badge_polish() {
+    fn collect_rects(shape: &egui::epaint::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => out.push(r.clone()),
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    collect_rects(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerSearchPolish", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let content_rect = Rect::from_min_size(Pos2::new(129.0, 86.0), Vec2::new(352.0, 420.0));
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+        ..Default::default()
+    };
+    input.time = Some(0.1);
+    let mut out = ctx.run_ui(input, |ui| {
+        super::stickers_panel_ui::show_stickers_panel_content(
+            ui,
+            content_rect,
+            &mut st,
+            &mut ui_st,
+            &icons,
+            &mut ct,
+            super::rgb(EditorPalette::PANEL_BG),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            0.1,
+        );
+    });
+    out.textures_delta.clear();
+
+    let mut rects = Vec::new();
+    for cs in &out.shapes {
+        collect_rects(&cs.shape, &mut rects);
+    }
+
+    let expected_search_fill = Color32::from_rgb(0x1D, 0x1D, 0x20);
+    let expected_search_stroke = Color32::from_rgb(0x32, 0x32, 0x36);
+    assert!(
+        rects.iter().any(|r| {
+            r.fill == expected_search_fill
+                && r.stroke.color == expected_search_stroke
+                && (r.rect.min.y - (content_rect.min.y + 15.0)).abs() < 0.5
+        }),
+        "Search bar must align with top_y (+15px) and use #1D1D20 fill + #323236 border"
+    );
+
+    let card_tile_fill = Color32::from_rgb(0x2D, 0x2D, 0x31);
+    let card_border = Color32::from_rgb(0x34, 0x34, 0x38);
+    let full_width_cards = rects
+        .iter()
+        .filter(|r| {
+            r.fill == card_tile_fill
+                && r.rect.width() >= 100.0
+                && (r.rect.width() - r.rect.height()).abs() < 0.5
+        })
+        .count();
+    assert!(
+        full_width_cards >= 6,
+        "Expected full-width (>=100px) 3-column sticker tiles, got {full_width_cards}"
+    );
+    assert!(
+        rects.iter().any(|r| r.stroke.color == card_border && r.rect.width() >= 100.0),
+        "Idle sticker cards must render subtle #343438 contour"
+    );
+    assert!(
+        rects.iter().any(|r| {
+            (r.rect.width() - 16.0).abs() < 0.5
+                && (r.rect.height() - 16.0).abs() < 0.5
+                && r.fill.a() == 185
+        }),
+        "Pro sticker cards must render translucent 16x16 diamond badge backing"
+    );
+}
