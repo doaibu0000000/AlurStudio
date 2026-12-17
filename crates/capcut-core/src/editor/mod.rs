@@ -37,4 +37,20 @@ mod tests {
         assert_eq!(ImportedMediaAsset::format_timecode(65.4, 30.0), "00:01:05:12");
         assert_eq!(normalize_media_path_key(r"C:\Videos\\Sample.MP4/"), "c:/videos/sample.mp4");
     }
+
+    #[test]
+    fn audio_tab_tree_groups_children_and_badges_match_capcut_10() {
+        assert_eq!(AudioTreeGroup::ALL.len(), 6);
+        assert_eq!(AudioTreeGroup::Generate.badge_text(), Some("Seed Audio"));
+        assert!(!AudioTreeGroup::Import.has_children());
+        assert!(!AudioTreeGroup::Copyright.has_children());
+        assert_eq!(AudioTreeGroup::Yours.children().len(), 2);
+        assert_eq!(AudioTreeGroup::Music.children().len(), 26);
+        assert_eq!(AudioTreeGroup::SoundEffects.children().len(), 16);
+        assert_eq!(
+            AudioTreeSelection::default(),
+            AudioTreeSelection::GroupChild(AudioTreeGroup::Music, AudioTreeChild::MusicVlog)
+        );
+        assert_eq!(AudioTreeSelection::default().display_label(), "Vlog");
+    }
 }
