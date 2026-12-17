@@ -16,9 +16,10 @@ use timeline::{
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::filter_thumbs::paint_filter_raster_thumbnail;
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_catalog_card_overlay_controls,
+    fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
     paint_panel_search_box, update_grid_scroll, update_left_tree_scroll,
@@ -340,7 +341,15 @@ pub(super) fn show_filters_panel_content(
         .unwrap_or_default();
 
     let selection = state.selected_filter_nav;
-    let body = content_rect.shrink2(Vec2::new(14.0, 12.0));
+    let pad_x = 12.0_f32;
+    let top_y = (content_rect.min.y + FilterPanelMetrics::PANEL_TOP_PADDING).round();
+    let body = Rect::from_min_max(
+        Pos2::new((content_rect.min.x + pad_x).round(), top_y),
+        Pos2::new(
+            (content_rect.max.x - pad_x).round(),
+            (content_rect.max.y - 8.0).max(top_y + 120.0),
+        ),
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
         ui.set_clip_rect(content_rect);
         match selection {
@@ -395,8 +404,19 @@ fn show_filters_category_browser(
     uv: Rect,
     now: f64,
 ) {
-    let search_w = (body.width() - 44.0).max(80.0);
-    let search_r = Rect::from_min_size(body.min, Vec2::new(search_w, 28.0));
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        body.max.x,
+        body.min.y,
+        flt_ui.cat_commercial_only,
+        &mut flt_ui.cat_filter_open,
+        "ed_flt_cat_flt_btn",
+    );
+    let search_w = (flt_r.min.x - 6.0 - body.min.x).max(80.0);
+    let search_r = Rect::from_min_size(
+        body.min,
+        Vec2::new(search_w, FilterPanelMetrics::SEARCH_BOX_HEIGHT),
+    );
     paint_panel_search_box(
         ui,
         search_r,
@@ -406,15 +426,6 @@ fn show_filters_category_browser(
         cleartype_text,
         uv,
         "ed_flt_cat_search",
-    );
-
-    let flt_r = paint_commercial_filter_button_with_flag(
-        ui,
-        body.max.x,
-        body.min.y + 2.0,
-        flt_ui.cat_commercial_only,
-        &mut flt_ui.cat_filter_open,
-        "ed_flt_cat_flt_btn",
     );
     if flt_ui.cat_filter_open {
         paint_commercial_filter_popup(
@@ -431,24 +442,25 @@ fn show_filters_category_browser(
     let category_filter = if q.is_empty() { Some(child) } else { None };
     let items = filter_filters_catalog(category_filter, &q, flt_ui.cat_commercial_only);
 
-    let heading_y = search_r.max.y + 18.0;
-    let heading_txt = if q.is_empty() {
-        child.label().to_owned()
+    let grid_top_y = if q.is_empty() {
+        (search_r.max.y + 10.0).round()
     } else {
-        format!("Search \"{q}\" ({})", items.len())
+        let heading_y = (search_r.max.y + 14.0).round();
+        let heading_txt = format!("Search \"{q}\" ({})", items.len());
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(body.min.x, heading_y),
+            &heading_txt,
+            12.0,
+            CtWeight::Medium,
+            rgb(EditorPalette::TEXT_PRIMARY),
+            panel_bg,
+        );
+        (heading_y + 14.0).round()
     };
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(body.min.x, heading_y),
-        &heading_txt,
-        12.0,
-        CtWeight::Medium,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
 
     let grid_r = Rect::from_min_max(
-        Pos2::new(body.min.x, heading_y + 14.0),
+        Pos2::new(body.min.x, grid_top_y),
         Pos2::new(body.max.x, bottom_y),
     );
     if !grid_r.is_positive() {
@@ -579,12 +591,12 @@ pub(super) fn paint_filter_card_grid(
     selected_id: Option<&str>,
     id_salt: &'static str,
 ) -> Option<String> {
-    let gap = 10.0_f32;
-    let title_h = 20.0_f32;
+    let gap = FilterPanelMetrics::CARD_GAP;
+    let title_h = FilterPanelMetrics::CARD_TITLE_HEIGHT;
     let cols = 3usize;
     let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
-        .clamp(68.0, 96.0);
-    let row_pitch = card_w + title_h + 6.0;
+        .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
+    let row_pitch = card_w + title_h + FilterPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * row_pitch + 4.0;
     update_grid_scroll(ui, body_r, total_h, scroll_y);
@@ -641,16 +653,19 @@ pub(super) fn paint_filter_card_grid(
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             let is_selected = selected_id == Some(spec.id);
-            paint_filter_thumbnail(ui.painter(), thumb_r, spec);
+            paint_filter_raster_thumbnail(ui, thumb_r, spec, uv);
 
-            if hovered || is_selected {
-                ui.painter().rect_stroke(
-                    thumb_r,
-                    CornerRadius::same(8),
-                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
-                    StrokeKind::Inside,
-                );
-            }
+            let border_stroke = if hovered || is_selected {
+                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
+            } else {
+                Stroke::new(1.0, Color32::from_rgb(0x34, 0x34, 0x38))
+            };
+            ui.painter().rect_stroke(
+                thumb_r,
+                CornerRadius::same(FilterPanelMetrics::CARD_CORNER_RADIUS),
+                border_stroke,
+                StrokeKind::Inside,
+            );
 
             paint_catalog_card_overlay_controls(
                 ui.painter(),
@@ -673,7 +688,7 @@ pub(super) fn paint_filter_card_grid(
             } else {
                 rgb(EditorPalette::TEXT_SECONDARY)
             };
-            let title_disp = fit_label_ellipsis(
+            let title_disp = fit_label_middle_ellipsis(
                 ui,
                 cleartype_text,
                 spec.title,
@@ -724,6 +739,7 @@ pub(super) fn paint_filter_card_grid(
 }
 
 /// Paints color-graded scenic/portrait card thumbnails per CapCut `FilterColorGradeKind`.
+#[allow(dead_code)]
 fn paint_filter_thumbnail(painter: &egui::Painter, rect: Rect, spec: &FilterItemSpec) {
     let [br, bg_c, bb] = spec.bg_rgb;
     let [tr, tg, tb] = spec.tint_rgb;

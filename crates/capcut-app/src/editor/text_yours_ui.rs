@@ -1900,7 +1900,7 @@ pub(super) fn fit_label_ellipsis(
 }
 
 /// Truncates `raw` in the center (`"Hardw...ecord"`) to fit `max_w` matching CapCut card captions.
-#[allow(clippy::too_many_arguments, dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fit_label_middle_ellipsis(
     ui: &egui::Ui,
     cleartype_text: &mut ClearTypeTextCache,
