@@ -17,7 +17,9 @@ use capcut_core::editor::{EditorLayoutMetrics, EditorPalette};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{caption_word_time_span, CaptionCaseMode, EditorWorkspaceState};
+use timeline::{
+    caption_word_time_span, CaptionCaseMode, CaptionTextAlignment, EditorWorkspaceState,
+};
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
 use super::captions_panel_ui::paint_chevron;
@@ -1156,7 +1158,38 @@ fn show_caption_text_tab(
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            Rect::from_min_max(Pos2::new(main_rect.min.x, content_top + 1.0), main_rect.max)
+            // Pinned (`sticky`) `Default text` `#1C1C1C` `64px` box stays visible at top while the
+            // remaining `Text > Basic` sections scroll cleanly underneath (`CapCut 10.0` parity).
+            let sticky_box_r =
+                Rect::from_min_size(Pos2::new(left_x, (content_top + 1.0 + 9.0).round()), Vec2::new(inner_w, 64.0));
+            ui.painter().rect_filled(sticky_box_r, CornerRadius::same(4), box_dark_bg);
+            let cur_clip_id = state.selected_text_clip().map(|c| c.id).unwrap_or(0);
+            let mut text_draft = state
+                .selected_text_clip()
+                .map(|c| c.text.clone())
+                .unwrap_or_default();
+            let edit_inner = sticky_box_r.shrink2(Vec2::new(8.0, 6.0));
+            let te_id = egui::Id::NULL.with(("ed_text_basic_edit", cur_clip_id));
+            let mut te_changed = false;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(edit_inner), |ui| {
+                ui.set_clip_rect(edit_inner);
+                let te_resp = ui.add_sized(
+                    edit_inner.size(),
+                    egui::TextEdit::multiline(&mut text_draft)
+                        .id(te_id)
+                        .frame(egui::Frame::NONE)
+                        .font(egui::FontId::new(12.0, egui::FontFamily::Proportional))
+                        .text_color(Color32::from_rgb(0xE5, 0xE5, 0xEC))
+                        .desired_width(edit_inner.width()),
+                );
+                te_changed = te_resp.changed();
+            });
+            if te_changed
+                && let Some(clip) = state.selected_text_clip_mut()
+            {
+                clip.text = text_draft;
+            }
+            Rect::from_min_max(Pos2::new(main_rect.min.x, sticky_box_r.max.y + 8.0), main_rect.max)
         } else {
             Rect::from_min_max(Pos2::new(main_rect.min.x, content_top), main_rect.max)
         };
@@ -1181,46 +1214,16 @@ fn show_caption_text_tab(
         let max_font_size: f32 = if is_text { 300.0 } else { 36.0 };
         let mut style_changed = false;
         let mut content_height = 0.0_f32;
+        let mut color_anchor_rect = Rect::NOTHING;
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
             ui.set_clip_rect(scroll_rect);
             let mut y = (scroll_rect.min.y - scroll_y).round();
 
             if is_text {
-                y += 9.0;
-                // 1. Live multiline text editor (`#1C1C1C`, `64px` height, `Default text`).
-                let text_box_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 64.0));
-                ui.painter().rect_filled(text_box_r, CornerRadius::same(4), box_dark_bg);
-                let cur_clip_id = state.selected_text_clip().map(|c| c.id).unwrap_or(0);
-                let mut text_draft = state
-                    .selected_text_clip()
-                    .map(|c| c.text.clone())
-                    .unwrap_or_default();
-                let edit_inner = text_box_r.shrink2(Vec2::new(8.0, 6.0));
-                let edit_clip = edit_inner.intersect(scroll_rect);
-                if edit_clip.is_positive() {
-                    let te_id = egui::Id::NULL.with(("ed_text_basic_edit", cur_clip_id));
-                    let mut te_changed = false;
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_inner), |ui| {
-                        ui.set_clip_rect(edit_clip);
-                        let te_resp = ui.add_sized(
-                            edit_inner.size(),
-                            egui::TextEdit::multiline(&mut text_draft)
-                                .id(te_id)
-                                .frame(egui::Frame::NONE)
-                                .font(egui::FontId::new(12.0, egui::FontFamily::Proportional))
-                                .text_color(Color32::from_rgb(0xE5, 0xE5, 0xEC))
-                                .desired_width(edit_inner.width()),
-                        );
-                        te_changed = te_resp.changed();
-                    });
-                    if te_changed
-                        && let Some(clip) = state.selected_text_clip_mut()
-                    {
-                        clip.text = text_draft;
-                    }
-                }
-                y += 64.0 + 28.0;
+                // `sticky_box_r.max.y + 8.0 + 20.0 == sticky_box_r.min.y + 64.0 + 28.0`, keeping exact
+                // `scroll_y == 0` alignment below the pinned `Default text` box.
+                y += 20.0;
             } else {
                 // 1. `[✓] Apply to all` checkbox (`frame_032.png`).
                 let chk_r = Rect::from_min_size(Pos2::new(left_x, (y + 2.0).round()), Vec2::splat(13.0));
@@ -1503,19 +1506,194 @@ fn show_caption_text_tab(
                     style_changed = true;
                 }
             }
-            y += row_h + 12.0;
+            y += row_h + 16.0;
+
+            // 6. `Color` row (active color swatch + `▾` dropdown + `< ◇ >` keyframes).
+            let color_cy = (y + row_h * 0.5).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, color_cy),
+                "Color",
+                11.5,
+                CtWeight::Regular,
+                lbl_fg,
+                panel_bg,
+            );
+            let swatch_box = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(78.0, row_h));
+            let vis_swatch = swatch_box.intersect(scroll_rect);
+            if vis_swatch.is_positive() {
+                color_anchor_rect = swatch_box;
+                if paint_color_swatch_combo(
+                    ui,
+                    swatch_box,
+                    "ed_cap_text_color",
+                    cur_style.color_rgba,
+                    ctrl_fill,
+                    ctrl_hover,
+                ) {
+                    let open_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
+                    let cur_slot = ui.ctx().data(|d| d.get_temp::<u8>(open_id)).unwrap_or(0);
+                    let next_slot: u8 = if cur_slot == 1 { 0 } else { 1 };
+                    ui.ctx().data_mut(|d| d.insert_temp(open_id, next_slot));
+                }
+            }
+            paint_keyframe_cluster(ui, right_x, color_cy, "ed_cap_kf_color", false);
+            y += row_h + 16.0;
+
+            // 7. `Character` & `Line` spacing row (compact side-by-side numeric boxes + `▲▼` steppers).
+            let spacing_cy = (y + row_h * 0.5).round();
+            let col_gap = 12.0;
+            let num_box_w = 46.0;
+            let half_mid = (left_x + inner_w * 0.5 - 2.0).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, spacing_cy),
+                "Character",
+                11.5,
+                CtWeight::Regular,
+                lbl_fg,
+                panel_bg,
+            );
+            let char_box = Rect::from_min_size(
+                Pos2::new(half_mid - step_w - step_gap - num_box_w, y),
+                Vec2::new(num_box_w + step_gap + step_w, row_h),
+            );
+            if let Some(new_val) = paint_compact_int_stepper(
+                ui,
+                char_box,
+                "ed_cap_char_sp",
+                cur_style.char_spacing.round() as i32,
+                -50,
+                100,
+                "",
+                box_dark_bg,
+                ctrl_fill,
+                ctrl_hover,
+            ) {
+                cur_style.char_spacing = new_val as f32;
+                style_changed = true;
+            }
+
+            let line_lbl_x = (half_mid + col_gap).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(line_lbl_x, spacing_cy),
+                "Line",
+                11.5,
+                CtWeight::Regular,
+                lbl_fg,
+                panel_bg,
+            );
+            let line_box = Rect::from_min_size(
+                Pos2::new(right_x - num_box_w - step_gap - step_w, y),
+                Vec2::new(num_box_w + step_gap + step_w, row_h),
+            );
+            if let Some(new_val) = paint_compact_int_stepper(
+                ui,
+                line_box,
+                "ed_cap_line_sp",
+                cur_style.line_spacing.round() as i32,
+                -50,
+                100,
+                "",
+                box_dark_bg,
+                ctrl_fill,
+                ctrl_hover,
+            ) {
+                cur_style.line_spacing = new_val as f32;
+                style_changed = true;
+            }
+            y += row_h + 16.0;
+
+            // 8. `Alignment` 6-mode segmented bar (`Left | Center | Right | V-Left | V-Center | V-Right`).
+            let align_h = 24.0;
+            let align_cy = (y + align_h * 0.5).round();
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(left_x, align_cy),
+                "Alignment",
+                11.5,
+                CtWeight::Regular,
+                lbl_fg,
+                panel_bg,
+            );
+            let align_bar = Rect::from_min_size(
+                Pos2::new(ctrl_x, y),
+                Vec2::new((right_x - ctrl_x).max(144.0), align_h),
+            );
+            if let Some(next_align) = paint_alignment_bar(ui, align_bar, cur_style.alignment, ctrl_fill, ctrl_hover) {
+                cur_style.alignment = next_align;
+                style_changed = true;
+            }
+            y += align_h + 14.0;
+
             content_height = y - (scroll_rect.min.y - scroll_y);
         });
 
         let max_scroll = (content_height - scroll_rect.height()).max(0.0);
-        if pointer_in_scroll && max_scroll > 0.0 {
+        if pointer_in_scroll && max_scroll > 0.0 && !ui_state.font_picker.open {
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
             if wheel.abs() > 0.0 {
                 scroll_y -= wheel;
             }
         }
         scroll_y = scroll_y.clamp(0.0, max_scroll);
+        if max_scroll > 0.5 {
+            let track = Rect::from_min_size(
+                Pos2::new(scroll_rect.max.x - 8.0, scroll_rect.min.y + 4.0),
+                Vec2::new(5.0, (scroll_rect.height() - 8.0).max(24.0)),
+            );
+            let sb_resp = ui.interact(
+                track.expand2(Vec2::new(3.0, 0.0)),
+                egui::Id::NULL.with(("ed_cap_basic_sb", is_text)),
+                Sense::click_and_drag(),
+            );
+            let thumb_h = ((scroll_rect.height() / content_height.max(1.0)) * track.height())
+                .clamp(24.0, track.height());
+            if sb_resp.dragged() {
+                let travel = (track.height() - thumb_h).max(1.0);
+                scroll_y = (scroll_y + sb_resp.drag_delta().y * (max_scroll / travel))
+                    .clamp(0.0, max_scroll);
+            } else if sb_resp.clicked()
+                && let Some(pos) = sb_resp.interact_pointer_pos()
+            {
+                let travel = (track.height() - thumb_h).max(1.0);
+                let ratio = ((pos.y - track.min.y - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+                scroll_y = ratio * max_scroll;
+            }
+            let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
+            let thumb_y = track.min.y + (track.height() - thumb_h) * ratio;
+            let sb_col = if sb_resp.hovered() || sb_resp.dragged() {
+                Color32::from_rgb(0x9E, 0x9E, 0xA8)
+            } else {
+                Color32::from_rgb(0x78, 0x78, 0x80)
+            };
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(track.min.x, thumb_y), Vec2::new(track.width(), thumb_h)),
+                CornerRadius::same(2),
+                sb_col,
+            );
+        }
         ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+        // Handle active color palette popup (`slot 1 = Text Color`).
+        let color_pop_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
+        let slot = ui.ctx().data(|d| d.get_temp::<u8>(color_pop_id)).unwrap_or(0);
+        if slot == 1 && color_anchor_rect.is_positive() {
+            let (picked, close_pop) = show_color_picker_popup(
+                ui,
+                color_anchor_rect,
+                cur_style.color_rgba,
+                cleartype_text,
+            );
+            if let Some(rgba) = picked {
+                cur_style.color_rgba = rgba;
+                style_changed = true;
+            }
+            if close_pop {
+                ui.ctx().data_mut(|d| d.insert_temp(color_pop_id, 0_u8));
+            }
+        }
 
         if style_changed {
             if is_text {
@@ -2307,6 +2485,357 @@ fn paint_font_star_icon(painter: &egui::Painter, center: Pos2, outer_r: f32, fil
         };
         painter.add(egui::Shape::closed_line(pts, Stroke::new(1.15, stroke_col)));
     }
+}
+
+/// Paints a `#1C1C1C` integer input field + `#3B3B3B` `16×22` stepper and returns the updated value.
+#[allow(clippy::too_many_arguments)]
+fn paint_compact_int_stepper(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    value: i32,
+    min: i32,
+    max: i32,
+    suffix: &str,
+    box_bg: Color32,
+    step_bg: Color32,
+    step_hover: Color32,
+) -> Option<i32> {
+    let step_w = 16.0;
+    let step_gap = 3.0;
+    let box_r = Rect::from_min_size(
+        rect.min,
+        Vec2::new((rect.width() - step_w - step_gap).max(32.0), rect.height()),
+    );
+    let step_r = Rect::from_min_size(
+        Pos2::new(rect.max.x - step_w, rect.min.y),
+        Vec2::new(step_w, rect.height()),
+    );
+
+    let mut out: Option<i32> = None;
+    let ed_id = egui::Id::NULL.with((id_salt, "buf"));
+    ui.painter().rect_filled(box_r, CornerRadius::same(4), box_bg);
+
+    let focused = ui.ctx().memory(|m| m.has_focus(ed_id));
+    let mut txt = if focused {
+        ui.ctx()
+            .data(|d| d.get_temp::<String>(ed_id))
+            .unwrap_or_else(|| format!("{value}{suffix}"))
+    } else {
+        format!("{value}{suffix}")
+    };
+    let ed_inner = box_r.shrink2(Vec2::new(4.0, 2.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ed_inner));
+    let resp = child.centered_and_justified(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut txt)
+                .id(ed_id)
+                .frame(egui::Frame::NONE)
+                .align(egui::Align2::CENTER_CENTER)
+                .font(egui::FontId::new(11.0, egui::FontFamily::Proportional))
+                .text_color(Color32::from_rgb(0xE4, 0xE4, 0xEC))
+                .desired_width(ed_inner.width()),
+        )
+    });
+    ui.ctx().data_mut(|d| d.insert_temp(ed_id, txt.clone()));
+    if (resp.inner.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)))
+        && let Ok(parsed) = txt.trim().trim_end_matches(suffix).trim().parse::<i32>()
+    {
+        let clamped = parsed.clamp(min, max);
+        if clamped != value {
+            out = Some(clamped);
+        }
+    }
+
+    if let Some(dir) = paint_up_down_stepper(ui, step_r, id_salt, step_bg, step_hover) {
+        let clamped = (value + dir).clamp(min, max);
+        if clamped != value {
+            out = Some(clamped);
+        }
+    }
+    out
+}
+
+/// Paints a rounded color swatch box + dropdown arrow (`56px` swatch + `22px` chevron).
+fn paint_color_swatch_combo(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    rgba: [u8; 4],
+    bg: Color32,
+    hover_bg: Color32,
+) -> bool {
+    let resp = ui.interact(rect, egui::Id::NULL.with(id_salt), Sense::click());
+    let frame_bg = if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        hover_bg
+    } else {
+        bg
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(4), frame_bg);
+    let swatch_r = Rect::from_min_max(
+        Pos2::new(rect.min.x + 2.0, rect.min.y + 2.0),
+        Pos2::new((rect.max.x - 20.0).max(rect.min.x + 18.0), rect.max.y - 2.0),
+    );
+    ui.painter().rect_filled(
+        swatch_r,
+        CornerRadius::same(3),
+        Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
+    );
+    ui.painter().rect_stroke(
+        swatch_r,
+        CornerRadius::same(3),
+        Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56)),
+        StrokeKind::Inside,
+    );
+    paint_chevron(
+        ui.painter(),
+        Pos2::new(rect.max.x - 10.0, rect.center().y),
+        false,
+        if resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0xD0, 0xD0, 0xD8)
+        },
+    );
+    resp.clicked()
+}
+
+/// Paints CapCut 10.0's floating 12-swatch color picker popover (`#2B2B2E`).
+fn show_color_picker_popup(
+    ui: &mut egui::Ui,
+    anchor: Rect,
+    current_rgba: [u8; 4],
+    cleartype_text: &mut ClearTypeTextCache,
+) -> (Option<[u8; 4]>, bool) {
+    const SWATCHES: [[u8; 4]; 12] = [
+        [255, 255, 255, 255],
+        [0, 0, 0, 255],
+        [242, 29, 45, 255],
+        [255, 230, 0, 255],
+        [0, 193, 205, 255],
+        [30, 227, 62, 255],
+        [22, 136, 240, 255],
+        [255, 107, 20, 255],
+        [143, 0, 255, 255],
+        [255, 45, 143, 255],
+        [176, 176, 184, 255],
+        [58, 58, 62, 255],
+    ];
+    let screen = ui.ctx().content_rect();
+    let pop_w = 176.0;
+    let pop_h = 86.0;
+    let pop_x = anchor.min.x.clamp(screen.min.x + 6.0, (screen.max.x - pop_w - 6.0).max(screen.min.x + 6.0));
+    let pop_y = (anchor.max.y + 4.0).clamp(screen.min.y + 6.0, (screen.max.y - pop_h - 6.0).max(screen.min.y + 6.0));
+    let pop_pos = Pos2::new(pop_x.round(), pop_y.round());
+    let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_color_popup_rect"), pop_rect);
+    });
+
+    let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if ui.input(|i| i.pointer.any_pressed())
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        && !pop_rect.contains(pos)
+        && !anchor.contains(pos)
+    {
+        close = true;
+    }
+
+    let mut picked: Option<[u8; 4]> = None;
+    let pop_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+    egui::Area::new(egui::Id::NULL.with("ed_cap_color_popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_pos)
+        .constrain(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                pop_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x48)),
+                StrokeKind::Inside,
+            );
+            let hex = format!("#{:02X}{:02X}{:02X}", current_rgba[0], current_rgba[1], current_rgba[2]);
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(rect.min.x + 10.0, rect.min.y + 14.0),
+                &hex,
+                10.5,
+                CtWeight::Medium,
+                Color32::from_rgb(0xD8, 0xD8, 0xE0),
+                pop_bg,
+            );
+            let cell = 22.0;
+            let gap = 5.0;
+            let x0 = rect.min.x + 10.0;
+            let y0 = rect.min.y + 26.0;
+            for (i, &rgba) in SWATCHES.iter().enumerate() {
+                let col = i % 6;
+                let row = i / 6;
+                let sr = Rect::from_min_size(
+                    Pos2::new(x0 + (col as f32) * (cell + gap), y0 + (row as f32) * (cell + gap)),
+                    Vec2::splat(cell),
+                );
+                let r = ui.interact(sr, egui::Id::NULL.with(("ed_cap_swatch_opt", i)), Sense::click());
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(
+                    sr,
+                    CornerRadius::same(4),
+                    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3]),
+                );
+                let selected = current_rgba == rgba;
+                let border = if selected {
+                    Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN))
+                } else if r.hovered() {
+                    Stroke::new(1.2, Color32::WHITE)
+                } else {
+                    Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56))
+                };
+                ui.painter().rect_stroke(sr, CornerRadius::same(4), border, StrokeKind::Inside);
+                if r.clicked() {
+                    picked = Some(rgba);
+                    close = true;
+                }
+            }
+        });
+    (picked, close)
+}
+
+/// Paints CapCut 10.0's right-side `< ◇ >` keyframe diamond cluster.
+fn paint_keyframe_cluster(
+    ui: &mut egui::Ui,
+    right_x: f32,
+    center_y: f32,
+    id_salt: &str,
+    active: bool,
+) -> bool {
+    let cluster_r = Rect::from_min_size(Pos2::new(right_x - 34.0, center_y - 9.0), Vec2::new(34.0, 18.0));
+    let dia_r = Rect::from_center_size(cluster_r.center(), Vec2::splat(14.0));
+    let resp = ui.interact(dia_r, egui::Id::NULL.with(id_salt), Sense::click());
+    let mut_col = Color32::from_rgb(0x6E, 0x6E, 0x76);
+    let cy = cluster_r.center().y.round();
+    let lx = (cluster_r.min.x + 4.0).round();
+    let rx = (cluster_r.max.x - 4.0).round();
+    let chev_st = Stroke::new(1.1, mut_col);
+    ui.painter().line_segment([Pos2::new(lx + 2.0, cy - 3.0), Pos2::new(lx - 1.0, cy)], chev_st);
+    ui.painter().line_segment([Pos2::new(lx - 1.0, cy), Pos2::new(lx + 2.0, cy + 3.0)], chev_st);
+    ui.painter().line_segment([Pos2::new(rx - 2.0, cy - 3.0), Pos2::new(rx + 1.0, cy)], chev_st);
+    ui.painter().line_segment([Pos2::new(rx + 1.0, cy), Pos2::new(rx - 2.0, cy + 3.0)], chev_st);
+
+    let dc = dia_r.center();
+    let r = 4.2;
+    let pts = vec![
+        Pos2::new(dc.x, dc.y - r),
+        Pos2::new(dc.x + r, dc.y),
+        Pos2::new(dc.x, dc.y + r),
+        Pos2::new(dc.x - r, dc.y),
+    ];
+    let dia_col = if active {
+        rgb(EditorPalette::BRAND_CYAN)
+    } else if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(0xD8, 0xD8, 0xE2)
+    } else {
+        Color32::from_rgb(0x88, 0x88, 0x92)
+    };
+    if active {
+        ui.painter().add(egui::Shape::convex_polygon(pts, dia_col, Stroke::NONE));
+    } else {
+        ui.painter().add(egui::Shape::closed_line(pts, Stroke::new(1.15, dia_col)));
+    }
+    resp.clicked()
+}
+
+/// Paints CapCut 10.0's 6-mode `Alignment` bar (`Left`, `Center`, `Right`, `V-Left`, `V-Center`, `V-Right`).
+fn paint_alignment_bar(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    active: CaptionTextAlignment,
+    bg: Color32,
+    hover_bg: Color32,
+) -> Option<CaptionTextAlignment> {
+    const MODES: [CaptionTextAlignment; 6] = [
+        CaptionTextAlignment::Left,
+        CaptionTextAlignment::Center,
+        CaptionTextAlignment::Right,
+        CaptionTextAlignment::VerticalLeft,
+        CaptionTextAlignment::VerticalCenter,
+        CaptionTextAlignment::VerticalRight,
+    ];
+    ui.painter().rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(0x32, 0x32, 0x36));
+    let cell_w = rect.width() / 6.0;
+    let mut selected: Option<CaptionTextAlignment> = None;
+
+    for (i, &mode) in MODES.iter().enumerate() {
+        let cr = Rect::from_min_max(
+            Pos2::new((rect.min.x + (i as f32) * cell_w).round(), rect.min.y),
+            Pos2::new(
+                if i == 5 {
+                    rect.max.x
+                } else {
+                    (rect.min.x + ((i + 1) as f32) * cell_w).round()
+                },
+                rect.max.y,
+            ),
+        );
+        let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_align_btn", i)), Sense::click());
+        let is_act = active == mode;
+        if is_act {
+            ui.painter().rect_filled(cr, CornerRadius::same(4), bg);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(cr, CornerRadius::same(4), hover_bg);
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let col = if is_act || resp.hovered() {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0x94, 0x94, 0x9E)
+        };
+        let st = Stroke::new(1.25, col);
+        let c = cr.center();
+        match mode {
+            CaptionTextAlignment::Left | CaptionTextAlignment::Center | CaptionTextAlignment::Right => {
+                let widths = [11.0_f32, 7.0, 11.0, 7.0];
+                let x_left = c.x - 5.5;
+                let x_right = c.x + 5.5;
+                for (li, &w) in widths.iter().enumerate() {
+                    let ly = (c.y - 4.5 + (li as f32) * 3.0).round();
+                    let (x0, x1) = match mode {
+                        CaptionTextAlignment::Left => (x_left, x_left + w),
+                        CaptionTextAlignment::Right => (x_right - w, x_right),
+                        _ => (c.x - w * 0.5, c.x + w * 0.5),
+                    };
+                    ui.painter().line_segment([Pos2::new(x0, ly), Pos2::new(x1, ly)], st);
+                }
+            }
+            CaptionTextAlignment::VerticalLeft
+            | CaptionTextAlignment::VerticalCenter
+            | CaptionTextAlignment::VerticalRight => {
+                let heights = [10.0_f32, 6.0, 10.0];
+                let y_top = c.y - 5.0;
+                let y_bot = c.y + 5.0;
+                for (ci, &h) in heights.iter().enumerate() {
+                    let lx = (c.x - 3.6 + (ci as f32) * 3.6).round();
+                    let (y0, y1) = match mode {
+                        CaptionTextAlignment::VerticalLeft => (y_top, y_top + h),
+                        CaptionTextAlignment::VerticalRight => (y_bot - h, y_bot),
+                        _ => (c.y - h * 0.5, c.y + h * 0.5),
+                    };
+                    ui.painter().line_segment([Pos2::new(lx, y0), Pos2::new(lx, y1)], st);
+                }
+            }
+        }
+        if resp.clicked() {
+            selected = Some(mode);
+        }
+    }
+    selected
 }
 
 fn format_mm_ss(secs: f64) -> String {

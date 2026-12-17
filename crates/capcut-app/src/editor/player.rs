@@ -1583,8 +1583,9 @@ fn layout_caption_line(
     font_id: &egui::FontId,
     color: Color32,
     italic: bool,
+    char_spacing_px: f32,
 ) -> std::sync::Arc<egui::Galley> {
-    if !italic {
+    if !italic && char_spacing_px.abs() < 0.01 {
         return painter.layout_no_wrap(line.to_owned(), font_id.clone(), color);
     }
     let mut job = egui::text::LayoutJob::default();
@@ -1594,7 +1595,8 @@ fn layout_caption_line(
         egui::TextFormat {
             font_id: font_id.clone(),
             color,
-            italics: true,
+            italics: italic,
+            extra_letter_spacing: char_spacing_px,
             ..Default::default()
         },
     );
@@ -1613,16 +1615,26 @@ fn paint_centered_caption_line(
     fill: Color32,
     underline: bool,
     italic: bool,
+    char_spacing_px: f32,
+    alignment: ::timeline::CaptionTextAlignment,
+    box_left_x: f32,
+    box_right_x: f32,
 ) -> Vec2 {
-    let fg_galley = layout_caption_line(painter, line, font_id, fill, italic);
+    let fg_galley = layout_caption_line(painter, line, font_id, fill, italic, char_spacing_px);
     let sz = fg_galley.size();
-    let local_pos = Pos2::new((center_x - sz.x * 0.5).round(), y.round());
+    let aligned_x = match alignment {
+        ::timeline::CaptionTextAlignment::Left => box_left_x,
+        ::timeline::CaptionTextAlignment::Right => (box_right_x - sz.x).max(box_left_x),
+        _ => center_x - sz.x * 0.5,
+    };
+    let local_pos = Pos2::new(aligned_x.round(), y.round());
     let ambient = layout_caption_line(
         painter,
         line,
         font_id,
         Color32::from_rgba_unmultiplied(0, 0, 0, 18),
         italic,
+        char_spacing_px,
     );
     let drop_near = layout_caption_line(
         painter,
@@ -1630,6 +1642,7 @@ fn paint_centered_caption_line(
         font_id,
         Color32::from_rgba_unmultiplied(0, 0, 0, 44),
         italic,
+        char_spacing_px,
     );
     let drop_far = layout_caption_line(
         painter,
@@ -1637,6 +1650,7 @@ fn paint_centered_caption_line(
         font_id,
         Color32::from_rgba_unmultiplied(0, 0, 0, 22),
         italic,
+        char_spacing_px,
     );
 
     if rotation_deg.abs() < 1e-4 {
@@ -1754,6 +1768,8 @@ pub(super) struct CaptionPlayerBoxLayout {
     pub(super) default_y_frac: f32,
     pub(super) underline: bool,
     pub(super) italic: bool,
+    pub(super) char_spacing_px: f32,
+    pub(super) style: ::timeline::CaptionStyle,
     pub(super) draw_rect: Rect,
     geom: PlayerEditControlGeometry,
     left_pill_center: Pos2,
@@ -1801,35 +1817,72 @@ pub(super) fn resolve_active_caption_box_layouts(
         let rotation_deg = clip.effective_rotation_deg(style);
 
         let scaled_base_px = (raw_base_px * scale).clamp(6.0, 260.0);
-        let line_pitch = (scaled_base_px * 1.10).round().max(6.0);
+        let char_spacing_px = (style.char_spacing * 0.28 * scale).clamp(-18.0, 48.0);
+        let line_pitch = (scaled_base_px * 1.10 + style.line_spacing * 0.45 * scale)
+            .round()
+            .max(6.0);
         let bi_px = (scaled_base_px * 0.84).clamp(5.5, 220.0);
         let bi_pitch = (bi_px * 1.12).round().max(5.5);
         let font_id = egui::FontId::new(scaled_base_px, family.clone());
         let bi_font_id = egui::FontId::new(bi_px, family);
 
         let display_primary = style.transform_text(&clip.text);
-        let (primary_lines, explicit_inner_w) = if let Some(fw_norm) = fixed_width_norm {
+        let (primary_lines, explicit_inner_w) = if style.alignment.is_vertical() {
+            // In CapCut vertical alignment modes, lay glyphs vertically down a column.
+            let vertical_cols: Vec<String> = display_primary
+                .lines()
+                .flat_map(|ln| ln.chars().map(|ch| ch.to_string()).collect::<Vec<_>>())
+                .collect();
+            let lines = if vertical_cols.is_empty() {
+                vec![String::new()]
+            } else {
+                vertical_cols
+            };
+            (lines, None)
+        } else if let Some(fw_norm) = fixed_width_norm {
             let inner_w = (fw_norm * frame_rect.width() * scale).max(22.0);
             let lines = wrap_caption_to_fixed_width(&display_primary, inner_w, |s| {
-                layout_caption_line(painter, s, &font_id, Color32::WHITE, style.italic)
-                    .size()
-                    .x
+                layout_caption_line(
+                    painter,
+                    s,
+                    &font_id,
+                    Color32::WHITE,
+                    style.italic,
+                    char_spacing_px,
+                )
+                .size()
+                .x
             });
             (lines, Some(inner_w))
         } else {
             let auto_w = (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
                 .max(60.0 * scale);
             let lines = split_caption_balanced_lines(&display_primary, auto_w, |s| {
-                layout_caption_line(painter, s, &font_id, Color32::WHITE, style.italic)
-                    .size()
-                    .x
+                layout_caption_line(
+                    painter,
+                    s,
+                    &font_id,
+                    Color32::WHITE,
+                    style.italic,
+                    char_spacing_px,
+                )
+                .size()
+                .x
             });
             (lines, None)
         };
         let primary_metrics: Vec<Vec2> = primary_lines
             .iter()
             .map(|l| {
-                layout_caption_line(painter, l, &font_id, Color32::WHITE, style.italic).size()
+                layout_caption_line(
+                    painter,
+                    l,
+                    &font_id,
+                    Color32::WHITE,
+                    style.italic,
+                    char_spacing_px,
+                )
+                .size()
             })
             .collect();
 
@@ -1842,18 +1895,32 @@ pub(super) fn resolve_active_caption_box_layouts(
                 let txt = style.transform_text(s);
                 if let Some(inner_w) = explicit_inner_w {
                     wrap_caption_to_fixed_width(&txt, inner_w, |seg| {
-                        layout_caption_line(painter, seg, &bi_font_id, Color32::WHITE, style.italic)
-                            .size()
-                            .x
+                        layout_caption_line(
+                            painter,
+                            seg,
+                            &bi_font_id,
+                            Color32::WHITE,
+                            style.italic,
+                            char_spacing_px * 0.84,
+                        )
+                        .size()
+                        .x
                     })
                 } else {
                     let auto_w =
                         (frame_rect.width() * if is_portrait { 0.80 } else { 0.82 } * scale)
                             .max(60.0 * scale);
                     split_caption_balanced_lines(&txt, auto_w, |seg| {
-                        layout_caption_line(painter, seg, &bi_font_id, Color32::WHITE, style.italic)
-                            .size()
-                            .x
+                        layout_caption_line(
+                            painter,
+                            seg,
+                            &bi_font_id,
+                            Color32::WHITE,
+                            style.italic,
+                            char_spacing_px * 0.84,
+                        )
+                        .size()
+                        .x
                     })
                 }
             })
@@ -1861,7 +1928,15 @@ pub(super) fn resolve_active_caption_box_layouts(
         let bi_metrics: Vec<Vec2> = bi_lines
             .iter()
             .map(|l| {
-                layout_caption_line(painter, l, &bi_font_id, Color32::WHITE, style.italic).size()
+                layout_caption_line(
+                    painter,
+                    l,
+                    &bi_font_id,
+                    Color32::WHITE,
+                    style.italic,
+                    char_spacing_px * 0.84,
+                )
+                .size()
             })
             .collect();
 
@@ -1926,6 +2001,8 @@ pub(super) fn resolve_active_caption_box_layouts(
             default_y_frac,
             underline: style.underline,
             italic: style.italic,
+            char_spacing_px,
+            style: style.clone(),
             draw_rect,
             geom,
             left_pill_center,
@@ -2504,8 +2581,12 @@ fn paint_player_caption_overlay(
     for layout in &layouts {
         let mut cursor_y = (layout.draw_rect.min.y + 4.0).round();
         let cx = layout.draw_rect.center().x;
+        let box_left_x = layout.draw_rect.min.x + 7.0;
+        let box_right_x = layout.draw_rect.max.x - 7.0;
         let pivot = layout.geom.center;
         let rot_deg = layout.geom.rotation_deg;
+        let [cr, cg, cb, ca] = layout.style.color_rgba;
+        let primary_fill = Color32::from_rgba_unmultiplied(cr, cg, cb, ca);
 
         for (idx, line) in layout.primary_lines.iter().enumerate() {
             let sz = paint_centered_caption_line(
@@ -2516,9 +2597,13 @@ fn paint_player_caption_overlay(
                 cursor_y,
                 pivot,
                 rot_deg,
-                Color32::WHITE,
+                primary_fill,
                 layout.underline,
                 layout.italic,
+                layout.char_spacing_px,
+                layout.style.alignment,
+                box_left_x,
+                box_right_x,
             );
             if idx + 1 < layout.primary_lines.len() {
                 cursor_y += layout.line_pitch;
@@ -2537,9 +2622,13 @@ fn paint_player_caption_overlay(
                     cursor_y,
                     pivot,
                     rot_deg,
-                    Color32::from_rgb(0xEC, 0xF0, 0xF5),
+                    Color32::from_rgba_unmultiplied(0xEC, 0xF0, 0xF5, ca),
                     false,
                     layout.italic,
+                    layout.char_spacing_px * 0.84,
+                    layout.style.alignment,
+                    box_left_x,
+                    box_right_x,
                 );
                 if idx + 1 < layout.bi_lines.len() {
                     cursor_y += layout.bi_pitch;
