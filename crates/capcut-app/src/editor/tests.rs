@@ -21385,3 +21385,112 @@ fn capcut_10_ai_avatar_background_images_show_more_and_less_work() {
         .unwrap();
     assert!(av.bg_images_expanded);
 }
+
+#[test]
+fn capcut_10_ai_avatar_panel_left_tree_and_avatar_library_work() {
+    use capcut_core::editor::AiAvatarTreeItem;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AvPanelNav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::AiAvatar;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 420.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::AvatarLibrary);
+
+    let tab_bar_h = 51.0_f32;
+    let tree_x = panel_rect.min.x + 1.0 + 48.0;
+    let tree_top = panel_rect.min.y + tab_bar_h + 15.0;
+
+    // Click row 3 (`Fashion model`) and row 5 (`AI dialogue scene`).
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(tree_x, tree_top + 3.0 * 34.0 + 14.0),
+    );
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::FashionModel);
+
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.3,
+        Pos2::new(tree_x, tree_top + 5.0 * 34.0 + 14.0),
+    );
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::AiDialogueScene);
+
+    // Return to `Avatar library` (row 0) renders shared 2-step AI avatar wizard cleanly inside Panel 1.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(tree_x, tree_top + 14.0),
+    );
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::AvatarLibrary);
+}
