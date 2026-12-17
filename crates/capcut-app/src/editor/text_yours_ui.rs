@@ -1,17 +1,21 @@
 //! CapCut 10.0 Panel 1 `Text > Yours` (`Favorites`, `Presets`, `AI fonts`) and
 //! interconnected `Text effects` / `Text template` browsing views.
 
-use capcut_core::editor::EditorPalette;
+use capcut_core::editor::{EditorPalette, TextTreeChild, TextTreeGroup};
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{
+    CaptionClip, DEFAULT_TEXT_DURATION_SECS, EditorWorkspaceState, TEXT_EFFECT_PRESETS,
+    TextEffectSpec, TextTemplateSpec, filter_text_templates, find_text_effect_index_by_id,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
-use super::text_effects_ui::paint_drawer_chevron;
-use super::{EditorIconTextures, EditorUiState};
+use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph, paint_text_effect_art};
+use super::{media_import, EditorIconTextures, EditorUiState};
 
 /// Active filter tab inside CapCut 10.0 `Text > Yours > Favorites` (`Effects | Text template`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,6 +31,7 @@ pub(super) struct TextYoursUiState {
     pub fav_tab: FavoritesSubTab,
     pub commercial_only: bool,
     pub filter_popup_open: bool,
+    pub scroll_y: f32,
 }
 
 /// Temp storage ID for `TextYoursUiState` (used by editor & deterministic UI tests).
@@ -48,7 +53,6 @@ pub(super) fn show_text_yours_favorites_panel(
     uv: Rect,
     now: f64,
 ) {
-    let _ = (state, ui_state, editor_icons, uv, now);
     let pad_x = 12.0;
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
@@ -139,20 +143,78 @@ pub(super) fn show_text_yours_favorites_panel(
         Pos2::new(left_x, (top_y + 32.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 80.0)),
     );
-    let label = if yst.fav_tab == FavoritesSubTab::Effects {
-        "Your favorite items will appear here."
-    } else {
-        "Your favorite templates will appear here."
-    };
-    cleartype_text.paint_center_w(
-        ui,
-        body_r.center(),
-        label,
-        11.0,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
-        panel_bg,
-    );
+    match yst.fav_tab {
+        FavoritesSubTab::Effects => {
+            let fav_fx: Vec<(usize, &'static TextEffectSpec)> = TEXT_EFFECT_PRESETS
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    state.is_text_effect_favorite(s.id) && (!yst.commercial_only || s.commercial_free)
+                })
+                .collect();
+            if fav_fx.is_empty() {
+                if paint_favorites_empty_with_cta(
+                    ui,
+                    body_r,
+                    cleartype_text,
+                    panel_bg,
+                    "View text effects",
+                    "ed_txt_fav_view_effects",
+                ) {
+                    state.select_text_child(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending);
+                }
+            } else {
+                paint_text_effect_gallery_grid(
+                    ui,
+                    body_r,
+                    &fav_fx,
+                    state,
+                    ui_state,
+                    editor_icons,
+                    cleartype_text,
+                    panel_bg,
+                    uv,
+                    now,
+                    &mut yst.scroll_y,
+                    "ed_txt_fav_fx",
+                );
+            }
+        }
+        FavoritesSubTab::TextTemplate => {
+            let fav_tpls: Vec<&'static TextTemplateSpec> =
+                filter_text_templates(None, yst.commercial_only)
+                    .into_iter()
+                    .filter(|t| state.is_text_template_favorite(t.id))
+                    .collect();
+            if fav_tpls.is_empty() {
+                if paint_favorites_empty_with_cta(
+                    ui,
+                    body_r,
+                    cleartype_text,
+                    panel_bg,
+                    "View text templates",
+                    "ed_txt_fav_view_templates",
+                ) {
+                    state.select_text_child(TextTreeGroup::TextTemplate, TextTreeChild::TemplateTrending);
+                }
+            } else {
+                paint_text_template_gallery_grid(
+                    ui,
+                    body_r,
+                    &fav_tpls,
+                    state,
+                    ui_state,
+                    editor_icons,
+                    cleartype_text,
+                    panel_bg,
+                    uv,
+                    now,
+                    &mut yst.scroll_y,
+                    "ed_txt_fav_tpl",
+                );
+            }
+        }
+    }
 
     if yst.filter_popup_open {
         paint_favorites_filter_popup(ui.ctx(), flt_r, &mut yst, cleartype_text);
@@ -278,4 +340,414 @@ fn paint_favorites_filter_popup(
                 }
             }
         });
+}
+
+fn paint_favorites_empty_with_cta(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    link_label: &str,
+    link_id: &'static str,
+) -> bool {
+    let cx = body_r.center().x.round();
+    let cy = body_r.center().y.round();
+    let icon_c = Pos2::new(cx, cy - 22.0);
+    let box_col = Color32::from_rgb(0x5C, 0x5C, 0x64);
+    let st = Stroke::new(1.5, box_col);
+    // Outlined CapCut box-with-star vector glyph matching `fav_001.png` & `fav_002.png`.
+    let body_box = Rect::from_center_size(Pos2::new(icon_c.x, icon_c.y + 3.0), Vec2::new(28.0, 20.0));
+    ui.painter().rect_stroke(body_box, CornerRadius::same(4), st, StrokeKind::Inside);
+    ui.painter().line_segment(
+        [Pos2::new(body_box.min.x + 3.0, body_box.min.y - 4.0), Pos2::new(body_box.max.x - 3.0, body_box.min.y - 4.0)],
+        st,
+    );
+    paint_star_glyph(ui.painter(), body_box.center(), 5.5, box_col, true);
+
+    let prefix = "Your favorite items will appear here. ";
+    let pre_w = cleartype_text.measure_width(
+        ui,
+        prefix,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_MUTED),
+        panel_bg,
+    );
+    let link_w = cleartype_text.measure_width(
+        ui,
+        link_label,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::BRAND_CYAN),
+        panel_bg,
+    );
+    let total_w = pre_w + link_w;
+    let start_x = (cx - total_w * 0.5).round();
+    let text_y = cy + 6.0;
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(start_x, text_y),
+        prefix,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_MUTED),
+        panel_bg,
+    );
+    let link_r = Rect::from_min_size(
+        Pos2::new(start_x + pre_w, text_y - 10.0),
+        Vec2::new(link_w + 4.0, 20.0),
+    );
+    let resp = ui.interact(link_r.intersect(body_r), egui::Id::NULL.with(link_id), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let link_col = if resp.hovered() {
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        rgb(EditorPalette::BRAND_CYAN)
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(link_r.min.x, text_y),
+        link_label,
+        11.0,
+        CtWeight::Regular,
+        link_col,
+        panel_bg,
+    );
+    resp.clicked()
+}
+
+fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scroll_y: &mut f32) {
+    let max_s = (content_h - rect.height()).max(0.0);
+    if ui.rect_contains_pointer(rect) && max_s > 0.0 {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.1 {
+            *scroll_y = (*scroll_y - dy * 0.85).clamp(0.0, max_s);
+        }
+    }
+    *scroll_y = scroll_y.clamp(0.0, max_s);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_text_effect_gallery_grid(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[(usize, &'static TextEffectSpec)],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    id_salt: &'static str,
+) {
+    let _ = (cleartype_text, panel_bg);
+    let card_w = 86.0_f32;
+    let gap = 12.0_f32;
+    let cols = (((body_r.width() + gap) / (card_w + gap)).floor() as usize).max(1);
+    let rows = items.len().div_ceil(cols);
+    let content_h = (rows as f32) * (card_w + gap);
+    update_grid_scroll(ui, body_r, content_h, scroll_y);
+
+    let active_idx = state
+        .selected_text_clip()
+        .and_then(|c| c.effective_style(&state.caption_style).text_effect_index);
+
+    let mut toggle_fav: Option<&'static str> = None;
+    let mut apply_idx: Option<usize> = None;
+    let mut add_idx: Option<(usize, &'static str)> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+        ui.set_clip_rect(body_r);
+        for (slot, &(spec_idx, spec)) in items.iter().enumerate() {
+            let col = slot % cols;
+            let row = slot / cols;
+            let cr = Rect::from_min_size(
+                Pos2::new(
+                    (body_r.min.x + 1.0 + (col as f32) * (card_w + gap)).round(),
+                    (body_r.min.y + 4.0 + (row as f32) * (card_w + gap) - *scroll_y).round(),
+                ),
+                Vec2::splat(card_w),
+            );
+            if cr.max.y < body_r.min.y || cr.min.y > body_r.max.y {
+                continue;
+            }
+            let star_r = Rect::from_min_size(Pos2::new(cr.max.x - 18.0, cr.min.y + 4.0), Vec2::splat(14.0));
+            let add_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.max.y - 22.0), Vec2::splat(18.0));
+            let over_sub = ui.input(|i| {
+                i.pointer.interact_pos().is_some_and(|p| star_r.contains(p) || add_r.contains(p))
+            });
+            let card_resp = ui.interact(
+                if over_sub { Rect::NOTHING } else { cr.intersect(body_r) },
+                egui::Id::NULL.with((id_salt, "card", spec_idx)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "star", spec_idx)),
+                Sense::click(),
+            );
+            let add_resp = ui.interact(
+                add_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "add", spec_idx)),
+                Sense::click(),
+            );
+            let hovered = card_resp.hovered() || star_resp.hovered() || add_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let selected = active_idx == Some(spec_idx);
+            let cbg = Color32::from_rgb(0x38, 0x38, 0x3E);
+            ui.painter().rect_filled(cr, CornerRadius::same(8), cbg);
+            paint_text_effect_art(ui.painter(), cr, spec);
+            if selected {
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(8),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            } else if hovered {
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, Color32::from_rgb(0x6C, 0x6C, 0x74)),
+                    StrokeKind::Inside,
+                );
+            }
+            let is_fav = state.is_text_effect_favorite(spec.id);
+            if hovered || is_fav {
+                paint_star_glyph(
+                    ui.painter(),
+                    star_r.center(),
+                    5.5,
+                    if is_fav {
+                        Color32::from_rgb(0xFF, 0xC8, 0x3D)
+                    } else {
+                        Color32::from_rgb(0xB8, 0xB8, 0xC4)
+                    },
+                    is_fav,
+                );
+            }
+            if hovered || selected {
+                let bcol = if add_resp.hovered() {
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().circle_filled(add_r.center(), 9.0, bcol);
+                ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+            }
+            if star_resp.clicked() {
+                toggle_fav = Some(spec.id);
+            } else if add_resp.clicked() || card_resp.double_clicked() {
+                add_idx = Some((spec_idx, spec.name));
+            } else if card_resp.clicked() {
+                apply_idx = Some(spec_idx);
+            }
+        }
+    });
+
+    if let Some(id) = toggle_fav {
+        state.toggle_favorite_text_effect(id);
+    } else if let Some((idx, name)) = add_idx {
+        if state
+            .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
+            .is_some()
+        {
+            if let Some(clip) = state.selected_text_clip_mut() {
+                let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
+                st.apply_text_effect(Some(idx));
+            }
+            state.auto_saved_time = Some(media_import::local_time_hms());
+            ui_state.reset_player_cache();
+            ui_state.show_toast(format!("Added effect \"{name}\" to track"), now);
+        }
+    } else if let Some(idx) = apply_idx {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
+            st.apply_text_effect(Some(idx));
+            ui_state.reset_player_cache();
+            ui_state.show_toast(format!("Applied effect \"{}\"", TEXT_EFFECT_PRESETS[idx].name), now);
+        }
+    }
+}
+
+fn apply_text_template_to_clip(clip: &mut CaptionClip, spec: &TextTemplateSpec, set_sample_text: bool) {
+    if set_sample_text {
+        clip.text = spec.sample_text.to_owned();
+    }
+    let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
+    st.font_size = spec.font_size;
+    st.bold = spec.bold;
+    st.italic = spec.italic;
+    st.color_rgba = spec.fill_rgba;
+    st.stroke_enabled = true;
+    st.stroke_color_rgba = spec.outline_rgba;
+    st.background_enabled = true;
+    st.background_color_rgba = spec.bg_rgba;
+    if let Some(fx_idx) = spec.effect_id.and_then(find_text_effect_index_by_id) {
+        st.apply_text_effect(Some(fx_idx));
+    } else {
+        st.reset_text_effect();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_text_template_gallery_grid(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[&'static TextTemplateSpec],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    id_salt: &'static str,
+) {
+    let card_w = 86.0_f32;
+    let gap = 12.0_f32;
+    let row_h = card_w + 18.0;
+    let cols = (((body_r.width() + gap) / (card_w + gap)).floor() as usize).max(1);
+    let rows = items.len().div_ceil(cols);
+    let content_h = (rows as f32) * (row_h + 6.0);
+    update_grid_scroll(ui, body_r, content_h, scroll_y);
+
+    let mut toggle_fav: Option<&'static str> = None;
+    let mut apply_tpl: Option<&'static TextTemplateSpec> = None;
+    let mut add_tpl: Option<&'static TextTemplateSpec> = None;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+        ui.set_clip_rect(body_r);
+        for (slot, &spec) in items.iter().enumerate() {
+            let col = slot % cols;
+            let row = slot / cols;
+            let cr = Rect::from_min_size(
+                Pos2::new(
+                    (body_r.min.x + 1.0 + (col as f32) * (card_w + gap)).round(),
+                    (body_r.min.y + 4.0 + (row as f32) * (row_h + 6.0) - *scroll_y).round(),
+                ),
+                Vec2::splat(card_w),
+            );
+            if cr.max.y + 18.0 < body_r.min.y || cr.min.y > body_r.max.y {
+                continue;
+            }
+            let star_r = Rect::from_min_size(Pos2::new(cr.max.x - 18.0, cr.min.y + 4.0), Vec2::splat(14.0));
+            let add_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.max.y - 22.0), Vec2::splat(18.0));
+            let over_sub = ui.input(|i| {
+                i.pointer.interact_pos().is_some_and(|p| star_r.contains(p) || add_r.contains(p))
+            });
+            let card_resp = ui.interact(
+                if over_sub { Rect::NOTHING } else { cr.intersect(body_r) },
+                egui::Id::NULL.with((id_salt, "card", spec.id)),
+                Sense::click(),
+            );
+            let star_resp = ui.interact(
+                star_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "star", spec.id)),
+                Sense::click(),
+            );
+            let add_resp = ui.interact(
+                add_r.intersect(body_r),
+                egui::Id::NULL.with((id_salt, "add", spec.id)),
+                Sense::click(),
+            );
+            let hovered = card_resp.hovered() || star_resp.hovered() || add_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let bg = Color32::from_rgba_unmultiplied(spec.bg_rgba[0], spec.bg_rgba[1], spec.bg_rgba[2], 255);
+            let fg = Color32::from_rgba_unmultiplied(spec.fill_rgba[0], spec.fill_rgba[1], spec.fill_rgba[2], 255);
+            let acc = Color32::from_rgba_unmultiplied(spec.accent_rgba[0], spec.accent_rgba[1], spec.accent_rgba[2], 255);
+            ui.painter().rect_filled(cr, CornerRadius::same(8), bg);
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(cr.min.x + 8.0, cr.center().y + 10.0), Vec2::new(card_w - 16.0, 3.0)),
+                CornerRadius::same(2),
+                acc,
+            );
+            ui.painter().text(
+                Pos2::new(cr.center().x, cr.center().y - 4.0),
+                egui::Align2::CENTER_CENTER,
+                spec.sample_text,
+                FontId::new(11.5, FontFamily::Proportional),
+                fg,
+            );
+            if hovered {
+                ui.painter().rect_stroke(
+                    cr,
+                    CornerRadius::same(8),
+                    Stroke::new(1.2, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            let is_fav = state.is_text_template_favorite(spec.id);
+            if hovered || is_fav {
+                paint_star_glyph(
+                    ui.painter(),
+                    star_r.center(),
+                    5.5,
+                    if is_fav {
+                        Color32::from_rgb(0xFF, 0xC8, 0x3D)
+                    } else {
+                        Color32::from_rgb(0xD2, 0xD2, 0xDE)
+                    },
+                    is_fav,
+                );
+            }
+            if hovered {
+                let bcol = if add_resp.hovered() {
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().circle_filled(add_r.center(), 9.0, bcol);
+                ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+            }
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(cr.center().x, cr.max.y + 9.0),
+                spec.name,
+                10.0,
+                CtWeight::Regular,
+                Color32::from_rgb(0xC6, 0xC6, 0xCE),
+                panel_bg,
+            );
+
+            if star_resp.clicked() {
+                toggle_fav = Some(spec.id);
+            } else if add_resp.clicked() || card_resp.double_clicked() {
+                add_tpl = Some(spec);
+            } else if card_resp.clicked() {
+                apply_tpl = Some(spec);
+            }
+        }
+    });
+
+    if let Some(id) = toggle_fav {
+        state.toggle_favorite_text_template(id);
+    } else if let Some(spec) = add_tpl {
+        if state
+            .add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS)
+            .is_some()
+        {
+            if let Some(clip) = state.selected_text_clip_mut() {
+                apply_text_template_to_clip(clip, spec, true);
+            }
+            state.auto_saved_time = Some(media_import::local_time_hms());
+            ui_state.reset_player_cache();
+            ui_state.show_toast(format!("Added template \"{}\" to track", spec.name), now);
+        }
+    } else if let Some(spec) = apply_tpl {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            apply_text_template_to_clip(clip, spec, false);
+            ui_state.reset_player_cache();
+            ui_state.show_toast(format!("Applied template \"{}\"", spec.name), now);
+        }
+    }
 }
