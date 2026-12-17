@@ -15884,3 +15884,107 @@ fn capcut_10_text_ai_avatar_full_wizard_preset_and_reset_e2e() {
     }
     assert!(text_ai_avatar_ui::resolve_player_ai_avatar_layout(frame_rect, 6.0, &st).is_none());
 }
+
+#[test]
+fn capcut_10_text_yours_favorites_tabs_and_filter_menu_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursFav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.click_text_group(TextTreeGroup::Yours);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 320.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 10.0).round();
+
+    // 1. Default sub-tab is `Effects` and filter is `All` (`commercial_only == false`).
+    let init = ctx
+        .data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+        .unwrap();
+    assert_eq!(init.fav_tab, text_yours_ui::FavoritesSubTab::Effects);
+    assert!(!init.commercial_only);
+
+    // 2. Switch to `Text template` sub-tab pill.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(left_x + 92.0, top_y + 12.0));
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .fav_tab,
+        text_yours_ui::FavoritesSubTab::TextTemplate
+    );
+
+    // 3. Click right Filter button -> pick `Commercial` -> toggles `commercial_only` cleanly.
+    let flt_c = Pos2::new(right_x - 19.0, top_y + 12.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, flt_c);
+    assert!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .filter_popup_open
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(right_x - 60.0, top_y + 24.0 + 4.0 + 6.0 + 27.0 + 13.0));
+    let after = ctx
+        .data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+        .unwrap();
+    assert!(after.commercial_only);
+    assert!(!after.filter_popup_open);
+}

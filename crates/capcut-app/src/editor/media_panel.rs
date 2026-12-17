@@ -5944,6 +5944,19 @@ pub(super) fn show_text_panel_content(
                     });
             }
         }
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::Favorites) => {
+            super::text_yours_ui::show_text_yours_favorites_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
         TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::MyPresets) => {
             if state.text_presets.is_empty() {
                 cleartype_text.paint_center_w(
