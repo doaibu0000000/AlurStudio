@@ -16125,3 +16125,90 @@ fn capcut_10_text_yours_favorites_empty_links_and_starred_grids_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, star_btn);
     assert!(!st.is_text_template_favorite("tpl_headline_pop"));
 }
+
+#[test]
+fn capcut_10_text_left_effects_and_templates_star_into_yours_favorites() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextEffectsTplLeft", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    st.active_media_tab = MediaMainTab::Text;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 320.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    let left_x = (panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 12.0).round();
+    let top_y = (panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT + 10.0).round();
+    let body_top = (top_y + 32.0).round();
+    let card0_min = Pos2::new(left_x + 1.0, body_top + 4.0);
+
+    // 1. Navigate to `Text effects > Trending` -> star first effect card (`trend_gold_sparkle`).
+    st.select_text_child(TextTreeGroup::TextEffects, TextTreeChild::EffectsTrending);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(card0_min.x + 86.0 - 11.0, card0_min.y + 11.0));
+    assert!(st.is_text_effect_favorite("trend_gold_sparkle"));
+
+    // 2. Navigate to `Text template > Trending` -> star first template (`tpl_headline_pop`) & apply.
+    st.select_text_child(TextTreeGroup::TextTemplate, TextTreeChild::TemplateTrending);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(card0_min.x + 86.0 - 11.0, card0_min.y + 11.0));
+    assert!(st.is_text_template_favorite("tpl_headline_pop"));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(card0_min.x + 36.0, card0_min.y + 36.0));
+    assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).bold);
+}
