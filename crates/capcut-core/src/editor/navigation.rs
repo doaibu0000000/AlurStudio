@@ -1244,3 +1244,144 @@ impl EffectsTreeSelection {
         }
     }
 }
+
+/// Top-level collapsible sections inside the CapCut 10.0 Editor `Transitions` left navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransitionTreeGroup {
+    Favorites,
+    Transitions,
+}
+
+/// Leaf categories nested under `TransitionTreeGroup::Transitions` matching `vid_306`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TransitionTreeChild {
+    Trending,
+    NewYear,
+    Maltese,
+    Butterbear,
+    Classic,
+    New,
+    Hits,
+    BDuck,
+    Overlay,
+    Light,
+    Camera,
+    D3,
+    Blur,
+    Basic,
+    Slide,
+    Glitch,
+    Distortion,
+    Mask,
+}
+
+impl TransitionTreeGroup {
+    pub const ALL: &'static [Self] = &[Self::Favorites, Self::Transitions];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::Transitions => "Transitions",
+        }
+    }
+
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        !self.children().is_empty()
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [TransitionTreeChild] {
+        match self {
+            Self::Favorites => &[],
+            Self::Transitions => &[
+                TransitionTreeChild::Trending,
+                TransitionTreeChild::NewYear,
+                TransitionTreeChild::Maltese,
+                TransitionTreeChild::Butterbear,
+                TransitionTreeChild::Classic,
+                TransitionTreeChild::New,
+                TransitionTreeChild::Hits,
+                TransitionTreeChild::BDuck,
+                TransitionTreeChild::Overlay,
+                TransitionTreeChild::Light,
+                TransitionTreeChild::Camera,
+                TransitionTreeChild::D3,
+                TransitionTreeChild::Blur,
+                TransitionTreeChild::Basic,
+                TransitionTreeChild::Slide,
+                TransitionTreeChild::Glitch,
+                TransitionTreeChild::Distortion,
+                TransitionTreeChild::Mask,
+            ],
+        }
+    }
+}
+
+impl TransitionTreeChild {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Trending => "Trending",
+            Self::NewYear => "New Year",
+            Self::Maltese => "Maltese",
+            Self::Butterbear => "Butterbear",
+            Self::Classic => "Classic",
+            Self::New => "NEW",
+            Self::Hits => "Hits",
+            Self::BDuck => "B.Duck",
+            Self::Overlay => "Overlay",
+            Self::Light => "Light",
+            Self::Camera => "Camera",
+            Self::D3 => "3D",
+            Self::Blur => "Blur",
+            Self::Basic => "Basic",
+            Self::Slide => "Slide",
+            Self::Glitch => "Glitch",
+            Self::Distortion => "Distortion",
+            Self::Mask => "Mask",
+        }
+    }
+
+    /// Optional CapCut sidebar accent color (`New Year` sparkle, `NEW` cyan badge).
+    #[must_use]
+    pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::NewYear => Some([192, 114, 246]),
+            Self::New => Some([0, 196, 224]),
+            _ => None,
+        }
+    }
+}
+
+/// Active selection inside the CapCut 10.0 Editor `Transitions` left navigation tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionTreeSelection {
+    Favorites,
+    Category(TransitionTreeChild),
+}
+
+impl Default for TransitionTreeSelection {
+    fn default() -> Self {
+        Self::Category(TransitionTreeChild::Trending)
+    }
+}
+
+impl TransitionTreeSelection {
+    #[must_use]
+    pub const fn group(self) -> TransitionTreeGroup {
+        match self {
+            Self::Favorites => TransitionTreeGroup::Favorites,
+            Self::Category(_) => TransitionTreeGroup::Transitions,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::Category(child) => child.label(),
+        }
+    }
+}
