@@ -1,0 +1,463 @@
+//! CapCut 10.0 `Text > Bubble` Inspector subtab (`text_bubble_ui.rs`).
+//!
+//! Renders the right-aligned `All` / `Commercial` filter pill & `#2B2B2E` dropdown, scrollable
+//! 4-column Bubble card grid (`⊘` Clear + 37 `TEXT_BUBBLE_PRESETS` cards), per-card `[↓]` download
+//! indicator & tracking, cyan active outline, and smooth vertical scrollbar.
+
+use std::collections::HashSet;
+
+use capcut_core::editor::EditorPalette;
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
+};
+use timeline::{EditorWorkspaceState, TEXT_BUBBLE_PRESETS, TextBubbleSpec};
+
+use crate::app::rgb;
+use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
+
+/// Persistent `Text > Bubble` subtab state (`downloaded` preset indices, `Commercial` filter, popup).
+#[derive(Default, Clone)]
+struct BubbleUiState {
+    commercial_only: bool,
+    filter_open: bool,
+    scroll_y: f32,
+    downloaded: HashSet<usize>,
+}
+
+/// Renders the full CapCut 10.0 `Text > Bubble` subtab body inside `main_rect`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_text_bubble_subtab(
+    ui: &mut egui::Ui,
+    main_rect: Rect,
+    sub_bar_bottom: f32,
+    state: &mut EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    is_text: bool,
+) {
+    let pad_x = 14.0;
+    let left_x = (main_rect.min.x + pad_x).round();
+    let right_x = (main_rect.max.x - pad_x).round();
+    let inner_w = (right_x - left_x).max(160.0);
+
+    let st_id = egui::Id::NULL.with("ed_cap_bubble_ui_state");
+    let mut b_state = ui
+        .ctx()
+        .data(|d| d.get_temp::<BubbleUiState>(st_id))
+        .unwrap_or_default();
+
+    let mut cur_style = if is_text {
+        state
+            .selected_text_clip()
+            .map(|c| c.effective_style(&state.caption_style).clone())
+            .unwrap_or_else(::timeline::CaptionClip::default_text_style)
+    } else {
+        state.caption_style.clone()
+    };
+    let active_idx = cur_style.bubble_style_index;
+
+    // 1. Subtle hairline below `Basic | Bubble | Effects` + top-right `All / Commercial [funnel]` pill.
+    let div_y = (sub_bar_bottom + 10.0).round();
+    ui.painter().rect_filled(
+        Rect::from_min_size(Pos2::new(left_x, div_y), Vec2::new(inner_w, 1.0)),
+        CornerRadius::ZERO,
+        Color32::from_rgb(0x37, 0x37, 0x37),
+    );
+
+    let filter_lbl = if b_state.commercial_only {
+        "Commercial"
+    } else {
+        "All"
+    };
+    let filter_w = if b_state.commercial_only { 92.0 } else { 46.0 };
+    let filter_rect = Rect::from_min_size(
+        Pos2::new((right_x - filter_w).round(), (div_y + 10.0).round()),
+        Vec2::new(filter_w, 22.0),
+    );
+    let f_resp = ui.interact(
+        filter_rect,
+        egui::Id::NULL.with("ed_cap_bubble_filter_btn"),
+        Sense::click(),
+    );
+    let f_bg = if f_resp.hovered() || b_state.filter_open {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        Color32::from_rgb(0x46, 0x46, 0x4A)
+    } else {
+        Color32::from_rgb(0x38, 0x38, 0x3C)
+    };
+    ui.painter().rect_filled(filter_rect, CornerRadius::same(4), f_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((filter_rect.min.x + 8.0).round(), filter_rect.center().y.round()),
+        filter_lbl,
+        11.0,
+        CtWeight::Medium,
+        Color32::WHITE,
+        f_bg,
+    );
+    paint_funnel_icon(
+        ui.painter(),
+        Pos2::new((filter_rect.max.x - 11.0).round(), filter_rect.center().y.round()),
+        Color32::from_rgb(0xCC, 0xCC, 0xD4),
+    );
+    if f_resp.clicked() {
+        b_state.filter_open = !b_state.filter_open;
+    }
+
+    // 2. Scrollable 4-column Bubble card grid.
+    let grid_rect = Rect::from_min_max(
+        Pos2::new(main_rect.min.x, (filter_rect.max.y + 12.0).round()),
+        main_rect.max,
+    );
+    const COLS: usize = 4;
+    let gap = 10.0_f32;
+    let avail_grid_w = (right_x - left_x - 8.0).max(160.0);
+    let card_sz = ((avail_grid_w - ((COLS - 1) as f32) * gap) / (COLS as f32))
+        .floor()
+        .clamp(42.0, 68.0);
+    let row_pitch = card_sz + gap;
+
+    // Collect items: optional Clear (`None`) when `All`, plus filtered `TEXT_BUBBLE_PRESETS`.
+    let mut items: Vec<Option<usize>> = Vec::with_capacity(1 + TEXT_BUBBLE_PRESETS.len());
+    if !b_state.commercial_only {
+        items.push(None);
+    }
+    for (idx, spec) in TEXT_BUBBLE_PRESETS.iter().enumerate() {
+        if !b_state.commercial_only || spec.commercial_free {
+            items.push(Some(idx));
+        }
+    }
+    let rows = items.len().div_ceil(COLS);
+    let content_h = (rows as f32) * card_sz + (rows.saturating_sub(1) as f32) * gap + 12.0;
+    let max_scroll = (content_h - grid_rect.height()).max(0.0);
+
+    let pointer_in_grid = ui.input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.latest_pos())
+            .is_some_and(|p| grid_rect.contains(p))
+    });
+    if !b_state.filter_open && pointer_in_grid && max_scroll > 0.0 {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.0 {
+            b_state.scroll_y -= dy;
+        }
+    }
+    b_state.scroll_y = b_state.scroll_y.clamp(0.0, max_scroll);
+    let mut style_changed = false;
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+        ui.set_clip_rect(grid_rect);
+        for (slot_idx, item) in items.iter().enumerate() {
+            let r = slot_idx / COLS;
+            let c = slot_idx % COLS;
+            let cr = Rect::from_min_size(
+                Pos2::new(
+                    (left_x + (c as f32) * (card_sz + gap)).round(),
+                    (grid_rect.min.y + (r as f32) * row_pitch - b_state.scroll_y).round(),
+                ),
+                Vec2::splat(card_sz),
+            );
+            if cr.max.y < grid_rect.min.y || cr.min.y > grid_rect.max.y {
+                continue;
+            }
+            let vis = cr.intersect(grid_rect);
+            let resp = if vis.is_positive() && !b_state.filter_open {
+                ui.interact(vis, egui::Id::NULL.with(("ed_cap_bubble_card", slot_idx)), Sense::click())
+            } else {
+                ui.interact(Rect::NOTHING, egui::Id::NULL.with(("ed_cap_bubble_card", slot_idx)), Sense::hover())
+            };
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+
+            match item {
+                None => {
+                    let selected = active_idx.is_none();
+                    paint_clear_bubble_card(ui.painter(), cr, selected, resp.hovered());
+                    if resp.clicked() {
+                        cur_style.reset_bubble();
+                        style_changed = true;
+                    }
+                }
+                Some(spec_idx) => {
+                    let spec = &TEXT_BUBBLE_PRESETS[*spec_idx];
+                    let selected = active_idx == Some(*spec_idx);
+                    let downloaded = b_state.downloaded.contains(spec_idx);
+                    paint_bubble_card_preview(
+                        ui,
+                        cr,
+                        spec,
+                        selected,
+                        resp.hovered(),
+                        downloaded,
+                    );
+                    if resp.clicked() {
+                        b_state.downloaded.insert(*spec_idx);
+                        cur_style.apply_bubble_style(Some(*spec_idx));
+                        style_changed = true;
+                    }
+                }
+            }
+        }
+    });
+
+    // Right scrollbar thumb (`ScrollBar.vertical`).
+    if max_scroll > 0.5 {
+        let track = Rect::from_min_size(
+            Pos2::new(main_rect.max.x - 8.0, grid_rect.min.y + 4.0),
+            Vec2::new(5.0, (grid_rect.height() - 10.0).max(24.0)),
+        );
+        let sb_resp = ui.interact(
+            track.expand2(Vec2::new(3.0, 0.0)),
+            egui::Id::NULL.with("ed_cap_bubble_sb"),
+            Sense::click_and_drag(),
+        );
+        let thumb_h =
+            ((grid_rect.height() / content_h.max(1.0)) * track.height()).clamp(24.0, track.height());
+        if sb_resp.dragged() {
+            let travel = (track.height() - thumb_h).max(1.0);
+            b_state.scroll_y = (b_state.scroll_y + sb_resp.drag_delta().y * (max_scroll / travel))
+                .clamp(0.0, max_scroll);
+        } else if sb_resp.clicked()
+            && let Some(pos) = sb_resp.interact_pointer_pos()
+        {
+            let travel = (track.height() - thumb_h).max(1.0);
+            let ratio = ((pos.y - track.min.y - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+            b_state.scroll_y = ratio * max_scroll;
+        }
+        let ratio = (b_state.scroll_y / max_scroll).clamp(0.0, 1.0);
+        let thumb_y = track.min.y + (track.height() - thumb_h) * ratio;
+        let sb_col = if sb_resp.hovered() || sb_resp.dragged() {
+            Color32::from_rgb(0x9E, 0x9E, 0xA8)
+        } else {
+            Color32::from_rgb(0x78, 0x78, 0x80)
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(track.min.x, thumb_y), Vec2::new(track.width(), thumb_h)),
+            CornerRadius::same(2),
+            sb_col,
+        );
+    }
+
+    // 3. Optional floating `All / Commercial` dropdown menu (`#2B2B2E`).
+    if b_state.filter_open {
+        show_bubble_filter_popup(ui, filter_rect, &mut b_state, cleartype_text);
+    } else {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with("ed_cap_bubble_filter_rect"), Rect::NOTHING);
+        });
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, b_state));
+    let _ = panel_bg;
+
+    if style_changed {
+        if is_text {
+            if let Some(clip) = state.selected_text_clip_mut() {
+                clip.text_style = Some(cur_style);
+            }
+        } else {
+            state.caption_style = cur_style;
+        }
+    }
+}
+
+fn show_bubble_filter_popup(
+    ui: &mut egui::Ui,
+    anchor: Rect,
+    b_state: &mut BubbleUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let screen = ui.ctx().content_rect();
+    let pop_w = 104.0;
+    let pop_h = 62.0;
+    let pop_x = (anchor.max.x - pop_w).clamp(
+        screen.min.x + 6.0,
+        (screen.max.x - pop_w - 6.0).max(screen.min.x + 6.0),
+    );
+    let pop_y = (anchor.max.y + 4.0).clamp(
+        screen.min.y + 6.0,
+        (screen.max.y - pop_h - 6.0).max(screen.min.y + 6.0),
+    );
+    let pop_pos = Pos2::new(pop_x.round(), pop_y.round());
+    let pop_rect = Rect::from_min_size(pop_pos, Vec2::new(pop_w, pop_h));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_bubble_filter_rect"), pop_rect);
+    });
+
+    let mut close = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if ui.input(|i| i.pointer.any_pressed())
+        && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        && !pop_rect.contains(pos)
+        && !anchor.contains(pos)
+    {
+        close = true;
+    }
+
+    let pop_bg = Color32::from_rgb(0x2B, 0x2B, 0x2E);
+    egui::Area::new(egui::Id::NULL.with("ed_cap_bubble_filter_pop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_pos)
+        .constrain(false)
+        .show(ui.ctx(), |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(6),
+                pop_bg,
+                Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x48)),
+                StrokeKind::Inside,
+            );
+            for (row_idx, (is_comm, lbl)) in [(false, "All"), (true, "Commercial")].into_iter().enumerate() {
+                let rr = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 4.0, rect.min.y + 4.0 + (row_idx as f32) * 27.0),
+                    Vec2::new(pop_w - 8.0, 26.0),
+                );
+                let resp = ui.interact(
+                    rr,
+                    egui::Id::NULL.with(("ed_cap_bubble_flt_opt", row_idx)),
+                    Sense::click(),
+                );
+                let r_bg = if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    let c = Color32::from_rgb(0x3A, 0x3A, 0x40);
+                    ui.painter().rect_filled(rr, CornerRadius::same(4), c);
+                    c
+                } else {
+                    pop_bg
+                };
+                if b_state.commercial_only == is_comm {
+                    let c = Pos2::new((rr.min.x + 11.0).round(), rr.center().y.round());
+                    let st = Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN));
+                    ui.painter().line_segment([Pos2::new(c.x - 3.2, c.y + 0.2), Pos2::new(c.x - 0.8, c.y + 2.6)], st);
+                    ui.painter().line_segment([Pos2::new(c.x - 0.8, c.y + 2.6), Pos2::new(c.x + 3.6, c.y - 2.4)], st);
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new((rr.min.x + 22.0).round(), rr.center().y.round()),
+                    lbl,
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xE8, 0xE8, 0xEE),
+                    r_bg,
+                );
+                if resp.clicked() {
+                    if b_state.commercial_only != is_comm {
+                        b_state.commercial_only = is_comm;
+                        b_state.scroll_y = 0.0;
+                    }
+                    close = true;
+                }
+            }
+        });
+
+    if close {
+        b_state.filter_open = false;
+    }
+}
+
+fn paint_funnel_icon(painter: &egui::Painter, center: Pos2, col: Color32) {
+    let st = Stroke::new(1.2, col);
+    let c = Pos2::new(center.x.round(), center.y.round());
+    painter.line_segment([Pos2::new(c.x - 4.5, c.y - 3.5), Pos2::new(c.x + 4.5, c.y - 3.5)], st);
+    painter.line_segment([Pos2::new(c.x - 2.8, c.y), Pos2::new(c.x + 2.8, c.y)], st);
+    painter.line_segment([Pos2::new(c.x - 1.2, c.y + 3.5), Pos2::new(c.x + 1.2, c.y + 3.5)], st);
+}
+
+fn paint_clear_bubble_card(painter: &egui::Painter, cr: Rect, selected: bool, hovered: bool) {
+    let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3F);
+    painter.rect_filled(cr, CornerRadius::same(6), card_bg);
+    let c = cr.center();
+    let rad = 9.0;
+    let icon_col = Color32::from_rgb(0x9A, 0x9A, 0xA4);
+    painter.circle_stroke(c, rad, Stroke::new(1.4, icon_col));
+    let d = rad * 0.707;
+    painter.line_segment(
+        [Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)],
+        Stroke::new(1.4, icon_col),
+    );
+    let border = if selected {
+        Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN))
+    } else if hovered {
+        Stroke::new(1.2, Color32::from_rgb(0x88, 0x88, 0x92))
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(0x48, 0x48, 0x4E))
+    };
+    painter.rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
+}
+
+fn paint_bubble_card_preview(
+    ui: &mut egui::Ui,
+    cr: Rect,
+    spec: &TextBubbleSpec,
+    selected: bool,
+    hovered: bool,
+    downloaded: bool,
+) {
+    let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3F);
+    ui.painter().rect_filled(cr, CornerRadius::same(6), card_bg);
+
+    let fill = Color32::from_rgba_unmultiplied(
+        spec.fill_rgba[0],
+        spec.fill_rgba[1],
+        spec.fill_rgba[2],
+        spec.fill_rgba[3],
+    );
+    let acc = Color32::from_rgba_unmultiplied(
+        spec.accent_rgba[0],
+        spec.accent_rgba[1],
+        spec.accent_rgba[2],
+        spec.accent_rgba[3],
+    );
+    let txt_col = Color32::from_rgba_unmultiplied(
+        spec.text_rgba[0],
+        spec.text_rgba[1],
+        spec.text_rgba[2],
+        spec.text_rgba[3],
+    );
+    let inner = cr.shrink2(Vec2::new(9.0, 12.0));
+    ui.painter().rect(inner, CornerRadius::same(6), fill, Stroke::new(1.2, acc), StrokeKind::Inside);
+
+    let gal = ui.painter().layout(
+        spec.preview_text.to_owned(),
+        egui::FontId::new(8.5, egui::FontFamily::Proportional),
+        txt_col,
+        inner.width() - 4.0,
+    );
+    let tpos = Pos2::new(
+        (inner.center().x - gal.size().x * 0.5).round(),
+        (inner.center().y - gal.size().y * 0.5).round(),
+    );
+    ui.painter().galley(tpos, gal, Color32::TRANSPARENT);
+
+    if !downloaded {
+        paint_card_download_badge(ui.painter(), cr);
+    }
+
+    let border = if selected {
+        Stroke::new(1.8, rgb(EditorPalette::BRAND_CYAN))
+    } else if hovered {
+        Stroke::new(1.2, Color32::from_rgb(0x90, 0x90, 0x9A))
+    } else {
+        Stroke::NONE
+    };
+    if border != Stroke::NONE {
+        ui.painter().rect_stroke(cr, CornerRadius::same(6), border, StrokeKind::Inside);
+    }
+}
+
+fn paint_card_download_badge(painter: &egui::Painter, cr: Rect) {
+    let c = Pos2::new(cr.max.x - 10.0, cr.max.y - 10.0);
+    painter.circle(
+        c,
+        6.5,
+        Color32::from_rgba_unmultiplied(0x16, 0x16, 0x1A, 220),
+        Stroke::new(1.0, Color32::from_rgb(0x4E, 0x4E, 0x56)),
+    );
+    let st = Stroke::new(1.15, Color32::from_rgb(0xD8, 0xD8, 0xE2));
+    painter.line_segment([Pos2::new(c.x, c.y - 2.6), Pos2::new(c.x, c.y + 1.8)], st);
+    painter.line_segment([Pos2::new(c.x - 2.0, c.y - 0.2), Pos2::new(c.x, c.y + 2.0)], st);
+    painter.line_segment([Pos2::new(c.x + 2.0, c.y - 0.2), Pos2::new(c.x, c.y + 2.0)], st);
+    painter.line_segment([Pos2::new(c.x - 2.6, c.y + 3.0), Pos2::new(c.x + 2.6, c.y + 3.0)], st);
+}

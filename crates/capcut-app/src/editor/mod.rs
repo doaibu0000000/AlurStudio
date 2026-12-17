@@ -46,6 +46,7 @@ mod media_generate_ui;
 mod media_panel;
 mod playback;
 mod player;
+mod text_bubble_ui;
 mod timeline;
 mod timeline_context_menu;
 mod timeline_context_modals;

@@ -2384,6 +2384,16 @@ fn show_caption_text_tab(
                 state.caption_style = cur_style;
             }
         }
+    } else if subtabs.get(active_sub) == Some(&"Bubble") {
+        super::text_bubble_ui::show_text_bubble_subtab(
+            ui,
+            main_rect,
+            sub_bar.max.y,
+            state,
+            cleartype_text,
+            panel_bg,
+            is_text,
+        );
     } else {
         let sub_lbl = subtabs.get(active_sub).copied().unwrap_or("Basic");
         cleartype_text.paint_center_w(
@@ -2397,15 +2407,23 @@ fn show_caption_text_tab(
         );
     }
 
-    // Fixed bottom footer (`36px`, `#303030`, cyan `#00C1CD` `Save as preset` button).
+    // Fixed bottom footer (`36px`, `#303030`, cyan `#00C1CD` `Save as preset` + `Reset` on Bubble/Effects).
+    let show_reset_footer = matches!(subtabs.get(active_sub).copied(), Some("Bubble" | "Effects"));
     let footer_bg = rgb(EditorPalette::PANEL_HEADER_BG);
     ui.painter().rect_filled(
         footer_rect,
         super::panel_footer_corner_radius(true, true),
         footer_bg,
     );
+    let reset_w = 64.0;
+    let footer_btn_gap = 8.0;
+    let save_x = if show_reset_footer {
+        (right_x - reset_w - footer_btn_gap - 88.0).round()
+    } else {
+        (right_x - 88.0).round()
+    };
     let save_r = Rect::from_min_size(
-        Pos2::new((right_x - 88.0).round(), (footer_rect.center().y - 10.0).round()),
+        Pos2::new(save_x, (footer_rect.center().y - 10.0).round()),
         Vec2::new(88.0, 20.0),
     );
     let save_resp = ui.interact(save_r, egui::Id::NULL.with("ed_cap_save_preset"), Sense::click());
@@ -2428,6 +2446,42 @@ fn show_caption_text_tab(
     if save_resp.clicked() {
         if let Some(name) = state.save_selected_text_preset() {
             ui_state.show_toast(format!("Saved preset \"{name}\""), now);
+        }
+    }
+
+    if show_reset_footer {
+        let rst_r = Rect::from_min_size(
+            Pos2::new((right_x - reset_w).round(), (footer_rect.center().y - 10.0).round()),
+            Vec2::new(reset_w, 20.0),
+        );
+        let rst_resp = ui.interact(rst_r, egui::Id::NULL.with("ed_cap_sub_reset"), Sense::click());
+        let rst_bg = if rst_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x52, 0x52, 0x58)
+        } else {
+            Color32::from_rgb(0x42, 0x42, 0x46)
+        };
+        ui.painter().rect_filled(rst_r, CornerRadius::same(4), rst_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            rst_r.center().round(),
+            "Reset",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xE8, 0xE8, 0xEE),
+            rst_bg,
+        );
+        if rst_resp.clicked() {
+            if is_text {
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    let ts = clip
+                        .text_style
+                        .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                    ts.reset_bubble();
+                }
+            } else {
+                state.caption_style.reset_bubble();
+            }
         }
     }
 
