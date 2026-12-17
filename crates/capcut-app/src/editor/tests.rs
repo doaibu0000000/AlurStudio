@@ -13172,3 +13172,133 @@ fn capcut_10_text_tracking_tab_checkbox_none_and_motion_cards_work() {
         ::timeline::TextTrackingMode::None
     );
 }
+
+#[test]
+fn capcut_10_text_tracking_direction_scale_distance_and_reset_controls_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTrackingCtrls", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 2; // `Tracking`
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_motion_tracking_mode(::timeline::TextTrackingMode::MotionTracking);
+    }
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let header_y = (body_top + 18.0).round();
+    let cards_y = header_y + 14.0 + 18.0;
+    let ctrl_top = (cards_y + 66.0 + 30.0).round();
+    let dir_y = (ctrl_top + 14.0).round();
+    let seg_w_total = (inner_w - 68.0).clamp(140.0, 220.0);
+    let dir_bar_x = (right_x - seg_w_total).round();
+    let seg_w = seg_w_total / 3.0;
+
+    // 1. Click `Forward` segment in Direction bar.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(dir_bar_x + seg_w * 0.5, dir_y + 11.0));
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .tracking_direction,
+        ::timeline::TextTrackingDirection::Forward
+    );
+
+    // 2. Toggle `Scale` and `Distance` checkboxes OFF.
+    let opt_y = dir_y + 22.0 + 16.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + 6.5, opt_y + 6.5));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + 88.0 + 6.5, opt_y + 6.5));
+    let style = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style);
+    assert!(!style.tracking_scale_enabled && !style.tracking_distance_enabled);
+
+    // 3. Click `Start tracking` sets request flag; clicking `Reset` clears mode back to `None`.
+    let btn_y = opt_y + 28.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 40.0, btn_y + 12.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<bool>(text_tracking_ui::text_tracking_start_req_id()))
+            .unwrap_or(false)
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(right_x - 32.0, btn_y + 12.0));
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .tracking_mode,
+        ::timeline::TextTrackingMode::None
+    );
+}

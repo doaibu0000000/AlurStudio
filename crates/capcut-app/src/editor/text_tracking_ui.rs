@@ -7,12 +7,17 @@ use capcut_core::editor::EditorPalette;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
-use timeline::{EditorWorkspaceState, TextTrackingMode};
+use timeline::{EditorWorkspaceState, TextTrackingDirection, TextTrackingMode};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::paint_pro_diamond;
+
+/// Temp storage ID used to trigger a background `Start tracking` run cleanly.
+pub(super) fn text_tracking_start_req_id() -> egui::Id {
+    egui::Id::NULL.with("ed_cap_text_tracking_start_req")
+}
 
 /// Renders CapCut 10.0 `Text > Tracking` tab body inside `body_rect`.
 #[allow(clippy::too_many_arguments)]
@@ -25,6 +30,8 @@ pub(super) fn show_caption_tracking_tab(
 ) {
     let pad_x = 14.0;
     let left_x = (body_rect.min.x + pad_x).round();
+    let right_x = (body_rect.max.x - pad_x).round();
+    let inner_w = (right_x - left_x).max(160.0);
 
     let mut cur_style = state
         .selected_text_clip()
@@ -140,6 +147,203 @@ pub(super) fn show_caption_tracking_tab(
     } else if motion_resp.clicked() {
         cur_style.set_motion_tracking_mode(TextTrackingMode::MotionTracking);
         style_changed = true;
+    }
+
+    // 3. Expanded Motion tracking configuration (`Direction`, `Scale`, `Distance`, `Start tracking`, `Reset`).
+    if cur_style.tracking_mode == TextTrackingMode::MotionTracking {
+        let ctrl_top = (motion_r.max.y + 30.0).round();
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(left_x, ctrl_top), Vec2::new(inner_w, 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x33, 0x33, 0x37),
+        );
+
+        // Direction row: `"Direction"` + `[Forward | Backward | Both]`.
+        let dir_y = (ctrl_top + 14.0).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_x, dir_y + 11.0),
+            "Direction",
+            11.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0xCC, 0xCC, 0xD4),
+            panel_bg,
+        );
+        let seg_w_total = (inner_w - 68.0).clamp(140.0, 220.0);
+        let dir_bar = Rect::from_min_size(
+            Pos2::new((right_x - seg_w_total).round(), dir_y),
+            Vec2::new(seg_w_total, 22.0),
+        );
+        ui.painter()
+            .rect_filled(dir_bar, CornerRadius::same(5), Color32::from_rgb(0x23, 0x23, 0x26));
+        let seg_w = dir_bar.width() / (TextTrackingDirection::ALL.len() as f32);
+        for (i, &dir) in TextTrackingDirection::ALL.iter().enumerate() {
+            let sx0 = (dir_bar.min.x + (i as f32) * seg_w).round();
+            let sx1 = if i + 1 == TextTrackingDirection::ALL.len() {
+                dir_bar.max.x
+            } else {
+                (dir_bar.min.x + ((i + 1) as f32) * seg_w).round()
+            };
+            let sr = Rect::from_min_max(Pos2::new(sx0, dir_bar.min.y), Pos2::new(sx1, dir_bar.max.y));
+            let s_resp = ui.interact(
+                sr,
+                egui::Id::NULL.with(("ed_cap_tracking_dir", i)),
+                Sense::click(),
+            );
+            if s_resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let active = cur_style.tracking_direction == dir;
+            let bg = if active {
+                Color32::from_rgb(0x3A, 0x3A, 0x3F)
+            } else if s_resp.hovered() {
+                Color32::from_rgb(0x2D, 0x2D, 0x32)
+            } else {
+                Color32::from_rgb(0x23, 0x23, 0x26)
+            };
+            if active || s_resp.hovered() {
+                ui.painter()
+                    .rect_filled(sr.shrink(1.0), CornerRadius::same(4), bg);
+            }
+            cleartype_text.paint_center_w(
+                ui,
+                sr.center().round(),
+                dir.label(),
+                10.0,
+                if active { CtWeight::Medium } else { CtWeight::Regular },
+                if active { Color32::WHITE } else { Color32::from_rgb(0xA6, 0xA6, 0xB0) },
+                bg,
+            );
+            if s_resp.clicked() {
+                cur_style.tracking_direction = dir;
+                style_changed = true;
+            }
+        }
+
+        // `Scale` and `Distance` toggle checkboxes row.
+        let opt_y = (dir_bar.max.y + 16.0).round();
+        let sc_chk = Rect::from_min_size(Pos2::new(left_x, opt_y), Vec2::splat(13.0));
+        let sc_resp = ui.interact(
+            Rect::from_min_size(Pos2::new(left_x, opt_y - 3.0), Vec2::new(64.0, 20.0)),
+            egui::Id::NULL.with("ed_cap_tracking_scale_chk"),
+            Sense::click(),
+        );
+        if sc_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint_cyan_checkbox(ui.painter(), sc_chk, cur_style.tracking_scale_enabled, sc_resp.hovered());
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((sc_chk.max.x + 7.0).round(), sc_chk.center().y.round()),
+            "Scale",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xD8, 0xD8, 0xE0),
+            panel_bg,
+        );
+        if sc_resp.clicked() {
+            cur_style.tracking_scale_enabled = !cur_style.tracking_scale_enabled;
+            style_changed = true;
+        }
+
+        let dist_x = (left_x + 88.0).round();
+        let dist_chk = Rect::from_min_size(Pos2::new(dist_x, opt_y), Vec2::splat(13.0));
+        let dist_resp = ui.interact(
+            Rect::from_min_size(Pos2::new(dist_x, opt_y - 3.0), Vec2::new(82.0, 20.0)),
+            egui::Id::NULL.with("ed_cap_tracking_distance_chk"),
+            Sense::click(),
+        );
+        if dist_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        paint_cyan_checkbox(
+            ui.painter(),
+            dist_chk,
+            cur_style.tracking_distance_enabled,
+            dist_resp.hovered(),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((dist_chk.max.x + 7.0).round(), dist_chk.center().y.round()),
+            "Distance",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xD8, 0xD8, 0xE0),
+            panel_bg,
+        );
+        if dist_resp.clicked() {
+            cur_style.tracking_distance_enabled = !cur_style.tracking_distance_enabled;
+            style_changed = true;
+        }
+
+        // `Start tracking` primary cyan button + `Reset` button (`y = opt_y + 28.0`).
+        let btn_y = (opt_y + 28.0).round();
+        let reset_w = 64.0;
+        let start_w = (inner_w - reset_w - 8.0).max(96.0);
+        let start_r = Rect::from_min_size(Pos2::new(left_x, btn_y), Vec2::new(start_w, 24.0));
+        let rst_r = Rect::from_min_size(
+            Pos2::new((right_x - reset_w).round(), btn_y),
+            Vec2::new(reset_w, 24.0),
+        );
+        let st_resp = ui.interact(
+            start_r,
+            egui::Id::NULL.with("ed_cap_tracking_start_btn"),
+            Sense::click(),
+        );
+        if st_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let st_bg = if st_resp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        };
+        ui.painter().rect_filled(start_r, CornerRadius::same(5), st_bg);
+        let start_lbl = if cur_style.tracking_applied {
+            format!("Re-track ({})", cur_style.tracking_keyframes.len())
+        } else {
+            "Start tracking".to_owned()
+        };
+        cleartype_text.paint_center_w(
+            ui,
+            start_r.center().round(),
+            &start_lbl,
+            10.5,
+            CtWeight::SemiBold,
+            Color32::from_rgb(0x0E, 0x10, 0x12),
+            st_bg,
+        );
+        if st_resp.clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(text_tracking_start_req_id(), true));
+        }
+
+        let rst_resp = ui.interact(
+            rst_r,
+            egui::Id::NULL.with("ed_cap_tracking_reset_btn"),
+            Sense::click(),
+        );
+        if rst_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let rst_bg = if rst_resp.hovered() {
+            Color32::from_rgb(0x4C, 0x4C, 0x52)
+        } else {
+            Color32::from_rgb(0x3B, 0x3B, 0x40)
+        };
+        ui.painter().rect_filled(rst_r, CornerRadius::same(5), rst_bg);
+        cleartype_text.paint_center_w(
+            ui,
+            rst_r.center().round(),
+            "Reset",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xE8, 0xE8, 0xEE),
+            rst_bg,
+        );
+        if rst_resp.clicked() {
+            cur_style.reset_motion_tracking();
+            style_changed = true;
+        }
     }
 
     if style_changed && let Some(clip) = state.selected_text_clip_mut() {
