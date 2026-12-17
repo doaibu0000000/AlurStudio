@@ -1578,16 +1578,49 @@ impl FilterTreeChild {
         }
     }
 
-    /// Optional CapCut sidebar accent color (`Christmas`, `New Year`, `NEW` cyan badge).
+    /// Optional CapCut sidebar accent color (`Christmas`, `New Year`).
     #[must_use]
     pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
         match self {
             Self::Christmas => Some([72, 198, 92]),
-            Self::NewYear => Some([192, 114, 246]),
-            Self::New => Some([0, 196, 224]),
+            Self::NewYear => Some([232, 152, 84]),
             _ => None,
         }
     }
+
+    /// CapCut 10.0 left-tree sidebar icon glyph matching desktop visual assets.
+    #[must_use]
+    pub const fn category_accent(self) -> FilterCategoryAccent {
+        match self {
+            Self::Christmas => FilterCategoryAccent::ChristmasTree,
+            Self::NewYear => FilterCategoryAccent::Fireworks,
+            _ => FilterCategoryAccent::None,
+        }
+    }
+}
+
+/// Decorative sidebar suffix icon shown beside accented `Filters` categories in CapCut 10.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FilterCategoryAccent {
+    None,
+    ChristmasTree,
+    Fireworks,
+}
+
+/// CapCut 10.0 Panel 1 `Filters` geometry and card grid constants.
+pub struct FilterPanelMetrics;
+
+impl FilterPanelMetrics {
+    pub const TREE_TOP_PADDING: f32 = 15.0;
+    pub const TREE_ROW_PITCH: f32 = 32.0;
+    pub const PANEL_TOP_PADDING: f32 = 15.0;
+    pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
+    pub const CARD_MIN_SIZE: f32 = 68.0;
+    pub const CARD_MAX_SIZE: f32 = 108.0;
+    pub const CARD_GAP: f32 = 10.0;
+    pub const CARD_CORNER_RADIUS: u8 = 8;
+    pub const CARD_TITLE_HEIGHT: f32 = 20.0;
+    pub const CARD_ROW_SPACING: f32 = 6.0;
 }
 
 /// Active selection inside the CapCut 10.0 Editor `Filters` left navigation tree.
