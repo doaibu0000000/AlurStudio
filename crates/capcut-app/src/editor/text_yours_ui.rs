@@ -1463,6 +1463,12 @@ pub(super) fn paint_brand_empty_space_panel(
             Color32::from_rgb(0xBC, 0xBC, 0xC6)
         },
     );
+    if ref_resp.hovered() {
+        ref_resp.clone().on_hover_text("Refresh");
+    }
+    if gear_resp.hovered() {
+        gear_resp.clone().on_hover_text("Brand kit");
+    }
     if ref_resp.clicked() {
         *refresh_count += 1;
         ui_state.show_toast(sync_toast, now);
@@ -1473,34 +1479,50 @@ pub(super) fn paint_brand_empty_space_panel(
 
     let cx = content_rect.center().x.round();
     let cy = (content_rect.center().y + 4.0).round();
-    let icon_col = Color32::from_rgb(0x5C, 0x5C, 0x64);
+    let icon_col = Color32::from_rgb(0x64, 0x64, 0x6D);
     let st = Stroke::new(1.5, icon_col);
-    let folder = Rect::from_center_size(Pos2::new(cx, cy - 22.0), Vec2::new(28.0, 20.0));
+    // Double tilted Brand Kit tag/card glyph matching CapCut 10.0 `Stickers > Yours`.
+    let tag_c = Pos2::new(cx, cy - 22.0);
+    let front_pts = vec![
+        Pos2::new(tag_c.x - 13.0, tag_c.y - 2.0),
+        Pos2::new(tag_c.x + 8.0, tag_c.y - 10.0),
+        Pos2::new(tag_c.x + 13.0, tag_c.y + 5.0),
+        Pos2::new(tag_c.x - 8.0, tag_c.y + 13.0),
+        Pos2::new(tag_c.x - 13.0, tag_c.y + 5.0),
+    ];
+    for seg in front_pts.windows(2) {
+        ui.painter().line_segment([seg[0], seg[1]], st);
+    }
     ui.painter()
-        .rect_stroke(folder, CornerRadius::same(4), st, StrokeKind::Inside);
+        .line_segment([front_pts[4], front_pts[0]], st);
+    // Back peeking tag edge above top-left.
     ui.painter().line_segment(
-        [
-            Pos2::new(folder.min.x + 3.0, folder.min.y - 3.5),
-            Pos2::new(folder.center().x + 2.0, folder.min.y - 3.5),
-        ],
+        [Pos2::new(tag_c.x - 8.0, tag_c.y - 9.0), Pos2::new(tag_c.x + 3.0, tag_c.y - 13.5)],
+        st,
+    );
+    ui.painter().line_segment(
+        [Pos2::new(tag_c.x + 3.0, tag_c.y - 13.5), Pos2::new(tag_c.x + 5.5, tag_c.y - 9.0)],
         st,
     );
     ui.painter()
-        .circle_stroke(Pos2::new(folder.max.x - 7.0, folder.center().y), 2.5, st);
+        .circle_stroke(Pos2::new(tag_c.x - 6.5, tag_c.y + 3.5), 2.3, st);
 
     let msg_col = Color32::from_rgb(0x78, 0x78, 0x82);
-    cleartype_text.paint_center_w(
+    let line1 = "Your brand assets will appear here. Upload media in Brand";
+    let line1_w = cleartype_text.measure_width(ui, line1, 10.5, CtWeight::Regular, msg_col, panel_bg);
+    let block_left = (cx - line1_w * 0.5).max(left_x);
+    cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(cx, cy + 6.0),
-        "Your brand assets will appear here. Upload media in Brand",
+        Pos2::new(block_left, cy + 6.0),
+        line1,
         10.5,
         CtWeight::Regular,
         msg_col,
         panel_bg,
     );
-    cleartype_text.paint_center_w(
+    cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(cx, cy + 21.0),
+        Pos2::new(block_left, cy + 21.0),
         "kit.",
         10.5,
         CtWeight::Regular,
