@@ -37,6 +37,8 @@ pub(super) struct StickersUiState {
     pub cat_filter_open: bool,
     pub cat_scroll_y: f32,
     pub shapes_scroll_y: f32,
+    pub giphy_search: String,
+    pub giphy_scroll_y: f32,
     pub brand_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub selected_preview_id: Option<String>,
@@ -360,6 +362,20 @@ pub(super) fn show_stickers_panel_content(
                 state,
                 ui_state,
                 editor_icons,
+                uv,
+                now,
+            );
+        }
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Giphy, child) => {
+            show_stickers_giphy_panel(
+                ui,
+                content_rect,
+                child,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
                 uv,
                 now,
             );
@@ -701,6 +717,81 @@ fn show_stickers_shapes_panel(
     );
     if clicked.is_some() {
         sst.selected_preview_id = clicked;
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_stickers_giphy_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    child: StickerTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = stickers_ui_state_id();
+    let mut sst = ui
+        .ctx()
+        .data(|d| d.get_temp::<StickersUiState>(st_id))
+        .unwrap_or_default();
+
+    let search_r = Rect::from_min_max(Pos2::new(left_x, top_y), Pos2::new(right_x, top_y + 24.0));
+    paint_panel_search_box(
+        ui,
+        search_r,
+        &mut sst.giphy_search,
+        "Search GIPHY",
+        editor_icons.media_bar_search.id(),
+        cleartype_text,
+        uv,
+        "ed_stk_giphy_search",
+    );
+
+    let items = filter_sticker_catalog(StickerCatalogKind::Giphy, Some(child), &sst.giphy_search, false);
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 34.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 100.0)),
+    );
+    let preview_selected = sst.selected_preview_id.clone();
+    if items.is_empty() {
+        cleartype_text.paint_center_w(
+            ui,
+            body_r.center(),
+            "No GIPHY results found",
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            panel_bg,
+        );
+    } else {
+        let clicked = paint_sticker_card_grid(
+            ui,
+            body_r,
+            &items,
+            state,
+            ui_state,
+            editor_icons,
+            uv,
+            now,
+            &mut sst.giphy_scroll_y,
+            preview_selected.as_deref(),
+            false,
+            "ed_stk_giphy_grid",
+        );
+        if clicked.is_some() {
+            sst.selected_preview_id = clicked;
+        }
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
