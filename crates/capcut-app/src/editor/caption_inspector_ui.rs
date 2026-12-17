@@ -217,6 +217,13 @@ pub(super) fn show_caption_inspector_panel(
                 panel_bg,
                 true,
             ),
+            2 => super::text_tracking_ui::show_caption_tracking_tab(
+                ui,
+                body_rect,
+                state,
+                cleartype_text,
+                panel_bg,
+            ),
             other => {
                 let title = tabs.get(other).copied().unwrap_or("Text");
                 cleartype_text.paint_center_w(
