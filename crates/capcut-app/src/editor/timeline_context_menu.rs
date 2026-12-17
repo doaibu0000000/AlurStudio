@@ -885,6 +885,30 @@ pub(super) fn consume_foreground_context_menu_scroll(
         d.insert_temp(egui::Id::NULL.with("ed_cap_lang_pending_wheel_dy"), 0.0_f32);
     });
 
+    let font_pop_rect = if ui_state.font_picker.open {
+        ctx.data(|d| d.get_temp::<Rect>(egui::Id::NULL.with("ed_cap_font_popup_rect")))
+            .unwrap_or(Rect::NOTHING)
+    } else {
+        Rect::NOTHING
+    };
+    let over_font_popup = ui_state.font_picker.open
+        && font_pop_rect.is_positive()
+        && pointer_pos.is_some_and(|p| font_pop_rect.contains(p));
+    if over_font_popup {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with("ed_cap_font_pending_wheel_dy"), dy);
+        });
+        ctx.input_mut(|i| {
+            i.smooth_scroll_delta = Vec2::ZERO;
+            i.events
+                .retain(|ev| !matches!(ev, egui::Event::MouseWheel { .. }));
+        });
+        return;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_cap_font_pending_wheel_dy"), 0.0_f32);
+    });
+
     if !ui_state.tl_clip_ctx_menu.open && !ui_state.media_ctx_menu.open {
         return;
     }
