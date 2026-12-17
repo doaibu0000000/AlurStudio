@@ -16306,3 +16306,96 @@ fn capcut_10_text_yours_presets_brand_space_and_refresh_work() {
     assert!(style.bold);
     assert!((style.font_size - 22.0).abs() < 1e-5);
 }
+
+#[test]
+fn capcut_10_text_yours_brand_kit_no_access_modal_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursNoAccess", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Text;
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let top_row_y = (content_min_y + 10.0).round();
+    let gear_c = Pos2::new((right_x - 20.0).round() + 10.0, top_row_y + 10.0);
+
+    // 1. Click Brand Kit Settings hex icon (`⏣`) -> opens `No access` modal.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, gear_c);
+    assert!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .no_access_modal_open
+    );
+
+    // 2. Click cyan `OK` CTA at modal bottom -> closes modal cleanly.
+    let mrect = Rect::from_center_size(screen.center(), Vec2::new(300.0, 192.0));
+    let ok_c = Pos2::new(mrect.center().x, mrect.max.y - 35.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, ok_c);
+    assert!(
+        !ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .no_access_modal_open
+    );
+}

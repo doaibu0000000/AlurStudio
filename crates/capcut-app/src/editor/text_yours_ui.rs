@@ -36,6 +36,7 @@ pub(super) struct TextYoursUiState {
     pub gallery_scroll_y: f32,
     pub presets_scroll_y: f32,
     pub presets_refresh_count: u32,
+    pub no_access_modal_open: bool,
 }
 
 /// Temp storage ID for `TextYoursUiState` (used by editor & deterministic UI tests).
@@ -965,7 +966,7 @@ pub(super) fn show_text_yours_presets_panel(
         ui_state.show_toast("Presets synced", now);
     }
     if gear_resp.clicked() {
-        ui_state.show_toast("Manage brand assets in \"Brand kit\".", now);
+        yst.no_access_modal_open = true;
     }
 
     let brand_rows = brand_presets.len().div_ceil(cols);
@@ -1161,5 +1162,125 @@ pub(super) fn show_text_yours_presets_panel(
         }
     });
 
+    if yst.no_access_modal_open {
+        paint_brand_kit_no_access_modal(ui.ctx(), &mut yst, cleartype_text);
+    }
+
     ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
+}
+
+fn paint_brand_kit_no_access_modal(
+    ctx: &egui::Context,
+    yst: &mut TextYoursUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    let screen = ctx.content_rect();
+    let mw = 300.0_f32;
+    let mh = 192.0_f32;
+    let mrect = Rect::from_center_size(screen.center(), Vec2::new(mw, mh));
+    let mbg = Color32::from_rgb(0x26, 0x26, 0x2A);
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+
+    egui::Area::new(egui::Id::NULL.with("ed_txt_brand_no_access_modal"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let scrim_resp = ui.interact(
+                screen,
+                egui::Id::NULL.with("ed_txt_brand_no_access_scrim"),
+                Sense::click(),
+            );
+            ui.painter().rect_filled(
+                screen,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+            );
+            ui.painter().rect(
+                mrect,
+                CornerRadius::same(10),
+                mbg,
+                Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x40)),
+                StrokeKind::Inside,
+            );
+
+            // Warning yellow triangle icon with overlaid white rounded mini-logo (`no_access.png`).
+            let tri_c = Pos2::new(mrect.center().x, mrect.min.y + 44.0);
+            let tri_pts = vec![
+                Pos2::new(tri_c.x, tri_c.y - 18.0),
+                Pos2::new(tri_c.x + 21.0, tri_c.y + 15.0),
+                Pos2::new(tri_c.x - 21.0, tri_c.y + 15.0),
+            ];
+            let warn_col = Color32::from_rgb(0xF6, 0xC3, 0x32);
+            ui.painter().add(eframe::egui::Shape::convex_polygon(
+                tri_pts,
+                warn_col,
+                Stroke::new(2.5, warn_col),
+            ));
+            let ex_col = Color32::from_rgb(0x1E, 0x1E, 0x22);
+            ui.painter().line_segment(
+                [Pos2::new(tri_c.x, tri_c.y - 6.0), Pos2::new(tri_c.x, tri_c.y + 4.0)],
+                Stroke::new(2.6, ex_col),
+            );
+            ui.painter().circle_filled(Pos2::new(tri_c.x, tri_c.y + 9.5), 1.6, ex_col);
+
+            let badge_r = Rect::from_center_size(Pos2::new(tri_c.x + 15.0, tri_c.y + 10.0), Vec2::splat(20.0));
+            ui.painter().rect_filled(badge_r, CornerRadius::same(5), Color32::WHITE);
+            let bc = badge_r.center();
+            let bs = Stroke::new(1.8, Color32::from_rgb(0x12, 0x12, 0x16));
+            ui.painter().line_segment([Pos2::new(bc.x - 5.0, bc.y - 4.0), Pos2::new(bc.x + 4.0, bc.y - 1.5)], bs);
+            ui.painter().line_segment([Pos2::new(bc.x - 5.0, bc.y + 4.0), Pos2::new(bc.x + 4.0, bc.y + 1.5)], bs);
+            ui.painter().line_segment([Pos2::new(bc.x - 5.0, bc.y - 4.0), Pos2::new(bc.x - 5.0, bc.y + 4.0)], bs);
+            ui.painter().line_segment([Pos2::new(bc.x + 5.0, bc.y - 4.0), Pos2::new(bc.x - 1.0, bc.y)], bs);
+            ui.painter().line_segment([Pos2::new(bc.x - 1.0, bc.y), Pos2::new(bc.x + 5.0, bc.y + 4.0)], bs);
+
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(mrect.center().x, mrect.min.y + 88.0),
+                "No access",
+                15.5,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                mbg,
+            );
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new(mrect.center().x, mrect.min.y + 114.0),
+                "Manage brand assets in \"Brand kit\".",
+                11.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0x9C, 0x9C, 0xA6),
+                mbg,
+            );
+
+            let ok_r = Rect::from_min_size(
+                Pos2::new(mrect.min.x + 24.0, mrect.max.y - 52.0),
+                Vec2::new(mw - 48.0, 34.0),
+            );
+            let ok_resp = ui.interact(ok_r, egui::Id::NULL.with("ed_txt_brand_no_access_ok"), Sense::click());
+            if ok_resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let ok_bg = if ok_resp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                cyan
+            };
+            ui.painter().rect_filled(ok_r, CornerRadius::same(6), ok_bg);
+            cleartype_text.paint_center_w(
+                ui,
+                ok_r.center(),
+                "OK",
+                12.5,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0x0E, 0x16, 0x18),
+                ok_bg,
+            );
+
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let out_click = scrim_resp.clicked()
+                && ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| !mrect.contains(p)));
+            if ok_resp.clicked() || esc || out_click {
+                yst.no_access_modal_open = false;
+            }
+        });
 }
