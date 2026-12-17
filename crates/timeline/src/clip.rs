@@ -1962,7 +1962,234 @@ pub struct TextAnimationSpec {
 }
 
 /// Catalog of CapCut 10.0 `Animation` presets across `In`, `Out`, and `Loop` subtabs.
-pub const TEXT_ANIMATION_PRESETS: &[TextAnimationSpec] = &[];
+pub const TEXT_ANIMATION_PRESETS: &[TextAnimationSpec] = &[
+    // --- `In` Animations Part 1 (f_001..f_008) ---
+    TextAnimationSpec {
+        id: "in_spray_sunlight",
+        name: "Spray Sunlight",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SprayParticle,
+        is_pro: true,
+        commercial_free: false,
+        keywords: "spray sunlight gold particles shimmer reveal in",
+        accent_rgba: [255, 206, 68, 255],
+        default_duration_secs: 0.8,
+    },
+    TextAnimationSpec {
+        id: "in_thunder_smoke",
+        name: "Thunder Smoke",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SmokeReveal,
+        is_pro: true,
+        commercial_free: false,
+        keywords: "thunder smoke purple mist storm dark in",
+        accent_rgba: [184, 96, 255, 255],
+        default_duration_secs: 0.9,
+    },
+    TextAnimationSpec {
+        id: "in_squeeze_focus",
+        name: "Squeeze Focus",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SqueezeFocus,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "squeeze focus zoom snap cyan sharpness in",
+        accent_rgba: [82, 224, 248, 255],
+        default_duration_secs: 0.5,
+    },
+    TextAnimationSpec {
+        id: "in_fade_in",
+        name: "Fade In",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SmokeReveal,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "fade in smooth opacity dissolve clean subtitle",
+        accent_rgba: [224, 228, 236, 255],
+        default_duration_secs: 0.5,
+    },
+    TextAnimationSpec {
+        id: "in_typewriter",
+        name: "Typewriter",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::Typewriter,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "typewriter cursor type letter by letter typing",
+        accent_rgba: [255, 255, 255, 255],
+        default_duration_secs: 1.0,
+    },
+    TextAnimationSpec {
+        id: "in_neon_typing",
+        name: "Neon Typing",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::TypewriterCursor,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "neon typing typewriter yellow cursor glow",
+        accent_rgba: [255, 232, 68, 255],
+        default_duration_secs: 0.9,
+    },
+    TextAnimationSpec {
+        id: "in_minions_hello",
+        name: "Minions Hello",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::Bounce,
+        is_pro: true,
+        commercial_free: false,
+        keywords: "minions hello pop playful yellow jump",
+        accent_rgba: [255, 214, 48, 255],
+        default_duration_secs: 0.7,
+    },
+    TextAnimationSpec {
+        id: "in_8bit_title",
+        name: "8bit Title",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::Glitch,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "8bit retro pixel arcade game step",
+        accent_rgba: [198, 212, 232, 255],
+        default_duration_secs: 0.6,
+    },
+    TextAnimationSpec {
+        id: "in_pink_poof",
+        name: "Pink Poof",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SprayParticle,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "pink poof puff cloud burst cute",
+        accent_rgba: [255, 92, 198, 255],
+        default_duration_secs: 0.7,
+    },
+    TextAnimationSpec {
+        id: "in_dramatic_in",
+        name: "Dramatic In",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::ZoomPop,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "dramatic in scale tilt bold slam",
+        accent_rgba: [248, 248, 252, 255],
+        default_duration_secs: 0.6,
+    },
+    TextAnimationSpec {
+        id: "in_slanted_open",
+        name: "Slanted Open",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SlantedOpen,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "slanted open neon lime slash wipe",
+        accent_rgba: [152, 248, 72, 255],
+        default_duration_secs: 0.6,
+    },
+    TextAnimationSpec {
+        id: "in_space_flip",
+        name: "Space Flip",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::SpaceFlip,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "space flip 3d rotate perspective tumble",
+        accent_rgba: [152, 196, 255, 255],
+        default_duration_secs: 0.7,
+    },
+    TextAnimationSpec {
+        id: "in_blue_wave",
+        name: "Blue Wave",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::WaveMotion,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "blue wave ocean ripple letter wave",
+        accent_rgba: [62, 152, 255, 255],
+        default_duration_secs: 0.8,
+    },
+    TextAnimationSpec {
+        id: "in_glitch_uncut",
+        name: "Glitch Uncut",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::Glitch,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "glitch uncut rgb vhs static cyber",
+        accent_rgba: [82, 248, 232, 255],
+        default_duration_secs: 0.5,
+    },
+    TextAnimationSpec {
+        id: "in_radar_pulse",
+        name: "Radar Pulse",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::RadarPulse,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "radar pulse warm ring sonar echo",
+        accent_rgba: [255, 168, 92, 255],
+        default_duration_secs: 0.7,
+    },
+    TextAnimationSpec {
+        id: "in_surprise_in",
+        name: "Surprise In",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::ZoomPop,
+        is_pro: false,
+        commercial_free: true,
+        keywords: "surprise in red comic burst pop",
+        accent_rgba: [255, 72, 82, 255],
+        default_duration_secs: 0.5,
+    },
+    TextAnimationSpec {
+        id: "in_italic_bounce",
+        name: "Italic Bounce",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::Bounce,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "italic bounce spring hop skew",
+        accent_rgba: [242, 244, 248, 255],
+        default_duration_secs: 0.6,
+    },
+    TextAnimationSpec {
+        id: "in_star_flow_in",
+        name: "Star Flow-In",
+        kind: TextAnimationKind::In,
+        motion: TextAnimationMotion::StarFlow,
+        is_pro: true,
+        commercial_free: true,
+        keywords: "star flow ribbon sweep sparkle trace",
+        accent_rgba: [188, 172, 255, 255],
+        default_duration_secs: 0.8,
+    },
+];
+
+/// Filters `TEXT_ANIMATION_PRESETS` by `In | Out | Loop`, search query, and Commercial license flag.
+#[must_use]
+pub fn text_animations_matching(
+    kind: TextAnimationKind,
+    query: &str,
+    commercial_only: bool,
+) -> Vec<(usize, &'static TextAnimationSpec)> {
+    let q = query.trim().to_ascii_lowercase();
+    TEXT_ANIMATION_PRESETS
+        .iter()
+        .enumerate()
+        .filter(|(_, spec)| spec.kind == kind)
+        .filter(|(_, spec)| !commercial_only || spec.commercial_free)
+        .filter(|(_, spec)| {
+            q.is_empty()
+                || spec.name.to_ascii_lowercase().contains(&q)
+                || spec.keywords.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+/// Resolves a `TextAnimationSpec` by its stable string `id`.
+#[must_use]
+pub fn find_text_animation(id: &str) -> Option<&'static TextAnimationSpec> {
+    TEXT_ANIMATION_PRESETS.iter().find(|s| s.id == id)
+}
 
 /// Declarative definition for one CapCut 10.0 `Text > Basic > Preset style` card (`0..22`).
 #[derive(Debug, Clone, Copy, PartialEq)]
