@@ -12687,3 +12687,138 @@ fn capcut_10_text_animation_tab_subtabs_search_and_empty_favorites_work() {
         .unwrap();
     assert!(!anim_st.favorites_only);
 }
+
+#[test]
+fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAnimGrid", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 1; // Top `Animation` tab.
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 520.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let search_bottom = (body_top + 12.0).round() + 24.0 + 10.0 + 28.0;
+    let grid_top = (search_bottom + 12.0 + 22.0 + 12.0).round();
+    let gap = 8.0;
+    let card_w = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
+    let card_h = (card_w * 0.80).round().max(38.0);
+
+    // 1. Click card (0, 1) -> `in_spray_sunlight`, marking downloaded and revealing Duration bar!
+    let card1 = Rect::from_min_size(
+        Pos2::new((left_x + card_w + gap).round(), grid_top),
+        Vec2::new(card_w, card_h),
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, card1.center());
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .in_anim_id
+            .as_deref(),
+        Some("in_spray_sunlight")
+    );
+
+    // 2. Click star icon inside card (0, 2) (`in_thunder_smoke`) without changing selected animation!
+    let card2 = Rect::from_min_size(
+        Pos2::new((left_x + 2.0 * (card_w + gap)).round(), grid_top),
+        Vec2::new(card_w, card_h),
+    );
+    let star2 = Pos2::new(card2.max.x - 31.0 + 6.5, card2.max.y - 16.0 + 6.5);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, star2);
+    let anim_st = ctx
+        .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
+        .unwrap();
+    assert!(anim_st.favorites.contains("in_thunder_smoke"));
+
+    // 3. Click `Duration` slider near 50% (`~2.55s`) while active animation bar is visible.
+    let dur_bar_top = (panel_rect.max.y - 6.0 - 36.0 + 6.0).round();
+    let slider_mid = Pos2::new((left_x + 56.0 + right_x - 36.0) * 0.5, dur_bar_top + 14.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, slider_mid);
+    let dur = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .in_anim_duration_secs;
+    assert!(dur > 2.0 && dur < 3.1, "slider click at midpoint should set ~2.5s, got {dur}");
+
+    // 4. Click `None` card (0, 0) clears active `In` animation back to `None`.
+    let card0 = Rect::from_min_size(Pos2::new(left_x, grid_top), Vec2::new(card_w, card_h));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, card0.center());
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .in_anim_id,
+        None
+    );
+}
