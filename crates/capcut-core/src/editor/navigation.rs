@@ -767,6 +767,13 @@ impl StickerTreeGroup {
         !self.children().is_empty()
     }
 
+    /// Returns whether this top-level group stays docked as a sticky bottom bar when `Stickers`
+    /// overflows vertically (`Shapes` in CapCut 10.0 left sidebar).
+    #[must_use]
+    pub const fn is_footer_docked(self) -> bool {
+        matches!(self, Self::Shapes)
+    }
+
     #[must_use]
     pub const fn children(self) -> &'static [StickerTreeChild] {
         match self {
@@ -858,6 +865,16 @@ pub enum StickerTreeChild {
     GiphyStickers,
 }
 
+/// Typed category accent motif rendered next to specific CapCut 10.0 `Stickers` tree categories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickerCategoryAccent {
+    None,
+    NewPill([u8; 3]),
+    ChristmasTree([u8; 3]),
+    VisionPalette([u8; 3]),
+    Dot([u8; 3]),
+}
+
 impl StickerTreeChild {
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -924,6 +941,18 @@ impl StickerTreeChild {
             Self::StickersPixelatedStyle => Some([162, 118, 244]),
             Self::StickersWeather => Some([244, 202, 82]),
             _ => None,
+        }
+    }
+
+    /// Rich typed CapCut category accent badge (`NEW` pill, `Christmas` tree, `Vision Board` palette, or themed dot).
+    #[must_use]
+    pub const fn category_accent(self) -> StickerCategoryAccent {
+        match (self, self.category_accent_rgb()) {
+            (Self::StickersNew, Some(rgb)) => StickerCategoryAccent::NewPill(rgb),
+            (Self::StickersChristmas, Some(rgb)) => StickerCategoryAccent::ChristmasTree(rgb),
+            (Self::StickersVisionBoard, Some(rgb)) => StickerCategoryAccent::VisionPalette(rgb),
+            (_, Some(rgb)) => StickerCategoryAccent::Dot(rgb),
+            (_, None) => StickerCategoryAccent::None,
         }
     }
 }
