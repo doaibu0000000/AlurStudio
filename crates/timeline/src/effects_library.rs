@@ -470,3 +470,359 @@ pub fn video_effects_for_category(category: EffectsTreeChild) -> Vec<&'static Ef
         .filter(|spec| spec.categories.contains(&category))
         .collect()
 }
+
+/// Built-in CapCut 10.0 `Body effects` presets covering Trending through Image.
+pub const BODY_EFFECT_CATALOG: &[EffectItemSpec] = &[
+    EffectItemSpec {
+        id: "bfx_hand_drawn",
+        title: "Hand-drawn",
+        keywords: "hand drawn stroke sketch trending hits pro glowing lines body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyTrending,
+            EffectsTreeChild::BodyHits,
+            EffectsTreeChild::BodyStroke,
+            EffectsTreeChild::BodyPro,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [64, 68, 76],
+        accent_rgb: [232, 236, 244],
+        motif: EffectVisualMotif::StrokeOutline,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_action_paint",
+        title: "Action Paint",
+        keywords: "action paint glowing lines neon trail hits body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyTrending,
+            EffectsTreeChild::BodyHits,
+            EffectsTreeChild::BodyGlowingLines,
+            EffectsTreeChild::BodySuperpowers,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [46, 50, 96],
+        accent_rgb: [198, 224, 255],
+        motif: EffectVisualMotif::GlowingBodyLines,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_glowing_bubbles",
+        title: "Glowing Bubbles",
+        keywords: "glowing bubbles floating neon hits mood body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyHits,
+            EffectsTreeChild::BodyGlowingLines,
+            EffectsTreeChild::BodyMood,
+            EffectsTreeChild::BodyPortrait,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [52, 58, 92],
+        accent_rgb: [132, 218, 252],
+        motif: EffectVisualMotif::GlowingBodyLines,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_lightning_bound",
+        title: "Lightning Bound",
+        keywords: "lightning bound electric glowing lines superpowers stroke pro body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyTrending,
+            EffectsTreeChild::BodyGlowingLines,
+            EffectsTreeChild::BodySuperpowers,
+            EffectsTreeChild::BodyPro,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [44, 48, 94],
+        accent_rgb: [164, 198, 255],
+        motif: EffectVisualMotif::ElectricStorm,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_electric_storm",
+        title: "Electric Storm",
+        keywords: "electric storm energy thunder glowing lines superpowers dark body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyGlowingLines,
+            EffectsTreeChild::BodySuperpowers,
+            EffectsTreeChild::BodyDark,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [42, 46, 90],
+        accent_rgb: [188, 124, 255],
+        motif: EffectVisualMotif::ElectricStorm,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_clone_echos",
+        title: "Echo Clones",
+        keywords: "echo clones hallucination split duplicate background role body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyTrending,
+            EffectsTreeChild::BodyClone,
+            EffectsTreeChild::BodyHallucination,
+            EffectsTreeChild::BodyBackground,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [56, 66, 94],
+        accent_rgb: [0, 212, 224],
+        motif: EffectVisualMotif::HallucinationSplit,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_neon_stroke_aura",
+        title: "Neon Stroke Aura",
+        keywords: "neon stroke aura outline mask role portrait dark body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyStroke,
+            EffectsTreeChild::BodyMask,
+            EffectsTreeChild::BodyPortrait,
+            EffectsTreeChild::BodyRole,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [36, 42, 68],
+        accent_rgb: [112, 232, 255],
+        motif: EffectVisualMotif::StrokeOutline,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_cyber_halo_power",
+        title: "Aura Charge",
+        keywords: "aura charge superpowers hallucination mood mask background body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodySuperpowers,
+            EffectsTreeChild::BodyHallucination,
+            EffectsTreeChild::BodyMood,
+            EffectsTreeChild::BodyRole,
+            EffectsTreeChild::BodyBackground,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [48, 36, 78],
+        accent_rgb: [248, 174, 78],
+        motif: EffectVisualMotif::SuperpowersEnergy,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_selfie_flash",
+        title: "Flash",
+        keywords: "flash selfie glow skin portrait mask body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodySelfie,
+            EffectsTreeChild::BodyTrending,
+            EffectsTreeChild::BodyPortrait,
+            EffectsTreeChild::BodyMask,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [124, 128, 166],
+        accent_rgb: [126, 206, 248],
+        motif: EffectVisualMotif::SelfieFlash,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_selfie_in_my_heart",
+        title: "In My Heart",
+        keywords: "in my heart selfie cute mood love sparkles body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodySelfie,
+            EffectsTreeChild::BodyMood,
+            EffectsTreeChild::BodyDark,
+        ],
+        pro: true,
+        commercial_free: false,
+        bg_rgb: [152, 134, 134],
+        accent_rgb: [246, 152, 178],
+        motif: EffectVisualMotif::SelfieHearts,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_selfie_love",
+        title: "<3 Love",
+        keywords: "love heart selfie filter pink dark background body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodySelfie,
+            EffectsTreeChild::BodyBackground,
+            EffectsTreeChild::BodyClone,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [112, 102, 114],
+        accent_rgb: [244, 116, 164],
+        motif: EffectVisualMotif::SelfieLove,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_embarrassed_face",
+        title: "Embarrassed Face",
+        keywords: "embarrassed face funny faces warp comedy body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyFunnyFaces,
+            EffectsTreeChild::BodyHits,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [232, 224, 214],
+        accent_rgb: [216, 128, 108],
+        motif: EffectVisualMotif::EmbarrassedFace,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_big_mouth",
+        title: "Big Mouth",
+        keywords: "big mouth funny faces warp comedy body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[EffectsTreeChild::BodyFunnyFaces],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [234, 226, 216],
+        accent_rgb: [204, 102, 92],
+        motif: EffectVisualMotif::BigMouth,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_big_head",
+        title: "Big Head",
+        keywords: "big head funny faces portrait cartoon warp body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyFunnyFaces,
+            EffectsTreeChild::BodyPortrait,
+            EffectsTreeChild::BodyClone,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [232, 222, 212],
+        accent_rgb: [188, 138, 112],
+        motif: EffectVisualMotif::BigHead,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_image_pug",
+        title: "Pug",
+        keywords: "pug dog image animal mask role avatar body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyImage,
+            EffectsTreeChild::BodyMask,
+            EffectsTreeChild::BodyRole,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [64, 62, 66],
+        accent_rgb: [208, 178, 134],
+        motif: EffectVisualMotif::PugMask,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_image_man3",
+        title: "Man 3",
+        keywords: "man 3 avatar cartoon head image role body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyImage,
+            EffectsTreeChild::BodyMask,
+            EffectsTreeChild::BodyPro,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [64, 64, 68],
+        accent_rgb: [164, 116, 98],
+        motif: EffectVisualMotif::StylizedAvatarMan,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_image_man4",
+        title: "Man 4",
+        keywords: "man 4 avatar anime head image role dark body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyImage,
+            EffectsTreeChild::BodyDark,
+            EffectsTreeChild::BodyBackground,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [62, 64, 68],
+        accent_rgb: [118, 126, 152],
+        motif: EffectVisualMotif::StylizedAvatarMan,
+        default_duration_secs: 3.0,
+    },
+    EffectItemSpec {
+        id: "bfx_image_piggy",
+        title: "Piggy",
+        keywords: "piggy pig animal head image funny mask body",
+        kind: EffectsCatalogKind::Body,
+        categories: &[
+            EffectsTreeChild::BodyImage,
+            EffectsTreeChild::BodyFunnyFaces,
+            EffectsTreeChild::BodyHallucination,
+        ],
+        pro: false,
+        commercial_free: true,
+        bg_rgb: [66, 62, 66],
+        accent_rgb: [244, 194, 188],
+        motif: EffectVisualMotif::PiggyMask,
+        default_duration_secs: 3.0,
+    },
+];
+
+/// Iterates over all built-in CapCut `Video effects` and `Body effects` presets.
+pub fn all_effect_presets() -> impl Iterator<Item = &'static EffectItemSpec> {
+    VIDEO_EFFECT_CATALOG.iter().chain(BODY_EFFECT_CATALOG.iter())
+}
+
+/// Looks up any effect preset across `Video effects` and `Body effects` by stable ID.
+#[must_use]
+pub fn find_effect_preset(id: &str) -> Option<&'static EffectItemSpec> {
+    all_effect_presets().find(|spec| spec.id == id)
+}
+
+/// Returns presets matching any `Video effects` or `Body effects` category.
+#[must_use]
+pub fn effects_for_category(category: EffectsTreeChild) -> Vec<&'static EffectItemSpec> {
+    all_effect_presets()
+        .filter(|spec| spec.categories.contains(&category))
+        .collect()
+}
+
+/// Filters built-in effects by optional domain kind, optional leaf category, search query, and `Commercial` flag.
+#[must_use]
+pub fn filter_effects_catalog(
+    kind: Option<EffectsCatalogKind>,
+    category: Option<EffectsTreeChild>,
+    query: &str,
+    commercial_only: bool,
+) -> Vec<&'static EffectItemSpec> {
+    let q = query.trim().to_ascii_lowercase();
+    all_effect_presets()
+        .filter(|spec| kind.map_or(true, |k| spec.kind == k))
+        .filter(|spec| category.map_or(true, |cat| spec.categories.contains(&cat)))
+        .filter(|spec| !commercial_only || spec.commercial_free)
+        .filter(|spec| {
+            if q.is_empty() {
+                true
+            } else {
+                spec.title.to_ascii_lowercase().contains(&q) || spec.keywords.contains(q.as_str())
+            }
+        })
+        .collect()
+}

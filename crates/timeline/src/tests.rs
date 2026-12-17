@@ -3844,3 +3844,53 @@ fn video_effect_catalog_covers_all_video_categories() {
     assert!(trending[0].pro);
     assert!(trending.iter().any(|s| s.title == "Gold Sparks"));
 }
+
+#[test]
+fn body_effect_catalog_and_unified_filter_match_capcut_10() {
+    for &child in capcut_core::editor::EffectsTreeGroup::BodyEffects.children() {
+        let items = crate::effects_for_category(child);
+        assert!(
+            !items.is_empty(),
+            "expected at least one body effect in category {:?}",
+            child
+        );
+    }
+
+    let selfie = crate::effects_for_category(capcut_core::editor::EffectsTreeChild::BodySelfie);
+    assert_eq!(selfie.len(), 3);
+    assert_eq!(selfie[0].title, "Flash");
+    assert_eq!(selfie[1].title, "In My Heart");
+    assert_eq!(selfie[2].title, "<3 Love");
+
+    let image_items = crate::effects_for_category(capcut_core::editor::EffectsTreeChild::BodyImage);
+    assert!(image_items.iter().any(|s| s.title == "Pug"));
+    assert!(image_items.iter().any(|s| s.title == "Man 3"));
+    assert!(image_items.iter().any(|s| s.title == "Man 4"));
+
+    let retro_hits = crate::filter_effects_catalog(
+        Some(crate::EffectsCatalogKind::Video),
+        None,
+        "retro",
+        false,
+    );
+    assert!(retro_hits.iter().any(|s| s.title == "Glow Film Strip"));
+    assert!(retro_hits.iter().any(|s| s.title == "Warm Film Grain"));
+
+    let commercial_hits = crate::filter_effects_catalog(
+        Some(crate::EffectsCatalogKind::Video),
+        Some(capcut_core::editor::EffectsTreeChild::VideoTrending),
+        "",
+        true,
+    );
+    assert!(commercial_hits.iter().all(|s| s.commercial_free));
+    assert!(!commercial_hits.is_empty());
+
+    assert_eq!(
+        crate::find_effect_preset("vfx_red_safelight").map(|s| s.title),
+        Some("Red Safelight")
+    );
+    assert_eq!(
+        crate::find_effect_preset("bfx_image_pug").map(|s| s.title),
+        Some("Pug")
+    );
+}
