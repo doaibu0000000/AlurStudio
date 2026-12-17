@@ -23,12 +23,42 @@ use super::text_yours_ui::{
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
+/// Active dropdown popup inside CapCut 10.0 `Templates` filter row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TemplatesFilterPopup {
+    Orientation,
+    Clips,
+    Duration,
+}
+
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Templates` tab.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct TemplatesUiState {
     pub search_query: String,
+    pub orientation: TemplateOrientationFilter,
+    pub clips: TemplateClipsFilter,
+    pub duration: TemplateDurationFilter,
+    pub open_popup: Option<TemplatesFilterPopup>,
+    pub custom_min_text: String,
+    pub custom_max_text: String,
     pub cat_scroll_y: f32,
     pub selected_preview_id: Option<String>,
+}
+
+impl Default for TemplatesUiState {
+    fn default() -> Self {
+        Self {
+            search_query: String::new(),
+            orientation: TemplateOrientationFilter::All,
+            clips: TemplateClipsFilter::NoLimit,
+            duration: TemplateDurationFilter::NoLimit,
+            open_popup: None,
+            custom_min_text: "0".to_owned(),
+            custom_max_text: "0".to_owned(),
+            cat_scroll_y: 0.0,
+            selected_preview_id: None,
+        }
+    }
 }
 
 /// Temp storage ID for `TemplatesUiState`.
@@ -311,7 +341,15 @@ pub(super) fn show_templates_panel_content(
                     uv,
                     "ed_tpl_cat_search",
                 );
-                let heading_y = search_r.max.y + 18.0;
+
+                let filters_bottom = show_templates_filter_row(
+                    ui,
+                    body,
+                    search_r.max.y + 10.0,
+                    &mut tpl_ui,
+                    cleartype_text,
+                );
+                let heading_y = filters_bottom + 14.0;
                 cleartype_text.paint_left_center_w(
                     ui,
                     Pos2::new(body.min.x, heading_y),
@@ -330,9 +368,9 @@ pub(super) fn show_templates_panel_content(
                 let items = filter_templates_catalog(
                     if q.is_empty() { Some(child) } else { None },
                     q,
-                    TemplateOrientationFilter::All,
-                    TemplateClipsFilter::NoLimit,
-                    TemplateDurationFilter::NoLimit,
+                    tpl_ui.orientation,
+                    tpl_ui.clips,
+                    tpl_ui.duration,
                 );
                 if grid_r.is_positive() {
                     if let Some(clicked_id) = paint_template_card_grid(
@@ -358,6 +396,408 @@ pub(super) fn show_templates_panel_content(
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, tpl_ui));
+}
+
+/// Renders wrapped `Orientation`, `Clips`, and `Duration` filter dropdown pills matching `f_003.png`.
+fn show_templates_filter_row(
+    ui: &mut egui::Ui,
+    body: Rect,
+    top_y: f32,
+    tpl_ui: &mut TemplatesUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> f32 {
+    let ori_val = tpl_ui.orientation.label().to_owned();
+    let clips_val = tpl_ui.clips.pill_value_label();
+    let dur_val = tpl_ui.duration.label().to_owned();
+
+    let ori_w = 104.0_f32;
+    let clips_w = 102.0_f32;
+    let dur_w = 128.0_f32;
+
+    let ori_r = Rect::from_min_size(Pos2::new(body.min.x, top_y), Vec2::new(ori_w, 24.0));
+    let clips_r = Rect::from_min_size(Pos2::new(ori_r.max.x + 8.0, top_y), Vec2::new(clips_w, 24.0));
+    let dur_pos = if clips_r.max.x + 8.0 + dur_w <= body.max.x {
+        Pos2::new(clips_r.max.x + 8.0, top_y)
+    } else {
+        Pos2::new(body.min.x, top_y + 32.0)
+    };
+    let dur_r = Rect::from_min_size(dur_pos, Vec2::new(dur_w, 24.0));
+
+    let ori_open = tpl_ui.open_popup == Some(TemplatesFilterPopup::Orientation);
+    let clips_open = tpl_ui.open_popup == Some(TemplatesFilterPopup::Clips);
+    let dur_open = tpl_ui.open_popup == Some(TemplatesFilterPopup::Duration);
+
+    if paint_template_filter_pill(
+        ui,
+        ori_r,
+        "Orientation",
+        &ori_val,
+        tpl_ui.orientation != TemplateOrientationFilter::All,
+        ori_open,
+        cleartype_text,
+        "ed_tpl_flt_ori",
+    ) {
+        tpl_ui.open_popup = if ori_open {
+            None
+        } else {
+            Some(TemplatesFilterPopup::Orientation)
+        };
+    }
+
+    if paint_template_filter_pill(
+        ui,
+        clips_r,
+        "Clips",
+        &clips_val,
+        tpl_ui.clips != TemplateClipsFilter::NoLimit,
+        clips_open,
+        cleartype_text,
+        "ed_tpl_flt_clips",
+    ) {
+        tpl_ui.open_popup = if clips_open {
+            None
+        } else {
+            Some(TemplatesFilterPopup::Clips)
+        };
+    }
+
+    if paint_template_filter_pill(
+        ui,
+        dur_r,
+        "Duration",
+        &dur_val,
+        tpl_ui.duration != TemplateDurationFilter::NoLimit,
+        dur_open,
+        cleartype_text,
+        "ed_tpl_flt_dur",
+    ) {
+        tpl_ui.open_popup = if dur_open {
+            None
+        } else {
+            Some(TemplatesFilterPopup::Duration)
+        };
+    }
+
+    match tpl_ui.open_popup {
+        Some(TemplatesFilterPopup::Orientation) => {
+            paint_orientation_popup(ui.ctx(), ori_r, tpl_ui, cleartype_text);
+        }
+        Some(TemplatesFilterPopup::Clips) => {
+            paint_clips_popup(ui.ctx(), clips_r, tpl_ui, cleartype_text);
+        }
+        Some(TemplatesFilterPopup::Duration) => {
+            paint_duration_popup(ui.ctx(), dur_r, tpl_ui, cleartype_text);
+        }
+        None => {}
+    }
+
+    dur_r.max.y
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_template_filter_pill(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    prefix: &str,
+    value: &str,
+    active: bool,
+    open: bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    salt: &'static str,
+) -> bool {
+    let resp = ui.interact(rect, egui::Id::NULL.with(salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let bg = if open || active {
+        Color32::from_rgb(0x36, 0x36, 0x3D)
+    } else if resp.hovered() {
+        Color32::from_rgb(0x2F, 0x2F, 0x35)
+    } else {
+        Color32::from_rgb(0x26, 0x26, 0x2B)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    let prefix_col = rgb(EditorPalette::TEXT_MUTED);
+    let val_col = if active {
+        rgb(EditorPalette::BRAND_CYAN)
+    } else {
+        rgb(EditorPalette::TEXT_PRIMARY)
+    };
+    let prefix_w = cleartype_text.measure_width(ui, prefix, 10.5, CtWeight::Regular, prefix_col, bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(rect.min.x + 8.0, rect.center().y.round()),
+        prefix,
+        10.5,
+        CtWeight::Regular,
+        prefix_col,
+        bg,
+    );
+    let max_val_w = (rect.width() - prefix_w - 28.0).max(16.0);
+    let disp_val = fit_label_ellipsis(
+        ui,
+        cleartype_text,
+        value,
+        10.5,
+        CtWeight::Regular,
+        val_col,
+        bg,
+        max_val_w,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(rect.min.x + 8.0 + prefix_w + 3.0, rect.center().y.round()),
+        &disp_val,
+        10.5,
+        CtWeight::Regular,
+        val_col,
+        bg,
+    );
+    paint_small_chevron(
+        ui.painter(),
+        Pos2::new(rect.max.x - 10.0, rect.center().y.round()),
+        open,
+        Color32::from_rgb(0xC2, 0xC2, 0xCA),
+    );
+    resp.clicked()
+}
+
+fn paint_template_dropdown_shell(
+    ctx: &egui::Context,
+    anchor: Rect,
+    pop_w: f32,
+    pop_h: f32,
+    salt: &'static str,
+    add_contents: impl FnOnce(&mut egui::Ui, Rect, Color32),
+) {
+    let pop_r = Rect::from_min_size(
+        Pos2::new(anchor.min.x, (anchor.max.y + 4.0).round()),
+        Vec2::new(pop_w, pop_h),
+    );
+    let bg = Color32::from_rgb(0x28, 0x28, 0x2D);
+    egui::Area::new(egui::Id::NULL.with(salt))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pop_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect(
+                pop_r,
+                CornerRadius::same(8),
+                bg,
+                Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                StrokeKind::Inside,
+            );
+            add_contents(ui, pop_r, bg);
+        });
+}
+
+fn paint_popup_option_row(
+    ui: &mut egui::Ui,
+    pop_r: Rect,
+    idx: usize,
+    label: &str,
+    active: bool,
+    bg: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+    salt: (&'static str, usize),
+) -> bool {
+    let row_r = Rect::from_min_size(
+        Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (idx as f32) * 28.0),
+        Vec2::new(pop_r.width() - 12.0, 26.0),
+    );
+    let resp = ui.interact(row_r, egui::Id::NULL.with(salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let row_bg = if resp.hovered() {
+        Color32::from_rgb(0x38, 0x38, 0x3F)
+    } else {
+        bg
+    };
+    if resp.hovered() {
+        ui.painter().rect_filled(row_r, CornerRadius::same(5), row_bg);
+    }
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    if active {
+        ui.painter().text(
+            Pos2::new(row_r.min.x + 10.0, row_r.center().y),
+            Align2::CENTER_CENTER,
+            "✓",
+            FontId::new(11.0, FontFamily::Proportional),
+            cyan,
+        );
+    }
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(row_r.min.x + 24.0, row_r.center().y.round()),
+        label,
+        11.0,
+        if active { CtWeight::Medium } else { CtWeight::Regular },
+        if active { cyan } else { Color32::from_rgb(0xE8, 0xEA, 0xEE) },
+        row_bg,
+    );
+    resp.clicked()
+}
+
+fn paint_orientation_popup(
+    ctx: &egui::Context,
+    anchor: Rect,
+    tpl_ui: &mut TemplatesUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    paint_template_dropdown_shell(ctx, anchor, 128.0, 94.0, "ed_tpl_ori_pop", |ui, pop_r, bg| {
+        for (idx, &opt) in TemplateOrientationFilter::ALL.iter().enumerate() {
+            if paint_popup_option_row(
+                ui,
+                pop_r,
+                idx,
+                opt.label(),
+                tpl_ui.orientation == opt,
+                bg,
+                cleartype_text,
+                ("ed_tpl_ori_opt", idx),
+            ) {
+                tpl_ui.orientation = opt;
+                tpl_ui.cat_scroll_y = 0.0;
+                tpl_ui.open_popup = None;
+            }
+        }
+    });
+}
+
+fn paint_clips_popup(
+    ctx: &egui::Context,
+    anchor: Rect,
+    tpl_ui: &mut TemplatesUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    paint_template_dropdown_shell(
+        ctx,
+        anchor,
+        178.0,
+        266.0,
+        "ed_tpl_clips_pop",
+        |ui, pop_r, bg| {
+            for (idx, &opt) in TemplateClipsFilter::PRESETS.iter().enumerate() {
+                if paint_popup_option_row(
+                    ui,
+                    pop_r,
+                    idx,
+                    opt.preset_label(),
+                    tpl_ui.clips == opt,
+                    bg,
+                    cleartype_text,
+                    ("ed_tpl_clips_opt", idx),
+                ) {
+                    tpl_ui.clips = opt;
+                    tpl_ui.cat_scroll_y = 0.0;
+                    tpl_ui.open_popup = None;
+                }
+            }
+
+            // Custom range row (`Custom`, followed by `[ min ] to [ max ]`) matching `f_060.png`.
+            let custom_y = pop_r.min.y + 6.0 + (TemplateClipsFilter::PRESETS.len() as f32) * 28.0;
+            let is_custom = matches!(tpl_ui.clips, TemplateClipsFilter::Custom { .. });
+            let cust_r = Rect::from_min_size(
+                Pos2::new(pop_r.min.x + 6.0, custom_y),
+                Vec2::new(pop_r.width() - 12.0, 24.0),
+            );
+            let cresp = ui.interact(
+                cust_r,
+                egui::Id::NULL.with("ed_tpl_clips_custom_lbl"),
+                Sense::click(),
+            );
+            if cresp.clicked() {
+                let lo = tpl_ui.custom_min_text.trim().parse::<u16>().unwrap_or(0);
+                let hi = tpl_ui.custom_max_text.trim().parse::<u16>().unwrap_or(0);
+                tpl_ui.clips = TemplateClipsFilter::Custom { min: lo, max: hi };
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(cust_r.min.x + 24.0, cust_r.center().y.round()),
+                "Custom",
+                11.0,
+                if is_custom { CtWeight::Medium } else { CtWeight::Regular },
+                if is_custom {
+                    rgb(EditorPalette::BRAND_CYAN)
+                } else {
+                    Color32::from_rgb(0xD8, 0xDA, 0xDE)
+                },
+                bg,
+            );
+
+            let input_y = custom_y + 26.0;
+            let box_w = 56.0_f32;
+            let min_box = Rect::from_min_size(Pos2::new(pop_r.min.x + 22.0, input_y), Vec2::new(box_w, 22.0));
+            let max_box =
+                Rect::from_min_size(Pos2::new(pop_r.max.x - 16.0 - box_w, input_y), Vec2::new(box_w, 22.0));
+            let box_bg = Color32::from_rgb(0x1E, 0x1E, 0x22);
+            ui.painter().rect_filled(min_box, CornerRadius::same(4), box_bg);
+            ui.painter().rect_filled(max_box, CornerRadius::same(4), box_bg);
+
+            let mut changed = false;
+            changed |= ui
+                .put(
+                    min_box.shrink2(Vec2::new(4.0, 2.0)),
+                    egui::TextEdit::singleline(&mut tpl_ui.custom_min_text)
+                        .font(FontId::new(10.5, FontFamily::Proportional))
+                        .text_color(Color32::WHITE)
+                        .frame(egui::Frame::NONE)
+                        .id_salt("ed_tpl_cust_min"),
+                )
+                .changed();
+            cleartype_text.paint_center_w(
+                ui,
+                Pos2::new((min_box.max.x + max_box.min.x) * 0.5, min_box.center().y),
+                "to",
+                10.5,
+                CtWeight::Regular,
+                rgb(EditorPalette::TEXT_MUTED),
+                bg,
+            );
+            changed |= ui
+                .put(
+                    max_box.shrink2(Vec2::new(4.0, 2.0)),
+                    egui::TextEdit::singleline(&mut tpl_ui.custom_max_text)
+                        .font(FontId::new(10.5, FontFamily::Proportional))
+                        .text_color(Color32::WHITE)
+                        .frame(egui::Frame::NONE)
+                        .id_salt("ed_tpl_cust_max"),
+                )
+                .changed();
+            if changed {
+                let lo = tpl_ui.custom_min_text.trim().parse::<u16>().unwrap_or(0);
+                let hi = tpl_ui.custom_max_text.trim().parse::<u16>().unwrap_or(0);
+                tpl_ui.clips = TemplateClipsFilter::Custom { min: lo, max: hi };
+                tpl_ui.cat_scroll_y = 0.0;
+            }
+        },
+    );
+}
+
+fn paint_duration_popup(
+    ctx: &egui::Context,
+    anchor: Rect,
+    tpl_ui: &mut TemplatesUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    paint_template_dropdown_shell(ctx, anchor, 148.0, 180.0, "ed_tpl_dur_pop", |ui, pop_r, bg| {
+        for (idx, &opt) in TemplateDurationFilter::ALL.iter().enumerate() {
+            if paint_popup_option_row(
+                ui,
+                pop_r,
+                idx,
+                opt.label(),
+                tpl_ui.duration == opt,
+                bg,
+                cleartype_text,
+                ("ed_tpl_dur_opt", idx),
+            ) {
+                tpl_ui.duration = opt;
+                tpl_ui.cat_scroll_y = 0.0;
+                tpl_ui.open_popup = None;
+            }
+        }
+    });
 }
 
 /// Renders CapCut 10.0 2-column portrait `Templates` card grid (`Featured` badge,
