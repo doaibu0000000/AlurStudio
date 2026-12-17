@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use timeline::{
     AudioLibraryKind, AudioLibraryTrackSpec, EditorWorkspaceState, MUSIC_TRACK_CATALOG,
-    SOUND_EFFECT_CATALOG,
+    SOUND_EFFECT_CATALOG, filter_audio_catalog,
 };
 
 use crate::app::rgb;
@@ -50,6 +50,10 @@ pub(super) struct AudioLibraryUiState {
     pub filter_popup_open: bool,
     pub fav_scroll_y: f32,
     pub tiktok_refresh_count: u32,
+    pub music_search: String,
+    pub music_commercial_only: bool,
+    pub music_filter_open: bool,
+    pub music_scroll_y: f32,
     pub import_scroll_y: f32,
     pub brand_music_refresh_count: u32,
     pub no_access_modal_open: bool,
@@ -556,6 +560,20 @@ pub(super) fn show_audio_panel_content(
                 now,
             );
         }
+        AudioTreeSelection::GroupChild(AudioTreeGroup::Music, child) => {
+            show_audio_music_panel(
+                ui,
+                content_rect,
+                child,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
         AudioTreeSelection::Copyright => {
             cleartype_text.paint_center_w(
                 ui,
@@ -800,6 +818,197 @@ fn show_audio_import_panel(
         if let Some((path, name, dur)) = add_item {
             add_audio_file_to_timeline_track(state, ui_state, path, name.clone(), dur, &name, now);
         }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_audio_music_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    child: AudioTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = audio_library_ui_state_id();
+    let mut ast = ui
+        .ctx()
+        .data(|d| d.get_temp::<AudioLibraryUiState>(st_id))
+        .unwrap_or_default();
+
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        right_x,
+        top_y,
+        ast.music_commercial_only,
+        &mut ast.music_filter_open,
+        "ed_aud_music_filter_btn",
+    );
+
+    let search_r = Rect::from_min_max(
+        Pos2::new(left_x, top_y),
+        Pos2::new((flt_r.min.x - 6.0).max(left_x + 90.0), top_y + 24.0),
+    );
+    let search_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+    ui.painter().rect(
+        search_r,
+        CornerRadius::same(4),
+        search_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x39)),
+        StrokeKind::Inside,
+    );
+    ui.painter().image(
+        editor_icons.media_bar_search.id(),
+        Rect::from_center_size(
+            Pos2::new((search_r.min.x + 12.0).round(), search_r.center().y.round()),
+            Vec2::splat(13.0),
+        ),
+        uv,
+        Color32::from_rgb(0x64, 0x64, 0x6A),
+    );
+    let is_empty = ast.music_search.is_empty();
+    let clear_r = Rect::from_min_size(
+        Pos2::new((search_r.max.x - 20.0).round(), (search_r.min.y + 4.0).round()),
+        Vec2::splat(16.0),
+    );
+    let edit_max_x = if is_empty {
+        search_r.max.x - 6.0
+    } else {
+        clear_r.min.x - 2.0
+    };
+    if is_empty {
+        let hint_max_w = (edit_max_x - (search_r.min.x + 24.0)).max(24.0);
+        let hint = fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            "People are searching power arabic israyanibeni",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x74, 0x76, 0x74),
+            search_bg,
+            hint_max_w,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new((search_r.min.x + 24.0).round(), search_r.center().y.round()),
+            &hint,
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x74, 0x76, 0x74),
+            search_bg,
+        );
+    }
+    let edit_r = Rect::from_min_max(
+        Pos2::new((search_r.min.x + 20.0).round(), (search_r.min.y + 4.0).round()),
+        Pos2::new(edit_max_x.max(search_r.min.x + 28.0), (search_r.max.y - 3.0).round()),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+        let mut visuals = ui.style().visuals.clone();
+        visuals.extreme_bg_color = Color32::TRANSPARENT;
+        visuals.selection.stroke = Stroke::NONE;
+        if is_empty {
+            visuals.text_cursor.stroke = Stroke::NONE;
+        }
+        *ui.visuals_mut() = visuals;
+        ui.add_sized(
+            edit_r.size(),
+            egui::TextEdit::singleline(&mut ast.music_search)
+                .id_salt("ed_aud_music_search_input")
+                .font(FontId::new(11.0, FontFamily::Proportional))
+                .text_color(Color32::WHITE)
+                .frame(egui::Frame::NONE),
+        );
+    });
+    if !is_empty {
+        let clr_resp = ui.interact(clear_r, egui::Id::NULL.with("ed_aud_music_search_clear"), Sense::click());
+        if clr_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cc = clear_r.center();
+        let cst = Stroke::new(
+            1.4,
+            if clr_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0x88, 0x88, 0x92) },
+        );
+        ui.painter().line_segment([Pos2::new(cc.x - 3.5, cc.y - 3.5), Pos2::new(cc.x + 3.5, cc.y + 3.5)], cst);
+        ui.painter().line_segment([Pos2::new(cc.x + 3.5, cc.y - 3.5), Pos2::new(cc.x - 3.5, cc.y + 3.5)], cst);
+        if clr_resp.clicked() {
+            ast.music_search.clear();
+        }
+    }
+
+    let heading = if ast.music_search.trim().is_empty() {
+        child.label().to_owned()
+    } else {
+        format!("Results ({})", ast.music_search.trim())
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, (top_y + 36.0).round()),
+        &heading,
+        11.5,
+        CtWeight::Medium,
+        Color32::from_rgb(0xD8, 0xD8, 0xE0),
+        panel_bg,
+    );
+
+    let items = filter_audio_catalog(
+        AudioLibraryKind::Music,
+        Some(child),
+        &ast.music_search,
+        ast.music_commercial_only,
+    );
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 52.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
+    );
+    if items.is_empty() {
+        cleartype_text.paint_center_w(
+            ui,
+            body_r.center(),
+            "No matching music tracks found",
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            panel_bg,
+        );
+    } else {
+        paint_audio_track_rows(
+            ui,
+            body_r,
+            &items,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            &mut ast.music_scroll_y,
+            ast.preview_playing_id.as_deref(),
+            "ed_aud_music_row",
+        );
+    }
+
+    if ast.music_filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            &mut ast.music_commercial_only,
+            &mut ast.music_filter_open,
+            cleartype_text,
+            "ed_aud_music_filter_popup",
+        );
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, ast));
