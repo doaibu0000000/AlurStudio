@@ -1102,223 +1102,392 @@ fn show_caption_text_tab(
     let mut font_pop_open = ui.ctx().data(|d| d.get_temp::<bool>(font_pop_id)).unwrap_or(false);
 
     if active_sub == 0 {
-        let mut y = (sub_bar.max.y + 12.0).round();
+        let content_top = (sub_bar.max.y + 12.0).round();
         let lbl_fg = Color32::from_rgb(0xCC, 0xCC, 0xD4);
-
-        if is_text {
-            // Horizontal hairline directly below `Basic | Bubble | Effects` (`#373737`).
+        let ctrl_fill = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+        let ctrl_hover = Color32::from_rgb(0x48, 0x48, 0x4C);
+        let box_dark_bg = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+        let scroll_rect = if is_text {
             ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
+                Rect::from_min_size(Pos2::new(left_x, content_top), Vec2::new(inner_w, 1.0)),
                 CornerRadius::ZERO,
                 Color32::from_rgb(0x37, 0x37, 0x37),
             );
-            y += 10.0;
+            Rect::from_min_max(Pos2::new(main_rect.min.x, content_top + 1.0), main_rect.max)
         } else {
-            // 1. `[✓] Apply to all` checkbox (`frame_032.png`).
-            let chk_r = Rect::from_min_size(Pos2::new(left_x, (y + 2.0).round()), Vec2::splat(13.0));
-            let chk_hit = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(96.0, 18.0));
-            let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with("ed_cap_apply_all"), Sense::click());
-            if chk_resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if chk_resp.clicked() {
-                state.caption_style.apply_to_all = !state.caption_style.apply_to_all;
-            }
-            if state.caption_style.apply_to_all {
-                ui.painter().rect_filled(chk_r, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
-                let c = chk_r.center();
-                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.6)], Stroke::new(1.5, Color32::WHITE));
-                ui.painter().line_segment([Pos2::new(c.x - 0.6, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.0)], Stroke::new(1.5, Color32::WHITE));
-            } else {
-                ui.painter().rect_filled(chk_r, CornerRadius::same(3), Color32::from_rgb(0x42, 0x42, 0x47));
-            }
-            cleartype_text.paint_left_center_w(
-                ui,
-                Pos2::new(chk_r.max.x + 7.0, chk_r.center().y.round()),
-                "Apply to all",
-                11.5,
-                CtWeight::Regular,
-                Color32::from_rgb(0xDC, 0xDC, 0xE2),
-                panel_bg,
-            );
-            y += 26.0;
-
-            // Horizontal subtle separator hairline.
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
-                CornerRadius::ZERO,
-                Color32::from_rgb(0x37, 0x37, 0x37),
-            );
-            y += 14.0;
-        }
-
-        // 2. `Font` row (`System` combo + up/down stepper).
-        let ctrl_x = (left_x + 86.0).round();
-        let step_w = 18.0;
-        let row_h = 24.0;
-        let cy = (y + row_h * 0.5).round();
-        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cy), "Font", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-
-        let f_box = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new((right_x - ctrl_x - step_w - 4.0).max(80.0), row_h));
-        font_combo_rect = f_box;
-        let f_resp = ui.interact(f_box, egui::Id::NULL.with("ed_cap_font_combo"), Sense::click());
-        let f_bg = if f_resp.hovered() || font_pop_open {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            Color32::from_rgb(0x3B, 0x3B, 0x40)
-        } else {
-            Color32::from_rgb(0x30, 0x30, 0x34)
+            Rect::from_min_max(Pos2::new(main_rect.min.x, content_top), main_rect.max)
         };
-        ui.painter().rect(f_box, CornerRadius::same(4), f_bg, Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)), StrokeKind::Inside);
-        cleartype_text.paint_center_w(ui, f_box.center().round(), &state.caption_style.font_family, 11.5, CtWeight::Regular, Color32::from_rgb(0xE2, 0xE2, 0xE8), f_bg);
-        if f_resp.clicked() {
-            font_pop_open = !font_pop_open;
-            ui.ctx().data_mut(|d| d.insert_temp(font_pop_id, font_pop_open));
-        }
 
-        let f_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
-        if let Some(dir) = paint_up_down_stepper(ui, f_step, "ed_cap_font_step") {
-            let cur_idx = FONT_FAMILIES
-                .iter()
-                .position(|&f| f == state.caption_style.font_family)
-                .unwrap_or(0);
-            let next_idx = if dir > 0 {
-                (cur_idx + FONT_FAMILIES.len() - 1) % FONT_FAMILIES.len()
+        let scroll_id = egui::Id::NULL.with(("ed_cap_basic_scroll", is_text));
+        let mut scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(scroll_id)).unwrap_or(0.0);
+        let pointer_in_scroll = ui.input(|i| {
+            i.pointer
+                .interact_pos()
+                .or_else(|| i.pointer.latest_pos())
+                .is_some_and(|p| scroll_rect.contains(p))
+        });
+
+        let mut cur_style = if is_text {
+            state
+                .selected_text_clip()
+                .map(|c| c.effective_style(&state.caption_style).clone())
+                .unwrap_or_else(::timeline::CaptionClip::default_text_style)
+        } else {
+            state.caption_style.clone()
+        };
+        let max_font_size: f32 = if is_text { 300.0 } else { 36.0 };
+        let mut style_changed = false;
+        let mut content_height = 0.0_f32;
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+            ui.set_clip_rect(scroll_rect);
+            let mut y = (scroll_rect.min.y - scroll_y).round();
+
+            if is_text {
+                y += 9.0;
+                // 1. Live multiline text editor (`#1C1C1C`, `64px` height, `Default text`).
+                let text_box_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 64.0));
+                ui.painter().rect_filled(text_box_r, CornerRadius::same(4), box_dark_bg);
+                let cur_clip_id = state.selected_text_clip().map(|c| c.id).unwrap_or(0);
+                let mut text_draft = state
+                    .selected_text_clip()
+                    .map(|c| c.text.clone())
+                    .unwrap_or_default();
+                let edit_inner = text_box_r.shrink2(Vec2::new(8.0, 6.0));
+                let edit_clip = edit_inner.intersect(scroll_rect);
+                if edit_clip.is_positive() {
+                    let te_id = egui::Id::NULL.with(("ed_text_basic_edit", cur_clip_id));
+                    let mut te_changed = false;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_inner), |ui| {
+                        ui.set_clip_rect(edit_clip);
+                        let te_resp = ui.add_sized(
+                            edit_inner.size(),
+                            egui::TextEdit::multiline(&mut text_draft)
+                                .id(te_id)
+                                .frame(egui::Frame::NONE)
+                                .font(egui::FontId::new(12.0, egui::FontFamily::Proportional))
+                                .text_color(Color32::from_rgb(0xE5, 0xE5, 0xEC))
+                                .desired_width(edit_inner.width()),
+                        );
+                        te_changed = te_resp.changed();
+                    });
+                    if te_changed
+                        && let Some(clip) = state.selected_text_clip_mut()
+                    {
+                        clip.text = text_draft;
+                    }
+                }
+                y += 64.0 + 28.0;
             } else {
-                (cur_idx + 1) % FONT_FAMILIES.len()
-            };
-            state.caption_style.font_family = FONT_FAMILIES[next_idx].to_owned();
-        }
-        y += 38.0;
+                // 1. `[✓] Apply to all` checkbox (`frame_032.png`).
+                let chk_r = Rect::from_min_size(Pos2::new(left_x, (y + 2.0).round()), Vec2::splat(13.0));
+                let chk_hit = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(96.0, 18.0));
+                let chk_resp = ui.interact(chk_hit, egui::Id::NULL.with("ed_cap_apply_all"), Sense::click());
+                if chk_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if chk_resp.clicked() {
+                    cur_style.apply_to_all = !cur_style.apply_to_all;
+                    style_changed = true;
+                }
+                if cur_style.apply_to_all {
+                    ui.painter().rect_filled(chk_r, CornerRadius::same(3), rgb(EditorPalette::BRAND_CYAN));
+                    let c = chk_r.center();
+                    ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y + 0.2), Pos2::new(c.x - 0.6, c.y + 2.6)], Stroke::new(1.5, Color32::WHITE));
+                    ui.painter().line_segment([Pos2::new(c.x - 0.6, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.0)], Stroke::new(1.5, Color32::WHITE));
+                } else {
+                    ui.painter().rect_filled(chk_r, CornerRadius::same(3), Color32::from_rgb(0x42, 0x42, 0x47));
+                }
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(chk_r.max.x + 7.0, chk_r.center().y.round()),
+                    "Apply to all",
+                    11.5,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xDC, 0xDC, 0xE2),
+                    panel_bg,
+                );
+                y += 26.0;
 
-        // 3. `Font size` row (label + thin slider + white circular thumb + numeric pill `10` + stepper).
-        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (y + 6.0).round()), "Font size", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-        y += 18.0;
-        let num_w = 42.0;
-        let slider_r = Rect::from_min_size(Pos2::new(left_x, y), Vec2::new((right_x - left_x - num_w - step_w - 14.0).max(60.0), row_h));
-        let sl_resp = ui.interact(slider_r, egui::Id::NULL.with("ed_cap_fontsize_sl"), Sense::click_and_drag());
-        if sl_resp.hovered() || sl_resp.dragged() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        if sl_resp.clicked() || sl_resp.dragged() {
-            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-                let t = ((pos.x - slider_r.min.x) / slider_r.width().max(1.0)).clamp(0.0, 1.0);
-                state.caption_style.font_size = (4.0 + t * 32.0).round().clamp(4.0, 36.0);
+                // Horizontal subtle separator hairline.
+                ui.painter().rect_filled(
+                    Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
+                    CornerRadius::ZERO,
+                    Color32::from_rgb(0x37, 0x37, 0x37),
+                );
+                y += 14.0;
             }
-        }
-        let sl_cy = slider_r.center().y.round();
-        let t_norm = ((state.caption_style.font_size - 4.0) / 32.0).clamp(0.0, 1.0);
-        let thumb_x = (slider_r.min.x + t_norm * slider_r.width()).round();
-        ui.painter().rect_filled(
-            Rect::from_min_size(Pos2::new(slider_r.min.x, sl_cy - 1.0), Vec2::new(slider_r.width(), 2.0)),
-            CornerRadius::same(1),
-            Color32::from_rgb(0x45, 0x45, 0x4A),
-        );
-        ui.painter().rect_filled(
-            Rect::from_min_size(Pos2::new(slider_r.min.x, sl_cy - 1.0), Vec2::new((thumb_x - slider_r.min.x).max(0.0), 2.0)),
-            CornerRadius::same(1),
-            Color32::from_rgb(0xC8, 0xC8, 0xD0),
-        );
-        ui.painter().circle_filled(Pos2::new(thumb_x, sl_cy), 5.0, Color32::WHITE);
 
-        let num_r = Rect::from_min_size(Pos2::new(right_x - step_w - 4.0 - num_w, y), Vec2::new(num_w, row_h));
-        let num_bg = Color32::from_rgb(0x28, 0x28, 0x2C);
-        ui.painter().rect(num_r, CornerRadius::same(4), num_bg, Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3C)), StrokeKind::Inside);
-        let size_str = format!("{}", state.caption_style.font_size.round() as i32);
-        cleartype_text.paint_center_w(ui, num_r.center().round(), &size_str, 11.5, CtWeight::Regular, Color32::WHITE, num_bg);
+            // 2. `Font` row (`System` `#3B3B3B` pill + `16×22` `#3B3B3B` up/down stepper).
+            let ctrl_x = (left_x + 104.0).round();
+            let step_w = 16.0;
+            let step_gap = 3.0;
+            let row_h = 22.0;
+            let cy = (y + row_h * 0.5).round();
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, cy), "Font", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
 
-        let sz_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
-        if let Some(dir) = paint_up_down_stepper(ui, sz_step, "ed_cap_sz_step") {
-            state.caption_style.font_size = (state.caption_style.font_size + dir as f32).clamp(4.0, 36.0);
-        }
-        y += 38.0;
-
-        // 4. `Pattern` row (`B`, `U`, `I` toggle buttons matching `frame_032.png`).
-        let pat_cy = (y + row_h * 0.5).round();
-        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, pat_cy), "Pattern", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-        let pat_items: [(&str, bool, usize); 3] = [
-            ("B", state.caption_style.bold, 0),
-            ("U", state.caption_style.underline, 1),
-            ("I", state.caption_style.italic, 2),
-        ];
-        for (i, (sym, is_on, code)) in pat_items.into_iter().enumerate() {
-            let br = Rect::from_min_size(Pos2::new(ctrl_x + (i as f32) * 34.0, y), Vec2::new(26.0, row_h));
-            let resp = ui.interact(br, egui::Id::NULL.with(("ed_cap_pat", code)), Sense::click());
-            let bg = if is_on {
-                Color32::from_rgb(0x16, 0x42, 0x47)
-            } else if resp.hovered() {
+            let f_box = Rect::from_min_size(
+                Pos2::new(ctrl_x, y),
+                Vec2::new((right_x - ctrl_x - step_w - step_gap).max(80.0), row_h),
+            );
+            font_combo_rect = f_box;
+            let f_resp = ui.interact(f_box, egui::Id::NULL.with("ed_cap_font_combo"), Sense::click());
+            let f_bg = if f_resp.hovered() || font_pop_open {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                Color32::from_rgb(0x3B, 0x3B, 0x40)
+                ctrl_hover
             } else {
-                Color32::from_rgb(0x2E, 0x2E, 0x32)
+                ctrl_fill
             };
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            let border = if is_on {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                Color32::from_rgb(0x3A, 0x3A, 0x40)
-            };
-            ui.painter().rect(br, CornerRadius::same(4), bg, Stroke::new(1.0, border), StrokeKind::Inside);
-            let fg = if is_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
+            ui.painter().rect_filled(f_box, CornerRadius::same(4), f_bg);
             cleartype_text.paint_center_w(
                 ui,
-                br.center().round(),
-                sym,
-                12.0,
-                if code == 0 { CtWeight::SemiBold } else { CtWeight::Medium },
-                fg,
-                bg,
+                f_box.center().round(),
+                &cur_style.font_family,
+                11.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0xE6, 0xE6, 0xEC),
+                f_bg,
             );
-            if code == 1 {
-                ui.painter().line_segment(
-                    [Pos2::new(br.center().x - 4.0, br.center().y + 6.0), Pos2::new(br.center().x + 4.0, br.center().y + 6.0)],
-                    Stroke::new(1.0, fg),
-                );
+            if f_resp.clicked() {
+                font_pop_open = !font_pop_open;
+                ui.ctx().data_mut(|d| d.insert_temp(font_pop_id, font_pop_open));
             }
-            if resp.clicked() {
-                match code {
-                    0 => state.caption_style.bold = !state.caption_style.bold,
-                    1 => state.caption_style.underline = !state.caption_style.underline,
-                    _ => state.caption_style.italic = !state.caption_style.italic,
-                }
-            }
-        }
-        y += 38.0;
 
-        // 5. `Case` row (`TT`, `tt`, `Tt` segmented toggles matching `frame_032.png`).
-        let case_cy = (y + row_h * 0.5).round();
-        cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, case_cy), "Case", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
-        let case_bg = Color32::from_rgb(0x2E, 0x2E, 0x32);
-        let case_bar = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(96.0, row_h));
-        ui.painter().rect_filled(case_bar, CornerRadius::same(4), case_bg);
-        let case_modes = [
-            ("TT", CaptionCaseMode::Upper),
-            ("tt", CaptionCaseMode::Lower),
-            ("Tt", CaptionCaseMode::Title),
-        ];
-        for (i, (sym, mode)) in case_modes.into_iter().enumerate() {
-            let cr = Rect::from_min_size(Pos2::new(case_bar.min.x + (i as f32) * 32.0, y), Vec2::new(32.0, row_h));
-            let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_case", i)), Sense::click());
-            if resp.hovered() {
+            let f_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
+            if let Some(dir) = paint_up_down_stepper(ui, f_step, "ed_cap_font_step", ctrl_fill, ctrl_hover) {
+                let cur_idx = FONT_FAMILIES
+                    .iter()
+                    .position(|&f| f == cur_style.font_family)
+                    .unwrap_or(0);
+                let next_idx = if dir > 0 {
+                    (cur_idx + FONT_FAMILIES.len() - 1) % FONT_FAMILIES.len()
+                } else {
+                    (cur_idx + 1) % FONT_FAMILIES.len()
+                };
+                cur_style.font_family = FONT_FAMILIES[next_idx].to_owned();
+                style_changed = true;
+            }
+            y += row_h + 16.0;
+
+            // 3. `Font size` row (label + thin slider + white circular thumb + `#1C1C1C` `54×22` box + `#3B3B3B` stepper).
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, (y + 5.0).round()), "Font size", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
+            y += 13.0;
+            let num_w = 54.0;
+            let slider_r = Rect::from_min_size(
+                Pos2::new(left_x, y),
+                Vec2::new((right_x - left_x - num_w - step_w - step_gap - 18.0).max(60.0), row_h),
+            );
+            let sl_resp = ui.interact(slider_r, egui::Id::NULL.with("ed_cap_fontsize_sl"), Sense::click_and_drag());
+            if sl_resp.hovered() || sl_resp.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let active = state.caption_style.case_mode == mode;
-            let bg = if active {
-                let c = Color32::from_rgb(0x16, 0x42, 0x47);
-                ui.painter().rect(cr, CornerRadius::same(4), c, Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
-                c
-            } else if resp.hovered() {
-                let c = Color32::from_rgb(0x3B, 0x3B, 0x40);
-                ui.painter().rect_filled(cr, CornerRadius::same(4), c);
-                c
+            let thumb_r = 6.5_f32;
+            let track_span = (slider_r.width() - thumb_r * 2.0).max(1.0);
+            if sl_resp.clicked() || sl_resp.dragged() {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    let t = ((pos.x - (slider_r.min.x + thumb_r)) / track_span).clamp(0.0, 1.0);
+                    cur_style.font_size = (4.0 + t * (max_font_size - 4.0)).round().clamp(4.0, max_font_size);
+                    style_changed = true;
+                }
+            }
+            let sl_cy = slider_r.center().y.round();
+            let t_norm = ((cur_style.font_size - 4.0) / (max_font_size - 4.0)).clamp(0.0, 1.0);
+            let thumb_x = (slider_r.min.x + thumb_r + t_norm * track_span).round();
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(slider_r.min.x, sl_cy - 1.0), Vec2::new(slider_r.width(), 2.0)),
+                CornerRadius::same(1),
+                Color32::from_rgb(0x40, 0x40, 0x40),
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(slider_r.min.x, sl_cy - 1.0), Vec2::new((thumb_x - slider_r.min.x).max(0.0), 2.0)),
+                CornerRadius::same(1),
+                Color32::WHITE,
+            );
+            ui.painter().circle_filled(Pos2::new(thumb_x, sl_cy), thumb_r, Color32::WHITE);
+
+            let num_r = Rect::from_min_size(Pos2::new(right_x - step_w - step_gap - num_w, y), Vec2::new(num_w, row_h));
+            ui.painter().rect_filled(num_r, CornerRadius::same(4), box_dark_bg);
+            let sz_edit_id = egui::Id::NULL.with(("ed_cap_sz_num", is_text));
+            let sz_active_id = egui::Id::NULL.with(("ed_cap_sz_active", is_text));
+            let num_widget_id = egui::Id::NULL.with(("ed_cap_sz_input", is_text));
+            let mut editing_sz = ui.ctx().data(|d| d.get_temp::<bool>(sz_active_id)).unwrap_or(false);
+            if editing_sz {
+                let mut sz_buf = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<String>(sz_edit_id))
+                    .unwrap_or_else(|| format!("{}", cur_style.font_size.round() as i32));
+                let num_inner = num_r.shrink2(Vec2::new(4.0, 3.0));
+                let num_resp = ui.put(
+                    num_inner,
+                    egui::TextEdit::singleline(&mut sz_buf)
+                        .id(num_widget_id)
+                        .frame(egui::Frame::NONE)
+                        .align(egui::Align2::CENTER_CENTER)
+                        .font(egui::FontId::new(11.5, egui::FontFamily::Proportional))
+                        .text_color(Color32::WHITE)
+                        .desired_width(num_inner.width()),
+                );
+                let commit_sz = ui.input(|i| i.key_pressed(egui::Key::Enter)) || num_resp.lost_focus();
+                let cancel_sz = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if cancel_sz {
+                    editing_sz = false;
+                } else if commit_sz {
+                    if let Ok(parsed) = sz_buf.trim().parse::<f32>() {
+                        cur_style.font_size = parsed.round().clamp(4.0, max_font_size);
+                        style_changed = true;
+                    }
+                    editing_sz = false;
+                }
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(sz_edit_id, sz_buf);
+                    d.insert_temp(sz_active_id, editing_sz);
+                });
             } else {
-                case_bg
-            };
-            let fg = if active { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
-            cleartype_text.paint_center_w(ui, cr.center().round(), sym, 11.0, CtWeight::Medium, fg, bg);
-            if resp.clicked() {
-                state.caption_style.case_mode = if active { CaptionCaseMode::Original } else { mode };
+                let num_click = ui.interact(num_r, egui::Id::NULL.with(("ed_cap_sz_hit", is_text)), Sense::click());
+                if num_click.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::Text);
+                }
+                let size_str = format!("{}", cur_style.font_size.round() as i32);
+                cleartype_text.paint_center_w(
+                    ui,
+                    num_r.center().round(),
+                    &size_str,
+                    11.5,
+                    CtWeight::Regular,
+                    Color32::WHITE,
+                    box_dark_bg,
+                );
+                if num_click.clicked() {
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(sz_edit_id, size_str);
+                        d.insert_temp(sz_active_id, true);
+                    });
+                    ui.ctx().memory_mut(|m| m.request_focus(num_widget_id));
+                }
+            }
+
+            let sz_step = Rect::from_min_size(Pos2::new(right_x - step_w, y), Vec2::new(step_w, row_h));
+            if let Some(dir) = paint_up_down_stepper(ui, sz_step, "ed_cap_sz_step", ctrl_fill, ctrl_hover) {
+                cur_style.font_size = (cur_style.font_size + dir as f32).clamp(4.0, max_font_size);
+                style_changed = true;
+            }
+            y += row_h + 16.0;
+
+            // 4. `Pattern` row (`B`, `U`, `I` `26×22` `#3B3B3B` buttons with `12px` gap).
+            let pat_cy = (y + row_h * 0.5).round();
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, pat_cy), "Pattern", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
+            let pat_items: [(&str, bool, usize); 3] = [
+                ("B", cur_style.bold, 0),
+                ("U", cur_style.underline, 1),
+                ("I", cur_style.italic, 2),
+            ];
+            for (i, (sym, is_on, code)) in pat_items.into_iter().enumerate() {
+                let br = Rect::from_min_size(Pos2::new(ctrl_x + (i as f32) * 38.0, y), Vec2::new(26.0, row_h));
+                let resp = ui.interact(br, egui::Id::NULL.with(("ed_cap_pat", code)), Sense::click());
+                let bg = if is_on {
+                    Color32::from_rgb(0x16, 0x42, 0x47)
+                } else if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    ctrl_hover
+                } else {
+                    ctrl_fill
+                };
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if is_on {
+                    ui.painter().rect(
+                        br,
+                        CornerRadius::same(4),
+                        bg,
+                        Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
+                        StrokeKind::Inside,
+                    );
+                } else {
+                    ui.painter().rect_filled(br, CornerRadius::same(4), bg);
+                }
+                let fg = if is_on { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
+                cleartype_text.paint_center_w(
+                    ui,
+                    br.center().round(),
+                    sym,
+                    12.0,
+                    if code == 0 { CtWeight::SemiBold } else { CtWeight::Medium },
+                    fg,
+                    bg,
+                );
+                if code == 1 {
+                    ui.painter().line_segment(
+                        [Pos2::new(br.center().x - 4.0, br.center().y + 5.5), Pos2::new(br.center().x + 4.0, br.center().y + 5.5)],
+                        Stroke::new(1.0, fg),
+                    );
+                }
+                if resp.clicked() {
+                    match code {
+                        0 => cur_style.bold = !cur_style.bold,
+                        1 => cur_style.underline = !cur_style.underline,
+                        _ => cur_style.italic = !cur_style.italic,
+                    }
+                    style_changed = true;
+                }
+            }
+            y += row_h + 16.0;
+
+            // 5. `Case` row (`TT`, `tt`, `Tt` segmented toggles).
+            let case_cy = (y + row_h * 0.5).round();
+            cleartype_text.paint_left_center_w(ui, Pos2::new(left_x, case_cy), "Case", 11.5, CtWeight::Regular, lbl_fg, panel_bg);
+            let case_bar = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(96.0, row_h));
+            ui.painter().rect_filled(case_bar, CornerRadius::same(4), ctrl_fill);
+            let case_modes = [
+                ("TT", CaptionCaseMode::Upper),
+                ("tt", CaptionCaseMode::Lower),
+                ("Tt", CaptionCaseMode::Title),
+            ];
+            for (i, (sym, mode)) in case_modes.into_iter().enumerate() {
+                let cr = Rect::from_min_size(Pos2::new(case_bar.min.x + (i as f32) * 32.0, y), Vec2::new(32.0, row_h));
+                let resp = ui.interact(cr, egui::Id::NULL.with(("ed_cap_case", i)), Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let active = cur_style.case_mode == mode;
+                let bg = if active {
+                    let c = Color32::from_rgb(0x16, 0x42, 0x47);
+                    ui.painter().rect(cr, CornerRadius::same(4), c, Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
+                    c
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(cr, CornerRadius::same(4), ctrl_hover);
+                    ctrl_hover
+                } else {
+                    ctrl_fill
+                };
+                let fg = if active { rgb(EditorPalette::BRAND_CYAN) } else { Color32::WHITE };
+                cleartype_text.paint_center_w(ui, cr.center().round(), sym, 11.0, CtWeight::Medium, fg, bg);
+                if resp.clicked() {
+                    cur_style.case_mode = if active { CaptionCaseMode::Original } else { mode };
+                    style_changed = true;
+                }
+            }
+            y += row_h + 12.0;
+            content_height = y - (scroll_rect.min.y - scroll_y);
+        });
+
+        let max_scroll = (content_height - scroll_rect.height()).max(0.0);
+        if pointer_in_scroll && max_scroll > 0.0 {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel.abs() > 0.0 {
+                scroll_y -= wheel;
+            }
+        }
+        scroll_y = scroll_y.clamp(0.0, max_scroll);
+        ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
+
+        if style_changed {
+            if is_text {
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    clip.text_style = Some(cur_style);
+                }
+            } else {
+                state.caption_style = cur_style;
             }
         }
     } else {
@@ -1401,7 +1570,15 @@ fn show_caption_text_tab(
                     } else {
                         pop_bg
                     };
-                    let sel = state.caption_style.font_family == fam;
+                    let active_family = if is_text {
+                        state
+                            .selected_text_clip()
+                            .map(|c| c.effective_style(&state.caption_style).font_family.as_str())
+                            .unwrap_or("System")
+                    } else {
+                        state.caption_style.font_family.as_str()
+                    };
+                    let sel = active_family == fam;
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(rr.min.x + 10.0, rr.center().y.round()),
@@ -1412,7 +1589,16 @@ fn show_caption_text_tab(
                         bg,
                     );
                     if resp.clicked() {
-                        state.caption_style.font_family = fam.to_owned();
+                        if is_text {
+                            if let Some(clip) = state.selected_text_clip_mut() {
+                                let ts = clip
+                                    .text_style
+                                    .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+                                ts.font_family = fam.to_owned();
+                            }
+                        } else {
+                            state.caption_style.font_family = fam.to_owned();
+                        }
                         close = true;
                     }
                 }
@@ -1423,8 +1609,14 @@ fn show_caption_text_tab(
     }
 }
 
-/// Paints a compact stacked up/down chevron stepper pill (`18×24`) and returns `Some(+1)` or `Some(-1)`.
-fn paint_up_down_stepper(ui: &mut egui::Ui, rect: Rect, id_salt: &str) -> Option<i32> {
+/// Paints a compact stacked up/down chevron stepper pill (`16×22`, `#3B3B3B`) and returns `Some(+1)` or `Some(-1)`.
+fn paint_up_down_stepper(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    bg: Color32,
+    hover_bg: Color32,
+) -> Option<i32> {
     let top_r = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.center().y));
     let bot_r = Rect::from_min_max(Pos2::new(rect.min.x, rect.center().y), rect.max);
     let tr = ui.interact(top_r, egui::Id::NULL.with((id_salt, 0)), Sense::click());
@@ -1432,17 +1624,19 @@ fn paint_up_down_stepper(ui: &mut egui::Ui, rect: Rect, id_salt: &str) -> Option
     if tr.hovered() || br.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let pill_bg = if tr.hovered() || br.hovered() { hover_bg } else { bg };
+    ui.painter().rect_filled(rect, CornerRadius::same(4), pill_bg);
     paint_chevron(
         ui.painter(),
-        Pos2::new(rect.center().x, top_r.center().y + 1.0),
+        Pos2::new(rect.center().x, top_r.center().y + 1.5),
         true,
-        if tr.hovered() { Color32::WHITE } else { Color32::from_rgb(0xA6, 0xA6, 0xAE) },
+        if tr.hovered() { Color32::WHITE } else { Color32::from_rgb(0xC6, 0xC6, 0xCE) },
     );
     paint_chevron(
         ui.painter(),
-        Pos2::new(rect.center().x, bot_r.center().y - 1.0),
+        Pos2::new(rect.center().x, bot_r.center().y - 1.5),
         false,
-        if br.hovered() { Color32::WHITE } else { Color32::from_rgb(0xA6, 0xA6, 0xAE) },
+        if br.hovered() { Color32::WHITE } else { Color32::from_rgb(0xC6, 0xC6, 0xCE) },
     );
     if tr.clicked() {
         Some(1)
