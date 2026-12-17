@@ -199,7 +199,7 @@ pub(super) fn show_text_yours_favorites_panel(
     ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }
 
-fn paint_pill_tab(
+pub(super) fn paint_pill_tab(
     ui: &mut egui::Ui,
     rect: Rect,
     label: &str,
@@ -233,7 +233,7 @@ fn paint_pill_tab(
     );
 }
 
-fn paint_filter_funnel_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
+pub(super) fn paint_filter_funnel_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
     let st = Stroke::new(1.3, col);
     // Funnel trapezoid top + stem on left, 3 horizontal lines on right (matching CapCut filter icon).
     painter.line_segment([Pos2::new(c.x - 6.0, c.y - 4.0), Pos2::new(c.x, c.y - 4.0)], st);
@@ -251,6 +251,24 @@ fn paint_favorites_filter_popup(
     yst: &mut TextYoursUiState,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
+    paint_commercial_filter_popup(
+        ctx,
+        anchor,
+        &mut yst.commercial_only,
+        &mut yst.filter_popup_open,
+        cleartype_text,
+        "ed_txt_fav_filter_popup",
+    );
+}
+
+pub(super) fn paint_commercial_filter_popup(
+    ctx: &egui::Context,
+    anchor: Rect,
+    commercial_only: &mut bool,
+    filter_popup_open: &mut bool,
+    cleartype_text: &mut ClearTypeTextCache,
+    id_salt: &'static str,
+) {
     let pop_w = 132.0_f32;
     let pop_h = 66.0_f32;
     let pop_r = Rect::from_min_size(
@@ -260,7 +278,7 @@ fn paint_favorites_filter_popup(
     let bg = Color32::from_rgb(0x28, 0x28, 0x2D);
     let cyan = rgb(EditorPalette::BRAND_CYAN);
 
-    egui::Area::new(egui::Id::NULL.with("ed_txt_fav_filter_popup"))
+    egui::Area::new(egui::Id::NULL.with(id_salt))
         .order(egui::Order::Foreground)
         .fixed_pos(pop_r.min)
         .show(ctx, |ui| {
@@ -277,11 +295,11 @@ fn paint_favorites_filter_popup(
                     Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (idx as f32) * 27.0),
                     Vec2::new(pop_w - 12.0, 26.0),
                 );
-                let resp = ui.interact(row_r, egui::Id::NULL.with(("ed_txt_fav_flt_opt", idx)), Sense::click());
+                let resp = ui.interact(row_r, egui::Id::NULL.with((id_salt, "opt", idx)), Sense::click());
                 if resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
-                let active = yst.commercial_only == is_com;
+                let active = *commercial_only == is_com;
                 let rbg = if resp.hovered() {
                     Color32::from_rgb(0x34, 0x34, 0x3A)
                 } else {
@@ -312,14 +330,14 @@ fn paint_favorites_filter_popup(
                     rbg,
                 );
                 if resp.clicked() {
-                    yst.commercial_only = is_com;
-                    yst.filter_popup_open = false;
+                    *commercial_only = is_com;
+                    *filter_popup_open = false;
                 }
             }
         });
 }
 
-fn paint_favorites_empty_with_cta(
+pub(super) fn paint_favorites_empty_with_cta(
     ui: &mut egui::Ui,
     body_r: Rect,
     cleartype_text: &mut ClearTypeTextCache,
@@ -395,7 +413,7 @@ fn paint_favorites_empty_with_cta(
     resp.clicked()
 }
 
-fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scroll_y: &mut f32) {
+pub(super) fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scroll_y: &mut f32) {
     let max_s = (content_h - rect.height()).max(0.0);
     if ui.rect_contains_pointer(rect) && max_s > 0.0 {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -735,12 +753,30 @@ fn paint_commercial_filter_button(
     top_y: f32,
     yst: &mut TextYoursUiState,
 ) -> Rect {
+    paint_commercial_filter_button_with_flag(
+        ui,
+        right_x,
+        top_y,
+        yst.commercial_only,
+        &mut yst.filter_popup_open,
+        "ed_txt_fav_filter_btn",
+    )
+}
+
+pub(super) fn paint_commercial_filter_button_with_flag(
+    ui: &mut egui::Ui,
+    right_x: f32,
+    top_y: f32,
+    commercial_only: bool,
+    filter_popup_open: &mut bool,
+    id_salt: &'static str,
+) -> Rect {
     let flt_r = Rect::from_min_size(Pos2::new((right_x - 38.0).round(), top_y), Vec2::new(38.0, 24.0));
-    let flt_resp = ui.interact(flt_r, egui::Id::NULL.with("ed_txt_fav_filter_btn"), Sense::click());
+    let flt_resp = ui.interact(flt_r, egui::Id::NULL.with(id_salt), Sense::click());
     if flt_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let flt_bg = if yst.filter_popup_open || yst.commercial_only {
+    let flt_bg = if *filter_popup_open || commercial_only {
         Color32::from_rgb(0x42, 0x42, 0x48)
     } else if flt_resp.hovered() {
         Color32::from_rgb(0x36, 0x36, 0x3C)
@@ -751,7 +787,7 @@ fn paint_commercial_filter_button(
     paint_filter_funnel_glyph(
         ui.painter(),
         Pos2::new(flt_r.min.x + 12.0, flt_r.center().y),
-        if yst.commercial_only {
+        if commercial_only {
             rgb(EditorPalette::BRAND_CYAN)
         } else {
             Color32::from_rgb(0xD4, 0xD4, 0xDC)
@@ -760,11 +796,11 @@ fn paint_commercial_filter_button(
     paint_drawer_chevron(
         ui.painter(),
         Pos2::new(flt_r.max.x - 10.0, flt_r.center().y),
-        yst.filter_popup_open,
+        *filter_popup_open,
         Color32::from_rgb(0xB8, 0xB8, 0xC2),
     );
     if flt_resp.clicked() {
-        yst.filter_popup_open = !yst.filter_popup_open;
+        *filter_popup_open = !*filter_popup_open;
     }
     flt_r
 }
@@ -882,7 +918,7 @@ pub(super) fn paint_refresh_circle_glyph(painter: &egui::Painter, c: Pos2, col: 
     painter.line_segment([Pos2::new(c.x - 6.8, c.y + 4.2), Pos2::new(c.x - 4.0, c.y + 5.2)], st);
 }
 
-fn paint_brand_hex_settings_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
+pub(super) fn paint_brand_hex_settings_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
     let r = 6.8_f32;
     let st = Stroke::new(1.4, col);
     let mut hex = Vec::with_capacity(6);
@@ -1165,15 +1201,15 @@ pub(super) fn show_text_yours_presets_panel(
     });
 
     if yst.no_access_modal_open {
-        paint_brand_kit_no_access_modal(ui.ctx(), &mut yst, cleartype_text);
+        paint_brand_kit_no_access_modal(ui.ctx(), &mut yst.no_access_modal_open, cleartype_text);
     }
 
     ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }
 
-fn paint_brand_kit_no_access_modal(
+pub(super) fn paint_brand_kit_no_access_modal(
     ctx: &egui::Context,
-    yst: &mut TextYoursUiState,
+    open: &mut bool,
     cleartype_text: &mut ClearTypeTextCache,
 ) {
     let screen = ctx.content_rect();
@@ -1282,7 +1318,7 @@ fn paint_brand_kit_no_access_modal(
             let out_click = scrim_resp.clicked()
                 && ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| !mrect.contains(p)));
             if ok_resp.clicked() || esc || out_click {
-                yst.no_access_modal_open = false;
+                *open = false;
             }
         });
 }
