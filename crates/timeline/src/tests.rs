@@ -3826,3 +3826,21 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert_eq!(sclip.track_index, 1);
     assert!((sclip.transform.scale_x - 38.0).abs() < 0.01);
 }
+
+#[test]
+fn video_effect_catalog_covers_all_video_categories() {
+    for &child in capcut_core::editor::EffectsTreeGroup::VideoEffects.children() {
+        let items = crate::video_effects_for_category(child);
+        assert!(
+            !items.is_empty(),
+            "expected at least one video effect in category {:?}",
+            child
+        );
+    }
+    let trending = crate::video_effects_for_category(
+        capcut_core::editor::EffectsTreeChild::VideoTrending,
+    );
+    assert_eq!(trending[0].title, "Red Safelight");
+    assert!(trending[0].pro);
+    assert!(trending.iter().any(|s| s.title == "Gold Sparks"));
+}
