@@ -1222,7 +1222,7 @@ fn show_caption_text_tab(
         let mut style_changed = false;
         let mut transform_changed = false;
         let mut content_height = 0.0_f32;
-        let mut color_anchor_rect = Rect::NOTHING;
+        let mut color_anchors = [Rect::NOTHING; 5];
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
             ui.set_clip_rect(scroll_rect);
@@ -1517,35 +1517,23 @@ fn show_caption_text_tab(
             y += row_h + 16.0;
 
             // 6. `Color` row (active color swatch + `▾` dropdown + `< ◇ >` keyframes).
-            let color_cy = (y + row_h * 0.5).round();
-            cleartype_text.paint_left_center_w(
+            color_anchors[0] = paint_color_swatch_row_slot(
                 ui,
-                Pos2::new(left_x, color_cy),
+                left_x,
+                ctrl_x,
+                y,
+                "ed_cap_text_color",
                 "Color",
-                11.5,
-                CtWeight::Regular,
+                1,
+                cur_style.color_rgba,
+                scroll_rect,
+                cleartype_text,
                 lbl_fg,
                 panel_bg,
+                ctrl_fill,
+                ctrl_hover,
             );
-            let swatch_box = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(78.0, row_h));
-            let vis_swatch = swatch_box.intersect(scroll_rect);
-            if vis_swatch.is_positive() {
-                color_anchor_rect = swatch_box;
-                if paint_color_swatch_combo(
-                    ui,
-                    swatch_box,
-                    "ed_cap_text_color",
-                    cur_style.color_rgba,
-                    ctrl_fill,
-                    ctrl_hover,
-                ) {
-                    let open_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
-                    let cur_slot = ui.ctx().data(|d| d.get_temp::<u8>(open_id)).unwrap_or(0);
-                    let next_slot: u8 = if cur_slot == 1 { 0 } else { 1 };
-                    ui.ctx().data_mut(|d| d.insert_temp(open_id, next_slot));
-                }
-            }
-            paint_keyframe_cluster(ui, right_x, color_cy, "ed_cap_kf_color", false);
+            paint_keyframe_cluster(ui, right_x, (y + row_h * 0.5).round(), "ed_cap_kf_color", false);
             y += row_h + 16.0;
 
             // 7. `Character` & `Line` spacing row (compact side-by-side numeric boxes + `▲▼` steppers).
@@ -1873,6 +1861,150 @@ fn show_caption_text_tab(
                 y += 36.0;
             }
 
+            // 11. `[✓] Blend` section (`Opacity` slider + `%` box + stepper).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x37, 0x37, 0x37),
+            );
+            y += 10.0;
+            let blend_exp_id = egui::Id::NULL.with("ed_cap_blend_expanded");
+            let mut blend_expanded = ui.ctx().data(|d| d.get_temp::<bool>(blend_exp_id)).unwrap_or(true);
+            let blend_act = paint_collapsible_section_header(
+                ui,
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 22.0)),
+                "ed_cap_blend_hdr",
+                "Blend",
+                Some(cur_style.blend_enabled),
+                blend_expanded,
+                true,
+                cleartype_text,
+                panel_bg,
+            );
+            if blend_act.toggled_enable {
+                cur_style.blend_enabled = !cur_style.blend_enabled;
+                style_changed = true;
+            }
+            if blend_act.toggled_expand {
+                blend_expanded = !blend_expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(blend_exp_id, blend_expanded));
+            }
+            if blend_act.reset_clicked {
+                cur_style.reset_blend();
+                style_changed = true;
+            }
+            y += 26.0;
+            if blend_expanded {
+                let op_val = cur_style.opacity.round() as i32;
+                if let Some(new_op) = paint_slider_num_stepper_kf(
+                    ui,
+                    left_x,
+                    right_x,
+                    y,
+                    "ed_cap_blend_op",
+                    "Opacity",
+                    op_val,
+                    0,
+                    100,
+                    "%",
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    box_dark_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                ) {
+                    cur_style.opacity = new_op as f32;
+                    cur_style.blend_enabled = true;
+                    style_changed = true;
+                }
+                y += 42.0;
+            }
+
+            // 12. `[ ] Stroke` section (`Color` swatch + `Thickness` slider + stepper).
+            ui.painter().rect_filled(
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 1.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgb(0x37, 0x37, 0x37),
+            );
+            y += 10.0;
+            let stroke_exp_id = egui::Id::NULL.with("ed_cap_stroke_expanded");
+            let mut stroke_expanded = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(stroke_exp_id))
+                .unwrap_or(cur_style.stroke_enabled);
+            let stroke_act = paint_collapsible_section_header(
+                ui,
+                Rect::from_min_size(Pos2::new(left_x, y), Vec2::new(inner_w, 22.0)),
+                "ed_cap_stroke_hdr",
+                "Stroke",
+                Some(cur_style.stroke_enabled),
+                stroke_expanded,
+                true,
+                cleartype_text,
+                panel_bg,
+            );
+            if stroke_act.toggled_enable {
+                cur_style.stroke_enabled = !cur_style.stroke_enabled;
+                if cur_style.stroke_enabled {
+                    stroke_expanded = true;
+                    ui.ctx().data_mut(|d| d.insert_temp(stroke_exp_id, true));
+                }
+                style_changed = true;
+            }
+            if stroke_act.toggled_expand {
+                stroke_expanded = !stroke_expanded;
+                ui.ctx().data_mut(|d| d.insert_temp(stroke_exp_id, stroke_expanded));
+            }
+            if stroke_act.reset_clicked {
+                cur_style.reset_stroke();
+                style_changed = true;
+            }
+            y += 26.0;
+            if stroke_expanded {
+                color_anchors[1] = paint_color_swatch_row_slot(
+                    ui,
+                    left_x,
+                    ctrl_x,
+                    y,
+                    "ed_cap_stroke_color",
+                    "Color",
+                    2,
+                    cur_style.stroke_color_rgba,
+                    scroll_rect,
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                );
+                y += row_h + 14.0;
+                let th_val = cur_style.stroke_thickness.round() as i32;
+                if let Some(new_th) = paint_slider_num_stepper_kf(
+                    ui,
+                    left_x,
+                    right_x,
+                    y,
+                    "ed_cap_stroke_th",
+                    "Thickness",
+                    th_val,
+                    0,
+                    100,
+                    "",
+                    cleartype_text,
+                    lbl_fg,
+                    panel_bg,
+                    box_dark_bg,
+                    ctrl_fill,
+                    ctrl_hover,
+                ) {
+                    cur_style.stroke_thickness = new_th as f32;
+                    cur_style.stroke_enabled = true;
+                    style_changed = true;
+                }
+                y += 42.0;
+            }
+
             content_height = y - (scroll_rect.min.y - scroll_y);
         });
 
@@ -1922,22 +2054,46 @@ fn show_caption_text_tab(
         }
         ui.ctx().data_mut(|d| d.insert_temp(scroll_id, scroll_y));
 
-        // Handle active color palette popup (`slot 1 = Text Color`).
+        // Handle active color palette popup (`slot 1 = Text, 2 = Stroke, 3 = Bg, 4 = Glow, 5 = Shadow`).
         let color_pop_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
         let slot = ui.ctx().data(|d| d.get_temp::<u8>(color_pop_id)).unwrap_or(0);
-        if slot == 1 && color_anchor_rect.is_positive() {
-            let (picked, close_pop) = show_color_picker_popup(
-                ui,
-                color_anchor_rect,
-                cur_style.color_rgba,
-                cleartype_text,
-            );
-            if let Some(rgba) = picked {
-                cur_style.color_rgba = rgba;
-                style_changed = true;
-            }
-            if close_pop {
-                ui.ctx().data_mut(|d| d.insert_temp(color_pop_id, 0_u8));
+        if (1..=5).contains(&slot) {
+            let anchor = color_anchors[(slot - 1) as usize];
+            if anchor.is_positive() {
+                let current_rgba = match slot {
+                    1 => cur_style.color_rgba,
+                    2 => cur_style.stroke_color_rgba,
+                    3 => cur_style.background_color_rgba,
+                    4 => cur_style.glow_color_rgba,
+                    _ => cur_style.shadow_color_rgba,
+                };
+                let (picked, close_pop) =
+                    show_color_picker_popup(ui, anchor, current_rgba, cleartype_text);
+                if let Some(rgba) = picked {
+                    match slot {
+                        1 => cur_style.color_rgba = rgba,
+                        2 => {
+                            cur_style.stroke_color_rgba = rgba;
+                            cur_style.stroke_enabled = true;
+                        }
+                        3 => {
+                            cur_style.background_color_rgba = rgba;
+                            cur_style.background_enabled = true;
+                        }
+                        4 => {
+                            cur_style.glow_color_rgba = rgba;
+                            cur_style.glow_enabled = true;
+                        }
+                        _ => {
+                            cur_style.shadow_color_rgba = rgba;
+                            cur_style.shadow_enabled = true;
+                        }
+                    }
+                    style_changed = true;
+                }
+                if close_pop {
+                    ui.ctx().data_mut(|d| d.insert_temp(color_pop_id, 0_u8));
+                }
             }
         }
 
@@ -3757,6 +3913,48 @@ fn paint_canvas_snap_bar(
         }
     }
     picked
+}
+
+/// Paints a labeled color swatch combo row and returns its anchor `Rect` if visible in `clip_bounds`.
+#[allow(clippy::too_many_arguments)]
+fn paint_color_swatch_row_slot(
+    ui: &mut egui::Ui,
+    left_x: f32,
+    ctrl_x: f32,
+    y: f32,
+    id_salt: &str,
+    label: &str,
+    slot_id: u8,
+    rgba: [u8; 4],
+    clip_bounds: Rect,
+    cleartype_text: &mut ClearTypeTextCache,
+    lbl_fg: Color32,
+    panel_bg: Color32,
+    ctrl_fill: Color32,
+    ctrl_hover: Color32,
+) -> Rect {
+    let row_h = 22.0;
+    let cy = (y + row_h * 0.5).round();
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(left_x, cy),
+        label,
+        11.5,
+        CtWeight::Regular,
+        lbl_fg,
+        panel_bg,
+    );
+    let swatch_box = Rect::from_min_size(Pos2::new(ctrl_x, y), Vec2::new(78.0, row_h));
+    if !swatch_box.intersect(clip_bounds).is_positive() {
+        return Rect::NOTHING;
+    }
+    if paint_color_swatch_combo(ui, swatch_box, id_salt, rgba, ctrl_fill, ctrl_hover) {
+        let open_id = egui::Id::NULL.with("ed_cap_color_pop_slot");
+        let cur_slot = ui.ctx().data(|d| d.get_temp::<u8>(open_id)).unwrap_or(0);
+        let next_slot: u8 = if cur_slot == slot_id { 0 } else { slot_id };
+        ui.ctx().data_mut(|d| d.insert_temp(open_id, next_slot));
+    }
+    swatch_box
 }
 
 fn format_mm_ss(secs: f64) -> String {
