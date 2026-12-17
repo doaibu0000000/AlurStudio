@@ -739,3 +739,222 @@ impl AudioTreeSelection {
         }
     }
 }
+
+/// Top-level items inside the CapCut 10.0 `Stickers` left navigation tree (`f_002`..`f_073`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StickerTreeGroup {
+    Yours = 0,
+    Stickers = 1,
+    Shapes = 2,
+    Giphy = 3,
+}
+
+impl StickerTreeGroup {
+    pub const ALL: [Self; 4] = [Self::Yours, Self::Stickers, Self::Shapes, Self::Giphy];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Yours => "Yours",
+            Self::Stickers => "Stickers",
+            Self::Shapes => "Shapes",
+            Self::Giphy => "GIPHY",
+        }
+    }
+
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        !self.children().is_empty()
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [StickerTreeChild] {
+        match self {
+            Self::Yours => &[StickerTreeChild::Favorites, StickerTreeChild::BrandStickers],
+            Self::Stickers => &[
+                StickerTreeChild::StickersAiGenerated,
+                StickerTreeChild::StickersTrending,
+                StickerTreeChild::StickersChristmas,
+                StickerTreeChild::StickersVisionBoard,
+                StickerTreeChild::StickersMaltese,
+                StickerTreeChild::StickersButterbear,
+                StickerTreeChild::StickersAnimalMeme,
+                StickerTreeChild::StickersNew,
+                StickerTreeChild::StickersClassic,
+                StickerTreeChild::StickersSummer,
+                StickerTreeChild::StickersIcons,
+                StickerTreeChild::StickersCoverUps,
+                StickerTreeChild::StickersSymbol,
+                StickerTreeChild::StickersBDuck,
+                StickerTreeChild::StickersEmoji,
+                StickerTreeChild::StickersLove,
+                StickerTreeChild::StickersHits,
+                StickerTreeChild::StickersBookmark,
+                StickerTreeChild::StickersFrame,
+                StickerTreeChild::StickersAnimal,
+                StickerTreeChild::StickersGaming,
+                StickerTreeChild::StickersRibbon,
+                StickerTreeChild::StickersMusicFestival,
+                StickerTreeChild::StickersVibes,
+                StickerTreeChild::StickersAlphabet,
+                StickerTreeChild::StickersBubble,
+                StickerTreeChild::StickersMemo,
+                StickerTreeChild::StickersFood,
+                StickerTreeChild::StickersBirthday,
+                StickerTreeChild::StickersScroll,
+                StickerTreeChild::StickersSoccer,
+                StickerTreeChild::StickersSale,
+                StickerTreeChild::StickersRobot,
+                StickerTreeChild::StickersPixelatedStyle,
+                StickerTreeChild::StickersWeather,
+            ],
+            Self::Shapes => &[],
+            Self::Giphy => &[StickerTreeChild::GiphyGifs, StickerTreeChild::GiphyStickers],
+        }
+    }
+}
+
+/// Sub-category leaf entries inside expandable `StickerTreeGroup` sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StickerTreeChild {
+    Favorites,
+    BrandStickers,
+    StickersAiGenerated,
+    StickersTrending,
+    StickersChristmas,
+    StickersVisionBoard,
+    StickersMaltese,
+    StickersButterbear,
+    StickersAnimalMeme,
+    StickersNew,
+    StickersClassic,
+    StickersSummer,
+    StickersIcons,
+    StickersCoverUps,
+    StickersSymbol,
+    StickersBDuck,
+    StickersEmoji,
+    StickersLove,
+    StickersHits,
+    StickersBookmark,
+    StickersFrame,
+    StickersAnimal,
+    StickersGaming,
+    StickersRibbon,
+    StickersMusicFestival,
+    StickersVibes,
+    StickersAlphabet,
+    StickersBubble,
+    StickersMemo,
+    StickersFood,
+    StickersBirthday,
+    StickersScroll,
+    StickersSoccer,
+    StickersSale,
+    StickersRobot,
+    StickersPixelatedStyle,
+    StickersWeather,
+    GiphyGifs,
+    GiphyStickers,
+}
+
+impl StickerTreeChild {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::BrandStickers => "Brand stickers",
+            Self::StickersAiGenerated => "AI generated",
+            Self::StickersTrending => "Trending",
+            Self::StickersChristmas => "Christmas",
+            Self::StickersVisionBoard => "Vision Board",
+            Self::StickersMaltese => "Maltese",
+            Self::StickersButterbear => "Butterbear",
+            Self::StickersAnimalMeme => "Animal Meme",
+            Self::StickersNew => "NEW",
+            Self::StickersClassic => "Classic",
+            Self::StickersSummer => "Summer",
+            Self::StickersIcons => "Icons",
+            Self::StickersCoverUps => "Cover-ups",
+            Self::StickersSymbol => "Symbol",
+            Self::StickersBDuck => "B.Duck",
+            Self::StickersEmoji => "Emoji",
+            Self::StickersLove => "Love",
+            Self::StickersHits => "Hits",
+            Self::StickersBookmark => "Bookmark",
+            Self::StickersFrame => "Frame",
+            Self::StickersAnimal => "Animal",
+            Self::StickersGaming => "Gaming",
+            Self::StickersRibbon => "Ribbon",
+            Self::StickersMusicFestival => "Music Festival",
+            Self::StickersVibes => "Vibes",
+            Self::StickersAlphabet => "Alphabet",
+            Self::StickersBubble => "Bubble",
+            Self::StickersMemo => "Memo",
+            Self::StickersFood => "Food",
+            Self::StickersBirthday => "Birthday",
+            Self::StickersScroll => "Scroll",
+            Self::StickersSoccer => "Soccer",
+            Self::StickersSale => "Sale",
+            Self::StickersRobot => "Robot",
+            Self::StickersPixelatedStyle => "Pixelated Style",
+            Self::StickersWeather => "Weather",
+            Self::GiphyGifs => "GIFs",
+            Self::GiphyStickers => "Stickers",
+        }
+    }
+
+    /// Optional CapCut category accent badge (`("NEW", rgb)` or crisp themed color dot).
+    #[must_use]
+    pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
+        match self {
+            Self::StickersChristmas => Some([72, 198, 92]),
+            Self::StickersVisionBoard => Some([232, 118, 152]),
+            Self::StickersAnimalMeme => Some([244, 166, 72]),
+            Self::StickersNew => Some([0, 196, 224]),
+            Self::StickersClassic => Some([216, 216, 224]),
+            Self::StickersSummer => Some([246, 98, 92]),
+            Self::StickersIcons => Some([108, 164, 244]),
+            Self::StickersCoverUps => Some([236, 134, 62]),
+            Self::StickersLove => Some([242, 102, 156]),
+            Self::StickersHits => Some([248, 128, 56]),
+            Self::StickersGaming => Some([144, 118, 240]),
+            Self::StickersRibbon => Some([242, 84, 114]),
+            Self::StickersBirthday => Some([246, 194, 84]),
+            Self::StickersPixelatedStyle => Some([162, 118, 244]),
+            Self::StickersWeather => Some([244, 202, 82]),
+            _ => None,
+        }
+    }
+}
+
+/// Active selection inside the Editor `Stickers` left navigation tree (`f_002` default `Stickers > Trending`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StickerTreeSelection {
+    GroupChild(StickerTreeGroup, StickerTreeChild),
+    Shapes,
+}
+
+impl Default for StickerTreeSelection {
+    fn default() -> Self {
+        Self::GroupChild(StickerTreeGroup::Stickers, StickerTreeChild::StickersTrending)
+    }
+}
+
+impl StickerTreeSelection {
+    #[must_use]
+    pub const fn group(self) -> StickerTreeGroup {
+        match self {
+            Self::GroupChild(group, _) => group,
+            Self::Shapes => StickerTreeGroup::Shapes,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::GroupChild(_, child) => child.label(),
+            Self::Shapes => "Shapes",
+        }
+    }
+}
