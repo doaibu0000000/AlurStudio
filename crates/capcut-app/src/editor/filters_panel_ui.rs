@@ -18,8 +18,8 @@ use super::media_import;
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_panel_search_box,
-    update_grid_scroll,
+    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
+    paint_panel_search_box, update_grid_scroll, update_left_tree_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -57,17 +57,12 @@ pub(super) fn show_filters_left_tree(
             tree_row_count += g.children().len();
         }
     }
-    let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0 + 8.0;
-    let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
-    if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.1 {
-            ui_state.filter_tree_scroll_y =
-                (ui_state.filter_tree_scroll_y - dy).clamp(0.0, tree_max_scroll);
-        }
-    } else {
-        ui_state.filter_tree_scroll_y = ui_state.filter_tree_scroll_y.clamp(0.0, tree_max_scroll);
-    }
+    let (tree_content_h, tree_max_scroll) = update_left_tree_scroll(
+        ui,
+        tree_rect,
+        tree_row_count,
+        &mut ui_state.filter_tree_scroll_y,
+    );
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
@@ -261,18 +256,13 @@ pub(super) fn show_filters_left_tree(
             }
         }
 
-        if tree_max_scroll > 0.0 {
-            let track_h = (tree_rect.height() - 16.0).max(20.0);
-            let thumb_h = (track_h * (tree_rect.height() / tree_content_h)).max(20.0);
-            let ratio = ui_state.filter_tree_scroll_y / tree_max_scroll;
-            let ty = tree_rect.min.y + 8.0 + (track_h - thumb_h) * ratio;
-            let sb = Rect::from_min_size(
-                Pos2::new(tree_rect.max.x - 4.0, ty),
-                Vec2::new(2.5, thumb_h),
-            );
-            ui.painter()
-                .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
-        }
+        paint_left_tree_scrollbar(
+            ui,
+            tree_rect,
+            tree_content_h,
+            tree_max_scroll,
+            ui_state.filter_tree_scroll_y,
+        );
     });
 }
 
