@@ -34,6 +34,8 @@ pub(super) struct TextYoursUiState {
     pub filter_popup_open: bool,
     pub scroll_y: f32,
     pub gallery_scroll_y: f32,
+    pub presets_scroll_y: f32,
+    pub presets_refresh_count: u32,
 }
 
 /// Temp storage ID for `TextYoursUiState` (used by editor & deterministic UI tests).
@@ -852,5 +854,312 @@ pub(super) fn show_text_left_effects_or_template_panel(
     if yst.filter_popup_open {
         paint_favorites_filter_popup(ui.ctx(), flt_r, &mut yst, cleartype_text);
     }
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
+}
+
+/// Paints a CapCut circular sync/refresh arrow icon (`↻`) centered at `c`.
+pub(super) fn paint_refresh_circle_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let r = 6.2_f32;
+    let st = Stroke::new(1.4, col);
+    for (start_deg, end_deg) in [(25.0_f32, 165.0_f32), (205.0_f32, 345.0_f32)] {
+        let mut pts = Vec::with_capacity(8);
+        for step in 0..=6 {
+            let deg = start_deg + (end_deg - start_deg) * (step as f32) / 6.0;
+            let rad = deg.to_radians();
+            pts.push(Pos2::new(c.x + r * rad.cos(), c.y + r * rad.sin()));
+        }
+        for pair in pts.windows(2) {
+            painter.line_segment([pair[0], pair[1]], st);
+        }
+    }
+    // Two directional arrow tips matching `pre_001.png` / `ai_font_001.png`.
+    painter.line_segment([Pos2::new(c.x + 4.5, c.y - 2.0), Pos2::new(c.x + 6.8, c.y - 4.2)], st);
+    painter.line_segment([Pos2::new(c.x + 6.8, c.y - 4.2), Pos2::new(c.x + 4.0, c.y - 5.2)], st);
+    painter.line_segment([Pos2::new(c.x - 4.5, c.y + 2.0), Pos2::new(c.x - 6.8, c.y + 4.2)], st);
+    painter.line_segment([Pos2::new(c.x - 6.8, c.y + 4.2), Pos2::new(c.x - 4.0, c.y + 5.2)], st);
+}
+
+fn paint_brand_hex_settings_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let r = 6.8_f32;
+    let st = Stroke::new(1.4, col);
+    let mut hex = Vec::with_capacity(6);
+    for i in 0..6 {
+        let ang = ((i as f32) * 60.0 - 30.0).to_radians();
+        hex.push(Pos2::new(c.x + r * ang.cos(), c.y + r * ang.sin()));
+    }
+    for i in 0..6 {
+        painter.line_segment([hex[i], hex[(i + 1) % 6]], st);
+    }
+    painter.circle_stroke(c, 2.2, st);
+}
+
+fn apply_brand_preset_to_clip(clip: &mut CaptionClip, bp: &::timeline::BrandTextPreset, set_sample: bool) {
+    if set_sample {
+        clip.text = bp.sample_text.clone();
+    }
+    let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
+    st.font_size = f32::from(bp.font_size);
+    st.bold = bp.bold;
+    st.color_rgba = bp.fill_rgba;
+    st.stroke_enabled = false;
+    st.background_enabled = false;
+}
+
+/// Renders CapCut 10.0 `Text > Yours > Presets` (`My presets` + Brand space `brand_text_1` / `brand_text_2`,
+/// top-right `[↻] | [⏣]` utility controls matching `pre_001.png` & `pre_002.png`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_text_yours_presets_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let st_id = text_yours_ui_state_id();
+    let mut yst = ui
+        .ctx()
+        .data(|d| d.get_temp::<TextYoursUiState>(st_id))
+        .unwrap_or_default();
+
+    let presets = state.text_presets.clone();
+    let brand_presets = state.brand_text_presets.clone();
+    let card_w = 86.0_f32;
+    let gap = 12.0_f32;
+    let left_start = (content_rect.min.x + 13.0).round();
+    let right_x = (content_rect.max.x - 14.0).round();
+    let avail_w = (content_rect.max.x - 12.0 - left_start).max(card_w);
+    let cols = (((avail_w + gap) / (card_w + gap)).floor() as usize).max(1);
+    let card_bg = Color32::from_rgb(0x3B, 0x3B, 0x3B);
+
+    // Top-right `[↻ Refresh] | [⏣ Brand Kit Settings]` utility cluster.
+    let top_row_y = (content_rect.min.y + 10.0).round();
+    let gear_r = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), top_row_y), Vec2::splat(20.0));
+    let div_x = (gear_r.min.x - 8.0).round();
+    let ref_r = Rect::from_min_size(Pos2::new((div_x - 26.0).round(), top_row_y), Vec2::splat(20.0));
+
+    let ref_resp = ui.interact(ref_r, egui::Id::NULL.with("ed_txt_presets_refresh_btn"), Sense::click());
+    let gear_resp = ui.interact(gear_r, egui::Id::NULL.with("ed_txt_presets_brand_gear_btn"), Sense::click());
+    if ref_resp.hovered() || gear_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    paint_refresh_circle_glyph(
+        ui.painter(),
+        ref_r.center(),
+        if ref_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xBC, 0xBC, 0xC6) },
+    );
+    ui.painter().line_segment(
+        [Pos2::new(div_x, top_row_y + 4.0), Pos2::new(div_x, top_row_y + 16.0)],
+        Stroke::new(1.0, Color32::from_rgb(0x40, 0x40, 0x46)),
+    );
+    paint_brand_hex_settings_glyph(
+        ui.painter(),
+        gear_r.center(),
+        if gear_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xBC, 0xBC, 0xC6) },
+    );
+    if ref_resp.clicked() {
+        yst.presets_refresh_count += 1;
+        ui_state.show_toast("Presets synced", now);
+    }
+    if gear_resp.clicked() {
+        ui_state.show_toast("Manage brand assets in \"Brand kit\".", now);
+    }
+
+    let brand_rows = brand_presets.len().div_ceil(cols);
+    let my_rows = presets.len().div_ceil(cols);
+    let total_h = if presets.is_empty() {
+        36.0 + (brand_rows as f32) * (card_w + 28.0) + 12.0
+    } else {
+        12.0 + (my_rows as f32) * (card_w + gap) + 36.0 + (brand_rows as f32) * (card_w + 28.0) + 12.0
+    };
+    update_grid_scroll(ui, content_rect, total_h, &mut yst.presets_scroll_y);
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+        ui.set_clip_rect(content_rect);
+        let mut cursor_y = (content_rect.min.y + 12.0 - yst.presets_scroll_y).round();
+
+        // 1. User-saved `My presets` cards (starts directly at `(min.x + 13, min.y + 12)` when present).
+        if !presets.is_empty() {
+            for (idx, preset) in presets.iter().enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                let cr = Rect::from_min_size(
+                    Pos2::new(
+                        (left_start + (col as f32) * (card_w + gap)).round(),
+                        (cursor_y + (row as f32) * (card_w + gap)).round(),
+                    ),
+                    Vec2::splat(card_w),
+                );
+                let add_r = Rect::from_min_size(
+                    Pos2::new((cr.max.x - 4.0 - 18.0).round(), (cr.max.y - 4.0 - 18.0).round()),
+                    Vec2::splat(18.0),
+                );
+                let card_resp = ui.interact(cr.intersect(content_rect), egui::Id::NULL.with(("ed_txt_my_preset_card", idx)), Sense::click());
+                let add_resp = ui.interact(add_r.intersect(content_rect), egui::Id::NULL.with(("ed_txt_my_preset_add", idx)), Sense::click());
+                let hovered = card_resp.hovered() || add_resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                ui.painter().rect_filled(cr, CornerRadius::same(8), card_bg);
+                if hovered {
+                    ui.painter().rect_stroke(cr, CornerRadius::same(8), Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
+                }
+                let preview_center = Pos2::new(cr.center().x.round(), (cr.center().y - 6.0).round());
+                if let Some(b_spec) = preset.style.bubble_style_index.and_then(|i| ::timeline::TEXT_BUBBLE_PRESETS.get(i)) {
+                    super::text_bubble_ui::paint_bubble_shape(
+                        ui.painter(),
+                        Rect::from_center_size(preview_center, Vec2::new(card_w - 22.0, 28.0)),
+                        b_spec,
+                        0.0,
+                        preview_center,
+                        1.0,
+                    );
+                }
+                if let Some(fx_spec) = preset.style.text_effect_index.and_then(|i| TEXT_EFFECT_PRESETS.get(i)) {
+                    let plan = super::text_effects_ui::text_effect_render_plan(fx_spec, 0.72, 1.0);
+                    let font = FontId::new(14.5, FontFamily::Proportional);
+                    super::text_effects_ui::paint_centered_text_with_effect_plan(
+                        ui.painter(),
+                        preview_center,
+                        Vec2::new(22.0, 10.0),
+                        &font,
+                        "Text",
+                        &plan,
+                    );
+                } else {
+                    let [tr, tg, tb, ta] = preset.style.color_rgba;
+                    cleartype_text.paint_center_w(
+                        ui,
+                        preview_center,
+                        "Text",
+                        13.0,
+                        if preset.style.bold { CtWeight::SemiBold } else { CtWeight::Regular },
+                        Color32::from_rgba_unmultiplied(tr, tg, tb, ta),
+                        card_bg,
+                    );
+                }
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(cr.center().x.round(), (cr.max.y - 16.0).round()),
+                    &preset.name,
+                    10.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xB8, 0xB8, 0xC2),
+                    card_bg,
+                );
+                if hovered {
+                    let btn_fill = if add_resp.hovered() {
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().circle_filled(add_r.center(), 9.0, btn_fill);
+                    ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+                }
+                if add_resp.clicked() || card_resp.double_clicked() {
+                    if state.add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS).is_some() {
+                        if let Some(clip) = state.selected_text_clip_mut() {
+                            clip.text_style = Some(preset.style.clone());
+                        }
+                        state.auto_saved_time = Some(media_import::local_time_hms());
+                        ui_state.reset_player_cache();
+                        ui_state.show_toast(format!("Added preset \"{}\" to track", preset.name), now);
+                    }
+                } else if card_resp.clicked() {
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        clip.text_style = Some(preset.style.clone());
+                        ui_state.reset_player_cache();
+                        ui_state.show_toast(format!("Applied preset \"{}\"", preset.name), now);
+                    }
+                }
+            }
+            cursor_y += (my_rows as f32) * (card_w + gap) + 12.0;
+        }
+
+        // 2. Brand Space section (`<brand_space_name>` + `brand_text_1`, `brand_text_2`, matching `pre_001.png`).
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(left_start, cursor_y + 8.0),
+            &state.brand_space_name,
+            11.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xE0, 0xE0, 0xE8),
+            panel_bg,
+        );
+        cursor_y += 28.0;
+        for (bidx, bp) in brand_presets.iter().enumerate() {
+            let col = bidx % cols;
+            let row = bidx / cols;
+            let cr = Rect::from_min_size(
+                Pos2::new(
+                    (left_start + (col as f32) * (card_w + gap)).round(),
+                    (cursor_y + (row as f32) * (card_w + 28.0)).round(),
+                ),
+                Vec2::splat(card_w),
+            );
+            let add_r = Rect::from_min_size(
+                Pos2::new((cr.max.x - 22.0).round(), (cr.max.y - 22.0).round()),
+                Vec2::splat(18.0),
+            );
+            let c_resp = ui.interact(cr.intersect(content_rect), egui::Id::NULL.with(("ed_txt_brand_preset", bidx)), Sense::click());
+            let a_resp = ui.interact(add_r.intersect(content_rect), egui::Id::NULL.with(("ed_txt_brand_add", bidx)), Sense::click());
+            let hovered = c_resp.hovered() || a_resp.hovered();
+            if hovered {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            ui.painter().rect_filled(cr, CornerRadius::same(8), card_bg);
+            if hovered {
+                ui.painter().rect_stroke(cr, CornerRadius::same(8), Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)), StrokeKind::Inside);
+            }
+            let [br, bg_c, bb, ba] = bp.fill_rgba;
+            cleartype_text.paint_center_w(
+                ui,
+                cr.center(),
+                &bp.sample_text,
+                10.5,
+                if bp.bold { CtWeight::SemiBold } else { CtWeight::Regular },
+                Color32::from_rgba_unmultiplied(br, bg_c, bb, ba),
+                card_bg,
+            );
+            if hovered {
+                let bfill = if a_resp.hovered() {
+                    rgb(EditorPalette::BRAND_CYAN_HOVER)
+                } else {
+                    rgb(EditorPalette::BRAND_CYAN)
+                };
+                ui.painter().circle_filled(add_r.center(), 9.0, bfill);
+                ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+            }
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(cr.min.x, cr.max.y + 10.0),
+                &bp.name,
+                10.5,
+                CtWeight::Regular,
+                Color32::from_rgb(0xB4, 0xB4, 0xBE),
+                panel_bg,
+            );
+            if a_resp.clicked() || c_resp.double_clicked() {
+                if state.add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS).is_some() {
+                    if let Some(clip) = state.selected_text_clip_mut() {
+                        apply_brand_preset_to_clip(clip, bp, true);
+                    }
+                    state.auto_saved_time = Some(media_import::local_time_hms());
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast(format!("Added brand preset \"{}\" to track", bp.name), now);
+                }
+            } else if c_resp.clicked() {
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    apply_brand_preset_to_clip(clip, bp, false);
+                    ui_state.reset_player_cache();
+                    ui_state.show_toast(format!("Applied brand preset \"{}\"", bp.name), now);
+                }
+            }
+        }
+    });
+
     ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }

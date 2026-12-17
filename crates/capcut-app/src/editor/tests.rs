@@ -16212,3 +16212,97 @@ fn capcut_10_text_left_effects_and_templates_star_into_yours_favorites() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(card0_min.x + 36.0, card0_min.y + 36.0));
     assert!(st.selected_text_clip().unwrap().effective_style(&st.caption_style).bold);
 }
+
+#[test]
+fn capcut_10_text_yours_presets_brand_space_and_refresh_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursPresets", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    st.active_media_tab = MediaMainTab::Text;
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::MyPresets);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let top_row_y = (content_min_y + 10.0).round();
+    let gear_min_x = (right_x - 20.0).round();
+    let div_x = (gear_min_x - 8.0).round();
+    let ref_min_x = (div_x - 26.0).round();
+
+    // 1. Click `[↻ Refresh]` button -> increments `presets_refresh_count` & emits toast.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(ref_min_x + 10.0, top_row_y + 10.0));
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .presets_refresh_count,
+        1
+    );
+
+    // 2. Click `brand_text_1` card (`left_start = content_min_x + 13`, `cards_top = content_min_y + 12 + 28`) -> applies bold size 22.
+    let card0_pos = Pos2::new((content_min_x + 13.0).round() + 36.0, (content_min_y + 12.0 + 28.0).round() + 36.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, card0_pos);
+    let style = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert!(style.bold);
+    assert!((style.font_size - 22.0).abs() < 1e-5);
+}
