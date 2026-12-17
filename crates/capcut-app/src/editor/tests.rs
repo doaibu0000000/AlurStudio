@@ -20574,3 +20574,112 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         Some("Latte Flash")
     );
 }
+
+#[test]
+fn capcut_10_templates_left_tree_navigation_and_badges_work() {
+    use capcut_core::editor::{TemplateTreeChild, TemplateTreeGroup, TemplateTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TplNav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Templates;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(
+        st.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::ForYou)
+    );
+    assert!(!st.is_template_group_expanded(TemplateTreeGroup::Yours));
+    assert!(st.is_template_group_expanded(TemplateTreeGroup::Templates));
+
+    let tab_bar_h = 51.0_f32;
+    let tree_x = panel_rect.min.x + 1.0 + 48.0;
+    let tree_top = panel_rect.min.y + tab_bar_h + 15.0;
+
+    // Row 0 -> Yours; row 3 -> `Spark`; row 4 -> `Seedance 2.0`.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(tree_x, tree_top + 12.0),
+    );
+    assert_eq!(st.selected_template_nav, TemplateTreeSelection::Yours);
+    assert!(st.is_template_group_expanded(TemplateTreeGroup::Yours));
+
+    st.select_template_child(TemplateTreeChild::ForYou);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(tree_x, tree_top + 4.0 * 32.0 + 12.0),
+    );
+    assert_eq!(
+        st.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::Seedance2)
+    );
+}
