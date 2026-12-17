@@ -42,6 +42,15 @@ pub(super) enum AudioFavoritesSubTab {
     TikTokSounds,
 }
 
+/// Filter & scroll state shared by Music and Sound effects catalog browsers.
+#[derive(Clone, Default)]
+pub(super) struct AudioCatalogFilterState {
+    pub search: String,
+    pub commercial_only: bool,
+    pub filter_open: bool,
+    pub scroll_y: f32,
+}
+
 /// Persistent ephemeral UI state for CapCut 10.0 Panel 1 `Audio` tab.
 #[derive(Clone, Default)]
 pub(super) struct AudioLibraryUiState {
@@ -50,10 +59,8 @@ pub(super) struct AudioLibraryUiState {
     pub filter_popup_open: bool,
     pub fav_scroll_y: f32,
     pub tiktok_refresh_count: u32,
-    pub music_search: String,
-    pub music_commercial_only: bool,
-    pub music_filter_open: bool,
-    pub music_scroll_y: f32,
+    pub music_browser: AudioCatalogFilterState,
+    pub sfx_browser: AudioCatalogFilterState,
     pub import_scroll_y: f32,
     pub brand_music_refresh_count: u32,
     pub no_access_modal_open: bool,
@@ -561,9 +568,25 @@ pub(super) fn show_audio_panel_content(
             );
         }
         AudioTreeSelection::GroupChild(AudioTreeGroup::Music, child) => {
-            show_audio_music_panel(
+            show_audio_catalog_panel(
                 ui,
                 content_rect,
+                AudioLibraryKind::Music,
+                child,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
+        AudioTreeSelection::GroupChild(AudioTreeGroup::SoundEffects, child) => {
+            show_audio_catalog_panel(
+                ui,
+                content_rect,
+                AudioLibraryKind::SoundEffect,
                 child,
                 state,
                 ui_state,
@@ -824,9 +847,10 @@ fn show_audio_import_panel(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show_audio_music_panel(
+fn show_audio_catalog_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    kind: AudioLibraryKind,
     child: AudioTreeChild,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -846,14 +870,33 @@ fn show_audio_music_panel(
         .ctx()
         .data(|d| d.get_temp::<AudioLibraryUiState>(st_id))
         .unwrap_or_default();
+    let playing_id = ast.preview_playing_id.clone();
+
+    let (hint_text, empty_msg, salt_prefix, browser) = match kind {
+        AudioLibraryKind::Music => (
+            "People are searching power arabic israyanibeni",
+            "No matching music tracks found",
+            "ed_aud_music",
+            &mut ast.music_browser,
+        ),
+        AudioLibraryKind::SoundEffect => (
+            "People are searching typing",
+            "No matching sound effects found",
+            "ed_aud_sfx",
+            &mut ast.sfx_browser,
+        ),
+    };
 
     let flt_r = paint_commercial_filter_button_with_flag(
         ui,
         right_x,
         top_y,
-        ast.music_commercial_only,
-        &mut ast.music_filter_open,
-        "ed_aud_music_filter_btn",
+        browser.commercial_only,
+        &mut browser.filter_open,
+        match kind {
+            AudioLibraryKind::Music => "ed_aud_music_filter_btn",
+            AudioLibraryKind::SoundEffect => "ed_aud_sfx_filter_btn",
+        },
     );
 
     let search_r = Rect::from_min_max(
@@ -877,7 +920,7 @@ fn show_audio_music_panel(
         uv,
         Color32::from_rgb(0x64, 0x64, 0x6A),
     );
-    let is_empty = ast.music_search.is_empty();
+    let is_empty = browser.search.is_empty();
     let clear_r = Rect::from_min_size(
         Pos2::new((search_r.max.x - 20.0).round(), (search_r.min.y + 4.0).round()),
         Vec2::splat(16.0),
@@ -892,7 +935,7 @@ fn show_audio_music_panel(
         let hint = fit_label_ellipsis(
             ui,
             cleartype_text,
-            "People are searching power arabic israyanibeni",
+            hint_text,
             10.5,
             CtWeight::Regular,
             Color32::from_rgb(0x74, 0x76, 0x74),
@@ -923,34 +966,48 @@ fn show_audio_music_panel(
         *ui.visuals_mut() = visuals;
         ui.add_sized(
             edit_r.size(),
-            egui::TextEdit::singleline(&mut ast.music_search)
-                .id_salt("ed_aud_music_search_input")
+            egui::TextEdit::singleline(&mut browser.search)
+                .id_salt((salt_prefix, "search_input"))
                 .font(FontId::new(11.0, FontFamily::Proportional))
                 .text_color(Color32::WHITE)
                 .frame(egui::Frame::NONE),
         );
     });
     if !is_empty {
-        let clr_resp = ui.interact(clear_r, egui::Id::NULL.with("ed_aud_music_search_clear"), Sense::click());
+        let clr_resp = ui.interact(
+            clear_r,
+            egui::Id::NULL.with((salt_prefix, "search_clear")),
+            Sense::click(),
+        );
         if clr_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let cc = clear_r.center();
         let cst = Stroke::new(
             1.4,
-            if clr_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0x88, 0x88, 0x92) },
+            if clr_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0x88, 0x88, 0x92)
+            },
         );
-        ui.painter().line_segment([Pos2::new(cc.x - 3.5, cc.y - 3.5), Pos2::new(cc.x + 3.5, cc.y + 3.5)], cst);
-        ui.painter().line_segment([Pos2::new(cc.x + 3.5, cc.y - 3.5), Pos2::new(cc.x - 3.5, cc.y + 3.5)], cst);
+        ui.painter().line_segment(
+            [Pos2::new(cc.x - 3.5, cc.y - 3.5), Pos2::new(cc.x + 3.5, cc.y + 3.5)],
+            cst,
+        );
+        ui.painter().line_segment(
+            [Pos2::new(cc.x + 3.5, cc.y - 3.5), Pos2::new(cc.x - 3.5, cc.y + 3.5)],
+            cst,
+        );
         if clr_resp.clicked() {
-            ast.music_search.clear();
+            browser.search.clear();
         }
     }
 
-    let heading = if ast.music_search.trim().is_empty() {
+    let heading = if browser.search.trim().is_empty() {
         child.label().to_owned()
     } else {
-        format!("Results ({})", ast.music_search.trim())
+        format!("Results ({})", browser.search.trim())
     };
     cleartype_text.paint_left_center_w(
         ui,
@@ -962,12 +1019,7 @@ fn show_audio_music_panel(
         panel_bg,
     );
 
-    let items = filter_audio_catalog(
-        AudioLibraryKind::Music,
-        Some(child),
-        &ast.music_search,
-        ast.music_commercial_only,
-    );
+    let items = filter_audio_catalog(kind, Some(child), &browser.search, browser.commercial_only);
     let body_r = Rect::from_min_max(
         Pos2::new(left_x, (top_y + 52.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
@@ -976,7 +1028,7 @@ fn show_audio_music_panel(
         cleartype_text.paint_center_w(
             ui,
             body_r.center(),
-            "No matching music tracks found",
+            empty_msg,
             11.0,
             CtWeight::Regular,
             rgb(EditorPalette::TEXT_MUTED),
@@ -994,20 +1046,26 @@ fn show_audio_music_panel(
             panel_bg,
             uv,
             now,
-            &mut ast.music_scroll_y,
-            ast.preview_playing_id.as_deref(),
-            "ed_aud_music_row",
+            &mut browser.scroll_y,
+            playing_id.as_deref(),
+            match kind {
+                AudioLibraryKind::Music => "ed_aud_music_row",
+                AudioLibraryKind::SoundEffect => "ed_aud_sfx_row",
+            },
         );
     }
 
-    if ast.music_filter_open {
+    if browser.filter_open {
         paint_commercial_filter_popup(
             ui.ctx(),
             flt_r,
-            &mut ast.music_commercial_only,
-            &mut ast.music_filter_open,
+            &mut browser.commercial_only,
+            &mut browser.filter_open,
             cleartype_text,
-            "ed_aud_music_filter_popup",
+            match kind {
+                AudioLibraryKind::Music => "ed_aud_music_filter_popup",
+                AudioLibraryKind::SoundEffect => "ed_aud_sfx_filter_popup",
+            },
         );
     }
 
