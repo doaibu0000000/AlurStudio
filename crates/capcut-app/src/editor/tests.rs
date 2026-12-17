@@ -22161,3 +22161,67 @@ fn capcut_10_stickers_sticky_shapes_footer_and_accent_icons_work() {
     );
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
 }
+
+#[test]
+fn capcut_10_stickers_yours_brand_space_refresh_and_layout_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerBrandKit", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.brand_space_name = "doa ibu778 ruang".to_owned();
+    st.active_media_tab = MediaMainTab::Stickers;
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Yours,
+        capcut_core::editor::StickerTreeChild::BrandStickers,
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let mut step = |t: f64, events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    step(0.0, vec![]);
+    let content_min_y = panel_rect.min.y + 42.0;
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let ref_pos = Pos2::new(right_x - 44.0, content_min_y + 20.0);
+    step(0.1, vec![egui::Event::PointerMoved(ref_pos)]);
+    step(
+        0.11,
+        vec![
+            egui::Event::PointerMoved(ref_pos),
+            egui::Event::PointerButton {
+                pos: ref_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        0.12,
+        vec![
+            egui::Event::PointerMoved(ref_pos),
+            egui::Event::PointerButton {
+                pos: ref_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let sst = ctx.data(|d| {
+        d.get_temp::<super::stickers_panel_ui::StickersUiState>(
+            super::stickers_panel_ui::stickers_ui_state_id(),
+        )
+    });
+    assert!(sst.is_some_and(|s| s.brand_refresh_count == 1));
+}
