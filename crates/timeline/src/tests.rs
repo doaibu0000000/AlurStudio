@@ -4347,3 +4347,32 @@ fn full_template_catalog_covers_all_23_categories_and_filters_work() {
     assert_eq!(custom_hits.len(), 1);
     assert_eq!(custom_hits[0].id, "tpl_anime_miku_pop");
 }
+
+#[test]
+fn clip_active_template_spec_inherits_across_split_and_emits_badge() {
+    let mut ws = EditorWorkspaceState::new_project("TplClip", "C:/Drafts");
+    let mid = ws.add_imported_media(
+        "C:/Drafts/clip.mp4".to_owned(),
+        "clip.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        8.0,
+        1080,
+        1920,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let cid = ws.add_media_to_timeline(mid, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+    let clip = ws.timeline_clips.iter_mut().find(|c| c.id == cid).unwrap();
+    clip.meta.active_template = Some(ClipTemplateSpec {
+        template_id: "tpl_epic_transition".to_owned(),
+        title: "EPIC TRANSITION".to_owned(),
+        slot_index: 1,
+        total_slots: 6,
+        overlay_text: "EPIC TRANSITION".to_owned(),
+    });
+    assert!(clip.has_active_effects());
+    assert_eq!(clip.active_effect_badges(), vec!["EPIC TRANSITION"]);
+
+    let split_meta = clip.meta.clone_for_split();
+    assert_eq!(split_meta.active_template, clip.meta.active_template);
+}
