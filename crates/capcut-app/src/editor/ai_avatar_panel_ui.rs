@@ -278,6 +278,100 @@ fn paint_input_box(
     );
 }
 
+fn paint_ai_tool_header(
+    ui: &mut egui::Ui,
+    body: Rect,
+    title: &str,
+    subtitle: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) {
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, body.min.y + 12.0),
+        title,
+        12.5,
+        CtWeight::SemiBold,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, body.min.y + 32.0),
+        subtitle,
+        10.5,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_MUTED),
+        panel_bg,
+    );
+}
+
+fn paint_ai_primary_cta(
+    ui: &mut egui::Ui,
+    cta_r: Rect,
+    label: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    salt: &'static str,
+) -> bool {
+    let resp = ui.interact(cta_r, egui::Id::NULL.with(salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let cyan = if resp.hovered() {
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        rgb(EditorPalette::BRAND_CYAN)
+    };
+    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
+    cleartype_text.paint_center_w(
+        ui,
+        cta_r.center(),
+        label,
+        11.0,
+        CtWeight::Medium,
+        Color32::from_rgb(0x0B, 0x16, 0x18),
+        cyan,
+    );
+    resp.clicked()
+}
+
+fn paint_ai_checkbox_row(
+    ui: &mut egui::Ui,
+    row_r: Rect,
+    checked: &mut bool,
+    label: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    salt: &'static str,
+) {
+    let resp = ui.interact(row_r, egui::Id::NULL.with(salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        *checked = !*checked;
+    }
+    let chk_r = Rect::from_min_size(Pos2::new(row_r.min.x, row_r.center().y - 7.0), Vec2::splat(14.0));
+    ui.painter().rect_filled(
+        chk_r,
+        CornerRadius::same(3),
+        if *checked {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0x2A, 0x2A, 0x30)
+        },
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(chk_r.max.x + 8.0, row_r.center().y.round()),
+        label,
+        10.5,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_photo_to_avatar_view(
     ui: &mut egui::Ui,
@@ -289,22 +383,12 @@ fn show_photo_to_avatar_view(
     panel_bg: Color32,
     now: f64,
 ) {
-    cleartype_text.paint_left_center_w(
+    paint_ai_tool_header(
         ui,
-        Pos2::new(body.min.x, body.min.y + 12.0),
+        body,
         "Photo to avatar",
-        12.5,
-        CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(body.min.x, body.min.y + 32.0),
         "Make your photo talk or sing.",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
+        cleartype_text,
         panel_bg,
     );
 
@@ -358,32 +442,11 @@ fn show_photo_to_avatar_view(
         Pos2::new(body.min.x, (body.max.y - 32.0).max(pill_y + 38.0)),
         Vec2::new(body.width(), 30.0),
     );
-    let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_photo_create_cta"), Sense::click());
-    if cta_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let cyan = if cta_resp.hovered() {
-        rgb(EditorPalette::BRAND_CYAN_HOVER)
-    } else {
-        rgb(EditorPalette::BRAND_CYAN)
-    };
-    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
-    cleartype_text.paint_center_w(
-        ui,
-        cta_r.center(),
-        "Create photo avatar",
-        11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x0B, 0x16, 0x18),
-        cyan,
-    );
-    if cta_resp.clicked() {
-        let name = av_panel.photo_avatar_name.clone();
-        let path = av_panel.photo_path.clone();
+    if paint_ai_primary_cta(ui, cta_r, "Create photo avatar", cleartype_text, "ed_av_photo_create_cta") {
         let created_id = state.add_custom_ai_avatar(
-            name,
+            av_panel.photo_avatar_name.clone(),
             CustomAiAvatarSource::Photo,
-            path,
+            av_panel.photo_path.clone(),
             media_import::local_time_hms(),
         );
         ui_state.show_toast(
@@ -408,22 +471,12 @@ fn show_video_to_avatar_view(
     panel_bg: Color32,
     now: f64,
 ) {
-    cleartype_text.paint_left_center_w(
+    paint_ai_tool_header(
         ui,
-        Pos2::new(body.min.x, body.min.y + 12.0),
+        body,
         "Video to avatar",
-        12.5,
-        CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(body.min.x, body.min.y + 32.0),
         "Create your AI avatar with a 10s video.",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
+        cleartype_text,
         panel_bg,
     );
 
@@ -434,54 +487,23 @@ fn show_video_to_avatar_view(
     paint_input_box(ui, path_r, &mut av_panel.video_path, "ed_av_vid_path");
 
     let cons_r = Rect::from_min_size(Pos2::new(body.min.x, path_r.max.y + 12.0), Vec2::new(body.width(), 22.0));
-    let cresp = ui.interact(cons_r, egui::Id::NULL.with("ed_av_vid_consent"), Sense::click());
-    if cresp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if cresp.clicked() {
-        av_panel.video_consent_checked = !av_panel.video_consent_checked;
-    }
-    let chk_r = Rect::from_min_size(Pos2::new(cons_r.min.x, cons_r.center().y - 7.0), Vec2::splat(14.0));
-    let chk_bg = if av_panel.video_consent_checked {
-        rgb(EditorPalette::BRAND_CYAN)
-    } else {
-        Color32::from_rgb(0x2A, 0x2A, 0x30)
-    };
-    ui.painter().rect_filled(chk_r, CornerRadius::same(3), chk_bg);
-    cleartype_text.paint_left_center_w(
+    paint_ai_checkbox_row(
         ui,
-        Pos2::new(chk_r.max.x + 8.0, cons_r.center().y.round()),
+        cons_r,
+        &mut av_panel.video_consent_checked,
         "Authorize likeness calibration (10s clip)",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
+        cleartype_text,
         panel_bg,
+        "ed_av_vid_consent",
     );
 
     let cta_r = Rect::from_min_size(
         Pos2::new(body.min.x, (body.max.y - 32.0).max(cons_r.max.y + 16.0)),
         Vec2::new(body.width(), 30.0),
     );
-    let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_vid_create_cta"), Sense::click());
-    if cta_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let cyan = if cta_resp.hovered() {
-        rgb(EditorPalette::BRAND_CYAN_HOVER)
-    } else {
-        rgb(EditorPalette::BRAND_CYAN)
-    };
-    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
-    cleartype_text.paint_center_w(
-        ui,
-        cta_r.center(),
-        "Create video avatar",
-        11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x0B, 0x16, 0x18),
-        cyan,
-    );
-    if cta_resp.clicked() && av_panel.video_consent_checked {
+    if paint_ai_primary_cta(ui, cta_r, "Create video avatar", cleartype_text, "ed_av_vid_create_cta")
+        && av_panel.video_consent_checked
+    {
         state.ai_avatar_notice_accepted = true;
         let created_id = state.add_custom_ai_avatar(
             av_panel.video_avatar_name.clone(),
@@ -504,22 +526,12 @@ fn show_fashion_model_view(
     panel_bg: Color32,
     now: f64,
 ) {
-    cleartype_text.paint_left_center_w(
+    paint_ai_tool_header(
         ui,
-        Pos2::new(body.min.x, body.min.y + 12.0),
+        body,
         "Fashion model",
-        12.5,
-        CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(body.min.x, body.min.y + 32.0),
         "Showcase apparel on virtual studio lookbook models.",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
+        cleartype_text,
         panel_bg,
     );
 
@@ -550,8 +562,7 @@ fn show_fashion_model_view(
         }
         let [br, bg_c, bb] = spec.backdrop_rgb;
         let [or, og, ob] = spec.outfit_rgb;
-        let bg = Color32::from_rgb(br, bg_c, bb);
-        ui.painter().rect_filled(cr, CornerRadius::same(7), bg);
+        ui.painter().rect_filled(cr, CornerRadius::same(7), Color32::from_rgb(br, bg_c, bb));
 
         let cx = cr.center().x;
         ui.painter().circle_filled(Pos2::new(cx, cr.min.y + 22.0), 8.0, Color32::from_rgb(232, 200, 178));
@@ -590,26 +601,7 @@ fn show_fashion_model_view(
 
     let cta_y = (body.max.y - 32.0).max(grid_top + 2.0 * (card_h + gap) + 8.0);
     let cta_r = Rect::from_min_size(Pos2::new(body.min.x, cta_y), Vec2::new(body.width(), 30.0));
-    let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_fm_create_cta"), Sense::click());
-    if cta_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let cyan = if cta_resp.hovered() {
-        rgb(EditorPalette::BRAND_CYAN_HOVER)
-    } else {
-        rgb(EditorPalette::BRAND_CYAN)
-    };
-    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
-    cleartype_text.paint_center_w(
-        ui,
-        cta_r.center(),
-        "Generate Fashion Model",
-        11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x0B, 0x16, 0x18),
-        cyan,
-    );
-    if cta_resp.clicked() {
+    if paint_ai_primary_cta(ui, cta_r, "Generate Fashion Model", cleartype_text, "ed_av_fm_create_cta") {
         if let Some(_cid) = state.apply_fashion_model_to_timeline(
             &av_panel.fashion_preset_id,
             &av_panel.fashion_garment_text,
@@ -632,22 +624,12 @@ fn show_video_translator_view(
     panel_bg: Color32,
     now: f64,
 ) {
-    cleartype_text.paint_left_center_w(
+    paint_ai_tool_header(
         ui,
-        Pos2::new(body.min.x, body.min.y + 12.0),
+        body,
         "Video translator",
-        12.5,
-        CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(body.min.x, body.min.y + 32.0),
         "Translate speech and match lip movements.",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
+        cleartype_text,
         panel_bg,
     );
 
@@ -710,55 +692,19 @@ fn show_video_translator_view(
     );
 
     let lip_r = Rect::from_min_size(Pos2::new(body.min.x, preview_r.max.y + 10.0), Vec2::new(body.width(), 22.0));
-    let lresp = ui.interact(lip_r, egui::Id::NULL.with("ed_av_tr_lipsync"), Sense::click());
-    if lresp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if lresp.clicked() {
-        av_panel.translate_lip_sync = !av_panel.translate_lip_sync;
-    }
-    let chk_r = Rect::from_min_size(Pos2::new(lip_r.min.x, lip_r.center().y - 7.0), Vec2::splat(14.0));
-    ui.painter().rect_filled(
-        chk_r,
-        CornerRadius::same(3),
-        if av_panel.translate_lip_sync {
-            rgb(EditorPalette::BRAND_CYAN)
-        } else {
-            Color32::from_rgb(0x2A, 0x2A, 0x30)
-        },
-    );
-    cleartype_text.paint_left_center_w(
+    paint_ai_checkbox_row(
         ui,
-        Pos2::new(chk_r.max.x + 8.0, lip_r.center().y.round()),
+        lip_r,
+        &mut av_panel.translate_lip_sync,
         "Sync lip movements to target audio",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_PRIMARY),
+        cleartype_text,
         panel_bg,
+        "ed_av_tr_lipsync",
     );
 
     let cta_y = (body.max.y - 32.0).max(lip_r.max.y + 12.0);
     let cta_r = Rect::from_min_size(Pos2::new(body.min.x, cta_y), Vec2::new(body.width(), 30.0));
-    let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_tr_apply_cta"), Sense::click());
-    if cta_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let cyan = if cta_resp.hovered() {
-        rgb(EditorPalette::BRAND_CYAN_HOVER)
-    } else {
-        rgb(EditorPalette::BRAND_CYAN)
-    };
-    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
-    cleartype_text.paint_center_w(
-        ui,
-        cta_r.center(),
-        "Translate video",
-        11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x0B, 0x16, 0x18),
-        cyan,
-    );
-    if cta_resp.clicked() {
+    if paint_ai_primary_cta(ui, cta_r, "Translate video", cleartype_text, "ed_av_tr_apply_cta") {
         if let Some(_cid) = state.apply_video_translation_to_timeline(
             &av_panel.translate_lang_code,
             av_panel.translate_lip_sync,
@@ -781,22 +727,12 @@ fn show_ai_dialogue_scene_view(
     panel_bg: Color32,
     now: f64,
 ) {
-    cleartype_text.paint_left_center_w(
+    paint_ai_tool_header(
         ui,
-        Pos2::new(body.min.x, body.min.y + 12.0),
+        body,
         "AI dialogue scene",
-        12.5,
-        CtWeight::SemiBold,
-        rgb(EditorPalette::TEXT_PRIMARY),
-        panel_bg,
-    );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(body.min.x, body.min.y + 32.0),
         "Generate multi-speaker AI avatar conversation turns.",
-        10.5,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
+        cleartype_text,
         panel_bg,
     );
 
@@ -838,11 +774,7 @@ fn show_ai_dialogue_scene_view(
             st_spec.label,
             10.0,
             if active { CtWeight::Medium } else { CtWeight::Regular },
-            if active {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                rgb(EditorPalette::TEXT_PRIMARY)
-            },
+            if active { rgb(EditorPalette::BRAND_CYAN) } else { rgb(EditorPalette::TEXT_PRIMARY) },
             bg,
             col_w - 10.0,
         );
@@ -852,11 +784,7 @@ fn show_ai_dialogue_scene_view(
             &lbl,
             10.0,
             if active { CtWeight::Medium } else { CtWeight::Regular },
-            if active {
-                rgb(EditorPalette::BRAND_CYAN)
-            } else {
-                rgb(EditorPalette::TEXT_PRIMARY)
-            },
+            if active { rgb(EditorPalette::BRAND_CYAN) } else { rgb(EditorPalette::TEXT_PRIMARY) },
             bg,
         );
     }
@@ -892,26 +820,7 @@ fn show_ai_dialogue_scene_view(
 
     let cta_y = (body.max.y - 32.0).max(line2_y + 34.0);
     let cta_r = Rect::from_min_size(Pos2::new(body.min.x, cta_y), Vec2::new(body.width(), 30.0));
-    let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_dlg_apply_cta"), Sense::click());
-    if cta_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let cyan = if cta_resp.hovered() {
-        rgb(EditorPalette::BRAND_CYAN_HOVER)
-    } else {
-        rgb(EditorPalette::BRAND_CYAN)
-    };
-    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
-    cleartype_text.paint_center_w(
-        ui,
-        cta_r.center(),
-        "Generate dialogue scene",
-        11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x0B, 0x16, 0x18),
-        cyan,
-    );
-    if cta_resp.clicked() {
+    if paint_ai_primary_cta(ui, cta_r, "Generate dialogue scene", cleartype_text, "ed_av_dlg_apply_cta") {
         let lines = vec![
             av_panel.dialogue_line_a.clone(),
             av_panel.dialogue_line_b.clone(),
