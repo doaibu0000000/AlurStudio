@@ -12256,3 +12256,161 @@ fn capcut_10_text_effects_subtab_search_filter_empty_favorites_and_reset_work() 
         None
     );
 }
+
+#[test]
+fn capcut_10_text_effects_category_pills_grid_selection_star_and_clear_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextEffectsGrid", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 520.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let sub_bar_y = body_top + 24.0;
+    let seg_w = (panel_rect.width() - 28.0) / 3.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.0,
+        Pos2::new(panel_rect.min.x + 14.0 + seg_w * 2.5, sub_bar_y),
+    );
+    assert_eq!(st.text_inspector_subtab, 2);
+
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let div_y = (body_top + 12.0 + 24.0 + 10.0).round();
+    let search_bottom = (div_y + 10.0).round() + 28.0;
+    let bar_top = (search_bottom + 12.0).round();
+    let gap = 8.0;
+    let card_sz = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
+    let collapsed_grid_top = (bar_top + 22.0 + 10.0).round() + 10.0;
+
+    // 1. Click card (0, 1) -> first Trending preset (`idx 0`, `Gold Sparkle`).
+    let card1 = Rect::from_min_size(
+        Pos2::new((left_x + card_sz + gap).round(), collapsed_grid_top),
+        Vec2::splat(card_sz),
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, card1.center());
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .text_effect_index,
+        Some(0)
+    );
+
+    // 2. Click `⊘ Clear` tile (0, 0) -> clears back to `None`.
+    let card0 = Rect::from_min_size(Pos2::new(left_x, collapsed_grid_top), Vec2::splat(card_sz));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, card0.center());
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .text_effect_index,
+        None
+    );
+
+    // 3. Click star button `[☆]` inside card (0, 2) (`idx 1`), switch to `[★]` Favorites, and verify card 0 becomes `idx 1`.
+    let card2 = Rect::from_min_size(
+        Pos2::new((left_x + 2.0 * (card_sz + gap)).round(), collapsed_grid_top),
+        Vec2::splat(card_sz),
+    );
+    let star2 = Pos2::new(card2.max.x - 31.0 + 6.5, card2.max.y - 16.0 + 6.5);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, star2);
+
+    let fav_btn = Pos2::new(left_x + 14.0, bar_top + 11.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, fav_btn);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, card0.center());
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .text_effect_index,
+        Some(1)
+    );
+
+    // 4. Switch to `Christmas` category pill (`[Christmas]` sits right of `Trending`) and verify Christmas effect is selectable.
+    let strip_left = left_x + 28.0 + 8.0;
+    let xmas_pill = Pos2::new(strip_left + 68.0 + 6.0 + 42.0, bar_top + 11.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, xmas_pill);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, card0.center());
+    let chosen = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .text_effect_index
+        .expect("Christmas card click must select effect");
+    assert_eq!(
+        ::timeline::TEXT_EFFECT_PRESETS[chosen].category,
+        ::timeline::TextEffectCategory::Christmas
+    );
+}
