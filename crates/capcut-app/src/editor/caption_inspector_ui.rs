@@ -235,6 +235,15 @@ pub(super) fn show_caption_inspector_panel(
                 now,
                 true,
             ),
+            4 => super::text_ai_avatar_ui::show_caption_ai_avatar_tab(
+                ui,
+                body_rect,
+                state,
+                ui_state,
+                cleartype_text,
+                panel_bg,
+                now,
+            ),
             other => {
                 let title = tabs.get(other).copied().unwrap_or("Text");
                 cleartype_text.paint_center_w(

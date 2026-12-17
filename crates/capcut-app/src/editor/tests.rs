@@ -14703,3 +14703,123 @@ fn capcut_10_caption_tts_indonesian_search_generate_and_preset_roundtrip() {
     assert_eq!(preset_name, "Preset 1");
     assert_eq!(st.text_presets[0].style.tts_voice_id.as_deref(), Some("id_icha_pro"));
 }
+
+#[test]
+fn capcut_10_text_ai_avatar_stepper_categories_and_drawer_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiAvatarHdr", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 4; // `AI avatars`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let sep_y = (body_top + 14.0 + 28.0).round();
+    let content_top = sep_y + 10.0;
+    let row_y = (content_top + 20.0 + 8.0).round();
+
+    // 1. Default step is `Choose avatar`, default category is `Trending`.
+    let init_st = ctx
+        .data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+        .unwrap();
+    assert_eq!(init_st.step, text_ai_avatar_ui::AiAvatarWizardStep::ChooseAvatar);
+    assert_eq!(init_st.active_category, ::timeline::AiAvatarCategory::Trending);
+
+    // 2. Click `My avatars` pill (leftmost) -> active category switches cleanly.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 30.0, row_y + 12.0));
+    let my_cat = ctx
+        .data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+        .unwrap()
+        .active_category;
+    assert_eq!(my_cat, ::timeline::AiAvatarCategory::MyAvatars);
+
+    // 3. Click expand drawer button `[v]` -> opens category popup, pick `Beauty` pill on row 2.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(right_x - 11.0, row_y + 12.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .category_drawer_open
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(left_x + 28.0, row_y + 28.0 + 10.0 + 30.0 + 12.0));
+    let beauty_cat = ctx
+        .data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap();
+    assert_eq!(beauty_cat.active_category, ::timeline::AiAvatarCategory::Beauty);
+    assert!(!beauty_cat.category_drawer_open);
+
+    // 4. Click `Next` footer CTA -> advances to step 2 `Add speech`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(right_x - 34.0, panel_rect.max.y - 20.0));
+    let step2 = ctx
+        .data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+        .unwrap()
+        .step;
+    assert_eq!(step2, text_ai_avatar_ui::AiAvatarWizardStep::AddSpeech);
+}
