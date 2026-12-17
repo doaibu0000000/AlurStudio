@@ -357,11 +357,18 @@ pub(super) fn show_stickers_panel_content(
     uv: Rect,
     now: f64,
 ) {
+    let st_id = stickers_ui_state_id();
+    let mut sst = ui
+        .ctx()
+        .data(|d| d.get_temp::<StickersUiState>(st_id))
+        .unwrap_or_default();
+
     match state.selected_sticker_nav {
         StickerTreeSelection::GroupChild(StickerTreeGroup::Yours, StickerTreeChild::Favorites) => {
             show_stickers_yours_favorites_panel(
                 ui,
                 content_rect,
+                &mut sst,
                 state,
                 ui_state,
                 editor_icons,
@@ -378,6 +385,7 @@ pub(super) fn show_stickers_panel_content(
             show_stickers_brand_panel(
                 ui,
                 content_rect,
+                &mut sst,
                 state,
                 ui_state,
                 cleartype_text,
@@ -392,6 +400,7 @@ pub(super) fn show_stickers_panel_content(
             show_stickers_ai_generated_panel(
                 ui,
                 content_rect,
+                &mut sst,
                 state,
                 ui_state,
                 editor_icons,
@@ -404,6 +413,7 @@ pub(super) fn show_stickers_panel_content(
             show_stickers_category_panel(
                 ui,
                 content_rect,
+                &mut sst,
                 child,
                 state,
                 ui_state,
@@ -418,6 +428,7 @@ pub(super) fn show_stickers_panel_content(
             show_stickers_shapes_panel(
                 ui,
                 content_rect,
+                &mut sst,
                 state,
                 ui_state,
                 editor_icons,
@@ -429,6 +440,7 @@ pub(super) fn show_stickers_panel_content(
             show_stickers_giphy_panel(
                 ui,
                 content_rect,
+                &mut sst,
                 child,
                 state,
                 ui_state,
@@ -461,11 +473,58 @@ pub(super) fn show_stickers_panel_content(
             );
         }
     }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_sticker_grid_with_selection(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    items: &[&'static StickerItemSpec],
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    uv: Rect,
+    now: f64,
+    scroll_y: &mut f32,
+    selected_preview_id: &mut Option<String>,
+    allow_star: bool,
+    id_salt: &'static str,
+) {
+    let preview = selected_preview_id.clone();
+    let clicked = paint_sticker_card_grid(
+        ui,
+        body_r,
+        items,
+        state,
+        ui_state,
+        editor_icons,
+        uv,
+        now,
+        scroll_y,
+        preview.as_deref(),
+        allow_star,
+        id_salt,
+    );
+    if clicked.is_some() {
+        *selected_preview_id = clicked;
+    }
+}
+
+fn cycle_ai_showcase_prompt(sst: &mut StickersUiState) {
+    if !AI_STICKER_SHOWCASE_PROMPTS.is_empty() {
+        let idx = sst.ai_showcase_idx % AI_STICKER_SHOWCASE_PROMPTS.len();
+        sst.ai_prompt = AI_STICKER_SHOWCASE_PROMPTS[idx].to_owned();
+        sst.ai_showcase_idx = sst.ai_showcase_idx.wrapping_add(1);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_stickers_yours_favorites_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    sst: &mut StickersUiState,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
@@ -478,12 +537,6 @@ fn show_stickers_yours_favorites_panel(
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
     let top_y = (content_rect.min.y + 10.0).round();
-
-    let st_id = stickers_ui_state_id();
-    let mut sst = ui
-        .ctx()
-        .data(|d| d.get_temp::<StickersUiState>(st_id))
-        .unwrap_or_default();
 
     let flt_r = paint_commercial_filter_button_with_flag(
         ui,
@@ -508,7 +561,6 @@ fn show_stickers_yours_favorites_panel(
         })
         .collect();
 
-    let preview_selected = sst.selected_preview_id.clone();
     if fav_items.is_empty() {
         if paint_favorites_empty_with_cta(
             ui,
@@ -524,7 +576,7 @@ fn show_stickers_yours_favorites_panel(
             );
         }
     } else {
-        let clicked_preview = paint_sticker_card_grid(
+        paint_sticker_grid_with_selection(
             ui,
             body_r,
             &fav_items,
@@ -534,13 +586,10 @@ fn show_stickers_yours_favorites_panel(
             uv,
             now,
             &mut sst.fav_scroll_y,
-            preview_selected.as_deref(),
+            &mut sst.selected_preview_id,
             true,
             "ed_stk_fav_grid",
         );
-        if clicked_preview.is_some() {
-            sst.selected_preview_id = clicked_preview;
-        }
     }
 
     if sst.filter_popup_open {
@@ -553,25 +602,19 @@ fn show_stickers_yours_favorites_panel(
             "ed_stk_fav_filter_popup",
         );
     }
-
-    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_stickers_brand_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    sst: &mut StickersUiState,
     state: &EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     now: f64,
 ) {
-    let st_id = stickers_ui_state_id();
-    let mut sst = ui
-        .ctx()
-        .data(|d| d.get_temp::<StickersUiState>(st_id))
-        .unwrap_or_default();
-
     paint_brand_empty_space_panel(
         ui,
         content_rect,
@@ -585,14 +628,13 @@ fn show_stickers_brand_panel(
         "ed_stk_brand",
         now,
     );
-
-    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_stickers_category_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    sst: &mut StickersUiState,
     child: StickerTreeChild,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -606,12 +648,6 @@ fn show_stickers_category_panel(
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
     let top_y = (content_rect.min.y + 10.0).round();
-
-    let st_id = stickers_ui_state_id();
-    let mut sst = ui
-        .ctx()
-        .data(|d| d.get_temp::<StickersUiState>(st_id))
-        .unwrap_or_default();
 
     let flt_r = paint_commercial_filter_button_with_flag(
         ui,
@@ -681,7 +717,6 @@ fn show_stickers_category_panel(
         Pos2::new(left_x, (top_y + 52.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
     );
-    let preview_selected = sst.selected_preview_id.clone();
     if items.is_empty() {
         if paint_sticker_empty_reset_cta(
             ui,
@@ -696,7 +731,7 @@ fn show_stickers_category_panel(
             sst.cat_commercial_only = false;
         }
     } else {
-        let clicked = paint_sticker_card_grid(
+        paint_sticker_grid_with_selection(
             ui,
             body_r,
             &items,
@@ -706,13 +741,10 @@ fn show_stickers_category_panel(
             uv,
             now,
             &mut sst.cat_scroll_y,
-            preview_selected.as_deref(),
+            &mut sst.selected_preview_id,
             true,
             "ed_stk_cat_grid",
         );
-        if clicked.is_some() {
-            sst.selected_preview_id = clicked;
-        }
     }
 
     if sst.cat_filter_open {
@@ -725,25 +757,19 @@ fn show_stickers_category_panel(
             "ed_stk_cat_filter_popup",
         );
     }
-
-    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_stickers_shapes_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    sst: &mut StickersUiState,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
     uv: Rect,
     now: f64,
 ) {
-    let st_id = stickers_ui_state_id();
-    let mut sst = ui
-        .ctx()
-        .data(|d| d.get_temp::<StickersUiState>(st_id))
-        .unwrap_or_default();
-
     let body_r = Rect::from_min_max(
         Pos2::new((content_rect.min.x + 12.0).round(), (content_rect.min.y + 12.0).round()),
         Pos2::new(
@@ -752,8 +778,7 @@ fn show_stickers_shapes_panel(
         ),
     );
     let items: Vec<&'static StickerItemSpec> = SHAPE_CATALOG.iter().collect();
-    let preview_selected = sst.selected_preview_id.clone();
-    let clicked = paint_sticker_card_grid(
+    paint_sticker_grid_with_selection(
         ui,
         body_r,
         &items,
@@ -763,21 +788,17 @@ fn show_stickers_shapes_panel(
         uv,
         now,
         &mut sst.shapes_scroll_y,
-        preview_selected.as_deref(),
+        &mut sst.selected_preview_id,
         false,
         "ed_stk_shapes_grid",
     );
-    if clicked.is_some() {
-        sst.selected_preview_id = clicked;
-    }
-
-    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_stickers_giphy_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    sst: &mut StickersUiState,
     child: StickerTreeChild,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
@@ -791,12 +812,6 @@ fn show_stickers_giphy_panel(
     let left_x = (content_rect.min.x + pad_x).round();
     let right_x = (content_rect.max.x - pad_x).round();
     let top_y = (content_rect.min.y + 10.0).round();
-
-    let st_id = stickers_ui_state_id();
-    let mut sst = ui
-        .ctx()
-        .data(|d| d.get_temp::<StickersUiState>(st_id))
-        .unwrap_or_default();
 
     let search_r = Rect::from_min_max(Pos2::new(left_x, top_y), Pos2::new(right_x, top_y + 24.0));
     paint_panel_search_box(
@@ -815,7 +830,6 @@ fn show_stickers_giphy_panel(
         Pos2::new(left_x, (top_y + 34.0).round()),
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 100.0)),
     );
-    let preview_selected = sst.selected_preview_id.clone();
     if items.is_empty() {
         if paint_sticker_empty_reset_cta(
             ui,
@@ -829,7 +843,7 @@ fn show_stickers_giphy_panel(
             sst.giphy_search.clear();
         }
     } else {
-        let clicked = paint_sticker_card_grid(
+        paint_sticker_grid_with_selection(
             ui,
             body_r,
             &items,
@@ -839,22 +853,18 @@ fn show_stickers_giphy_panel(
             uv,
             now,
             &mut sst.giphy_scroll_y,
-            preview_selected.as_deref(),
+            &mut sst.selected_preview_id,
             false,
             "ed_stk_giphy_grid",
         );
-        if clicked.is_some() {
-            sst.selected_preview_id = clicked;
-        }
     }
-
-    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn show_stickers_ai_generated_panel(
     ui: &mut egui::Ui,
     content_rect: Rect,
+    sst: &mut StickersUiState,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
     editor_icons: &EditorIconTextures,
@@ -867,12 +877,6 @@ fn show_stickers_ai_generated_panel(
     let right_x = (content_rect.max.x - pad_x).round();
     let card_w = (right_x - left_x).max(160.0);
     let top_y = (content_rect.min.y + 10.0).round();
-
-    let st_id = stickers_ui_state_id();
-    let mut sst = ui
-        .ctx()
-        .data(|d| d.get_temp::<StickersUiState>(st_id))
-        .unwrap_or_default();
 
     let card_h = 204.0_f32;
     let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, card_h));
@@ -969,10 +973,8 @@ fn show_stickers_ai_generated_panel(
         show_col,
         card_bg,
     );
-    if show_resp.clicked() && !AI_STICKER_SHOWCASE_PROMPTS.is_empty() {
-        let idx = sst.ai_showcase_idx % AI_STICKER_SHOWCASE_PROMPTS.len();
-        sst.ai_prompt = AI_STICKER_SHOWCASE_PROMPTS[idx].to_owned();
-        sst.ai_showcase_idx = sst.ai_showcase_idx.wrapping_add(1);
+    if show_resp.clicked() {
+        cycle_ai_showcase_prompt(sst);
     }
 
     let box_r = Rect::from_min_size(
@@ -1041,10 +1043,8 @@ fn show_stickers_ai_generated_panel(
         FontId::new(12.0, FontFamily::Proportional),
         if shuf_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xA4, 0xA4, 0xB2) },
     );
-    if shuf_resp.clicked() && !AI_STICKER_SHOWCASE_PROMPTS.is_empty() {
-        let idx = sst.ai_showcase_idx % AI_STICKER_SHOWCASE_PROMPTS.len();
-        sst.ai_prompt = AI_STICKER_SHOWCASE_PROMPTS[idx].to_owned();
-        sst.ai_showcase_idx = sst.ai_showcase_idx.wrapping_add(1);
+    if shuf_resp.clicked() {
+        cycle_ai_showcase_prompt(sst);
     }
 
     let cred_y = card_r.min.y + 150.0;
@@ -1280,8 +1280,6 @@ fn show_stickers_ai_generated_panel(
             state.remove_generated_sticker_entry(&id);
         }
     }
-
-    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
 }
 
 /// Shared 3-column sticker/shape/GIPHY card grid used across `Yours > Favorites`,
