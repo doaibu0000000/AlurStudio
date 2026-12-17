@@ -5,9 +5,9 @@ use capcut_core::editor::{
     AudioTreeSelection, EditorLayoutMode, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
     FilterTreeChild, FilterTreeGroup, FilterTreeSelection, ImportedMediaAsset, MediaAssetKind,
     MediaMainTab, MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab,
-    StickerTreeChild, StickerTreeGroup, StickerTreeSelection, TextTreeChild, TextTreeGroup,
-    TextTreeSelection, TransitionTreeChild, TransitionTreeGroup, TransitionTreeSelection,
-    VideoBasicSubTab, VideoInspectorTab,
+    StickerTreeChild, StickerTreeGroup, StickerTreeSelection, TemplateTreeChild, TemplateTreeGroup,
+    TemplateTreeSelection, TextTreeChild, TextTreeGroup, TextTreeSelection, TransitionTreeChild,
+    TransitionTreeGroup, TransitionTreeSelection, VideoBasicSubTab, VideoInspectorTab,
 };
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
@@ -44,6 +44,9 @@ pub struct EditorWorkspaceState {
     pub transitions_group_expanded: bool,
     pub selected_filter_nav: FilterTreeSelection,
     pub filters_group_expanded: bool,
+    pub selected_template_nav: TemplateTreeSelection,
+    pub templates_yours_expanded: bool,
+    pub templates_group_expanded: bool,
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -125,6 +128,10 @@ pub struct EditorWorkspaceState {
     pub favorite_filter_ids: HashSet<String>,
     /// Downloaded/cached `Filters` preset IDs (`[⬇]` -> `[+]`).
     pub downloaded_filter_ids: HashSet<String>,
+    /// Starred/saved `Templates` IDs displayed inside `Templates > Yours`.
+    pub saved_template_ids: HashSet<String>,
+    /// Downloaded/cached `Templates` preset IDs.
+    pub downloaded_template_ids: HashSet<String>,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -297,6 +304,10 @@ impl EditorWorkspaceState {
             // CapCut 10.0 `Filters` left tree defaults to `Filters > Featured` expanded (`vid_351`).
             selected_filter_nav: FilterTreeSelection::default(),
             filters_group_expanded: true,
+            // CapCut 10.0 `Templates` left tree defaults to `Yours` collapsed, `Templates > For you` expanded (`vid_198`).
+            selected_template_nav: TemplateTreeSelection::default(),
+            templates_yours_expanded: false,
+            templates_group_expanded: true,
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -346,6 +357,8 @@ impl EditorWorkspaceState {
             downloaded_transition_ids: HashSet::new(),
             favorite_filter_ids: HashSet::new(),
             downloaded_filter_ids: HashSet::new(),
+            saved_template_ids: HashSet::new(),
+            downloaded_template_ids: HashSet::new(),
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -1035,6 +1048,46 @@ impl EditorWorkspaceState {
     pub fn select_filter_child(&mut self, child: FilterTreeChild) {
         self.filters_group_expanded = true;
         self.selected_filter_nav = FilterTreeSelection::Category(child);
+    }
+
+    /// Returns whether a `Templates` tab top-level group is expanded.
+    #[must_use]
+    pub const fn is_template_group_expanded(&self, group: TemplateTreeGroup) -> bool {
+        match group {
+            TemplateTreeGroup::Yours => self.templates_yours_expanded,
+            TemplateTreeGroup::Templates => self.templates_group_expanded,
+        }
+    }
+
+    /// Returns whether a `Templates` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_template_group_active(&self, group: TemplateTreeGroup) -> bool {
+        self.selected_template_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in `Templates` left navigation tree (`Yours`, `Templates`).
+    pub fn click_template_group(&mut self, group: TemplateTreeGroup) {
+        match group {
+            TemplateTreeGroup::Yours => {
+                self.templates_yours_expanded = !self.templates_yours_expanded;
+                self.selected_template_nav = TemplateTreeSelection::Yours;
+            }
+            TemplateTreeGroup::Templates => {
+                self.templates_group_expanded = !self.templates_group_expanded;
+                if self.templates_group_expanded
+                    && self.selected_template_nav.group() != TemplateTreeGroup::Templates
+                {
+                    self.selected_template_nav =
+                        TemplateTreeSelection::Category(TemplateTreeChild::ForYou);
+                }
+            }
+        }
+    }
+
+    /// Selects a leaf category under `Templates` (`For you` .. `Anime`).
+    pub fn select_template_child(&mut self, child: TemplateTreeChild) {
+        self.templates_group_expanded = true;
+        self.selected_template_nav = TemplateTreeSelection::Category(child);
     }
 
     /// Sanitizes and applies a renamed project title matching `MainWindowStyleTitleBar.qml`.
@@ -3166,6 +3219,120 @@ impl EditorWorkspaceState {
         self.timeline_clips[idx].meta.active_filter = None;
         self.timeline_clips[idx].meta.restore_lut = None;
         true
+    }
+
+    /// Stars or unstars a template in `Templates > Yours`, returning the new saved state.
+    pub fn toggle_saved_template(&mut self, template_id: &str) -> bool {
+        if self.saved_template_ids.contains(template_id) {
+            self.saved_template_ids.remove(template_id);
+            false
+        } else {
+            self.saved_template_ids.insert(template_id.to_owned());
+            true
+        }
+    }
+
+    /// Returns whether a template preset is saved inside `Templates > Yours`.
+    #[must_use]
+    pub fn is_template_saved(&self, template_id: &str) -> bool {
+        self.saved_template_ids.contains(template_id)
+    }
+
+    /// Marks a CapCut 10.0 `Templates` preset as cached/downloaded.
+    pub fn mark_template_downloaded(&mut self, template_id: &str) {
+        self.downloaded_template_ids.insert(template_id.to_owned());
+    }
+
+    /// Returns whether a template preset has been downloaded (`+ Use`).
+    #[must_use]
+    pub fn is_template_downloaded(&self, template_id: &str) -> bool {
+        self.downloaded_template_ids.contains(template_id)
+    }
+
+    /// Inserts a multi-slot CapCut 10.0 `Templates` sequence onto the main track with
+    /// atomic Undo/Redo support, returning `(first_clip_id, inserted_slots)`.
+    pub fn apply_template_to_timeline(
+        &mut self,
+        template_id: &str,
+        playhead_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, u16)> {
+        let spec = crate::templates_library::find_template_preset(template_id)?;
+        self.mark_template_downloaded(spec.id);
+
+        let slot_total = spec.clip_count.max(1);
+        let rendered_slots = slot_total.min(6);
+        let total_dur = f64::from(spec.duration_secs).max(rendered_slots as f64 * 0.5);
+        let slot_dur = total_dur / f64::from(rendered_slots);
+        let (w, h) = match spec.orientation {
+            crate::templates_library::TemplateAspectOrientation::Portrait => (1080, 1920),
+            crate::templates_library::TemplateAspectOrientation::Landscape => (1920, 1080),
+        };
+
+        let main_tail = self
+            .timeline_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(TimelineClip::end_secs)
+            .fold(0.0_f64, f64::max);
+        let mut cursor = main_tail.max(playhead_secs.max(0.0));
+
+        let mut asset_ids = Vec::with_capacity(usize::from(rendered_slots));
+        for idx in 1..=rendered_slots {
+            let mid = self.add_imported_media(
+                format!("fx://template/{}_slot_{}.png", spec.id, idx),
+                format!("{} #{}.png", spec.title, idx),
+                MediaAssetKind::Photo,
+                slot_dur,
+                w,
+                h,
+                30.0,
+                saved_hms.clone(),
+            );
+            asset_ids.push((idx, mid));
+        }
+
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let mut first_id = 0_u64;
+        for (idx, mid) in asset_ids {
+            let clip_id = self.next_timeline_clip_id;
+            self.next_timeline_clip_id += 1;
+            if first_id == 0 {
+                first_id = clip_id;
+            }
+            let mut meta = crate::clip::ClipExtendedMeta::default();
+            meta.custom_label = Some(format!("{} ({idx}/{slot_total})", spec.title));
+            meta.active_template = Some(crate::clip::ClipTemplateSpec {
+                template_id: spec.id.to_owned(),
+                title: spec.title.to_owned(),
+                slot_index: idx,
+                total_slots: slot_total,
+                overlay_text: spec.overlay_text.to_owned(),
+            });
+            self.timeline_clips.push(TimelineClip {
+                id: clip_id,
+                media_id: mid,
+                track_index: 0,
+                start_secs: cursor,
+                trim_in_secs: 0.0,
+                trim_out_secs: slot_dur,
+                transform: capcut_core::editor::VideoTransform::default(),
+                transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+                blend: capcut_core::editor::VideoBlendSettings::default(),
+                volume_db: 0.0,
+                disabled: false,
+                quick_tools: crate::clip::ClipQuickTools::default(),
+                meta,
+            });
+            cursor += slot_dur;
+        }
+
+        self.select_single_timeline_clip(first_id);
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        Some((first_id, rendered_slots))
     }
 
     /// Evaluates active timeline clips with audible sound for CapCut 10.0 `Audio > Copyright > Check`.
