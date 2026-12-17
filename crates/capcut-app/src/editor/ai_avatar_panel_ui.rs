@@ -7,7 +7,10 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
 };
-use timeline::{CustomAiAvatarSource, EditorWorkspaceState, FASHION_MODEL_PRESETS};
+use timeline::{
+    CustomAiAvatarSource, EditorWorkspaceState, FASHION_MODEL_PRESETS, VIDEO_TRANSLATE_LANGS,
+    find_translate_lang,
+};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -27,6 +30,8 @@ pub(super) struct AiAvatarPanelUiState {
     pub video_consent_checked: bool,
     pub fashion_preset_id: String,
     pub fashion_garment_text: String,
+    pub translate_lang_code: String,
+    pub translate_lip_sync: bool,
 }
 
 impl Default for AiAvatarPanelUiState {
@@ -40,6 +45,8 @@ impl Default for AiAvatarPanelUiState {
             video_consent_checked: true,
             fashion_preset_id: "fm_runway_minimal".to_owned(),
             fashion_garment_text: "Summer Linen Coat".to_owned(),
+            translate_lang_code: "en".to_owned(),
+            translate_lip_sync: true,
         }
     }
 }
@@ -206,6 +213,16 @@ pub(super) fn show_ai_avatar_panel_content(
                         now,
                     ),
                     AiAvatarTreeItem::FashionModel => show_fashion_model_view(
+                        ui,
+                        body,
+                        state,
+                        ui_state,
+                        &mut av_panel,
+                        cleartype_text,
+                        panel_bg,
+                        now,
+                    ),
+                    AiAvatarTreeItem::VideoTranslator => show_video_translator_view(
                         ui,
                         body,
                         state,
@@ -590,6 +607,155 @@ fn show_fashion_model_view(
             media_import::local_time_hms(),
         ) {
             ui_state.show_toast("Generated Fashion model studio clip", now);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_video_translator_view(
+    ui: &mut egui::Ui,
+    body: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    av_panel: &mut AiAvatarPanelUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    now: f64,
+) {
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, body.min.y + 12.0),
+        "Video translator",
+        12.5,
+        CtWeight::SemiBold,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, body.min.y + 32.0),
+        "Translate speech and match lip movements.",
+        10.5,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_MUTED),
+        panel_bg,
+    );
+
+    let grid_top = body.min.y + 52.0;
+    let gap = 8.0_f32;
+    let col_w = ((body.width() - gap) * 0.5).clamp(76.0, 140.0);
+    let row_h = 28.0_f32;
+    let rows = VIDEO_TRANSLATE_LANGS.len().div_ceil(2);
+
+    for (idx, lang) in VIDEO_TRANSLATE_LANGS.iter().enumerate() {
+        let col = idx % 2;
+        let row = idx / 2;
+        let r = Rect::from_min_size(
+            Pos2::new(
+                (body.min.x + (col as f32) * (col_w + gap)).round(),
+                (grid_top + (row as f32) * (row_h + gap)).round(),
+            ),
+            Vec2::new(col_w, row_h),
+        );
+        let resp = ui.interact(r, egui::Id::NULL.with(("ed_av_tr_lang", lang.code)), Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            av_panel.translate_lang_code = lang.code.to_owned();
+        }
+        let active = av_panel.translate_lang_code == lang.code;
+        let bg = if active {
+            rgb(EditorPalette::TREE_ACTIVE_BG)
+        } else if resp.hovered() {
+            Color32::from_rgb(0x32, 0x32, 0x38)
+        } else {
+            Color32::from_rgb(0x27, 0x27, 0x2C)
+        };
+        ui.painter().rect_filled(r, CornerRadius::same(6), bg);
+        cleartype_text.paint_center_w(
+            ui,
+            r.center(),
+            lang.label,
+            10.5,
+            if active { CtWeight::Medium } else { CtWeight::Regular },
+            if active { rgb(EditorPalette::BRAND_CYAN) } else { rgb(EditorPalette::TEXT_PRIMARY) },
+            bg,
+        );
+    }
+
+    let after_grid_y = grid_top + (rows as f32) * (row_h + gap) + 6.0;
+    let preview_r = Rect::from_min_size(Pos2::new(body.min.x, after_grid_y), Vec2::new(body.width(), 32.0));
+    let prev_bg = Color32::from_rgb(0x22, 0x22, 0x26);
+    ui.painter().rect_filled(preview_r, CornerRadius::same(6), prev_bg);
+    let sample = find_translate_lang(&av_panel.translate_lang_code).map_or("", |l| l.sample_greeting);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(preview_r.min.x + 10.0, preview_r.center().y.round()),
+        sample,
+        10.5,
+        CtWeight::Regular,
+        rgb(EditorPalette::BRAND_CYAN),
+        prev_bg,
+    );
+
+    let lip_r = Rect::from_min_size(Pos2::new(body.min.x, preview_r.max.y + 10.0), Vec2::new(body.width(), 22.0));
+    let lresp = ui.interact(lip_r, egui::Id::NULL.with("ed_av_tr_lipsync"), Sense::click());
+    if lresp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if lresp.clicked() {
+        av_panel.translate_lip_sync = !av_panel.translate_lip_sync;
+    }
+    let chk_r = Rect::from_min_size(Pos2::new(lip_r.min.x, lip_r.center().y - 7.0), Vec2::splat(14.0));
+    ui.painter().rect_filled(
+        chk_r,
+        CornerRadius::same(3),
+        if av_panel.translate_lip_sync {
+            rgb(EditorPalette::BRAND_CYAN)
+        } else {
+            Color32::from_rgb(0x2A, 0x2A, 0x30)
+        },
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(chk_r.max.x + 8.0, lip_r.center().y.round()),
+        "Sync lip movements to target audio",
+        10.5,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+
+    let cta_y = (body.max.y - 32.0).max(lip_r.max.y + 12.0);
+    let cta_r = Rect::from_min_size(Pos2::new(body.min.x, cta_y), Vec2::new(body.width(), 30.0));
+    let cta_resp = ui.interact(cta_r, egui::Id::NULL.with("ed_av_tr_apply_cta"), Sense::click());
+    if cta_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let cyan = if cta_resp.hovered() {
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        rgb(EditorPalette::BRAND_CYAN)
+    };
+    ui.painter().rect_filled(cta_r, CornerRadius::same(6), cyan);
+    cleartype_text.paint_center_w(
+        ui,
+        cta_r.center(),
+        "Translate video",
+        11.0,
+        CtWeight::Medium,
+        Color32::from_rgb(0x0B, 0x16, 0x18),
+        cyan,
+    );
+    if cta_resp.clicked() {
+        if let Some(_cid) = state.apply_video_translation_to_timeline(
+            &av_panel.translate_lang_code,
+            av_panel.translate_lip_sync,
+            state.timeline_playhead_secs,
+            media_import::local_time_hms(),
+        ) {
+            ui_state.show_toast("Applied Video translator localization", now);
         }
     }
 }
