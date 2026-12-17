@@ -3956,3 +3956,35 @@ fn effects_workspace_navigation_favorites_and_apply_preserve_undo() {
     assert_eq!(updated.meta.active_effects, vec!["Red Safelight".to_owned()]);
     assert!(updated.active_effect_badges().contains(&"Red Safelight"));
 }
+
+#[test]
+fn transition_catalog_covers_all_18_categories_and_search_matches_capcut_10() {
+    for &cat in capcut_core::editor::TransitionTreeGroup::Transitions.children() {
+        let items = crate::filter_transitions_catalog(Some(cat), "", false);
+        assert!(
+            !items.is_empty(),
+            "expected at least one transition preset in category {:?}",
+            cat
+        );
+    }
+
+    let pull_in = crate::filter_transitions_catalog(None, "pull in", false);
+    assert!(pull_in.iter().any(|t| t.title == "Pull In"));
+
+    let overlay_comm = crate::filter_transitions_catalog(
+        Some(capcut_core::editor::TransitionTreeChild::Overlay),
+        "",
+        true,
+    );
+    assert!(overlay_comm.iter().all(|t| t.commercial_free));
+    assert!(overlay_comm.iter().any(|t| t.title == "Gray-out Swipe"));
+
+    assert_eq!(
+        crate::find_transition_preset("tr_card_spin").map(|t| t.title),
+        Some("Card Spin")
+    );
+    assert_eq!(
+        crate::find_transition_preset("tr_pisces_card").map(|t| t.title),
+        Some("Pisces Card")
+    );
+}
