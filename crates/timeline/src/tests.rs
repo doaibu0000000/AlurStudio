@@ -4376,3 +4376,44 @@ fn clip_active_template_spec_inherits_across_split_and_emits_badge() {
     let split_meta = clip.meta.clone_for_split();
     assert_eq!(split_meta.active_template, clip.meta.active_template);
 }
+
+#[test]
+fn templates_workspace_navigation_saved_apply_slots_and_undo_work() {
+    use capcut_core::editor::{TemplateTreeChild, TemplateTreeGroup, TemplateTreeSelection};
+
+    let mut ws = EditorWorkspaceState::new_project("TplWs", "C:/Drafts");
+    assert_eq!(
+        ws.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::ForYou)
+    );
+    assert!(!ws.is_template_group_expanded(TemplateTreeGroup::Yours));
+    assert!(ws.is_template_group_expanded(TemplateTreeGroup::Templates));
+
+    ws.click_template_group(TemplateTreeGroup::Yours);
+    assert!(ws.is_template_group_expanded(TemplateTreeGroup::Yours));
+    assert_eq!(ws.selected_template_nav, TemplateTreeSelection::Yours);
+
+    ws.select_template_child(TemplateTreeChild::Anime);
+    assert_eq!(
+        ws.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::Anime)
+    );
+
+    assert!(ws.toggle_saved_template("tpl_anime_miku_pop"));
+    assert!(ws.is_template_saved("tpl_anime_miku_pop"));
+    assert!(!ws.toggle_saved_template("tpl_anime_miku_pop"));
+
+    let (first_id, slots) = ws
+        .apply_template_to_timeline("tpl_cute_cat_beat", 0.0, "12:00:00".to_owned())
+        .expect("applied template");
+    assert_eq!(slots, 3);
+    assert!(ws.is_template_downloaded("tpl_cute_cat_beat"));
+    assert_eq!(ws.timeline_clips.len(), 3);
+    assert_eq!(ws.timeline_clips[0].id, first_id);
+    assert_eq!(ws.timeline_clips[0].active_effect_badges(), vec!["Cute Cat Beat"]);
+
+    assert!(ws.undo_timeline());
+    assert!(ws.timeline_clips.is_empty());
+    assert!(ws.redo_timeline());
+    assert_eq!(ws.timeline_clips.len(), 3);
+}
