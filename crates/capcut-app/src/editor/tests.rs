@@ -18065,7 +18065,7 @@ fn capcut_10_stickers_tab_full_categories_shapes_giphy_ai_and_favorites_e2e() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
     let cat_body_top = (top_y + 52.0).round();
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(left_x + card_size - 35.0, cat_body_top + card_size - 13.0));
-    assert!(st.is_sticker_favorite("stk_equalizer_bars"));
+    assert!(st.is_sticker_favorite("stk_cat_heart_hands"));
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(left_x + card_size - 13.0, cat_body_top + card_size - 13.0));
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].track_index, 1);
@@ -22435,7 +22435,7 @@ fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e
     let card_size = (((right_x - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
     let body_top = (top_y + 52.0).round();
 
-    // 1. Default `Trending` card 1 (`Cat Heart Hands`, col=1, row=0) inserts onto track 1 with label & badge.
+    // 1. Default `Trending` card 1 (`Color Bars Test Card`, col=1, row=0) inserts onto track 1 with label & badge.
     let card1_x = (left_x + card_size + 10.0).round();
     click_at(
         &ctx,
@@ -22447,9 +22447,9 @@ fn capcut_10_stickers_audit_trending_cards_sticky_shapes_brand_search_and_undo_e
     );
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].track_index, 1);
-    assert_eq!(st.timeline_clips[0].meta.custom_label.as_deref(), Some("Cat Heart Hands"));
-    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec!["Sticker: Cat Heart Hands"]);
-    assert!(st.is_sticker_downloaded("stk_cat_heart_hands"));
+    assert_eq!(st.timeline_clips[0].meta.custom_label.as_deref(), Some("Color Bars Test Card"));
+    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec!["Sticker: Color Bars Test Card"]);
+    assert!(st.is_sticker_downloaded("stk_smpte_color_bars"));
 
     // 2. Sticky bottom `Shapes` pill opens Shapes view; clicking Square (`col=0, row=0`) stacks track 2.
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(panel_rect.min.x + 44.0, panel_rect.max.y - 18.0));

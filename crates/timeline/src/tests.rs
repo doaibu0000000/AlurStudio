@@ -4522,12 +4522,20 @@ fn stickers_catalog_covers_trending_screenshot_and_every_tree_category() {
         false,
     );
     assert!(trending.len() >= 10);
-    assert_eq!(trending[0].id, "stk_equalizer_bars");
-    assert!(trending.iter().any(|s| s.id == "stk_cat_heart_hands"));
-    assert!(trending.iter().any(|s| s.id == "stk_smpte_color_bars"));
-    assert!(trending.iter().any(|s| s.id == "stk_subscribe_pill"));
-    assert!(trending.iter().any(|s| s.id == "stk_red_callout_loop"));
-    assert!(trending.iter().any(|s| s.id == "stk_scribble_heart"));
+    assert_eq!(trending[0].id, "stk_cat_heart_hands");
+    assert!(trending[0].pro);
+    assert_eq!(trending[1].id, "stk_smpte_color_bars");
+    assert!(trending[1].pro);
+    assert_eq!(trending[2].id, "stk_subscribe_pill");
+    assert!(trending[2].pro);
+    assert_eq!(trending[3].id, "stk_red_callout_loop");
+    assert!(trending[3].pro);
+    assert_eq!(trending[4].id, "stk_pink_blossom");
+    assert!(!trending[4].pro);
+    assert_eq!(trending[5].id, "stk_chef_kiss");
+    assert!(!trending[5].pro);
+    assert_eq!(trending[8].id, "stk_scribble_heart");
+    assert!(trending[8].pro);
 
     for &cat in StickerTreeGroup::Stickers.children() {
         if cat == StickerTreeChild::StickersAiGenerated {
