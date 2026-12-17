@@ -7,7 +7,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, FilterColorGradeKind, FilterItemSpec, filter_filters_catalog,
+    EditorWorkspaceState, FilterColorGradeKind, FilterItemSpec, all_filter_presets,
+    filter_filters_catalog,
 };
 
 use crate::app::rgb;
@@ -15,8 +16,9 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_panel_search_box,
-    update_grid_scroll,
+    fit_label_ellipsis, paint_catalog_card_overlay_controls,
+    paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
+    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -25,6 +27,9 @@ use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 pub(super) struct FiltersUiState {
     pub search_query: String,
     pub cat_scroll_y: f32,
+    pub fav_scroll_y: f32,
+    pub fav_commercial_only: bool,
+    pub fav_filter_open: bool,
     pub selected_preview_id: Option<String>,
 }
 
@@ -293,14 +298,17 @@ pub(super) fn show_filters_panel_content(
         ui.set_clip_rect(content_rect);
         match selection {
             FilterTreeSelection::Favorites => {
-                cleartype_text.paint_left_center_w(
+                show_filters_favorites_view(
                     ui,
-                    Pos2::new(body.min.x, body.min.y + 12.0),
-                    "Favorites",
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    body,
+                    state,
+                    ui_state,
+                    &mut flt_ui,
+                    editor_icons,
+                    cleartype_text,
                     panel_bg,
+                    uv,
+                    now,
                 );
             }
             FilterTreeSelection::Category(child) => {
@@ -358,6 +366,80 @@ pub(super) fn show_filters_panel_content(
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, flt_ui));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_filters_favorites_view(
+    ui: &mut egui::Ui,
+    body: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    flt_ui: &mut FiltersUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let flt_r = paint_commercial_filter_button_with_flag(
+        ui,
+        body.max.x,
+        body.min.y,
+        flt_ui.fav_commercial_only,
+        &mut flt_ui.fav_filter_open,
+        "ed_flt_fav_flt_btn",
+    );
+    if flt_ui.fav_filter_open {
+        paint_commercial_filter_popup(
+            ui.ctx(),
+            flt_r,
+            &mut flt_ui.fav_commercial_only,
+            &mut flt_ui.fav_filter_open,
+            cleartype_text,
+            "ed_flt_fav_flt_pop",
+        );
+    }
+
+    let fav_items: Vec<&'static FilterItemSpec> = all_filter_presets()
+        .filter(|spec| {
+            state.is_filter_favorite(spec.id)
+                && (!flt_ui.fav_commercial_only || spec.commercial_free)
+        })
+        .collect();
+
+    if fav_items.is_empty() {
+        if paint_favorites_empty_with_cta(
+            ui,
+            body,
+            cleartype_text,
+            panel_bg,
+            "View filters",
+            "ed_flt_fav_cta",
+        ) {
+            state.select_filter_child(FilterTreeChild::Featured);
+        }
+    } else {
+        let list_r = Rect::from_min_max(Pos2::new(body.min.x, body.min.y + 30.0), body.max);
+        if list_r.is_positive() {
+            if let Some(clicked_id) = paint_filter_card_grid(
+                ui,
+                list_r,
+                &fav_items,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+                &mut flt_ui.fav_scroll_y,
+                flt_ui.selected_preview_id.as_deref(),
+                "ed_flt_fav_grid",
+            ) {
+                flt_ui.selected_preview_id = Some(clicked_id);
+            }
+        }
+    }
 }
 
 /// Shared 3-column CapCut `Filters` thumbnail grid with graded preview artwork,
