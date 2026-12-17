@@ -483,6 +483,34 @@ pub(super) fn paint_empty_search_reset_cta(
     paint_empty_search_reset_cta_with_caption(ui, grid_r, None, msg, id, cleartype_text, panel_bg)
 }
 
+/// Paints a smooth vertical alpha fade gradient into `panel_bg` over clipped scroll edges.
+pub(super) fn paint_vertical_scroll_fade(
+    painter: &egui::Painter,
+    min_x: f32,
+    max_x: f32,
+    fade_top: f32,
+    fade_bottom: f32,
+    steps: usize,
+    max_alpha: f32,
+    panel_bg: Color32,
+) {
+    if fade_bottom <= fade_top || steps == 0 {
+        return;
+    }
+    let band_h = (fade_bottom - fade_top) / steps as f32;
+    for step in 0..steps {
+        let t = (step as f32 + 0.5) / steps as f32;
+        let alpha = (t * t * max_alpha).round().clamp(0.0, 255.0) as u8;
+        let y0 = fade_top + band_h * step as f32;
+        let y1 = (y0 + band_h + 0.5).min(fade_bottom);
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(min_x, y0), Pos2::new(max_x, y1)),
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), alpha),
+        );
+    }
+}
+
 pub(super) fn update_grid_scroll(ui: &egui::Ui, rect: Rect, content_h: f32, scroll_y: &mut f32) {
     let max_s = (content_h - rect.height()).max(0.0);
     if ui.rect_contains_pointer(rect) && max_s > 0.0 {
