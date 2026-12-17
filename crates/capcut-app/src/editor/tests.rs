@@ -22012,3 +22012,41 @@ fn capcut_10_ai_avatar_panel_full_e2e_library_custom_fashion_translate_and_dialo
     assert!(st.redo_timeline());
     assert_eq!(st.timeline_clips.len(), 3);
 }
+
+#[test]
+fn capcut_10_sticker_card_artwork_renders_every_motif_cleanly() {
+    let ctx = egui::Context::default();
+    let motifs = [
+        ::timeline::StickerVisualMotif::EqualizerBars,
+        ::timeline::StickerVisualMotif::SmpteColorBars,
+        ::timeline::StickerVisualMotif::CatHeartHands,
+        ::timeline::StickerVisualMotif::RedCalloutLoop,
+        ::timeline::StickerVisualMotif::ScribbleHeart,
+        ::timeline::StickerVisualMotif::CherryBlossom,
+        ::timeline::StickerVisualMotif::EmojiChef,
+        ::timeline::StickerVisualMotif::PandaWave,
+        ::timeline::StickerVisualMotif::SparkleFrame,
+        ::timeline::StickerVisualMotif::NeonSubscribe,
+        ::timeline::StickerVisualMotif::ShopNowTag,
+        ::timeline::StickerVisualMotif::GiftRibbon,
+        ::timeline::StickerVisualMotif::SantaHat,
+        ::timeline::StickerVisualMotif::CandleGlow,
+        ::timeline::StickerVisualMotif::Snowflake,
+        ::timeline::StickerVisualMotif::WeatherSun,
+        ::timeline::StickerVisualMotif::WeatherCloud,
+        ::timeline::StickerVisualMotif::MusicNote,
+        ::timeline::StickerVisualMotif::SpeechBubble,
+        ::timeline::StickerVisualMotif::FilmFrame,
+        ::timeline::StickerVisualMotif::CupcakeCherry,
+    ];
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 200.0)));
+    let mut out = ctx.run_ui(raw, |ui| {
+        for (i, motif) in motifs.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(10.0 + (i as f32) * 28.0, 20.0), Vec2::splat(64.0));
+            super::sticker_raster::paint_sticker_card_artwork(ui.painter(), r, *motif, [242, 92, 134]);
+        }
+    });
+    assert!(out.shapes.len() >= motifs.len() * 2);
+    out.textures_delta.clear();
+}

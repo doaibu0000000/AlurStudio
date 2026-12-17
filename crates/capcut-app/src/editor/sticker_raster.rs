@@ -337,7 +337,46 @@ pub(super) fn insert_sticker_png_to_overlay_track(
     }
 }
 
-/// Paints crisp vector artwork inside a panel sticker preview card (`72×72` / `82×82`).
+fn paint_vector_heart(painter: &egui::Painter, center: Pos2, radius: f32, col: Color32) {
+    painter.circle_filled(
+        Pos2::new(center.x - radius * 0.35, center.y - radius * 0.18),
+        radius * 0.48,
+        col,
+    );
+    painter.circle_filled(
+        Pos2::new(center.x + radius * 0.35, center.y - radius * 0.18),
+        radius * 0.48,
+        col,
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(center.x - radius * 0.78, center.y - radius * 0.02),
+            Pos2::new(center.x + radius * 0.78, center.y - radius * 0.02),
+            Pos2::new(center.x, center.y + radius * 0.85),
+        ],
+        col,
+        Stroke::NONE,
+    ));
+}
+
+fn paint_four_point_sparkle(painter: &egui::Painter, center: Pos2, arm: f32, col: Color32) {
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(center.x, center.y - arm),
+            Pos2::new(center.x + arm * 0.28, center.y - arm * 0.28),
+            Pos2::new(center.x + arm, center.y),
+            Pos2::new(center.x + arm * 0.28, center.y + arm * 0.28),
+            Pos2::new(center.x, center.y + arm),
+            Pos2::new(center.x - arm * 0.28, center.y + arm * 0.28),
+            Pos2::new(center.x - arm, center.y),
+            Pos2::new(center.x - arm * 0.28, center.y - arm * 0.28),
+        ],
+        col,
+        Stroke::NONE,
+    ));
+}
+
+/// Paints crisp vector artwork inside a panel sticker preview card (`72×72` / `92×92`).
 pub(super) fn paint_sticker_card_artwork(
     painter: &egui::Painter,
     rect: Rect,
@@ -346,40 +385,45 @@ pub(super) fn paint_sticker_card_artwork(
 ) {
     let col = Color32::from_rgb(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.30;
+    let r = rect.width().min(rect.height()) * 0.34;
     let st = Stroke::new(1.7, col);
 
     match motif {
         StickerVisualMotif::ShapeOutline(shape) => match shape {
             StickerShapeKind::Square => {
-                painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(r * 1.9)), CornerRadius::ZERO, st, egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    Rect::from_center_size(c, Vec2::splat(r * 1.7)),
+                    CornerRadius::ZERO,
+                    st,
+                    egui::StrokeKind::Inside,
+                );
             }
             StickerShapeKind::Circle => {
-                painter.circle_stroke(c, r, st);
+                painter.circle_stroke(c, r * 0.9, st);
             }
             StickerShapeKind::Triangle => {
-                let p0 = Pos2::new(c.x, c.y - r);
-                let p1 = Pos2::new(c.x + r * 0.95, c.y + r * 0.8);
-                let p2 = Pos2::new(c.x - r * 0.95, c.y + r * 0.8);
+                let p0 = Pos2::new(c.x, c.y - r * 0.9);
+                let p1 = Pos2::new(c.x + r * 0.88, c.y + r * 0.72);
+                let p2 = Pos2::new(c.x - r * 0.88, c.y + r * 0.72);
                 painter.line_segment([p0, p1], st);
                 painter.line_segment([p1, p2], st);
                 painter.line_segment([p2, p0], st);
             }
             StickerShapeKind::Parallelogram => {
-                let a = Pos2::new(c.x - r * 0.65, c.y - r * 0.72);
-                let b = Pos2::new(c.x + r * 0.95, c.y - r * 0.72);
-                let d = Pos2::new(c.x + r * 0.65, c.y + r * 0.72);
-                let e = Pos2::new(c.x - r * 0.95, c.y + r * 0.72);
+                let a = Pos2::new(c.x - r * 0.58, c.y - r * 0.65);
+                let b = Pos2::new(c.x + r * 0.88, c.y - r * 0.65);
+                let d = Pos2::new(c.x + r * 0.58, c.y + r * 0.65);
+                let e = Pos2::new(c.x - r * 0.88, c.y + r * 0.65);
                 painter.line_segment([a, b], st);
                 painter.line_segment([b, d], st);
                 painter.line_segment([d, e], st);
                 painter.line_segment([e, a], st);
             }
             StickerShapeKind::Trapezoid => {
-                let a = Pos2::new(c.x - r * 0.55, c.y - r * 0.72);
-                let b = Pos2::new(c.x + r * 0.55, c.y - r * 0.72);
-                let d = Pos2::new(c.x + r * 0.95, c.y + r * 0.72);
-                let e = Pos2::new(c.x - r * 0.95, c.y + r * 0.72);
+                let a = Pos2::new(c.x - r * 0.48, c.y - r * 0.65);
+                let b = Pos2::new(c.x + r * 0.48, c.y - r * 0.65);
+                let d = Pos2::new(c.x + r * 0.88, c.y + r * 0.65);
+                let e = Pos2::new(c.x - r * 0.88, c.y + r * 0.65);
                 painter.line_segment([a, b], st);
                 painter.line_segment([b, d], st);
                 painter.line_segment([d, e], st);
@@ -390,69 +434,392 @@ pub(super) fn paint_sticker_card_artwork(
             }
             StickerShapeKind::Arrow => {
                 painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], st);
-                painter.line_segment([Pos2::new(c.x + r * 0.35, c.y - r * 0.55), Pos2::new(c.x + r, c.y)], st);
-                painter.line_segment([Pos2::new(c.x + r * 0.35, c.y + r * 0.55), Pos2::new(c.x + r, c.y)], st);
+                painter.line_segment([Pos2::new(c.x + r * 0.35, c.y - r * 0.52), Pos2::new(c.x + r, c.y)], st);
+                painter.line_segment([Pos2::new(c.x + r * 0.35, c.y + r * 0.52), Pos2::new(c.x + r, c.y)], st);
             }
             StickerShapeKind::AnchorBox => {
-                painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(r * 1.65)), CornerRadius::ZERO, st, egui::StrokeKind::Inside);
-                painter.circle_filled(Pos2::new(c.x + r * 0.5, c.y + r * 0.5), 3.0, rgb(EditorPalette::BRAND_CYAN));
+                painter.rect_stroke(
+                    Rect::from_center_size(c, Vec2::splat(r * 1.5)),
+                    CornerRadius::ZERO,
+                    st,
+                    egui::StrokeKind::Inside,
+                );
+                painter.circle_filled(
+                    Pos2::new(c.x + r * 0.45, c.y + r * 0.45),
+                    3.0,
+                    rgb(EditorPalette::BRAND_CYAN),
+                );
             }
         },
         StickerVisualMotif::EqualizerBars => {
-            let heights = [0.35_f32, 0.7, 0.5, 0.85, 0.6, 0.4];
+            let heights = [0.35_f32, 0.72, 0.5, 0.88, 0.62, 0.4];
             let bw = 4.0_f32;
             let gap = 2.0_f32;
             let sx = c.x - (heights.len() as f32 * (bw + gap) - gap) * 0.5;
             for (i, &h) in heights.iter().enumerate() {
                 let bx = sx + (i as f32) * (bw + gap);
-                let bh = r * 1.6 * h;
-                painter.rect_filled(Rect::from_min_size(Pos2::new(bx, c.y + r * 0.8 - bh), Vec2::new(bw, bh)), CornerRadius::same(1), col);
+                let bh = r * 1.5 * h;
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(bx, c.y + r * 0.75 - bh), Vec2::new(bw, bh)),
+                    CornerRadius::same(1),
+                    col,
+                );
             }
+        }
+        StickerVisualMotif::SmpteColorBars => {
+            let box_r = Rect::from_center_size(c, Vec2::new(r * 2.1, r * 1.55));
+            let stripes = [
+                Color32::from_rgb(232, 232, 236),
+                Color32::from_rgb(242, 214, 48),
+                Color32::from_rgb(46, 224, 232),
+                Color32::from_rgb(68, 222, 74),
+                Color32::from_rgb(232, 64, 222),
+                Color32::from_rgb(234, 54, 56),
+                Color32::from_rgb(56, 78, 238),
+            ];
+            let sw = box_r.width() / stripes.len() as f32;
+            let top_h = box_r.height() * 0.76;
+            for (idx, sc) in stripes.into_iter().enumerate() {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(box_r.min.x + idx as f32 * sw, box_r.min.y),
+                        Vec2::new(sw + 0.5, top_h),
+                    ),
+                    CornerRadius::ZERO,
+                    sc,
+                );
+            }
+            let bot_y = box_r.min.y + top_h;
+            let bot_h = box_r.max.y - bot_y;
+            let bot_cols = [
+                Color32::from_rgb(28, 38, 124),
+                Color32::from_rgb(22, 22, 26),
+                Color32::from_rgb(138, 42, 168),
+                Color32::from_rgb(38, 38, 44),
+            ];
+            let bw = box_r.width() / bot_cols.len() as f32;
+            for (idx, bc) in bot_cols.into_iter().enumerate() {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(box_r.min.x + idx as f32 * bw, bot_y),
+                        Vec2::new(bw + 0.5, bot_h),
+                    ),
+                    CornerRadius::ZERO,
+                    bc,
+                );
+            }
+        }
+        StickerVisualMotif::CatHeartHands => {
+            let head = Pos2::new(c.x, c.y - r * 0.08);
+            painter.circle_filled(head, r * 0.66, Color32::WHITE);
+            for sign in [-1.0_f32, 1.0_f32] {
+                let ear = vec![
+                    Pos2::new(head.x + sign * r * 0.55, head.y - r * 0.18),
+                    Pos2::new(head.x + sign * r * 0.48, head.y - r * 0.85),
+                    Pos2::new(head.x + sign * r * 0.12, head.y - r * 0.52),
+                ];
+                painter.add(egui::Shape::convex_polygon(ear, Color32::from_rgb(222, 214, 208), Stroke::NONE));
+                // Red ribbon bow on ear
+                painter.circle_filled(
+                    Pos2::new(head.x + sign * r * 0.44, head.y - r * 0.72),
+                    r * 0.16,
+                    Color32::from_rgb(236, 48, 62),
+                );
+                painter.circle_filled(
+                    Pos2::new(head.x + sign * r * 0.22, head.y - r * 0.12),
+                    2.2,
+                    Color32::from_rgb(36, 36, 42),
+                );
+            }
+            // Blush cheeks + tiny pink nose
+            painter.circle_filled(Pos2::new(head.x, head.y + r * 0.04), 2.0, Color32::from_rgb(236, 114, 134));
+            // Heart hands below face
+            let hand_col = Color32::from_rgb(248, 212, 178);
+            let hand_st = Stroke::new(1.2, Color32::from_rgb(176, 128, 96));
+            painter.circle_filled(Pos2::new(c.x - r * 0.34, c.y + r * 0.52), r * 0.28, hand_col);
+            painter.circle_stroke(Pos2::new(c.x - r * 0.34, c.y + r * 0.52), r * 0.28, hand_st);
+            painter.circle_filled(Pos2::new(c.x + r * 0.34, c.y + r * 0.52), r * 0.28, hand_col);
+            painter.circle_stroke(Pos2::new(c.x + r * 0.34, c.y + r * 0.52), r * 0.28, hand_st);
+        }
+        StickerVisualMotif::RedCalloutLoop => {
+            let red = Stroke::new(2.2, Color32::from_rgb(242, 42, 54));
+            let pts: Vec<Pos2> = (0..=18)
+                .map(|i| {
+                    let a = (i as f32 / 18.0) * std::f32::consts::TAU;
+                    Pos2::new(c.x + r * 0.92 * a.cos(), c.y + r * 0.55 * a.sin() + r * 0.1)
+                })
+                .collect();
+            for seg in pts.windows(2) {
+                painter.line_segment([seg[0], seg[1]], red);
+            }
+            // Arrow curving from top-left toward loop
+            let tail = Pos2::new(c.x - r * 0.72, c.y - r * 0.85);
+            let tip = Pos2::new(c.x - r * 0.18, c.y - r * 0.28);
+            painter.line_segment([tail, tip], red);
+            painter.line_segment([tip, Pos2::new(tip.x - r * 0.26, tip.y - r * 0.04)], red);
+            painter.line_segment([tip, Pos2::new(tip.x - r * 0.02, tip.y - r * 0.28)], red);
+        }
+        StickerVisualMotif::ScribbleHeart => {
+            let red = Stroke::new(2.1, col);
+            let lobe_l = Pos2::new(c.x - r * 0.34, c.y - r * 0.2);
+            let lobe_r = Pos2::new(c.x + r * 0.34, c.y - r * 0.2);
+            painter.circle_stroke(lobe_l, r * 0.36, red);
+            painter.circle_stroke(lobe_r, r * 0.36, red);
+            let bot = Pos2::new(c.x, c.y + r * 0.82);
+            painter.line_segment([Pos2::new(c.x - r * 0.68, c.y - r * 0.06), bot], red);
+            painter.line_segment([Pos2::new(c.x + r * 0.68, c.y - r * 0.06), bot], red);
+            painter.line_segment([Pos2::new(c.x - r * 0.42, c.y + r * 0.06), Pos2::new(c.x + r * 0.42, c.y - r * 0.04)], red);
+            painter.line_segment([Pos2::new(c.x - r * 0.30, c.y + r * 0.26), Pos2::new(c.x + r * 0.30, c.y + r * 0.18)], red);
+        }
+        StickerVisualMotif::CherryBlossom => {
+            let outer_col = Color32::from_rgb(248, 174, 206);
+            let inner_col = Color32::from_rgb(240, 108, 162);
+            for i in 0..5 {
+                let ang = (i as f32) * std::f32::consts::TAU / 5.0 - std::f32::consts::FRAC_PI_2;
+                let pc = Pos2::new(c.x + ang.cos() * r * 0.46, c.y + ang.sin() * r * 0.46);
+                painter.circle_filled(pc, r * 0.40, outer_col);
+                let ic = Pos2::new(c.x + ang.cos() * r * 0.30, c.y + ang.sin() * r * 0.30);
+                painter.circle_filled(ic, r * 0.22, inner_col);
+            }
+            painter.circle_filled(c, r * 0.22, Color32::from_rgb(252, 224, 96));
+        }
+        StickerVisualMotif::EmojiChef => {
+            // Yellow emoji face
+            let face_c = Pos2::new(c.x, c.y + r * 0.18);
+            painter.circle_filled(face_c, r * 0.62, col);
+            painter.circle_stroke(face_c, r * 0.62, Stroke::new(1.2, Color32::from_rgb(198, 148, 22)));
+            // Crisp white chef toque hat above face
+            for dx in [-r * 0.32, 0.0, r * 0.32] {
+                painter.circle_filled(Pos2::new(c.x + dx, c.y - r * 0.52), r * 0.26, Color32::WHITE);
+            }
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x, c.y - r * 0.32), Vec2::new(r * 0.96, r * 0.28)),
+                CornerRadius::same(2),
+                Color32::WHITE,
+            );
+            // Winking eyes + chef kiss hand
+            let dark = Color32::from_rgb(38, 30, 18);
+            painter.line_segment(
+                [Pos2::new(face_c.x - r * 0.30, face_c.y - r * 0.08), Pos2::new(face_c.x - r * 0.10, face_c.y - r * 0.08)],
+                Stroke::new(1.5, dark),
+            );
+            painter.line_segment(
+                [Pos2::new(face_c.x + r * 0.10, face_c.y - r * 0.08), Pos2::new(face_c.x + r * 0.30, face_c.y - r * 0.08)],
+                Stroke::new(1.5, dark),
+            );
+            painter.circle_filled(Pos2::new(face_c.x + r * 0.36, face_c.y + r * 0.34), r * 0.20, col);
+            painter.circle_stroke(
+                Pos2::new(face_c.x + r * 0.36, face_c.y + r * 0.34),
+                r * 0.20,
+                Stroke::new(1.1, Color32::from_rgb(198, 148, 22)),
+            );
         }
         StickerVisualMotif::PanahArrow => {
             let thick = Stroke::new(3.0, col);
             painter.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], thick);
-            painter.line_segment([Pos2::new(c.x + r * 0.2, c.y - r * 0.65), Pos2::new(c.x + r, c.y)], thick);
-            painter.line_segment([Pos2::new(c.x + r * 0.2, c.y + r * 0.65), Pos2::new(c.x + r, c.y)], thick);
+            painter.line_segment([Pos2::new(c.x + r * 0.2, c.y - r * 0.62), Pos2::new(c.x + r, c.y)], thick);
+            painter.line_segment([Pos2::new(c.x + r * 0.2, c.y + r * 0.62), Pos2::new(c.x + r, c.y)], thick);
         }
         StickerVisualMotif::ShopNowTag => {
-            let pill = Rect::from_center_size(c, Vec2::new(r * 2.3, r * 0.95));
+            let pill = Rect::from_center_size(c, Vec2::new(r * 2.1, r * 0.88));
             painter.rect_filled(pill, CornerRadius::same(6), col);
-            painter.text(pill.center(), Align2::CENTER_CENTER, "Shop Now", FontId::new(9.0, FontFamily::Proportional), Color32::WHITE);
+            painter.text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                "Shop Now",
+                FontId::new(8.5, FontFamily::Proportional),
+                Color32::WHITE,
+            );
         }
         StickerVisualMotif::NeonSubscribe => {
-            let pill = Rect::from_center_size(c, Vec2::new(r * 2.3, r * 0.95));
-            painter.rect_filled(pill, CornerRadius::same(10), col);
-            painter.text(pill.center(), Align2::CENTER_CENTER, "Subscribe", FontId::new(8.5, FontFamily::Proportional), Color32::WHITE);
+            let pill = Rect::from_center_size(c, Vec2::new(r * 2.15, r * 0.82));
+            painter.rect_filled(pill, CornerRadius::same(5), col);
+            // Bell icon on left inside red pill
+            let bx = pill.min.x + 8.0;
+            painter.circle_filled(Pos2::new(bx, pill.center().y - 1.0), 3.0, Color32::WHITE);
+            painter.line_segment(
+                [Pos2::new(bx - 3.6, pill.center().y + 2.2), Pos2::new(bx + 3.6, pill.center().y + 2.2)],
+                Stroke::new(1.3, Color32::WHITE),
+            );
+            painter.text(
+                Pos2::new(pill.center().x + 5.0, pill.center().y),
+                Align2::CENTER_CENTER,
+                "SUBSCRIBE",
+                FontId::new(6.8, FontFamily::Proportional),
+                Color32::WHITE,
+            );
         }
         StickerVisualMotif::HeartSparkle => {
-            painter.circle_filled(Pos2::new(c.x - r * 0.35, c.y - r * 0.18), r * 0.48, col);
-            painter.circle_filled(Pos2::new(c.x + r * 0.35, c.y - r * 0.18), r * 0.48, col);
+            paint_vector_heart(painter, c, r * 0.9, col);
+        }
+        StickerVisualMotif::GiftRibbon => {
+            let box_r = Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.12), Vec2::new(r * 1.45, r * 1.2));
+            painter.rect_filled(box_r, CornerRadius::same(3), col);
+            let gold = Color32::from_rgb(246, 206, 76);
+            painter.rect_filled(
+                Rect::from_center_size(box_r.center(), Vec2::new(r * 0.24, box_r.height())),
+                CornerRadius::ZERO,
+                gold,
+            );
+            painter.rect_filled(
+                Rect::from_center_size(box_r.center(), Vec2::new(box_r.width(), r * 0.24)),
+                CornerRadius::ZERO,
+                gold,
+            );
+            painter.circle_stroke(Pos2::new(c.x - r * 0.26, box_r.min.y - r * 0.14), r * 0.22, Stroke::new(1.6, gold));
+            painter.circle_stroke(Pos2::new(c.x + r * 0.26, box_r.min.y - r * 0.14), r * 0.22, Stroke::new(1.6, gold));
+        }
+        StickerVisualMotif::SantaHat => {
+            let cone = vec![
+                Pos2::new(c.x - r * 0.65, c.y + r * 0.42),
+                Pos2::new(c.x + r * 0.65, c.y + r * 0.42),
+                Pos2::new(c.x - r * 0.05, c.y - r * 0.72),
+            ];
+            painter.add(egui::Shape::convex_polygon(cone, col, Stroke::NONE));
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.48), Vec2::new(r * 1.45, r * 0.34)),
+                CornerRadius::same(5),
+                Color32::WHITE,
+            );
+            painter.circle_filled(Pos2::new(c.x + r * 0.24, c.y - r * 0.68), r * 0.18, Color32::WHITE);
+        }
+        StickerVisualMotif::CandleGlow => {
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.42), r * 0.38, Color32::from_rgba_unmultiplied(248, 198, 72, 65));
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.25), Vec2::new(r * 0.56, r * 0.96)),
+                CornerRadius::same(3),
+                Color32::from_rgb(246, 238, 224),
+            );
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.40), r * 0.18, col);
+        }
+        StickerVisualMotif::Snowflake => {
+            for i in 0..3 {
+                let a = (i as f32) * std::f32::consts::PI / 3.0;
+                let dx = a.cos() * r * 0.85;
+                let dy = a.sin() * r * 0.85;
+                painter.line_segment([Pos2::new(c.x - dx, c.y - dy), Pos2::new(c.x + dx, c.y + dy)], Stroke::new(1.8, col));
+            }
+            painter.circle_filled(c, r * 0.16, col);
+        }
+        StickerVisualMotif::WeatherSun => {
+            painter.circle_filled(c, r * 0.50, col);
+            for i in 0..8 {
+                let a = (i as f32) * std::f32::consts::TAU / 8.0;
+                painter.line_segment(
+                    [
+                        Pos2::new(c.x + a.cos() * r * 0.62, c.y + a.sin() * r * 0.62),
+                        Pos2::new(c.x + a.cos() * r * 0.88, c.y + a.sin() * r * 0.88),
+                    ],
+                    Stroke::new(1.6, col),
+                );
+            }
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x - r * 0.18, c.y - r * 0.04), Vec2::new(r * 0.28, r * 0.16)),
+                CornerRadius::same(2),
+                Color32::from_rgb(24, 24, 30),
+            );
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x + r * 0.18, c.y - r * 0.04), Vec2::new(r * 0.28, r * 0.16)),
+                CornerRadius::same(2),
+                Color32::from_rgb(24, 24, 30),
+            );
+        }
+        StickerVisualMotif::WeatherCloud => {
+            painter.circle_filled(Pos2::new(c.x - r * 0.36, c.y + r * 0.12), r * 0.36, col);
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.12), r * 0.44, col);
+            painter.circle_filled(Pos2::new(c.x + r * 0.38, c.y + r * 0.12), r * 0.34, col);
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.26), Vec2::new(r * 0.96, r * 0.42)),
+                CornerRadius::same(4),
+                col,
+            );
+        }
+        StickerVisualMotif::AnimalPuppy | StickerVisualMotif::AnimalCat => {
+            painter.circle_filled(Pos2::new(c.x - r * 0.56, c.y - r * 0.24), r * 0.26, col);
+            painter.circle_filled(Pos2::new(c.x + r * 0.56, c.y - r * 0.24), r * 0.26, col);
+            painter.circle_filled(c, r * 0.62, col);
+            let dark = Color32::from_rgb(28, 28, 34);
+            painter.circle_filled(Pos2::new(c.x - r * 0.22, c.y - r * 0.08), 2.4, dark);
+            painter.circle_filled(Pos2::new(c.x + r * 0.22, c.y - r * 0.08), 2.4, dark);
+            painter.circle_filled(Pos2::new(c.x, c.y + r * 0.08), 2.6, Color32::from_rgb(242, 114, 146));
+        }
+        StickerVisualMotif::PandaWave => {
+            let dark = Color32::from_rgb(30, 32, 38);
+            painter.circle_filled(Pos2::new(c.x - r * 0.52, c.y - r * 0.48), r * 0.22, dark);
+            painter.circle_filled(Pos2::new(c.x + r * 0.52, c.y - r * 0.48), r * 0.22, dark);
+            painter.circle_filled(c, r * 0.60, col);
+            painter.circle_filled(Pos2::new(c.x - r * 0.24, c.y - r * 0.08), r * 0.16, dark);
+            painter.circle_filled(Pos2::new(c.x + r * 0.24, c.y - r * 0.08), r * 0.16, dark);
+            painter.circle_filled(Pos2::new(c.x - r * 0.22, c.y - r * 0.08), 1.6, Color32::WHITE);
+            painter.circle_filled(Pos2::new(c.x + r * 0.22, c.y - r * 0.08), 1.6, Color32::WHITE);
+            painter.circle_filled(Pos2::new(c.x + r * 0.68, c.y + r * 0.18), r * 0.18, dark);
+        }
+        StickerVisualMotif::PixelCandy => {
+            let px = (r * 0.26).round().max(4.0);
+            for step in 0..5 {
+                let x = c.x - r * 0.55 + (step as f32) * px * 0.85;
+                let y = c.y + r * 0.45 - (step as f32) * px * 0.85;
+                let block_col = if step % 2 == 0 { col } else { Color32::WHITE };
+                painter.rect_filled(Rect::from_min_size(Pos2::new(x, y), Vec2::splat(px)), CornerRadius::ZERO, block_col);
+            }
+        }
+        StickerVisualMotif::MusicNote => {
+            let beam = Stroke::new(2.5, col);
+            let h1 = Pos2::new(c.x - r * 0.34, c.y + r * 0.46);
+            let h2 = Pos2::new(c.x + r * 0.34, c.y + r * 0.34);
+            painter.circle_filled(h1, r * 0.22, col);
+            painter.circle_filled(h2, r * 0.22, col);
+            let t1 = Pos2::new(h1.x + r * 0.16, c.y - r * 0.54);
+            let t2 = Pos2::new(h2.x + r * 0.16, c.y - r * 0.64);
+            painter.line_segment([Pos2::new(h1.x + r * 0.16, h1.y), t1], beam);
+            painter.line_segment([Pos2::new(h2.x + r * 0.16, h2.y), t2], beam);
+            painter.line_segment([t1, t2], Stroke::new(3.2, col));
+        }
+        StickerVisualMotif::SpeechBubble => {
+            let bub = Rect::from_center_size(Pos2::new(c.x, c.y - r * 0.08), Vec2::new(r * 1.65, r * 1.15));
+            painter.rect_filled(bub, CornerRadius::same(7), col);
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    Pos2::new(c.x - r * 0.78, c.y - r * 0.02),
-                    Pos2::new(c.x + r * 0.78, c.y - r * 0.02),
-                    Pos2::new(c.x, c.y + r * 0.85),
+                    Pos2::new(bub.min.x + r * 0.32, bub.max.y - 1.0),
+                    Pos2::new(bub.min.x + r * 0.68, bub.max.y - 1.0),
+                    Pos2::new(bub.min.x + r * 0.20, bub.max.y + r * 0.36),
                 ],
                 col,
                 Stroke::NONE,
             ));
+            for i in -1..=1 {
+                painter.circle_filled(
+                    Pos2::new(bub.center().x + i as f32 * r * 0.34, bub.center().y),
+                    2.2,
+                    Color32::from_rgb(28, 30, 38),
+                );
+            }
         }
-        _ => {
-            painter.circle_filled(c, r * 0.82, col);
-            let sym = match motif {
-                StickerVisualMotif::GiftRibbon => "🎁",
-                StickerVisualMotif::CherryBlossom => "❀",
-                StickerVisualMotif::EmojiChef => "☺",
-                StickerVisualMotif::Snowflake => "❄",
-                StickerVisualMotif::WeatherSun => "☀",
-                StickerVisualMotif::WeatherCloud => "☁",
-                StickerVisualMotif::CupcakeCherry => "🧁",
-                StickerVisualMotif::AnimalPuppy | StickerVisualMotif::AnimalCat => "🐾",
-                StickerVisualMotif::MusicNote => "♪",
-                _ => "✦",
-            };
-            painter.text(c, Align2::CENTER_CENTER, sym, FontId::new(15.0, FontFamily::Proportional), Color32::from_rgb(0x18, 0x18, 0x1E));
+        StickerVisualMotif::FilmFrame => {
+            let fr = Rect::from_center_size(c, Vec2::new(r * 1.65, r * 1.3));
+            painter.rect_stroke(fr, CornerRadius::same(3), Stroke::new(1.8, col), egui::StrokeKind::Inside);
+            painter.circle_stroke(fr.center(), r * 0.38, Stroke::new(1.3, col));
+            for i in 0..3 {
+                let x = fr.min.x + 5.0 + i as f32 * ((fr.width() - 14.0) / 2.0);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(x, fr.min.y + 3.0), Vec2::new(4.0, 3.0)), CornerRadius::ZERO, col);
+                painter.rect_filled(Rect::from_min_size(Pos2::new(x, fr.max.y - 6.0), Vec2::new(4.0, 3.0)), CornerRadius::ZERO, col);
+            }
+        }
+        StickerVisualMotif::SparkleFrame => {
+            let fr = Rect::from_center_size(c, Vec2::new(r * 1.48, r * 1.68));
+            painter.rect_filled(fr, CornerRadius::same(3), Color32::WHITE);
+            let inner = Rect::from_min_max(
+                Pos2::new(fr.min.x + 4.0, fr.min.y + 4.0),
+                Pos2::new(fr.max.x - 4.0, fr.max.y - 10.0),
+            );
+            painter.rect_filled(inner, CornerRadius::same(2), Color32::from_rgb(36, 118, 136));
+            paint_four_point_sparkle(painter, Pos2::new(fr.max.x - 4.0, fr.min.y + 4.0), r * 0.30, col);
+        }
+        StickerVisualMotif::CupcakeCherry => {
+            let cup = Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.32), Vec2::new(r * 0.96, r * 0.64));
+            painter.rect_filled(cup, CornerRadius::same(3), Color32::from_rgb(218, 152, 86));
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.08), r * 0.50, col);
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.60), r * 0.16, Color32::from_rgb(238, 48, 72));
         }
     }
 }
