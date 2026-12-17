@@ -22557,3 +22557,78 @@ fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly(
     assert!(out.shapes.len() >= 10);
     out.textures_delta.clear();
 }
+
+#[test]
+fn capcut_10_stickers_borderless_active_child_and_sticky_scroll_fade_render_cleanly() {
+    fn collect_rect_fills(shape: &egui::epaint::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => out.push(r.clone()),
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    collect_rect_fills(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerTreeFade", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let tree_rect = Rect::from_min_size(Pos2::new(8.0, 96.0), Vec2::new(120.0, 260.0));
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+        ..Default::default()
+    };
+    input.time = Some(0.1);
+    let panel_bg = super::rgb(EditorPalette::PANEL_BG);
+    let mut out = ctx.run_ui(input, |ui| {
+        super::stickers_panel_ui::show_stickers_left_tree(
+            ui,
+            tree_rect,
+            &mut st,
+            &mut ui_st,
+            &mut ct,
+            panel_bg,
+        );
+    });
+    out.textures_delta.clear();
+
+    let mut rects = Vec::new();
+    for cs in &out.shapes {
+        collect_rect_fills(&cs.shape, &mut rects);
+    }
+
+    // Child rows (`AI generated` and selected `Trending` in y = 165..225) must render
+    // borderless directly on panel_bg without any 24px background pill behind them.
+    let child_band_pills = rects
+        .iter()
+        .filter(|r| {
+            r.rect.height() >= 20.0
+                && r.rect.width() >= 90.0
+                && r.rect.min.y >= 165.0
+                && r.rect.min.y <= 225.0
+        })
+        .count();
+    assert_eq!(
+        child_band_pills,
+        0,
+        "Expected 0 background pills behind child rows (`AI generated` / selected `Trending`), got {child_band_pills}"
+    );
+    let fade_band_count = rects
+        .iter()
+        .filter(|r| {
+            r.rect.width() >= 119.0
+                && r.rect.height() <= 5.0
+                && r.fill.a() > 0
+                && r.fill.a() < 255
+        })
+        .count();
+    assert!(
+        fade_band_count >= 6,
+        "Expected 6 vertical fade bands above sticky Shapes footer, got {fade_band_count}"
+    );
+}
