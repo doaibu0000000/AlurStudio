@@ -3585,4 +3585,29 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(av_style.ai_avatar_id.is_none() && av_style.ai_avatar_custom_id.is_none());
     assert_eq!(av_style.ai_avatar_frame, AiAvatarFrameMode::FullBody);
     assert_eq!(av_style.ai_avatar_bg, AiAvatarBackground::None);
+
+    // `Text > AI avatars` category filter, Background image favorites, and My avatars CRUD.
+    assert!(filter_ai_avatars_by_category(AiAvatarCategory::MyAvatars).is_empty());
+    let trending_av = filter_ai_avatars_by_category(AiAvatarCategory::Trending);
+    assert!(trending_av.iter().any(|a| a.id == "amara_lifestyle") && trending_av.iter().any(|a| a.id == "leo_student_3d"));
+    let gaming_av = filter_ai_avatars_by_category(AiAvatarCategory::Gaming);
+    assert!(gaming_av.iter().all(|a| a.categories.contains(&AiAvatarCategory::Gaming)));
+
+    let mut ws_av = EditorWorkspaceState::new_project("AiAvatarState", "C:/Projects");
+    assert!(!ws_av.ai_avatar_notice_accepted);
+    assert!(ws_av.toggle_favorite_ai_bg("bg_cozy_lamp"));
+    assert!(ws_av.is_ai_bg_favorite("bg_cozy_lamp"));
+    assert!(!ws_av.toggle_favorite_ai_bg("bg_cozy_lamp"));
+
+    let cav = ws_av.add_custom_ai_avatar(
+        "Photo Host".to_owned(),
+        CustomAiAvatarSource::Photo,
+        "C:/Photos/host.png".to_owned(),
+        "11:20:00".to_owned(),
+    );
+    assert_eq!(ws_av.custom_ai_avatars.len(), 1);
+    assert_eq!(ws_av.custom_ai_avatars[0].id, cav);
+    assert_eq!(ws_av.custom_ai_avatars[0].source, CustomAiAvatarSource::Photo);
+    assert!(ws_av.remove_custom_ai_avatar(&cav));
+    assert!(ws_av.custom_ai_avatars.is_empty());
 }

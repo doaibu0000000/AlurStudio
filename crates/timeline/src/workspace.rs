@@ -7,6 +7,7 @@ use capcut_core::editor::{
     VideoInspectorTab,
 };
 
+use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
 use crate::clip::{SavedTextPreset, TextOverlayKind, CaptionClip, CaptionStyle, TimelineClip};
 use crate::tts::CustomTtsVoice;
 use crate::track::{
@@ -59,6 +60,13 @@ pub struct EditorWorkspaceState {
     /// User-created custom voices (`Custom voices` tab, 10s+ audio sample).
     pub custom_tts_voices: Vec<CustomTtsVoice>,
     pub next_custom_tts_voice_id: u64,
+    /// Starred AI Avatar `Background > Images` backdrop IDs.
+    pub favorite_ai_bg_ids: HashSet<String>,
+    /// User-created `AI avatars > My avatars` entries (`Create with video` / `Create with photo`).
+    pub custom_ai_avatars: Vec<CustomAiAvatar>,
+    pub next_custom_ai_avatar_id: u64,
+    /// Whether user accepted CapCut's Custom AI Avatar ownership Notice dialog.
+    pub ai_avatar_notice_accepted: bool,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -240,6 +248,10 @@ impl EditorWorkspaceState {
             favorite_tts_voice_ids: HashSet::new(),
             custom_tts_voices: Vec::new(),
             next_custom_tts_voice_id: 1,
+            favorite_ai_bg_ids: HashSet::new(),
+            custom_ai_avatars: Vec::new(),
+            next_custom_ai_avatar_id: 1,
+            ai_avatar_notice_accepted: false,
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -2130,6 +2142,56 @@ impl EditorWorkspaceState {
         let before = self.custom_tts_voices.len();
         self.custom_tts_voices.retain(|v| v.id != id);
         self.custom_tts_voices.len() < before
+    }
+
+    /// Toggles `★` favorite state for an `AI avatars > Background > Images` card.
+    pub fn toggle_favorite_ai_bg(&mut self, bg_id: &str) -> bool {
+        if self.favorite_ai_bg_ids.contains(bg_id) {
+            self.favorite_ai_bg_ids.remove(bg_id);
+            false
+        } else {
+            self.favorite_ai_bg_ids.insert(bg_id.to_owned());
+            true
+        }
+    }
+
+    #[must_use]
+    pub fn is_ai_bg_favorite(&self, bg_id: &str) -> bool {
+        self.favorite_ai_bg_ids.contains(bg_id)
+    }
+
+    /// Registers a newly created custom AI avatar under `My avatars`.
+    pub fn add_custom_ai_avatar(
+        &mut self,
+        name: String,
+        source: CustomAiAvatarSource,
+        source_path: String,
+        created_label: String,
+    ) -> String {
+        let idx = self.next_custom_ai_avatar_id;
+        self.next_custom_ai_avatar_id += 1;
+        let id = format!("custom_ai_av_{idx}");
+        let trimmed = name.trim();
+        let display = if trimmed.is_empty() {
+            format!("My Avatar {idx}")
+        } else {
+            trimmed.to_owned()
+        };
+        self.custom_ai_avatars.push(CustomAiAvatar {
+            id: id.clone(),
+            name: display,
+            source,
+            source_path,
+            created_label,
+        });
+        id
+    }
+
+    /// Deletes a user-created custom AI avatar by `id`.
+    pub fn remove_custom_ai_avatar(&mut self, id: &str) -> bool {
+        let before = self.custom_ai_avatars.len();
+        self.custom_ai_avatars.retain(|a| a.id != id);
+        self.custom_ai_avatars.len() < before
     }
 }
 
