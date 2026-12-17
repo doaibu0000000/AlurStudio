@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use capcut_core::editor::{
     normalize_media_path_key, AudioInspectorTab, AudioTreeChild, AudioTreeGroup,
-    AudioTreeSelection, EditorLayoutMode, ImportedMediaAsset, MediaAssetKind, MediaMainTab,
-    MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab, StickerTreeChild,
-    StickerTreeGroup, StickerTreeSelection, TextTreeChild, TextTreeGroup, TextTreeSelection,
-    VideoBasicSubTab, VideoInspectorTab,
+    AudioTreeSelection, EditorLayoutMode, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
+    ImportedMediaAsset, MediaAssetKind, MediaMainTab, MediaTreeChild, MediaTreeGroup,
+    ProjectDetails, ProjectInspectorTab, StickerTreeChild, StickerTreeGroup, StickerTreeSelection,
+    TextTreeChild, TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
 };
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
@@ -36,6 +36,8 @@ pub struct EditorWorkspaceState {
     pub expanded_audio_groups: [bool; 6],
     pub selected_sticker_nav: StickerTreeSelection,
     pub expanded_sticker_groups: [bool; 4],
+    pub selected_effects_nav: EffectsTreeSelection,
+    pub expanded_effects_groups: [bool; 3],
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -105,6 +107,10 @@ pub struct EditorWorkspaceState {
     /// AI generated sticker history items (`Stickers > Stickers > AI generated`).
     pub generated_stickers: Vec<GeneratedStickerEntry>,
     pub next_generated_sticker_id: u64,
+    /// Starred `Video effects` & `Body effects` IDs displayed inside `Effects > Favorites`.
+    pub favorite_effect_ids: HashSet<String>,
+    /// Downloaded/cached `Effects` preset IDs (`[⬇]` -> `[+]`).
+    pub downloaded_effect_ids: HashSet<String>,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -268,6 +274,9 @@ impl EditorWorkspaceState {
             // CapCut 10.0 `Stickers` left tree defaults to `Stickers > Trending` expanded (`f_002.png`).
             selected_sticker_nav: StickerTreeSelection::default(),
             expanded_sticker_groups: [false, true, false, false],
+            // CapCut 10.0 `Effects` left tree defaults to `Video effects > Trending` expanded.
+            selected_effects_nav: EffectsTreeSelection::default(),
+            expanded_effects_groups: [false, true, false],
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -311,6 +320,8 @@ impl EditorWorkspaceState {
             downloaded_sticker_ids: HashSet::new(),
             generated_stickers: Vec::new(),
             next_generated_sticker_id: 1,
+            favorite_effect_ids: HashSet::new(),
+            downloaded_effect_ids: HashSet::new(),
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -882,6 +893,47 @@ impl EditorWorkspaceState {
         if group.children().contains(&child) {
             self.expanded_sticker_groups[group as usize] = true;
             self.selected_sticker_nav = StickerTreeSelection::GroupChild(group, child);
+        }
+    }
+
+    /// Returns whether the given `Effects` tab left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_effects_group_expanded(&self, group: EffectsTreeGroup) -> bool {
+        group.has_children() && self.expanded_effects_groups[group as usize]
+    }
+
+    /// Returns whether the given `Effects` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_effects_group_active(&self, group: EffectsTreeGroup) -> bool {
+        self.selected_effects_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Effects` tab left navigation tree:
+    /// `Favorites` selects directly; expandable groups (`Video effects`, `Body effects`)
+    /// toggle expansion and select their first child (`Trending`) when opened.
+    pub fn click_effects_group(&mut self, group: EffectsTreeGroup) {
+        match group {
+            EffectsTreeGroup::Favorites => {
+                self.selected_effects_nav = EffectsTreeSelection::Favorites;
+            }
+            EffectsTreeGroup::VideoEffects | EffectsTreeGroup::BodyEffects => {
+                let idx = group as usize;
+                self.expanded_effects_groups[idx] = !self.expanded_effects_groups[idx];
+                if self.expanded_effects_groups[idx] && self.selected_effects_nav.group() != group {
+                    if let Some(first) = group.default_child() {
+                        self.selected_effects_nav =
+                            EffectsTreeSelection::GroupChild(group, first);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Selects a leaf category under `Video effects` or `Body effects`.
+    pub fn select_effects_child(&mut self, group: EffectsTreeGroup, child: EffectsTreeChild) {
+        if group.children().contains(&child) {
+            self.expanded_effects_groups[group as usize] = true;
+            self.selected_effects_nav = EffectsTreeSelection::GroupChild(group, child);
         }
     }
 
@@ -2541,20 +2593,7 @@ impl EditorWorkspaceState {
         self.timeline_undo_stack.push(self.timeline_clips.clone());
         self.timeline_redo_stack.clear();
 
-        let max_existing = self.overlay_track_count().max(1);
-        let mut target_track = max_existing + 1;
-        for track_idx in 1..=max_existing {
-            if !self.is_track_locked(track_idx)
-                && !self.has_overlap_on_track(track_idx, placed_start, dur, None)
-            {
-                target_track = track_idx;
-                break;
-            }
-        }
-        if self.overlay_tracks.len() < target_track {
-            self.overlay_tracks
-                .resize(target_track, OverlayTrackHeaderState::default());
-        }
+        let target_track = self.allocate_free_overlay_track(placed_start, dur);
 
         let clip_id = self.next_timeline_clip_id;
         self.next_timeline_clip_id += 1;
@@ -2584,6 +2623,164 @@ impl EditorWorkspaceState {
         self.video_sub_tab = VideoBasicSubTab::Basic;
         self.auto_saved_time = Some(saved_hms);
         Some((mid, clip_id))
+    }
+
+    fn allocate_free_overlay_track(&mut self, placed_start: f64, dur: f64) -> usize {
+        let max_existing = self.overlay_track_count().max(1);
+        let mut target_track = max_existing + 1;
+        for track_idx in 1..=max_existing {
+            if !self.is_track_locked(track_idx)
+                && !self.has_overlap_on_track(track_idx, placed_start, dur, None)
+            {
+                target_track = track_idx;
+                break;
+            }
+        }
+        if self.overlay_tracks.len() < target_track {
+            self.overlay_tracks
+                .resize(target_track, OverlayTrackHeaderState::default());
+        }
+        target_track
+    }
+
+    /// Toggles `★` favorite state for a `Video effects` or `Body effects` preset (`Effects > Favorites`).
+    pub fn toggle_favorite_effect(&mut self, effect_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_effect_ids, effect_id)
+    }
+
+    #[must_use]
+    pub fn is_effect_favorite(&self, effect_id: &str) -> bool {
+        self.favorite_effect_ids.contains(effect_id)
+    }
+
+    /// Marks an `Effects` preset as locally cached (`[⬇]` -> `[+]`).
+    pub fn mark_effect_downloaded(&mut self, effect_id: &str) {
+        self.downloaded_effect_ids.insert(effect_id.to_owned());
+    }
+
+    #[must_use]
+    pub fn is_effect_downloaded(&self, effect_id: &str) -> bool {
+        self.downloaded_effect_ids.contains(effect_id)
+    }
+
+    /// Applies an effect preset (`effect_id`) to the selected Timeline clip (or clip under playhead),
+    /// or spawns a standalone FX overlay clip at `start_secs` when the timeline slot is empty.
+    /// Returns `(clip_id, spawned_overlay_clip)`.
+    pub fn apply_effect_to_timeline(
+        &mut self,
+        effect_id: &str,
+        preview_png_path: Option<String>,
+        start_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, bool)> {
+        let spec = crate::effects_library::find_effect_preset(effect_id)?;
+        self.mark_effect_downloaded(spec.id);
+
+        let playhead = start_secs.max(0.0);
+        let target_idx = self
+            .selected_timeline_clip_id
+            .and_then(|sel_id| {
+                self.timeline_clips
+                    .iter()
+                    .position(|c| c.id == sel_id && !self.is_track_locked(c.track_index))
+            })
+            .or_else(|| {
+                self.timeline_clips
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, c)| {
+                        !self.is_track_locked(c.track_index)
+                            && playhead >= c.start_secs
+                            && playhead < c.end_secs()
+                    })
+                    .map(|(i, _)| i)
+            });
+
+        if let Some(idx) = target_idx {
+            let clip_id = self.timeline_clips[idx].id;
+            self.timeline_undo_stack.push(self.timeline_clips.clone());
+            self.timeline_redo_stack.clear();
+            let title = spec.title.to_owned();
+            if !self.timeline_clips[idx]
+                .meta
+                .active_effects
+                .iter()
+                .any(|e| e == &title)
+            {
+                self.timeline_clips[idx].meta.active_effects.push(title);
+            }
+            self.auto_saved_time = Some(saved_hms);
+            return Some((clip_id, false));
+        }
+
+        let dur = spec.default_duration_secs.max(1.0);
+        let media_path = preview_png_path.unwrap_or_else(|| format!("fx://{}.png", spec.id));
+        let mid = self.add_imported_media(
+            media_path,
+            format!("FX - {}.png", spec.title),
+            MediaAssetKind::Photo,
+            dur,
+            1920,
+            1080,
+            30.0,
+            saved_hms.clone(),
+        );
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        let target_track = self.allocate_free_overlay_track(playhead, dur);
+        let clip_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+
+        let mut meta = crate::clip::ClipExtendedMeta::default();
+        meta.custom_label = Some(format!("FX: {}", spec.title));
+        meta.active_effects.push(spec.title.to_owned());
+
+        let mut blend = capcut_core::editor::VideoBlendSettings::default();
+        blend.opacity = 36.0;
+
+        self.timeline_clips.push(TimelineClip {
+            id: clip_id,
+            media_id: mid,
+            track_index: target_track,
+            start_secs: playhead,
+            trim_in_secs: 0.0,
+            trim_out_secs: dur,
+            transform: capcut_core::editor::VideoTransform::default(),
+            transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+            blend,
+            volume_db: 0.0,
+            disabled: false,
+            quick_tools: crate::clip::ClipQuickTools::default(),
+            meta,
+        });
+        self.sync_overlay_tracks();
+        self.select_single_timeline_clip(clip_id);
+        self.is_playing = false;
+        self.auto_saved_time = Some(saved_hms);
+        Some((clip_id, true))
+    }
+
+    /// Removes a previously applied effect title from `clip_id`'s active effects list.
+    pub fn remove_effect_from_clip(&mut self, clip_id: u64, title: &str) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        if !self.timeline_clips[idx]
+            .meta
+            .active_effects
+            .iter()
+            .any(|e| e == title)
+        {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips[idx]
+            .meta
+            .active_effects
+            .retain(|e| e != title);
+        true
     }
 
     /// Evaluates active timeline clips with audible sound for CapCut 10.0 `Audio > Copyright > Check`.
