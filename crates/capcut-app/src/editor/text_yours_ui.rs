@@ -1,7 +1,7 @@
 //! CapCut 10.0 Panel 1 `Text > Yours` (`Favorites`, `Presets`, `AI fonts`) and
 //! interconnected `Text effects` / `Text template` browsing views.
 
-use capcut_core::editor::{EditorPalette, TextTreeChild, TextTreeGroup};
+use capcut_core::editor::{EditorPalette, StickerPanelMetrics, TextTreeChild, TextTreeGroup};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
@@ -857,13 +857,15 @@ pub(super) fn paint_commercial_filter_button_with_flag(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let flt_bg = if *filter_popup_open || commercial_only {
-        Color32::from_rgb(0x42, 0x42, 0x48)
+        Some(Color32::from_rgb(0x42, 0x42, 0x48))
     } else if flt_resp.hovered() {
-        Color32::from_rgb(0x36, 0x36, 0x3C)
+        Some(Color32::from_rgb(0x36, 0x36, 0x3C))
     } else {
-        Color32::from_rgb(0x28, 0x28, 0x2C)
+        None
     };
-    ui.painter().rect_filled(flt_r, CornerRadius::same(6), flt_bg);
+    if let Some(bg) = flt_bg {
+        ui.painter().rect_filled(flt_r, CornerRadius::same(6), bg);
+    }
     paint_filter_funnel_glyph(
         ui.painter(),
         Pos2::new(flt_r.min.x + 12.0, flt_r.center().y),
@@ -1421,7 +1423,7 @@ pub(super) fn paint_brand_empty_space_panel(
 ) {
     let left_x = (content_rect.min.x + 13.0).round();
     let right_x = (content_rect.max.x - 14.0).round();
-    let top_y = (content_rect.min.y + 10.0).round();
+    let top_y = (content_rect.min.y + StickerPanelMetrics::PANEL_TOP_PADDING).round();
 
     cleartype_text.paint_left_center_w(
         ui,
@@ -1969,13 +1971,22 @@ pub(super) fn paint_catalog_card_overlay_controls(
     } else {
         painter.circle_filled(
             act_rect.center(),
-            8.5,
-            Color32::from_rgba_unmultiplied(18, 18, 22, 195),
+            9.0,
+            Color32::from_rgba_unmultiplied(16, 16, 18, 200),
+        );
+        painter.circle_stroke(
+            act_rect.center(),
+            9.0,
+            Stroke::new(0.8, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
         );
         let dc = act_rect.center();
-        let dst = Stroke::new(1.3, Color32::from_rgb(0xC0, 0xC0, 0xCC));
-        painter.line_segment([Pos2::new(dc.x, dc.y - 3.5), Pos2::new(dc.x, dc.y + 2.5)], dst);
-        painter.line_segment([Pos2::new(dc.x - 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
-        painter.line_segment([Pos2::new(dc.x + 2.5, dc.y + 0.5), Pos2::new(dc.x, dc.y + 3.0)], dst);
+        let dst = Stroke::new(1.3, Color32::from_rgb(0xDC, 0xDC, 0xE4));
+        // Downward arrow stem + chevron head above horizontal tray bar with end ticks (`⤓`).
+        painter.line_segment([Pos2::new(dc.x, dc.y - 4.0), Pos2::new(dc.x, dc.y + 1.4)], dst);
+        painter.line_segment([Pos2::new(dc.x - 2.6, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.6)], dst);
+        painter.line_segment([Pos2::new(dc.x + 2.6, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.6)], dst);
+        painter.line_segment([Pos2::new(dc.x - 3.6, dc.y + 3.6), Pos2::new(dc.x + 3.6, dc.y + 3.6)], dst);
+        painter.line_segment([Pos2::new(dc.x - 3.6, dc.y + 2.1), Pos2::new(dc.x - 3.6, dc.y + 3.6)], dst);
+        painter.line_segment([Pos2::new(dc.x + 3.6, dc.y + 2.1), Pos2::new(dc.x + 3.6, dc.y + 3.6)], dst);
     }
 }
