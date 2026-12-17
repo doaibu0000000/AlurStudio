@@ -21847,3 +21847,168 @@ fn capcut_10_ai_avatar_dialogue_scene_view_works() {
         vec!["Dialogue: Product Showcase Q&A"]
     );
 }
+
+#[test]
+fn capcut_10_ai_avatar_panel_full_e2e_library_custom_fashion_translate_and_dialogue() {
+    use capcut_core::editor::AiAvatarTreeItem;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AvPanelE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.add_default_text_clip(0.0, 5.0).unwrap();
+    st.active_media_tab = MediaMainTab::AiAvatar;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 740.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 820.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::AvatarLibrary);
+
+    // 1. In `Avatar library`: collapse `AI avatar`, expand `Background`, click `Show more`, and select `bg_warm_gallery`.
+    let hdr_h = EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let body_left_x = (content_min_x + 14.0).round();
+    let body_right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (body_right_x - body_left_x).max(160.0);
+    let ai_hdr_y = (panel_rect.min.y + hdr_h + 14.0 + 28.0).round() + 10.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(body_left_x + 30.0, ai_hdr_y + 10.0));
+
+    let frame_hdr_y = (ai_hdr_y + 20.0 + 8.0).round();
+    let bg_hdr_y = frame_hdr_y + 24.0 + 6.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, Pos2::new(body_left_x + 40.0, bg_hdr_y + 10.0));
+
+    let sw_size = ((inner_w - 7.0 * 6.0) / 8.0).floor().max(24.0);
+    let colors_top = bg_hdr_y + 24.0 + 22.0;
+    let imgs_top = colors_top + 2.0 * (sw_size + 6.0) + 24.0 + 22.0;
+    let img_sz = ((inner_w - 3.0 * 8.0) / 4.0).floor().max(46.0);
+    let more_y = imgs_top + 2.0 * (img_sz + 8.0) + 9.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, Pos2::new((body_left_x + body_right_x) * 0.5, more_y));
+
+    let warm_gallery_pos = Pos2::new(
+        body_left_x + img_sz * 0.5,
+        imgs_top + 3.0 * (img_sz + 8.0) + img_sz * 0.3,
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, warm_gallery_pos);
+    let bg_img = st
+        .selected_text_clip()
+        .unwrap()
+        .effective_style(&st.caption_style)
+        .ai_avatar_bg
+        .clone();
+    assert_eq!(bg_img, ::timeline::AiAvatarBackground::PresetImage("bg_warm_gallery".to_owned()));
+
+    // 2. Switch tree to `Photo to avatar` -> create photo avatar (`custom_ai_avatars.len() == 1`).
+    let tree_x = panel_rect.min.x + 48.0;
+    let tree_top = panel_rect.min.y + hdr_h + 15.0;
+    let body_cx = content_min_x + 120.0;
+    let bottom_cta_y = panel_rect.max.y - 12.0 - 16.0;
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(tree_x, tree_top + 34.0 + 14.0));
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::PhotoToAvatar);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(body_cx, bottom_cta_y));
+    assert_eq!(st.custom_ai_avatars.len(), 1);
+    assert_eq!(st.custom_ai_avatars[0].source, ::timeline::CustomAiAvatarSource::Photo);
+
+    // 3. Switch tree to `Video to avatar` -> create video avatar (`custom_ai_avatars.len() == 2`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(tree_x, tree_top + 2.0 * 34.0 + 14.0));
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::VideoToAvatar);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(body_cx, bottom_cta_y));
+    assert_eq!(st.custom_ai_avatars.len(), 2);
+    assert_eq!(st.custom_ai_avatars[1].source, ::timeline::CustomAiAvatarSource::Video);
+
+    // 4. Switch tree to `Fashion model` -> select `Urban Streetwear` and generate onto timeline.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(tree_x, tree_top + 3.0 * 34.0 + 14.0));
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::FashionModel);
+    let body_min_x = content_min_x + 14.0;
+    let body_w = panel_rect.max.x - body_min_x - 14.0;
+    let fm_col_w = ((body_w - 10.0) * 0.5).clamp(80.0, 140.0);
+    let fm_grid_top = panel_rect.min.y + hdr_h + 12.0 + 50.0 + 28.0 + 12.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(body_min_x + fm_col_w + 20.0, fm_grid_top + 20.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(body_min_x + body_w * 0.5, bottom_cta_y));
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(
+        st.timeline_clips[0].active_effect_badges(),
+        vec!["Fashion: Urban Streetwear"]
+    );
+
+    // 5. Switch tree to `Video translator` -> translate active clip to Indonesian (`id`) + Lip-sync.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(tree_x, tree_top + 4.0 * 34.0 + 14.0));
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::VideoTranslator);
+    let tr_grid_top = panel_rect.min.y + hdr_h + 12.0 + 52.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, Pos2::new(body_min_x + 30.0, tr_grid_top + 14.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.5, Pos2::new(body_cx, bottom_cta_y));
+    assert!(st.timeline_clips[0].active_effect_badges().contains(&"Translated: Indonesian"));
+    assert!(st.timeline_clips[0].active_effect_badges().contains(&"Lip-sync"));
+
+    // 6. Switch tree to `AI dialogue scene` -> generate `Podcast Interview` (+2 dialogue clips) + verify Undo/Redo.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.6, Pos2::new(tree_x, tree_top + 5.0 * 34.0 + 14.0));
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::AiDialogueScene);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.7, Pos2::new(body_min_x + body_w * 0.5, bottom_cta_y));
+    assert_eq!(st.timeline_clips.len(), 3);
+    assert_eq!(
+        st.timeline_clips[1].active_effect_badges(),
+        vec!["Dialogue: Podcast Interview"]
+    );
+
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(st.redo_timeline());
+    assert_eq!(st.timeline_clips.len(), 3);
+}
