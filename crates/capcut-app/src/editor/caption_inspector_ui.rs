@@ -21,6 +21,7 @@ use timeline::{caption_word_time_span, CaptionCaseMode, EditorWorkspaceState};
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
 use super::captions_panel_ui::paint_chevron;
+use super::font_catalog::{FontCatalogEntry, FontPreviewStyle};
 use super::{paint_panel_shell, EditorUiState};
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -194,7 +195,17 @@ pub(super) fn show_caption_inspector_panel(
     // 2. Body dispatch (`Text` clip: `0 = Text`, `1..4 = category`; `Caption` clip: `0 = Captions`, `1 = Text`).
     if is_text {
         match active_tab {
-            0 => show_caption_text_tab(ui, body_rect, state, ui_state, cleartype_text, panel_bg, now, true),
+            0 => show_caption_text_tab(
+                ui,
+                body_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                now,
+                true,
+            ),
             other => {
                 let title = tabs.get(other).copied().unwrap_or("Text");
                 cleartype_text.paint_center_w(
@@ -229,7 +240,17 @@ pub(super) fn show_caption_inspector_panel(
                 panel_bg,
                 now,
             ),
-            1 => show_caption_text_tab(ui, body_rect, state, ui_state, cleartype_text, panel_bg, now, false),
+            1 => show_caption_text_tab(
+                ui,
+                body_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                now,
+                false,
+            ),
             other => {
                 let title = tabs.get(other).copied().unwrap_or("Text");
                 cleartype_text.paint_center_w(
@@ -1050,6 +1071,7 @@ fn show_caption_text_tab(
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     now: f64,
@@ -1551,9 +1573,17 @@ fn show_caption_text_tab(
         }
     }
 
-    // CapCut 10.0 `Font` picker popup shell (`Search for text`, `All` / `Commercial`, scrollable list).
+    // CapCut 10.0 `Font` picker popup (`Recently used`, `Presets` + Windows fonts, `[◆]`, `[↓]`, `[☆]`).
     if ui_state.font_picker.open && font_combo_rect.is_positive() {
-        show_font_picker_popup(ui, font_combo_rect, state, ui_state, cleartype_text, is_text);
+        show_font_picker_popup(
+            ui,
+            font_combo_rect,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            is_text,
+        );
     } else {
         ui.ctx().data_mut(|d| {
             d.insert_temp(egui::Id::NULL.with("ed_cap_font_popup_rect"), Rect::NOTHING);
@@ -1561,13 +1591,48 @@ fn show_caption_text_tab(
     }
 }
 
+enum FontPickerRow {
+    SectionHeader {
+        label: &'static str,
+        expanded: bool,
+        is_recent: bool,
+    },
+    FontEntry {
+        entry: FontCatalogEntry,
+        is_recent_section: bool,
+    },
+}
+
+impl FontPickerRow {
+    fn height(&self) -> f32 {
+        match self {
+            Self::SectionHeader { .. } => 24.0,
+            Self::FontEntry { .. } => 28.0,
+        }
+    }
+}
+
+#[must_use]
+fn font_preview_weight(style: FontPreviewStyle) -> CtWeight {
+    match style {
+        FontPreviewStyle::BoldSans | FontPreviewStyle::DisplayHeavy => CtWeight::Bold,
+        FontPreviewStyle::Sans
+        | FontPreviewStyle::Serif
+        | FontPreviewStyle::ItalicSerif
+        | FontPreviewStyle::Mono => CtWeight::Regular,
+    }
+}
+
 /// Renders CapCut 10.0's floating `Font` picker popup (`240×518` `#2F2F2F` panel with search bar,
-/// `All` / `Commercial` filter pills, scrollable list, thin scrollbar, and bottom scroll cue).
+/// `All` / `Commercial` filter pills, collapsible `Recently used` & `Presets`, Pro diamond, `[↓]`,
+/// `[☆]` stars, thin scrollbar, and bottom scroll cue).
+#[allow(clippy::too_many_arguments)]
 fn show_font_picker_popup(
     ui: &mut egui::Ui,
     font_combo_rect: Rect,
     state: &mut EditorWorkspaceState,
     ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     is_text: bool,
 ) {
@@ -1751,20 +1816,57 @@ fn show_font_picker_popup(
                 }
             }
 
-            // 3. Scrollable list viewport + wheel isolation + bottom `▾` scroll cue.
+            // 3. Scrollable sections (`Recently used`, `Presets` + Windows fonts) + wheel isolation + `▾` cue.
             let footer_cue_h = 16.0;
             let list_rect = Rect::from_min_max(
                 Pos2::new(rect.min.x + 6.0, comm_rect.max.y + 8.0),
                 Pos2::new(rect.max.x - 6.0, rect.max.y - footer_cue_h),
             );
-            let rows: Vec<String> = ui_state
+            let recent_entries: Vec<FontCatalogEntry> = ui_state
+                .font_picker
+                .filtered_recent()
+                .into_iter()
+                .cloned()
+                .collect();
+            let preset_entries: Vec<FontCatalogEntry> = ui_state
                 .font_picker
                 .filtered_presets()
                 .into_iter()
-                .map(|e| e.name.clone())
+                .cloned()
                 .collect();
-            let row_h = 28.0_f32;
-            let total_h = (rows.len() as f32) * row_h;
+            let mut rows: Vec<FontPickerRow> = Vec::with_capacity(recent_entries.len() + preset_entries.len() + 2);
+            if !recent_entries.is_empty() {
+                rows.push(FontPickerRow::SectionHeader {
+                    label: "Recently used",
+                    expanded: ui_state.font_picker.recently_used_expanded,
+                    is_recent: true,
+                });
+                if ui_state.font_picker.recently_used_expanded {
+                    for entry in recent_entries {
+                        rows.push(FontPickerRow::FontEntry {
+                            entry,
+                            is_recent_section: true,
+                        });
+                    }
+                }
+            }
+            if !preset_entries.is_empty() || rows.is_empty() {
+                rows.push(FontPickerRow::SectionHeader {
+                    label: "Presets",
+                    expanded: ui_state.font_picker.presets_expanded,
+                    is_recent: false,
+                });
+                if ui_state.font_picker.presets_expanded {
+                    for entry in &preset_entries {
+                        rows.push(FontPickerRow::FontEntry {
+                            entry: entry.clone(),
+                            is_recent_section: false,
+                        });
+                    }
+                }
+            }
+
+            let total_h: f32 = rows.iter().map(FontPickerRow::height).sum();
             let max_scroll = (total_h - list_rect.height()).max(0.0);
 
             let pending_dy = ui
@@ -1794,8 +1896,13 @@ fn show_font_picker_popup(
                     ui_state.font_picker.scroll_y.clamp(0.0, max_scroll);
             }
             let scroll_y = ui_state.font_picker.scroll_y;
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let mut toggle_recent = false;
+            let mut toggle_presets = false;
+            let mut download_font: Option<String> = None;
+            let mut toggle_star_font: Option<String> = None;
 
-            if rows.is_empty() {
+            if preset_entries.is_empty() && rows.len() <= 1 {
                 cleartype_text.paint_center_w(
                     ui,
                     list_rect.center().round(),
@@ -1809,45 +1916,255 @@ fn show_font_picker_popup(
                 ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
                     ui.set_clip_rect(list_rect);
                     let row_w = (list_rect.width() - if max_scroll > 0.5 { 8.0 } else { 0.0 }).max(100.0);
-                    for (idx, name) in rows.iter().enumerate() {
-                        let ry = list_rect.min.y + (idx as f32) * row_h - scroll_y;
-                        if ry + row_h < list_rect.min.y || ry > list_rect.max.y {
+                    let mut cur_y = list_rect.min.y - scroll_y;
+                    for (idx, item) in rows.iter().enumerate() {
+                        let rh = item.height();
+                        let ry = cur_y;
+                        cur_y += rh;
+                        if ry + rh < list_rect.min.y || ry > list_rect.max.y {
                             continue;
                         }
-                        let rr = Rect::from_min_size(Pos2::new(list_rect.min.x, ry), Vec2::new(row_w, row_h));
+                        let rr = Rect::from_min_size(Pos2::new(list_rect.min.x, ry), Vec2::new(row_w, rh));
                         let vis_rr = rr.intersect(list_rect);
-                        let resp = if vis_rr.is_positive() {
-                            ui.interact(vis_rr, egui::Id::NULL.with(("ed_cap_fam_opt", idx)), Sense::click())
-                        } else {
+                        if !vis_rr.is_positive() {
                             continue;
-                        };
-                        let bg = if resp.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                            let c = Color32::from_rgb(0x3B, 0x3B, 0x3F);
-                            ui.painter().rect_filled(rr, CornerRadius::same(4), c);
-                            c
-                        } else {
-                            pop_bg
-                        };
-                        let sel = active_family == *name;
-                        cleartype_text.paint_left_center_w(
-                            ui,
-                            Pos2::new(rr.min.x + 24.0, rr.center().y.round()),
-                            name,
-                            11.5,
-                            CtWeight::Regular,
-                            if sel {
-                                Color32::WHITE
-                            } else {
-                                Color32::from_rgb(0xDC, 0xDC, 0xE2)
-                            },
-                            bg,
-                        );
-                        if resp.clicked() {
-                            chosen_font = Some(name.clone());
+                        }
+                        match item {
+                            FontPickerRow::SectionHeader {
+                                label,
+                                expanded,
+                                is_recent,
+                            } => {
+                                let hdr_resp = ui.interact(
+                                    vis_rr,
+                                    egui::Id::NULL.with(("ed_cap_fam_hdr", *is_recent)),
+                                    Sense::click(),
+                                );
+                                let h_col = if hdr_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    Color32::from_rgb(0xBA, 0xBA, 0xC4)
+                                } else {
+                                    Color32::from_rgb(0x86, 0x86, 0x90)
+                                };
+                                let tx = (rr.min.x + 12.0).round();
+                                let ty = (rr.center().y - 1.0).round();
+                                let lbl_w = cleartype_text.measure_width(
+                                    ui,
+                                    label,
+                                    10.5,
+                                    CtWeight::Regular,
+                                    h_col,
+                                    pop_bg,
+                                );
+                                cleartype_text.paint_left_center_w(
+                                    ui,
+                                    Pos2::new(tx, ty),
+                                    label,
+                                    10.5,
+                                    CtWeight::Regular,
+                                    h_col,
+                                    pop_bg,
+                                );
+                                let ch_c = Pos2::new((tx + lbl_w + 10.0).round(), ty);
+                                if *expanded {
+                                    paint_chevron(ui.painter(), ch_c, false, h_col);
+                                } else {
+                                    // Compact right-pointing triangle chevron (`▸`) when collapsed.
+                                    let st = Stroke::new(1.3, h_col);
+                                    ui.painter().line_segment(
+                                        [Pos2::new(ch_c.x - 1.5, ch_c.y - 3.0), Pos2::new(ch_c.x + 2.0, ch_c.y)],
+                                        st,
+                                    );
+                                    ui.painter().line_segment(
+                                        [Pos2::new(ch_c.x + 2.0, ch_c.y), Pos2::new(ch_c.x - 1.5, ch_c.y + 3.0)],
+                                        st,
+                                    );
+                                }
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(rr.min.x + 6.0, rr.max.y - 1.0),
+                                        Pos2::new(rr.max.x - 4.0, rr.max.y - 1.0),
+                                    ],
+                                    Stroke::new(1.0, Color32::from_rgb(0x45, 0x45, 0x45)),
+                                );
+                                if hdr_resp.clicked() {
+                                    if *is_recent {
+                                        toggle_recent = true;
+                                    } else {
+                                        toggle_presets = true;
+                                    }
+                                }
+                            }
+                            FontPickerRow::FontEntry {
+                                entry,
+                                is_recent_section,
+                            } => {
+                                let downloaded = ui_state.font_picker.is_downloaded(entry);
+                                let show_dl = !*is_recent_section && entry.is_preset && !downloaded;
+                                let is_fav = ui_state.font_picker.is_favorite(&entry.name);
+
+                                let star_r = Rect::from_min_size(
+                                    Pos2::new((rr.max.x - 22.0).round(), (rr.center().y - 9.0).round()),
+                                    Vec2::splat(18.0),
+                                );
+                                let dl_r = Rect::from_min_size(
+                                    Pos2::new((star_r.min.x - 20.0).round(), (rr.center().y - 9.0).round()),
+                                    Vec2::splat(18.0),
+                                );
+                                let action_left_x = if show_dl { dl_r.min.x } else { star_r.min.x };
+                                let click_rr = Rect::from_min_max(
+                                    rr.min,
+                                    Pos2::new(action_left_x.max(rr.min.x + 20.0), rr.max.y),
+                                )
+                                .intersect(list_rect);
+
+                                let row_resp = if click_rr.is_positive() {
+                                    ui.interact(
+                                        click_rr,
+                                        egui::Id::NULL.with(("ed_cap_fam_opt", *is_recent_section, idx)),
+                                        Sense::click(),
+                                    )
+                                } else {
+                                    continue;
+                                };
+                                let star_vis = star_r.intersect(list_rect);
+                                let star_resp = star_vis.is_positive().then(|| {
+                                    ui.interact(
+                                        star_vis,
+                                        egui::Id::NULL.with(("ed_cap_fam_star", *is_recent_section, idx)),
+                                        Sense::click(),
+                                    )
+                                });
+                                let dl_resp = (show_dl && dl_r.intersect(list_rect).is_positive()).then(|| {
+                                    ui.interact(
+                                        dl_r.intersect(list_rect),
+                                        egui::Id::NULL.with(("ed_cap_fam_dl", idx)),
+                                        Sense::click(),
+                                    )
+                                });
+
+                                let any_hovered = row_resp.hovered()
+                                    || star_resp.as_ref().is_some_and(egui::Response::hovered)
+                                    || dl_resp.as_ref().is_some_and(egui::Response::hovered);
+                                let bg = if any_hovered {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    let c = Color32::from_rgb(0x3B, 0x3B, 0x3F);
+                                    ui.painter().rect_filled(rr, CornerRadius::same(4), c);
+                                    c
+                                } else {
+                                    pop_bg
+                                };
+
+                                let sel = active_family == entry.name;
+                                if sel {
+                                    let c = Pos2::new((rr.min.x + 11.0).round(), rr.center().y.round());
+                                    let cst = Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN));
+                                    ui.painter().line_segment(
+                                        [Pos2::new(c.x - 3.6, c.y + 0.1), Pos2::new(c.x - 1.0, c.y + 2.8)],
+                                        cst,
+                                    );
+                                    ui.painter().line_segment(
+                                        [Pos2::new(c.x - 1.0, c.y + 2.8), Pos2::new(c.x + 4.0, c.y - 2.6)],
+                                        cst,
+                                    );
+                                }
+
+                                let text_x = (rr.min.x + 24.0).round();
+                                let text_y = rr.center().y.round();
+                                let weight = font_preview_weight(entry.preview_style);
+                                let fg = if sel {
+                                    Color32::WHITE
+                                } else {
+                                    Color32::from_rgb(0xDC, 0xDC, 0xE2)
+                                };
+                                let max_text_w = (action_left_x - text_x - if entry.is_pro { 22.0 } else { 6.0 }).max(24.0);
+                                let raw_w = cleartype_text.measure_width(
+                                    ui,
+                                    &entry.name,
+                                    11.5,
+                                    weight,
+                                    fg,
+                                    bg,
+                                );
+                                let display_name: std::borrow::Cow<'_, str> = if raw_w <= max_text_w {
+                                    std::borrow::Cow::Borrowed(entry.name.as_str())
+                                } else {
+                                    let mut truncated = String::new();
+                                    for ch in entry.name.chars() {
+                                        let mut cand = truncated.clone();
+                                        cand.push(ch);
+                                        cand.push('…');
+                                        if cleartype_text.measure_width(ui, &cand, 11.5, weight, fg, bg)
+                                            > max_text_w
+                                            && !truncated.is_empty()
+                                        {
+                                            break;
+                                        }
+                                        truncated.push(ch);
+                                    }
+                                    truncated.push('…');
+                                    std::borrow::Cow::Owned(truncated)
+                                };
+                                let label_w = raw_w.min(max_text_w);
+                                cleartype_text.paint_left_center_w(
+                                    ui,
+                                    Pos2::new(text_x, text_y),
+                                    &display_name,
+                                    11.5,
+                                    weight,
+                                    fg,
+                                    bg,
+                                );
+
+                                if entry.is_pro {
+                                    let badge_x = (text_x + label_w + 5.0).round();
+                                    if badge_x + 13.0 <= action_left_x {
+                                        let badge_r = Rect::from_min_size(
+                                            Pos2::new(badge_x, (text_y - 6.5).round()),
+                                            Vec2::splat(13.0),
+                                        );
+                                        ui.painter().image(
+                                            editor_icons.proj_vip_diamond.id(),
+                                            badge_r,
+                                            uv,
+                                            Color32::WHITE,
+                                        );
+                                    }
+                                }
+
+                                if let Some(ref dr) = dl_resp {
+                                    paint_font_download_icon(ui.painter(), dl_r.center(), dr.hovered());
+                                    if dr.clicked() {
+                                        download_font = Some(entry.name.clone());
+                                    }
+                                }
+                                if let Some(ref sr) = star_resp {
+                                    paint_font_star_icon(ui.painter(), star_r.center(), 5.3, is_fav, sr.hovered());
+                                    if sr.clicked() {
+                                        toggle_star_font = Some(entry.name.clone());
+                                    }
+                                }
+                                if row_resp.clicked() {
+                                    chosen_font = Some(entry.name.clone());
+                                }
+                            }
                         }
                     }
                 });
+            }
+
+            if toggle_recent {
+                ui_state.font_picker.recently_used_expanded =
+                    !ui_state.font_picker.recently_used_expanded;
+            }
+            if toggle_presets {
+                ui_state.font_picker.presets_expanded = !ui_state.font_picker.presets_expanded;
+            }
+            if let Some(dl_name) = download_font {
+                ui_state.font_picker.downloaded_presets.insert(dl_name);
+            }
+            if let Some(star_name) = toggle_star_font {
+                ui_state.font_picker.toggle_favorite(&star_name);
             }
 
             if max_scroll > 0.5 {
@@ -1931,6 +2248,59 @@ fn paint_up_down_stepper(
         Some(-1)
     } else {
         None
+    }
+}
+
+/// Paints a subtle tray-download `[↓]` glyph for un-downloaded CapCut font presets.
+fn paint_font_download_icon(painter: &egui::Painter, center: Pos2, hovered: bool) {
+    let col = if hovered {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xAE, 0xAE, 0xB8)
+    };
+    let st = Stroke::new(1.25, col);
+    let c = Pos2::new(center.x.round(), center.y.round());
+    // Downward shaft + arrow head.
+    painter.line_segment([Pos2::new(c.x, c.y - 4.5), Pos2::new(c.x, c.y + 2.0)], st);
+    painter.line_segment([Pos2::new(c.x - 2.8, c.y - 0.8), Pos2::new(c.x, c.y + 2.2)], st);
+    painter.line_segment([Pos2::new(c.x + 2.8, c.y - 0.8), Pos2::new(c.x, c.y + 2.2)], st);
+    // U-shaped tray base.
+    painter.line_segment([Pos2::new(c.x - 4.5, c.y + 2.0), Pos2::new(c.x - 4.5, c.y + 4.5)], st);
+    painter.line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y + 4.5)], st);
+    painter.line_segment([Pos2::new(c.x + 4.5, c.y + 4.5), Pos2::new(c.x + 4.5, c.y + 2.0)], st);
+}
+
+/// Paints a crisp 5-point vector star (`☆` outline when unfavorited, `★` solid gold when favorited).
+fn paint_font_star_icon(painter: &egui::Painter, center: Pos2, outer_r: f32, filled: bool, hovered: bool) {
+    let inner_r = outer_r * 0.44;
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::PI / 5.0);
+        let r = if i % 2 == 0 { outer_r } else { inner_r };
+        pts.push(Pos2::new(center.x + r * angle.cos(), center.y + r * angle.sin()));
+    }
+    if filled {
+        let fill = if hovered {
+            Color32::from_rgb(0xFF, 0xDB, 0x64)
+        } else {
+            Color32::from_rgb(0xF5, 0xB8, 0x36)
+        };
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, fill);
+        for &p in &pts {
+            mesh.colored_vertex(p, fill);
+        }
+        for i in 0..10u32 {
+            mesh.add_triangle(0, i + 1, ((i + 1) % 10) + 1);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    } else {
+        let stroke_col = if hovered {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(0x9E, 0x9E, 0xA8)
+        };
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.15, stroke_col)));
     }
 }
 
