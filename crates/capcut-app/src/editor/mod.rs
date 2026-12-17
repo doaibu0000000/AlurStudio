@@ -47,6 +47,7 @@ mod media_generate_ui;
 mod media_panel;
 mod playback;
 mod player;
+mod sticker_raster;
 mod stickers_panel_ui;
 mod text_ai_avatar_ui;
 mod text_animation_ui;

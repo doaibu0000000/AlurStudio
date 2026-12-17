@@ -6,11 +6,14 @@ use capcut_core::editor::{EditorPalette, StickerTreeChild, StickerTreeGroup, Sti
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Vec2,
 };
-use timeline::EditorWorkspaceState;
+use timeline::{EditorWorkspaceState, StickerVisualMotif};
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::sticker_raster::{
+    ensure_sticker_png, insert_sticker_png_to_overlay_track, paint_sticker_card_artwork,
+};
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
 pub(super) fn fit_label_ellipsis(
@@ -268,12 +271,12 @@ pub(super) fn show_stickers_panel_content(
     ui: &mut egui::Ui,
     content_rect: Rect,
     state: &mut EditorWorkspaceState,
-    _ui_state: &mut EditorUiState,
+    ui_state: &mut EditorUiState,
     _editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     _uv: Rect,
-    _now: f64,
+    now: f64,
 ) {
     let section_label = match state.selected_sticker_nav {
         StickerTreeSelection::Shapes => "Stickers · Shapes".to_owned(),
@@ -281,13 +284,46 @@ pub(super) fn show_stickers_panel_content(
             format!("{} · {}", group.label(), child.label())
         }
     };
+    let preview_r = Rect::from_center_size(Pos2::new(content_rect.center().x, content_rect.center().y - 18.0), Vec2::splat(64.0));
+    paint_sticker_card_artwork(ui.painter(), preview_r, StickerVisualMotif::PanahArrow, [0, 224, 232]);
+    let add_r = Rect::from_center_size(Pos2::new(content_rect.center().x, content_rect.center().y + 30.0), Vec2::new(96.0, 24.0));
+    let resp = ui.interact(add_r, egui::Id::NULL.with("ed_stk_quick_insert_btn"), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
     cleartype_text.paint_center_w(
         ui,
-        content_rect.center(),
+        Pos2::new(content_rect.center().x, content_rect.center().y - 58.0),
         &section_label,
-        12.5,
+        12.0,
         CtWeight::SemiBold,
         rgb(EditorPalette::TEXT_SECONDARY),
         panel_bg,
     );
+    cleartype_text.paint_center_w(
+        ui,
+        add_r.center(),
+        "+ Add to track",
+        11.0,
+        CtWeight::Medium,
+        rgb(EditorPalette::BRAND_CYAN),
+        panel_bg,
+    );
+    if resp.clicked() {
+        if let Some((png_path, w, h)) =
+            ensure_sticker_png("stk_panah_neon_arrow", StickerVisualMotif::PanahArrow, [0, 224, 232])
+        {
+            insert_sticker_png_to_overlay_track(
+                state,
+                ui_state,
+                png_path,
+                "Panah Neon Arrow.png".to_owned(),
+                3.0,
+                w,
+                h,
+                "Panah Neon Arrow",
+                now,
+            );
+        }
+    }
 }
