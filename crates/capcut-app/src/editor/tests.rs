@@ -17382,6 +17382,97 @@ fn capcut_10_audio_tab_full_library_favorites_seed_and_copyright_e2e() {
 }
 
 #[test]
+fn capcut_10_stickers_left_tree_navigation_and_badges_works() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerNav", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    assert_eq!(
+        st.selected_sticker_nav,
+        capcut_core::editor::StickerTreeSelection::GroupChild(
+            capcut_core::editor::StickerTreeGroup::Stickers,
+            capcut_core::editor::StickerTreeChild::StickersTrending,
+        )
+    );
+    assert!(st.is_sticker_group_expanded(capcut_core::editor::StickerTreeGroup::Stickers));
+
+    // Top-level row 0 = Yours (`tree_min_y + 15 + 12 = tree_min_y + 27.0`).
+    let tree_min_y = panel_rect.min.y + 42.0;
+    let tree_row_x = panel_rect.min.x + 28.0;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(tree_row_x, tree_min_y + 27.0));
+    assert!(st.is_sticker_group_expanded(capcut_core::editor::StickerTreeGroup::Yours));
+    assert_eq!(
+        st.selected_sticker_nav,
+        capcut_core::editor::StickerTreeSelection::GroupChild(
+            capcut_core::editor::StickerTreeGroup::Yours,
+            capcut_core::editor::StickerTreeChild::Favorites,
+        )
+    );
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
