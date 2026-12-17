@@ -493,6 +493,16 @@ pub struct ClipFilterSpec {
     pub intensity_pct: f32,
 }
 
+/// Active CapCut 10.0 `Templates` composition slot attached to a [`TimelineClip`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipTemplateSpec {
+    pub template_id: String,
+    pub title: String,
+    pub slot_index: u16,
+    pub total_slots: u16,
+    pub overlay_text: String,
+}
+
 /// Extended CapCut 10.0 per-clip metadata powering Timeline clip context menu operations &
 /// `Video > Basic` per-clip inspector effects.
 #[derive(Debug, Clone, PartialEq)]
@@ -524,6 +534,8 @@ pub struct ClipExtendedMeta {
     pub in_transition: Option<ClipTransitionSpec>,
     /// Active CapCut 10.0 `Filters` preset (`preset_id`, display title, `0..=100` intensity).
     pub active_filter: Option<ClipFilterSpec>,
+    /// Active CapCut 10.0 `Templates` slot binding (`template_id`, title, slot/total).
+    pub active_template: Option<ClipTemplateSpec>,
     /// Per-clip CapCut 10.0 `Video > Basic` inspector effects (`Relight`, `Remove flickers`,
     /// `Motion blur`, `Canvas`, `AI movement`, `Camera tracking`, `Auto reframe`, `Eye contact`, etc.).
     pub basic_fx: VideoBasicEffects,
@@ -545,6 +557,7 @@ impl Default for ClipExtendedMeta {
             active_effects: Vec::new(),
             in_transition: None,
             active_filter: None,
+            active_template: None,
             basic_fx: VideoBasicEffects::default(),
         }
     }
@@ -569,6 +582,7 @@ impl ClipExtendedMeta {
             active_effects: self.active_effects.clone(),
             in_transition: None,
             active_filter: self.active_filter.clone(),
+            active_template: self.active_template.clone(),
             basic_fx: self.basic_fx.clone(),
         }
     }
@@ -627,6 +641,7 @@ impl TimelineClip {
             || !self.meta.active_effects.is_empty()
             || self.meta.in_transition.is_some()
             || self.meta.active_filter.is_some()
+            || self.meta.active_template.is_some()
             || !self.meta.crop.is_full()
             || self.meta.basic_fx.has_any_active()
     }
@@ -703,6 +718,11 @@ impl TimelineClip {
         if let Some(flt) = &self.meta.active_filter {
             if !out.contains(&flt.title.as_str()) {
                 out.push(flt.title.as_str());
+            }
+        }
+        if let Some(tpl) = &self.meta.active_template {
+            if !out.contains(&tpl.title.as_str()) {
+                out.push(tpl.title.as_str());
             }
         }
         out
