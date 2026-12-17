@@ -4417,3 +4417,10 @@ fn templates_workspace_navigation_saved_apply_slots_and_undo_work() {
     assert!(ws.redo_timeline());
     assert_eq!(ws.timeline_clips.len(), 3);
 }
+
+#[test]
+fn ai_avatar_bg_images_cover_expanded_studio_rows() {
+    assert!(AI_AVATAR_BG_IMAGES.len() >= 11);
+    assert!(find_ai_avatar_bg_image("bg_podcast_neon").is_some());
+    assert!(find_ai_avatar_bg_image("bg_warm_gallery").is_some());
+}

@@ -236,6 +236,41 @@ pub const AI_AVATAR_BG_IMAGES: &[AiAvatarBgImageSpec] = &[
         accent_rgb: [0xD8, 0x42, 0x42],
         floor_rgb: [0xA2, 0x94, 0x8E],
     },
+    AiAvatarBgImageSpec {
+        id: "bg_brick_cafe",
+        name: "Brick Cafe",
+        wall_rgb: [0x6D, 0x46, 0x39],
+        accent_rgb: [0xF2, 0xBD, 0x6B],
+        floor_rgb: [0x3F, 0x2A, 0x22],
+    },
+    AiAvatarBgImageSpec {
+        id: "bg_podcast_neon",
+        name: "Podcast Studio",
+        wall_rgb: [0x23, 0x26, 0x38],
+        accent_rgb: [0x00, 0xC8, 0xD8],
+        floor_rgb: [0x17, 0x1A, 0x26],
+    },
+    AiAvatarBgImageSpec {
+        id: "bg_bookshelf_office",
+        name: "Executive Office",
+        wall_rgb: [0x5E, 0x52, 0x48],
+        accent_rgb: [0x9A, 0xC0, 0x9E],
+        floor_rgb: [0x3D, 0x36, 0x31],
+    },
+    AiAvatarBgImageSpec {
+        id: "bg_palm_terrace",
+        name: "Outdoor Terrace",
+        wall_rgb: [0x88, 0xAC, 0xC2],
+        accent_rgb: [0x4B, 0x8B, 0x5A],
+        floor_rgb: [0xB4, 0xA8, 0x98],
+    },
+    AiAvatarBgImageSpec {
+        id: "bg_warm_gallery",
+        name: "Warm Gallery",
+        wall_rgb: [0xC9, 0xB8, 0xA8],
+        accent_rgb: [0xE8, 0x8A, 0x62],
+        floor_rgb: [0x82, 0x6D, 0x60],
+    },
 ];
 
 /// Built-in CapCut 10.0 AI Avatar presenter preset (`ins_001.png`, `ins_004.png`, `sheet_01.png`).
