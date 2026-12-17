@@ -4486,3 +4486,20 @@ fn ai_avatar_studio_workspace_fashion_translate_dialogue_and_undo_work() {
     assert!(ws.undo_timeline());
     assert_eq!(ws.timeline_clips.len(), 1);
 }
+
+#[test]
+fn sticker_visual_motifs_include_capcut_10_trending_variants() {
+    let variants = [
+        StickerVisualMotif::SmpteColorBars,
+        StickerVisualMotif::CatHeartHands,
+        StickerVisualMotif::RedCalloutLoop,
+        StickerVisualMotif::ScribbleHeart,
+        StickerVisualMotif::PandaWave,
+        StickerVisualMotif::SparkleFrame,
+    ];
+    for (i, a) in variants.iter().enumerate() {
+        for b in &variants[(i + 1)..] {
+            assert_ne!(a, b);
+        }
+    }
+}
