@@ -14410,3 +14410,137 @@ fn capcut_10_text_tts_audition_pitch_filter_and_wav_synthesis_work() {
     assert!(out_wav.is_file(), "output WAV file must exist on disk");
     let _ = std::fs::remove_file(&out_wav);
 }
+
+#[test]
+fn capcut_10_text_tts_generate_speech_places_wav_and_waveform_on_audio_track() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextTtsGen", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let vid = st.add_imported_media(
+        "C:/Videos/bg.mp4".to_owned(),
+        "bg.mp4".to_owned(),
+        capcut_core::editor::MediaAssetKind::Video,
+        6.0,
+        1280,
+        720,
+        30.0,
+        "10:00:00".to_owned(),
+    );
+    let _ = st.add_media_to_timeline_on_track(vid, 0.0, 1.0, 0, 0.0, false, "10:00:00".to_owned());
+    let _tid = st.add_default_text_clip(1.5, 4.5).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        clip.text = "Hello AlurStudio".to_owned();
+    }
+    st.text_inspector_tab = 3; // `Text to speech`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let sep_y = (body_top + 12.0 + 24.0 + 12.0 + 28.0 + 12.0).round();
+    let row_y = (sep_y + 10.0).round();
+    let content_y = row_y + 24.0 + 10.0;
+    let grid_top = (content_y + 22.0).round();
+
+    // 1. Select voice card #1 (`funny_storyteller`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 40.0, grid_top + 27.0));
+    tts_worker::stop_voice_audition(&ctx);
+
+    // 2. Click `Generate speech` in footer bar.
+    let gen_btn_c = Pos2::new(right_x - 53.0, panel_rect.max.y - 20.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, gen_btn_c);
+
+    // 3. Pump frame loop up to 8 seconds for Windows SAPI + FFmpeg speech generation worker.
+    let mut created = false;
+    for tick in 0..160 {
+        step(&ctx, &mut st, &mut ui_st, &mut ct, 1.2 + tick as f64 * 0.05, vec![]);
+        if st.timeline_clips.iter().any(|c| ::timeline::is_audio_track_index(c.track_index)) {
+            created = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(created, "Generate speech must insert WAV audio clip onto timeline");
+
+    let audio_clip = st
+        .timeline_clips
+        .iter()
+        .find(|c| ::timeline::is_audio_track_index(c.track_index))
+        .unwrap();
+    assert!((audio_clip.start_secs - 1.5).abs() < 1e-6);
+    assert!(::timeline::is_audio_track_index(audio_clip.track_index));
+    let asset = st.media_by_id(audio_clip.media_id).unwrap();
+    assert_eq!(asset.kind, capcut_core::editor::MediaAssetKind::Audio);
+    assert!(std::path::Path::new(&asset.path).is_file());
+    assert!(
+        ui_st.media_waveforms.contains_key(&asset.id),
+        "waveform peaks must be extracted for generated speech clip"
+    );
+    let _ = std::fs::remove_file(&asset.path);
+}
