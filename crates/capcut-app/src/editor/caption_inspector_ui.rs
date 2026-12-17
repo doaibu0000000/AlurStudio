@@ -38,7 +38,7 @@ const TEXT_INSPECTOR_TABS: [&str; 5] = [
     "Animation",
     "Tracking",
     "Text to speech",
-    "AI avatar",
+    "AI avatars",
 ];
 const CAPTION_TEXT_SUBTABS: [&str; 4] = ["Basic", "Templates", "Bubble", "Effects"];
 const TEXT_CLIP_SUBTABS: [&str; 3] = ["Basic", "Bubble", "Effects"];
@@ -79,32 +79,41 @@ pub(super) fn show_caption_inspector_panel(
         state.caption_inspector_tab.min(tabs.len() - 1)
     };
 
-    // 1. Top tab bar (`Text | Animation | Tracking | Text to speech | AI avatar` for Text clips,
-    //    `Captions | Text | Animation | Text to speech | AI stylize` for Caption clips, + `>` chevron).
+    // 1. Top tab bar (`Text | Animation | Tracking | Text to speech | AI avatars [◆]` for Text clips,
+    //    `Captions | Text | Animation | Text to speech | AI stylize` for Caption clips, with `<` / `>` scroll pills).
     let tab_scroll_id = egui::Id::NULL.with(("ed_cap_insp_tab_scroll", is_text));
     let mut tab_scroll = ui.ctx().data(|d| d.get_temp::<f32>(tab_scroll_id)).unwrap_or(0.0);
-    let arrow_w = 24.0;
-    let tab_area = Rect::from_min_max(
-        header_rect.min,
-        Pos2::new((header_rect.max.x - arrow_w).max(header_rect.min.x + 40.0), header_rect.max.y),
-    );
     let mut tab_widths = Vec::with_capacity(tabs.len());
-    for &lbl in tabs {
+    for (idx, &lbl) in tabs.iter().enumerate() {
         let w = cleartype_text.measure_width(ui, lbl, 12.0, CtWeight::SemiBold, Color32::WHITE, header_bg);
-        tab_widths.push(w + 26.0);
+        let badge_w = if is_text && idx == 4 { 18.0 } else { 0.0 };
+        tab_widths.push(w + badge_w + 26.0);
     }
-    let total_w: f32 = tab_widths.iter().sum::<f32>() + 12.0;
-    let max_tab_scroll = (total_w - tab_area.width()).max(0.0);
+    let total_w: f32 = tab_widths.iter().sum::<f32>() + 4.0;
+    let base_avail = (header_rect.width() - 24.0).max(40.0);
+    let max_tab_scroll = (total_w - base_avail).max(0.0);
     tab_scroll = tab_scroll.clamp(0.0, max_tab_scroll);
+
+    let show_left_arrow = tab_scroll > 0.5;
+    let show_right_arrow = max_tab_scroll > 0.5 && tab_scroll < max_tab_scroll - 1.0;
+    let tab_area = Rect::from_min_max(
+        Pos2::new(header_rect.min.x + if show_left_arrow { 21.0 } else { 0.0 }, header_rect.min.y),
+        Pos2::new(
+            (header_rect.max.x - if show_right_arrow { 22.0 } else { 6.0 })
+                .max(header_rect.min.x + 40.0),
+            header_rect.max.y,
+        ),
+    );
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tab_area), |ui| {
         ui.set_clip_rect(tab_area);
-        let mut x = (tab_area.min.x + 12.0 - tab_scroll).round();
+        let mut x = (header_rect.min.x + 12.0 - tab_scroll).round();
         let cy = tab_area.center().y.round();
         for (idx, (&lbl, &tw)) in tabs.iter().zip(tab_widths.iter()).enumerate() {
-            let text_w = (tw - 26.0).max(16.0);
-            let tr = Rect::from_min_size(Pos2::new(x, tab_area.min.y), Vec2::new(text_w, tab_area.height()));
-            let hit = Rect::from_min_size(Pos2::new(x - 6.0, tab_area.min.y), Vec2::new(text_w + 12.0, tab_area.height())).intersect(tab_area);
+            let content_w = (tw - 26.0).max(16.0);
+            let tr = Rect::from_min_size(Pos2::new(x, tab_area.min.y), Vec2::new(content_w, tab_area.height()));
+            let hit = Rect::from_min_size(Pos2::new(x - 6.0, tab_area.min.y), Vec2::new(content_w + 12.0, tab_area.height())).intersect(tab_area);
             let resp = if hit.is_positive() {
                 ui.interact(hit, egui::Id::NULL.with(("ed_cap_insp_tab", is_text, idx)), Sense::click())
             } else {
@@ -137,34 +146,57 @@ pub(super) fn show_caption_inspector_panel(
                 fg,
                 header_bg,
             );
+            if is_text && idx == 4 {
+                let badge_x = (tr.max.x - 14.0).round();
+                let badge_r = Rect::from_min_size(Pos2::new(badge_x, (cy - 7.0).round()), Vec2::splat(14.0));
+                ui.painter().image(editor_icons.proj_vip_diamond.id(), badge_r, uv, Color32::WHITE);
+            }
             x += tw;
         }
     });
 
-    // Right scroll chevron pill (`>`).
-    let arrow_r = Rect::from_min_size(
-        Pos2::new(header_rect.max.x - 19.0, (header_rect.center().y - 10.0).round()),
-        Vec2::new(15.0, 20.0),
-    );
-    let a_resp = ui.interact(arrow_r, egui::Id::NULL.with("ed_cap_insp_scroll_btn"), Sense::click());
-    let a_bg = if a_resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        Color32::from_rgb(0x5E, 0x5E, 0x64)
-    } else {
-        Color32::from_rgb(0x4F, 0x4F, 0x4F)
-    };
-    ui.painter().rect_filled(arrow_r, CornerRadius::same(4), a_bg);
-    let ac = arrow_r.center();
-    let ast = Stroke::new(1.3, Color32::from_rgb(0xD8, 0xD8, 0xDF));
-    if tab_scroll >= max_tab_scroll - 1.0 && max_tab_scroll > 0.5 {
+    // Left / right tab-strip scroll chevron pills (`<` on left when scrolled, `>` on right when overflowed).
+    if show_left_arrow {
+        let arrow_l = Rect::from_min_size(
+            Pos2::new(header_rect.min.x + 4.0, (header_rect.center().y - 10.0).round()),
+            Vec2::new(15.0, 20.0),
+        );
+        let l_resp = ui.interact(arrow_l, egui::Id::NULL.with(("ed_cap_insp_scroll_l", is_text)), Sense::click());
+        let l_bg = if l_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x5E, 0x5E, 0x64)
+        } else {
+            Color32::from_rgb(0x4F, 0x4F, 0x4F)
+        };
+        ui.painter().rect_filled(arrow_l, CornerRadius::same(4), l_bg);
+        let ac = arrow_l.center();
+        let ast = Stroke::new(1.3, Color32::from_rgb(0xD8, 0xD8, 0xDF));
         ui.painter().line_segment([Pos2::new(ac.x + 1.8, ac.y - 3.2), Pos2::new(ac.x - 1.8, ac.y)], ast);
         ui.painter().line_segment([Pos2::new(ac.x - 1.8, ac.y), Pos2::new(ac.x + 1.8, ac.y + 3.2)], ast);
-    } else {
+        if l_resp.clicked() {
+            tab_scroll = 0.0;
+        }
+    }
+    if show_right_arrow {
+        let arrow_r = Rect::from_min_size(
+            Pos2::new(header_rect.max.x - 19.0, (header_rect.center().y - 10.0).round()),
+            Vec2::new(15.0, 20.0),
+        );
+        let a_resp = ui.interact(arrow_r, egui::Id::NULL.with(("ed_cap_insp_scroll_r", is_text)), Sense::click());
+        let a_bg = if a_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            Color32::from_rgb(0x5E, 0x5E, 0x64)
+        } else {
+            Color32::from_rgb(0x4F, 0x4F, 0x4F)
+        };
+        ui.painter().rect_filled(arrow_r, CornerRadius::same(4), a_bg);
+        let ac = arrow_r.center();
+        let ast = Stroke::new(1.3, Color32::from_rgb(0xD8, 0xD8, 0xDF));
         ui.painter().line_segment([Pos2::new(ac.x - 1.8, ac.y - 3.2), Pos2::new(ac.x + 1.8, ac.y)], ast);
         ui.painter().line_segment([Pos2::new(ac.x + 1.8, ac.y), Pos2::new(ac.x - 1.8, ac.y + 3.2)], ast);
-    }
-    if a_resp.clicked() && max_tab_scroll > 0.5 {
-        tab_scroll = if tab_scroll >= max_tab_scroll - 1.0 { 0.0 } else { max_tab_scroll };
+        if a_resp.clicked() {
+            tab_scroll = max_tab_scroll;
+        }
     }
     ui.ctx().data_mut(|d| d.insert_temp(tab_scroll_id, tab_scroll));
 
