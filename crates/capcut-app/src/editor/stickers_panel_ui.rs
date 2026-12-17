@@ -8,13 +8,15 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, GIPHY_CATALOG, SHAPE_CATALOG, STICKER_CATALOG, StickerCatalogKind,
-    StickerItemSpec, StickerVisualMotif, filter_sticker_catalog,
+    AI_STICKER_SHOWCASE_PROMPTS, AiStickerStyle, EditorWorkspaceState, GIPHY_CATALOG,
+    SHAPE_CATALOG, STICKER_CATALOG, StickerCatalogKind, StickerItemSpec, StickerVisualMotif,
+    filter_sticker_catalog,
 };
 
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
+use super::media_import;
 use super::sticker_raster::{
     ensure_sticker_png, insert_sticker_png_to_overlay_track, paint_sticker_card_artwork,
 };
@@ -39,6 +41,11 @@ pub(super) struct StickersUiState {
     pub shapes_scroll_y: f32,
     pub giphy_search: String,
     pub giphy_scroll_y: f32,
+    pub ai_prompt: String,
+    pub ai_showcase_idx: usize,
+    pub ai_style: AiStickerStyle,
+    pub ai_adjust_open: bool,
+    pub ai_scroll_y: f32,
     pub brand_refresh_count: u32,
     pub no_access_modal_open: bool,
     pub selected_preview_id: Option<String>,
@@ -339,9 +346,22 @@ pub(super) fn show_stickers_panel_content(
                 now,
             );
         }
-        StickerTreeSelection::GroupChild(StickerTreeGroup::Stickers, child)
-            if child != StickerTreeChild::StickersAiGenerated =>
-        {
+        StickerTreeSelection::GroupChild(
+            StickerTreeGroup::Stickers,
+            StickerTreeChild::StickersAiGenerated,
+        ) => {
+            show_stickers_ai_generated_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                uv,
+                now,
+            );
+        }
+        StickerTreeSelection::GroupChild(StickerTreeGroup::Stickers, child) => {
             show_stickers_category_panel(
                 ui,
                 content_rect,
@@ -380,8 +400,7 @@ pub(super) fn show_stickers_panel_content(
                 now,
             );
         }
-        StickerTreeSelection::GroupChild(group, child) => {
-            let lbl = format!("{} · {}", group.label(), child.label());
+        StickerTreeSelection::GroupChild(_, child) => {
             let preview_r = Rect::from_center_size(
                 Pos2::new(content_rect.center().x, content_rect.center().y - 18.0),
                 Vec2::splat(64.0),
@@ -395,7 +414,7 @@ pub(super) fn show_stickers_panel_content(
             cleartype_text.paint_center_w(
                 ui,
                 Pos2::new(content_rect.center().x, content_rect.center().y + 32.0),
-                &lbl,
+                child.label(),
                 12.0,
                 CtWeight::SemiBold,
                 rgb(EditorPalette::TEXT_SECONDARY),
@@ -791,6 +810,435 @@ fn show_stickers_giphy_panel(
         );
         if clicked.is_some() {
             sst.selected_preview_id = clicked;
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, sst));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_stickers_ai_generated_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    uv: Rect,
+    now: f64,
+) {
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - pad_x).round();
+    let card_w = (right_x - left_x).max(160.0);
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let st_id = stickers_ui_state_id();
+    let mut sst = ui
+        .ctx()
+        .data(|d| d.get_temp::<StickersUiState>(st_id))
+        .unwrap_or_default();
+
+    let card_h = 204.0_f32;
+    let card_r = Rect::from_min_size(Pos2::new(left_x, top_y), Vec2::new(card_w, card_h));
+    let card_bg = Color32::from_rgb(0x23, 0x24, 0x2A);
+    ui.painter().rect(
+        card_r,
+        CornerRadius::same(10),
+        card_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x32, 0x34, 0x3D)),
+        StrokeKind::Inside,
+    );
+
+    let art_c = Pos2::new((card_r.max.x - 42.0).round(), (card_r.min.y + 32.0).round());
+    ui.painter()
+        .circle_filled(art_c, 26.0, Color32::from_rgba_unmultiplied(180, 62, 168, 52));
+    ui.painter().circle_stroke(
+        Pos2::new(art_c.x - 6.0, art_c.y + 4.0),
+        18.0,
+        Stroke::new(2.0, Color32::from_rgb(0x00, 0xD4, 0xE6)),
+    );
+    ui.painter().circle_stroke(
+        Pos2::new(art_c.x + 8.0, art_c.y - 4.0),
+        14.0,
+        Stroke::new(1.6, Color32::from_rgb(0xE8, 0x56, 0xC4)),
+    );
+
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    let hey_w = cleartype_text.measure_width(ui, "Hey!", 13.5, CtWeight::SemiBold, cyan, card_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 12.0, card_r.min.y + 18.0),
+        "Hey!",
+        13.5,
+        CtWeight::SemiBold,
+        cyan,
+        card_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 12.0 + hey_w + 5.0, card_r.min.y + 18.0),
+        "It's time to",
+        13.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        card_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 12.0, card_r.min.y + 37.0),
+        "create materials with prompt.",
+        13.5,
+        CtWeight::SemiBold,
+        Color32::WHITE,
+        card_bg,
+    );
+
+    let sub_y = card_r.min.y + 64.0;
+    let show_r = Rect::from_min_size(Pos2::new((card_r.max.x - 90.0).round(), sub_y - 10.0), Vec2::new(78.0, 20.0));
+    let sub_max_w = (show_r.min.x - (card_r.min.x + 12.0) - 6.0).max(40.0);
+    let sub_disp = fit_label_ellipsis(
+        ui,
+        cleartype_text,
+        "Describe the sticker you want to generate",
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0xB8, 0xB8, 0xC4),
+        card_bg,
+        sub_max_w,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 12.0, sub_y),
+        &sub_disp,
+        10.5,
+        CtWeight::Regular,
+        Color32::from_rgb(0xB8, 0xB8, 0xC4),
+        card_bg,
+    );
+    let show_resp = ui.interact(show_r, egui::Id::NULL.with("ed_stk_ai_showcase_btn"), Sense::click());
+    if show_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let show_col = if show_resp.hovered() {
+        rgb(EditorPalette::BRAND_CYAN_HOVER)
+    } else {
+        cyan
+    };
+    cleartype_text.paint_center_w(
+        ui,
+        show_r.center(),
+        "✦ Showcase >",
+        10.5,
+        CtWeight::Medium,
+        show_col,
+        card_bg,
+    );
+    if show_resp.clicked() && !AI_STICKER_SHOWCASE_PROMPTS.is_empty() {
+        let idx = sst.ai_showcase_idx % AI_STICKER_SHOWCASE_PROMPTS.len();
+        sst.ai_prompt = AI_STICKER_SHOWCASE_PROMPTS[idx].to_owned();
+        sst.ai_showcase_idx = sst.ai_showcase_idx.wrapping_add(1);
+    }
+
+    let box_r = Rect::from_min_size(
+        Pos2::new(card_r.min.x + 12.0, card_r.min.y + 80.0),
+        Vec2::new(card_w - 24.0, 58.0),
+    );
+    let box_bg = Color32::from_rgb(0x16, 0x16, 0x1A);
+    ui.painter().rect(
+        box_r,
+        CornerRadius::same(6),
+        box_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x2F, 0x30, 0x38)),
+        StrokeKind::Inside,
+    );
+    let shuf_r = Rect::from_min_size(
+        Pos2::new((box_r.max.x - 24.0).round(), (box_r.max.y - 24.0).round()),
+        Vec2::splat(18.0),
+    );
+    if sst.ai_prompt.is_empty() {
+        let hint_disp = fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            "a cupcake with a cherry on top",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x74, 0x76, 0x7C),
+            box_bg,
+            (box_r.width() - 36.0).max(40.0),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(box_r.min.x + 8.0, box_r.min.y + 15.0),
+            &hint_disp,
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0x74, 0x76, 0x7C),
+            box_bg,
+        );
+    }
+    let edit_r = Rect::from_min_max(
+        Pos2::new(box_r.min.x + 6.0, box_r.min.y + 5.0),
+        Pos2::new((shuf_r.min.x - 4.0).max(box_r.min.x + 40.0), box_r.max.y - 5.0),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+        let mut visuals = ui.style().visuals.clone();
+        visuals.extreme_bg_color = Color32::TRANSPARENT;
+        visuals.selection.stroke = Stroke::NONE;
+        *ui.visuals_mut() = visuals;
+        ui.add_sized(
+            edit_r.size(),
+            egui::TextEdit::multiline(&mut sst.ai_prompt)
+                .id_salt("ed_stk_ai_prompt_input")
+                .font(FontId::new(11.0, FontFamily::Proportional))
+                .text_color(Color32::WHITE)
+                .frame(egui::Frame::NONE),
+        );
+    });
+    let shuf_resp = ui.interact(shuf_r, egui::Id::NULL.with("ed_stk_ai_shuffle_btn"), Sense::click());
+    if shuf_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().text(
+        shuf_r.center(),
+        Align2::CENTER_CENTER,
+        "⇄",
+        FontId::new(12.0, FontFamily::Proportional),
+        if shuf_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xA4, 0xA4, 0xB2) },
+    );
+    if shuf_resp.clicked() && !AI_STICKER_SHOWCASE_PROMPTS.is_empty() {
+        let idx = sst.ai_showcase_idx % AI_STICKER_SHOWCASE_PROMPTS.len();
+        sst.ai_prompt = AI_STICKER_SHOWCASE_PROMPTS[idx].to_owned();
+        sst.ai_showcase_idx = sst.ai_showcase_idx.wrapping_add(1);
+    }
+
+    let cred_y = card_r.min.y + 150.0;
+    let has_prompt = !sst.ai_prompt.trim().is_empty();
+    let needed = if has_prompt { 4u32 } else { 0u32 };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 12.0, cred_y),
+        &format!("Credits needed ✦ {needed}"),
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0xA4, 0xA4, 0xB0),
+        card_bg,
+    );
+    let left_lbl = format!("Credits left {} >", state.credits_balance);
+    let left_w = cleartype_text.measure_width(
+        ui,
+        &left_lbl,
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0xA4, 0xA4, 0xB0),
+        card_bg,
+    );
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new((card_r.max.x - 12.0 - left_w).round(), cred_y),
+        &left_lbl,
+        10.0,
+        CtWeight::Regular,
+        Color32::from_rgb(0xA4, 0xA4, 0xB0),
+        card_bg,
+    );
+
+    let adj_r = Rect::from_min_size(Pos2::new(card_r.min.x + 12.0, card_r.min.y + 166.0), Vec2::new(78.0, 26.0));
+    let adj_resp = ui.interact(adj_r, egui::Id::NULL.with("ed_stk_ai_adjust_btn"), Sense::click());
+    if adj_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let adj_bg = if sst.ai_adjust_open {
+        Color32::from_rgb(0x46, 0x46, 0x50)
+    } else if adj_resp.hovered() {
+        Color32::from_rgb(0x3D, 0x3D, 0x44)
+    } else {
+        Color32::from_rgb(0x32, 0x32, 0x38)
+    };
+    ui.painter().rect_filled(adj_r, CornerRadius::same(6), adj_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        adj_r.center(),
+        "≡ Adjust",
+        11.0,
+        CtWeight::Medium,
+        Color32::WHITE,
+        adj_bg,
+    );
+    if adj_resp.clicked() {
+        sst.ai_adjust_open = !sst.ai_adjust_open;
+    }
+
+    let gen_r = Rect::from_min_size(Pos2::new((card_r.max.x - 94.0).round(), card_r.min.y + 166.0), Vec2::new(82.0, 26.0));
+    let gen_resp = ui.interact(gen_r, egui::Id::NULL.with("ed_stk_ai_generate_btn"), Sense::click());
+    if gen_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let gen_bg = if has_prompt {
+        if gen_resp.hovered() {
+            Color32::from_rgb(0xEC, 0xEC, 0xF0)
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        Color32::from_rgb(0xC8, 0xC8, 0xCE)
+    };
+    ui.painter().rect_filled(gen_r, CornerRadius::same(6), gen_bg);
+    cleartype_text.paint_center_w(
+        ui,
+        gen_r.center(),
+        "Generate",
+        11.0,
+        CtWeight::SemiBold,
+        Color32::from_rgb(0x14, 0x14, 0x18),
+        gen_bg,
+    );
+    if gen_resp.clicked() {
+        let prompt = if has_prompt {
+            sst.ai_prompt.trim().to_owned()
+        } else {
+            AI_STICKER_SHOWCASE_PROMPTS[0].to_owned()
+        };
+        let motif = if prompt.to_ascii_lowercase().contains("cupcake") {
+            StickerVisualMotif::CupcakeCherry
+        } else if prompt.to_ascii_lowercase().contains("arrow") {
+            StickerVisualMotif::PanahArrow
+        } else {
+            StickerVisualMotif::HeartSparkle
+        };
+        let idx = state.next_generated_sticker_id;
+        if let Some((png_path, w, h)) =
+            ensure_sticker_png(&format!("ai_stk_{idx}"), motif, sst.ai_style.accent_rgb())
+        {
+            let short = if prompt.chars().count() > 24 {
+                let s: String = prompt.chars().take(21).collect();
+                format!("{s}...")
+            } else {
+                prompt.clone()
+            };
+            let ts = media_import::local_time_hms();
+            state.credits_balance = state.credits_balance.saturating_sub(4);
+            state.add_generated_sticker_entry(
+                prompt,
+                short.clone(),
+                sst.ai_style,
+                png_path.clone(),
+                ts,
+            );
+            insert_sticker_png_to_overlay_track(
+                state,
+                ui_state,
+                png_path,
+                format!("{short}.png"),
+                3.0,
+                w,
+                h,
+                &short,
+                now,
+            );
+        }
+    }
+
+    if sst.ai_adjust_open {
+        let pop_w = 160.0_f32;
+        let pop_h = 118.0_f32;
+        let pop_r = Rect::from_min_size(Pos2::new(adj_r.min.x, adj_r.max.y + 4.0), Vec2::new(pop_w, pop_h));
+        let pop_bg = Color32::from_rgb(0x28, 0x28, 0x2D);
+        egui::Area::new(egui::Id::NULL.with("ed_stk_ai_adjust_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pop_r.min)
+            .show(ui.ctx(), |ui| {
+                ui.painter().rect(
+                    pop_r,
+                    CornerRadius::same(8),
+                    pop_bg,
+                    Stroke::new(1.0, Color32::from_rgb(0x3C, 0x3C, 0x42)),
+                    StrokeKind::Inside,
+                );
+                for (sidx, &style) in AiStickerStyle::ALL.iter().enumerate() {
+                    let sr = Rect::from_min_size(
+                        Pos2::new(pop_r.min.x + 6.0, pop_r.min.y + 6.0 + (sidx as f32) * 26.5),
+                        Vec2::new(pop_w - 12.0, 24.0),
+                    );
+                    let resp = ui.interact(sr, egui::Id::NULL.with(("ed_stk_ai_style", sidx)), Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let active = sst.ai_style == style;
+                    let rbg = if resp.hovered() { Color32::from_rgb(0x34, 0x34, 0x3A) } else { pop_bg };
+                    if resp.hovered() {
+                        ui.painter().rect_filled(sr, CornerRadius::same(5), rbg);
+                    }
+                    let [ar, ag, ab] = style.accent_rgb();
+                    ui.painter().circle_filled(Pos2::new(sr.min.x + 12.0, sr.center().y), 4.0, Color32::from_rgb(ar, ag, ab));
+                    cleartype_text.paint_left_center_w(
+                        ui,
+                        Pos2::new(sr.min.x + 24.0, sr.center().y),
+                        style.label(),
+                        11.0,
+                        if active { CtWeight::SemiBold } else { CtWeight::Regular },
+                        if active { cyan } else { Color32::WHITE },
+                        rbg,
+                    );
+                    if resp.clicked() {
+                        sst.ai_style = style;
+                        sst.ai_adjust_open = false;
+                    }
+                }
+            });
+    }
+
+    let gen_entries = state.generated_stickers.clone();
+    if !gen_entries.is_empty() {
+        let hist_r = Rect::from_min_max(
+            Pos2::new(left_x, (card_r.max.y + 10.0).round()),
+            Pos2::new(right_x, (content_rect.max.y - 6.0).max(card_r.max.y + 60.0)),
+        );
+        let row_pitch = 48.0_f32;
+        update_grid_scroll(ui, hist_r, (gen_entries.len() as f32) * row_pitch, &mut sst.ai_scroll_y);
+
+        let mut reinsert: Option<(String, String)> = None;
+        let mut del_id: Option<String> = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(hist_r), |ui| {
+            ui.set_clip_rect(hist_r);
+            let mut ry = (hist_r.min.y - sst.ai_scroll_y).round();
+            for (idx, entry) in gen_entries.iter().enumerate() {
+                let rr = Rect::from_min_size(Pos2::new(left_x, ry), Vec2::new(card_w, 42.0));
+                let del_r = Rect::from_min_size(Pos2::new(rr.max.x - 24.0, rr.center().y - 9.0), Vec2::splat(18.0));
+                let add_r = Rect::from_min_size(Pos2::new(del_r.min.x - 24.0, rr.center().y - 9.0), Vec2::splat(18.0));
+                let add_resp = ui.interact(add_r.intersect(hist_r), egui::Id::NULL.with(("ed_stk_ai_add", idx)), Sense::click());
+                let del_resp = ui.interact(del_r.intersect(hist_r), egui::Id::NULL.with(("ed_stk_ai_del", idx)), Sense::click());
+                let rbg = Color32::from_rgb(0x25, 0x25, 0x2A);
+                ui.painter().rect_filled(rr, CornerRadius::same(6), rbg);
+                paint_sticker_card_artwork(
+                    ui.painter(),
+                    Rect::from_min_size(Pos2::new(rr.min.x + 6.0, rr.min.y + 5.0), Vec2::splat(32.0)),
+                    StickerVisualMotif::CupcakeCherry,
+                    entry.style.accent_rgb(),
+                );
+                let tx = rr.min.x + 44.0;
+                let max_w = (add_r.min.x - tx - 6.0).max(32.0);
+                let t_disp = fit_label_ellipsis(ui, cleartype_text, &entry.title, 10.5, CtWeight::Medium, Color32::WHITE, rbg, max_w);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(tx, rr.min.y + 14.0), &t_disp, 10.5, CtWeight::Medium, Color32::WHITE, rbg);
+                cleartype_text.paint_left_center_w(ui, Pos2::new(tx, rr.min.y + 29.0), entry.style.label(), 9.5, CtWeight::Regular, Color32::from_rgb(0x90, 0x90, 0x9C), rbg);
+                ui.painter().circle_filled(add_r.center(), 8.5, if add_resp.hovered() { rgb(EditorPalette::BRAND_CYAN_HOVER) } else { cyan });
+                ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+                let dc = del_r.center();
+                let dst = Stroke::new(1.3, if del_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0x94, 0x94, 0xA0) });
+                ui.painter().line_segment([Pos2::new(dc.x - 3.0, dc.y - 3.0), Pos2::new(dc.x + 3.0, dc.y + 3.0)], dst);
+                ui.painter().line_segment([Pos2::new(dc.x + 3.0, dc.y - 3.0), Pos2::new(dc.x - 3.0, dc.y + 3.0)], dst);
+                if add_resp.clicked() {
+                    reinsert = Some((entry.png_path.clone(), entry.title.clone()));
+                } else if del_resp.clicked() {
+                    del_id = Some(entry.id.clone());
+                }
+                ry += row_pitch;
+            }
+        });
+        if let Some((path, title)) = reinsert {
+            insert_sticker_png_to_overlay_track(state, ui_state, path, format!("{title}.png"), 3.0, 160, 160, &title, now);
+        } else if let Some(id) = del_id {
+            state.remove_generated_sticker_entry(&id);
         }
     }
 

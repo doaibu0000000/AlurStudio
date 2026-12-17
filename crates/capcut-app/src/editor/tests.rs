@@ -17889,6 +17889,104 @@ fn capcut_10_stickers_giphy_gifs_and_stickers_search_works() {
 }
 
 #[test]
+fn capcut_10_stickers_ai_generated_showcase_adjust_and_generate_works() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerAiGen", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Stickers,
+        capcut_core::editor::StickerTreeChild::StickersAiGenerated,
+    );
+    let initial_credits = st.credits_balance;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (panel_rect.min.y + 42.0 + 10.0).round();
+
+    // 1. Click `✦ Showcase >` -> fills AI prompt.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(right_x - 50.0, top_y + 64.0));
+    let sst1 = ctx.data(|d| {
+        d.get_temp::<super::stickers_panel_ui::StickersUiState>(
+            super::stickers_panel_ui::stickers_ui_state_id(),
+        )
+    });
+    assert!(sst1.is_some_and(|s| s.ai_prompt.contains("cupcake")));
+
+    // 2. Click `Adjust` -> selects style `Flat Vector` -> click `Generate` -> records generated PNG + overlay clip!
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(left_x + 48.0, top_y + 178.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, Pos2::new(left_x + 56.0, top_y + 196.0 + 38.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, Pos2::new(right_x - 50.0, top_y + 178.0));
+    assert_eq!(st.generated_stickers.len(), 1);
+    assert_eq!(st.generated_stickers[0].style, ::timeline::AiStickerStyle::FlatVector);
+    assert_eq!(st.credits_balance, initial_credits - 4);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 1);
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
