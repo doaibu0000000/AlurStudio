@@ -18,7 +18,6 @@ fn cache_id() -> egui::Id {
 }
 
 /// Renders the cached 96x96 RGBA raster thumbnail for a `FilterItemSpec` inside `rect`.
-#[allow(dead_code)]
 pub(super) fn paint_filter_raster_thumbnail(
     ui: &egui::Ui,
     rect: Rect,

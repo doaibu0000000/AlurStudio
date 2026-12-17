@@ -18427,11 +18427,11 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
-    let grid_top = (search_bottom + 18.0 + 14.0).round();
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_w = (panel_rect.max.x - 1.0 - 12.0) - body_min_x;
+    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
+    let grid_top = (search_bottom + 10.0).round();
 
     // Star toggle on first card (`Red Safelight`) top-right corner
     let star_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0);
@@ -19192,11 +19192,11 @@ fn capcut_10_transitions_card_thumbnails_star_and_apply_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
-    let grid_top = (search_bottom + 18.0 + 14.0).round();
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_w = (panel_rect.max.x - 1.0 - 12.0) - body_min_x;
+    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
+    let grid_top = (search_bottom + 10.0).round();
 
     // Star first card (`Card Spin`) + apply via cyan `+` onto `c2` boundary!
     click_at(
@@ -19315,11 +19315,11 @@ fn capcut_10_transitions_favorites_empty_cta_and_starred_grid_work() {
 
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
-        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+        Pos2::new(panel_rect.max.x - 13.0, panel_rect.max.y - 8.0),
     );
 
     // 1. Click `"View transitions"` empty CTA link -> opens `Transitions > Trending`.
@@ -19336,7 +19336,7 @@ fn capcut_10_transitions_favorites_empty_cta_and_starred_grid_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
 
     let list_top = body.min.y + 30.0;
-    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
     click_at(
         &ctx,
         &mut st,
@@ -19946,11 +19946,11 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
-    let grid_top = (search_bottom + 18.0 + 14.0).round();
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_w = (panel_rect.max.x - 1.0 - 12.0) - body_min_x;
+    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
+    let grid_top = (search_bottom + 10.0).round();
 
     // Star first Featured filter (`Cyber Horror`) + apply via cyan `+`
     click_at(
@@ -20068,11 +20068,11 @@ fn capcut_10_filters_favorites_empty_cta_and_starred_grid_work() {
 
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
-        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+        Pos2::new(panel_rect.max.x - 13.0, panel_rect.max.y - 8.0),
     );
 
     // 1. Click `"View filters"` empty CTA link -> opens `Filters > Featured`.
@@ -20089,7 +20089,7 @@ fn capcut_10_filters_favorites_empty_cta_and_starred_grid_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
 
     let list_top = body.min.y + 30.0;
-    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
     click_at(
         &ctx,
         &mut st,
@@ -20219,11 +20219,11 @@ fn capcut_10_filters_category_browser_search_and_commercial_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
-    let body_max_x = panel_rect.max.x - 15.0;
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let grid_top = (body_min_y + 28.0 + 18.0 + 14.0).round();
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
+    let body_max_x = panel_rect.max.x - 13.0;
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let grid_top = (body_min_y + 24.0 + 14.0 + 14.0).round();
 
     click_at(
         &ctx,
@@ -20404,15 +20404,15 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
     );
 
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_max_x = panel_rect.max.x - 15.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_max_x = panel_rect.max.x - 13.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
-        Pos2::new(body_max_x, panel_rect.max.y - 12.0),
+        Pos2::new(body_max_x, panel_rect.max.y - 8.0),
     );
-    let grid_top = (body_min_y + 28.0 + 18.0 + 14.0).round();
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let grid_top = (body_min_y + 24.0 + 10.0).round();
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
 
     // 1. Star `Old DV` (col 2, row 0) & apply `Cyber Horror` (col 0, row 0) onto `c1`.
     click_at(
@@ -20451,12 +20451,12 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
     // 2. Navigate `Flash`, toggle Commercial filter popup inline with search bar, apply `Latte Flash`.
     st.select_filter_child(FilterTreeChild::Flash);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.35, vec![]);
-    let flt_top_y = body_min_y + 2.0;
-    let flt_btn = Pos2::new(body_max_x - 19.0, flt_top_y + 12.0);
+    let flt_top_y = body_min_y;
+    let flt_btn = Pos2::new(body_max_x - 16.0, flt_top_y + 12.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, flt_btn);
     let flt_anchor = Rect::from_min_size(
-        Pos2::new((body_max_x - 38.0).round(), flt_top_y),
-        Vec2::new(38.0, 24.0),
+        Pos2::new((body_max_x - 32.0).round(), flt_top_y),
+        Vec2::new(32.0, 24.0),
     );
     click_at(
         &ctx,
@@ -21003,11 +21003,11 @@ fn capcut_10_templates_yours_cta_search_and_reset_work() {
 
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
-    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
-        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+        Pos2::new(panel_rect.max.x - 13.0, panel_rect.max.y - 8.0),
     );
 
     // 1. Empty `Yours` view CTA `"View templates"` navigates to `Templates > For you`.
