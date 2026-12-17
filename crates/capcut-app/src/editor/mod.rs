@@ -52,6 +52,7 @@ mod text_effects_ui;
 mod text_to_speech_ui;
 mod text_tracking_ui;
 mod timeline;
+mod tts_worker;
 mod timeline_context_menu;
 mod timeline_context_modals;
 mod timeline_context_workers;
