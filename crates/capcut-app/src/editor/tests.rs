@@ -16718,6 +16718,126 @@ fn capcut_10_audio_import_and_brand_music_views_work() {
 }
 
 #[test]
+fn capcut_10_audio_yours_favorites_and_tiktok_views_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AudioFavs", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Audio;
+    st.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::Yours,
+        capcut_core::editor::AudioTreeChild::Favorites,
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Empty Music favorites -> click CTA "Go to Music" switches to `Music > Vlog`.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+    let content_cx = (content_min_x + panel_rect.max.x) * 0.5;
+    let top_y = content_min_y + 10.0;
+    let body_cy = (top_y + 34.0 + panel_rect.max.y - 6.0) * 0.5;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(content_cx + 80.0, body_cy + 6.0));
+    assert_eq!(
+        st.selected_audio_nav,
+        capcut_core::editor::AudioTreeSelection::GroupChild(
+            capcut_core::editor::AudioTreeGroup::Music,
+            capcut_core::editor::AudioTreeChild::MusicVlog,
+        )
+    );
+
+    // 2. Star a Music + SFX track, return to Favorites, add starred Music track onto Audio track, switch to TikTok sounds.
+    assert!(st.toggle_favorite_audio_music("mus_vibrant_horizons"));
+    assert!(st.toggle_favorite_audio_sfx("sfx_ding"));
+    st.select_audio_child(
+        capcut_core::editor::AudioTreeGroup::Yours,
+        capcut_core::editor::AudioTreeChild::Favorites,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let add_mus_pos = Pos2::new(panel_rect.max.x - 12.0 - 17.0, top_y + 34.0 + 27.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, add_mus_pos);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert!(st.is_audio_downloaded("mus_vibrant_horizons"));
+
+    // Switch pill -> TikTok sounds (`cursor ~ +170 from left`) & click Refresh button.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, Pos2::new(content_min_x + 12.0 + 180.0, top_y + 12.0));
+    let ast_tiktok = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert_eq!(
+        ast_tiktok.map(|s| s.fav_tab),
+        Some(super::audio_library_ui::AudioFavoritesSubTab::TikTokSounds)
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(panel_rect.max.x - 24.0, top_y + 12.0));
+    let ast_refreshed = ctx.data(|d| {
+        d.get_temp::<super::audio_library_ui::AudioLibraryUiState>(
+            super::audio_library_ui::audio_library_ui_state_id(),
+        )
+    });
+    assert_eq!(ast_refreshed.map(|s| s.tiktok_refresh_count), Some(1));
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
