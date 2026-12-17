@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 use timeline::{
     EditorWorkspaceState, FilterColorGradeKind, FilterItemSpec, all_filter_presets,
-    filter_filters_catalog,
+    filter_filters_catalog, find_filter_preset,
 };
 
 use crate::app::rgb;
@@ -802,5 +802,114 @@ fn paint_filter_thumbnail(painter: &egui::Painter, rect: Rect, spec: &FilterItem
             se: 8,
         },
         Color32::from_rgba_unmultiplied(10, 10, 14, 72),
+    );
+}
+
+/// Renders live color-grade tint/vignette/contrast wash and `FLT` pill on the Player
+/// preview when an active clip at `playhead_secs` carries `ClipExtendedMeta::active_filter`.
+pub(super) fn paint_player_active_filter_overlay(
+    ui: &mut egui::Ui,
+    canvas_painter: &egui::Painter,
+    base_rect: Rect,
+    playhead_secs: f64,
+    state: &EditorWorkspaceState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    if !base_rect.is_positive() {
+        return;
+    }
+    let mut active: Option<(String, f32, FilterColorGradeKind, [u8; 3])> = None;
+    for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
+        if let Some(flt) = &clip.meta.active_filter {
+            let spec = find_filter_preset(&flt.preset_id);
+            let grade = spec.map_or(FilterColorGradeKind::TealFilm, |s| s.grade);
+            let tint = spec.map_or([0, 212, 224], |s| s.tint_rgb);
+            active = Some((flt.title.clone(), flt.intensity_pct, grade, tint));
+        }
+    }
+    let Some((title, intensity_pct, grade, [tr, tg, tb])) = active else {
+        return;
+    };
+
+    let norm = (intensity_pct / 100.0).clamp(0.0, 1.0);
+    if norm <= 0.001 {
+        return;
+    }
+    let tint_a = (48.0 * norm).round().max(10.0) as u8;
+    let edge_a = (72.0 * norm).round().max(14.0) as u8;
+
+    match grade {
+        FilterColorGradeKind::Monochrome | FilterColorGradeKind::DigitalNoir => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(112, 114, 120, tint_a),
+            );
+            canvas_painter.rect_stroke(
+                base_rect.shrink(1.0),
+                CornerRadius::ZERO,
+                Stroke::new(3.0, Color32::from_rgba_unmultiplied(12, 12, 16, edge_a)),
+                StrokeKind::Inside,
+            );
+        }
+        FilterColorGradeKind::WarmSun
+        | FilterColorGradeKind::WarmCream
+        | FilterColorGradeKind::VintageGrain
+        | FilterColorGradeKind::RetroCcd => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(tr, tg, tb, tint_a),
+            );
+            let warm_band = Rect::from_min_max(
+                base_rect.min,
+                Pos2::new(base_rect.max.x, base_rect.min.y + base_rect.height() * 0.28),
+            );
+            canvas_painter.rect_filled(
+                warm_band,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(248, 206, 132, (tint_a / 2).max(8)),
+            );
+        }
+        FilterColorGradeKind::LowKeyStark | FilterColorGradeKind::NightNeon => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(tr, tg, tb, (tint_a / 2).max(10)),
+            );
+            canvas_painter.rect_stroke(
+                base_rect.shrink(2.0),
+                CornerRadius::ZERO,
+                Stroke::new(4.0, Color32::from_rgba_unmultiplied(8, 12, 22, edge_a)),
+                StrokeKind::Inside,
+            );
+        }
+        _ => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(tr, tg, tb, tint_a),
+            );
+        }
+    }
+
+    let badge = format!("FLT: {} {}%", title, intensity_pct.round() as i32);
+    let pill_bg = Color32::from_rgba_unmultiplied(16, 20, 26, 215);
+    let fg = rgb(EditorPalette::BRAND_CYAN);
+    let tw = cleartype_text.measure_width(ui, &badge, 10.0, CtWeight::Medium, fg, pill_bg);
+    let badge_w = (tw + 14.0).min(base_rect.width() - 16.0).max(40.0);
+    let badge_r = Rect::from_min_size(
+        Pos2::new((base_rect.max.x - badge_w - 8.0).max(base_rect.min.x + 8.0), base_rect.min.y + 8.0),
+        Vec2::new(badge_w, 18.0),
+    );
+    canvas_painter.rect_filled(badge_r, CornerRadius::same(4), pill_bg);
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(badge_r.min.x + 7.0, badge_r.center().y.round()),
+        &badge,
+        10.0,
+        CtWeight::Medium,
+        fg,
+        pill_bg,
     );
 }

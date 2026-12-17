@@ -20268,3 +20268,48 @@ fn capcut_10_filters_category_browser_search_and_commercial_work() {
     assert!(reset_ui.search_query.is_empty());
     assert!(!reset_ui.cat_commercial_only);
 }
+
+#[test]
+fn capcut_10_filters_live_player_color_grade_renders_work() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltPlayer", "C:/Drafts");
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip1.mp4".to_owned(),
+        "clip1.mp4".to_owned(),
+        MediaAssetKind::Video,
+        4.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+    st.apply_filter_to_timeline("flt_aqua_film", 0.0, "12:00:02".to_owned())
+        .expect("applied Aqua Film");
+
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut raw_in = egui::RawInput::default();
+    raw_in.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)));
+    let mut out_in = ctx.run_ui(raw_in, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::filters_panel_ui::paint_player_active_filter_overlay(
+            ui, &p, base_rect, 0.5, &st, &mut ct,
+        );
+    });
+    assert!(!out_in.shapes.is_empty());
+    out_in.textures_delta.clear();
+
+    // Removing filter or setting intensity to 0 yields empty overlay shapes.
+    assert!(st.remove_clip_filter(c1));
+    let mut raw_out = egui::RawInput::default();
+    raw_out.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)));
+    let mut out_removed = ctx.run_ui(raw_out, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::filters_panel_ui::paint_player_active_filter_overlay(
+            ui, &p, base_rect, 0.5, &st, &mut ct,
+        );
+    });
+    assert!(out_removed.shapes.is_empty());
+    out_removed.textures_delta.clear();
+}
