@@ -20927,3 +20927,146 @@ fn capcut_10_templates_orientation_clips_duration_popups_work() {
     );
     assert!(st.is_template_downloaded("tpl_travel_horizon"));
 }
+
+#[test]
+fn capcut_10_templates_yours_cta_search_and_reset_work() {
+    use capcut_core::editor::{
+        TemplateClipsFilter, TemplateDurationFilter, TemplateOrientationFilter, TemplateTreeChild,
+        TemplateTreeGroup, TemplateTreeSelection,
+    };
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TplYoursSearch", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Templates;
+    st.click_template_group(TemplateTreeGroup::Yours);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 460.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
+    let tab_bar_h = 51.0_f32;
+    let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
+    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body = Rect::from_min_max(
+        Pos2::new(body_min_x, body_min_y),
+        Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
+    );
+
+    // 1. Empty `Yours` view CTA `"View templates"` navigates to `Templates > For you`.
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.2,
+        Pos2::new(body.center().x + 80.0, body.center().y + 6.0),
+    );
+    assert_eq!(
+        st.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::ForYou)
+    );
+
+    // 2. Save `Miku Portrait Pop`, switch to `Yours`, apply directly from `Yours`.
+    st.toggle_saved_template("tpl_anime_miku_pop");
+    st.click_template_group(TemplateTreeGroup::Yours);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
+    let card_w = (((body.width() - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
+    let card_h = (card_w * 1.48).round();
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.4,
+        Pos2::new(body_min_x + card_w - 13.0, body_min_y + 30.0 + card_h - 13.0),
+    );
+    assert!(st.is_template_downloaded("tpl_anime_miku_pop"));
+
+    // 3. Switch to category, set unmatched search/filters -> empty CTA resets all filters.
+    st.select_template_child(TemplateTreeChild::Anime);
+    let tpl_id = super::templates_panel_ui::templates_ui_state_id();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            tpl_id,
+            super::templates_panel_ui::TemplatesUiState {
+                search_query: "unmatched_template_xyz".to_owned(),
+                orientation: TemplateOrientationFilter::Portrait,
+                clips: TemplateClipsFilter::Two,
+                duration: TemplateDurationFilter::Over3Min,
+                ..Default::default()
+            },
+        );
+    });
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let grid_top = (body_min_y + 28.0 + 10.0 + 32.0 + 24.0 + 14.0 + 14.0).round();
+    let grid_r = Rect::from_min_max(
+        Pos2::new(body_min_x, grid_top),
+        Pos2::new(body.max.x, panel_rect.max.y - 8.0),
+    );
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, grid_r.center());
+    let reset_ui = ctx
+        .data(|d| d.get_temp::<super::templates_panel_ui::TemplatesUiState>(tpl_id))
+        .unwrap();
+    assert!(reset_ui.search_query.is_empty());
+    assert_eq!(reset_ui.orientation, TemplateOrientationFilter::All);
+    assert_eq!(reset_ui.clips, TemplateClipsFilter::NoLimit);
+    assert_eq!(reset_ui.duration, TemplateDurationFilter::NoLimit);
+}

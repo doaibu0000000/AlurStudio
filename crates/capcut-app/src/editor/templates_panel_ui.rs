@@ -10,7 +10,8 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, TemplateItemSpec, TemplateVisualStyle, filter_templates_catalog,
+    EditorWorkspaceState, TemplateItemSpec, TemplateVisualStyle, all_template_presets,
+    filter_templates_catalog,
 };
 
 use crate::app::rgb;
@@ -18,8 +19,8 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_panel_search_box,
-    update_grid_scroll,
+    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_empty_search_reset_cta,
+    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -42,6 +43,7 @@ pub(super) struct TemplatesUiState {
     pub custom_min_text: String,
     pub custom_max_text: String,
     pub cat_scroll_y: f32,
+    pub yours_scroll_y: f32,
     pub selected_preview_id: Option<String>,
 }
 
@@ -56,6 +58,7 @@ impl Default for TemplatesUiState {
             custom_min_text: "0".to_owned(),
             custom_max_text: "0".to_owned(),
             cat_scroll_y: 0.0,
+            yours_scroll_y: 0.0,
             selected_preview_id: None,
         }
     }
@@ -319,83 +322,209 @@ pub(super) fn show_templates_panel_content(
         ui.set_clip_rect(content_rect);
         match selection {
             TemplateTreeSelection::Yours => {
-                cleartype_text.paint_left_center_w(
+                show_templates_yours_view(
                     ui,
-                    Pos2::new(body.min.x, body.min.y + 12.0),
-                    "Yours",
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
+                    body,
+                    content_rect.max.y - 8.0,
+                    state,
+                    ui_state,
+                    &mut tpl_ui,
+                    editor_icons,
+                    cleartype_text,
                     panel_bg,
+                    uv,
+                    now,
                 );
             }
             TemplateTreeSelection::Category(child) => {
-                let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
-                paint_panel_search_box(
-                    ui,
-                    search_r,
-                    &mut tpl_ui.search_query,
-                    "Search for templates",
-                    editor_icons.media_bar_search.id(),
-                    cleartype_text,
-                    uv,
-                    "ed_tpl_cat_search",
-                );
-
-                let filters_bottom = show_templates_filter_row(
+                show_templates_category_browser(
                     ui,
                     body,
-                    search_r.max.y + 10.0,
+                    content_rect.max.y - 8.0,
+                    child,
+                    state,
+                    ui_state,
                     &mut tpl_ui,
+                    editor_icons,
                     cleartype_text,
-                );
-                let heading_y = filters_bottom + 14.0;
-                cleartype_text.paint_left_center_w(
-                    ui,
-                    Pos2::new(body.min.x, heading_y),
-                    child.label(),
-                    12.0,
-                    CtWeight::Medium,
-                    rgb(EditorPalette::TEXT_PRIMARY),
                     panel_bg,
+                    uv,
+                    now,
                 );
-
-                let grid_r = Rect::from_min_max(
-                    Pos2::new(body.min.x, heading_y + 14.0),
-                    Pos2::new(body.max.x, content_rect.max.y - 8.0),
-                );
-                let q = tpl_ui.search_query.trim();
-                let items = filter_templates_catalog(
-                    if q.is_empty() { Some(child) } else { None },
-                    q,
-                    tpl_ui.orientation,
-                    tpl_ui.clips,
-                    tpl_ui.duration,
-                );
-                if grid_r.is_positive() {
-                    if let Some(clicked_id) = paint_template_card_grid(
-                        ui,
-                        grid_r,
-                        &items,
-                        state,
-                        ui_state,
-                        editor_icons,
-                        cleartype_text,
-                        panel_bg,
-                        uv,
-                        now,
-                        &mut tpl_ui.cat_scroll_y,
-                        tpl_ui.selected_preview_id.as_deref(),
-                        "ed_tpl_cat_grid",
-                    ) {
-                        tpl_ui.selected_preview_id = Some(clicked_id);
-                    }
-                }
             }
         }
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(id, tpl_ui));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_templates_yours_view(
+    ui: &mut egui::Ui,
+    body: Rect,
+    bottom_y: f32,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    tpl_ui: &mut TemplatesUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let saved_items: Vec<&'static TemplateItemSpec> = all_template_presets()
+        .filter(|spec| state.is_template_saved(spec.id))
+        .collect();
+
+    if saved_items.is_empty() {
+        if paint_favorites_empty_with_cta(
+            ui,
+            body,
+            cleartype_text,
+            panel_bg,
+            "View templates",
+            "ed_tpl_yours_cta",
+        ) {
+            state.select_template_child(TemplateTreeChild::ForYou);
+        }
+        return;
+    }
+
+    let heading = format!("Yours ({})", saved_items.len());
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, body.min.y + 12.0),
+        &heading,
+        12.0,
+        CtWeight::Medium,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+    let grid_r = Rect::from_min_max(
+        Pos2::new(body.min.x, body.min.y + 30.0),
+        Pos2::new(body.max.x, bottom_y),
+    );
+    if grid_r.is_positive() {
+        if let Some(clicked_id) = paint_template_card_grid(
+            ui,
+            grid_r,
+            &saved_items,
+            state,
+            ui_state,
+            editor_icons,
+            cleartype_text,
+            panel_bg,
+            uv,
+            now,
+            &mut tpl_ui.yours_scroll_y,
+            tpl_ui.selected_preview_id.as_deref(),
+            "ed_tpl_yours_grid",
+        ) {
+            tpl_ui.selected_preview_id = Some(clicked_id);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_templates_category_browser(
+    ui: &mut egui::Ui,
+    body: Rect,
+    bottom_y: f32,
+    child: TemplateTreeChild,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    tpl_ui: &mut TemplatesUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
+    paint_panel_search_box(
+        ui,
+        search_r,
+        &mut tpl_ui.search_query,
+        "Search for templates",
+        editor_icons.media_bar_search.id(),
+        cleartype_text,
+        uv,
+        "ed_tpl_cat_search",
+    );
+
+    let filters_bottom = show_templates_filter_row(
+        ui,
+        body,
+        search_r.max.y + 10.0,
+        tpl_ui,
+        cleartype_text,
+    );
+    let q = tpl_ui.search_query.trim().to_owned();
+    let items = filter_templates_catalog(
+        if q.is_empty() { Some(child) } else { None },
+        &q,
+        tpl_ui.orientation,
+        tpl_ui.clips,
+        tpl_ui.duration,
+    );
+
+    let heading_y = filters_bottom + 14.0;
+    let heading_txt = if q.is_empty() {
+        child.label().to_owned()
+    } else {
+        format!("Search \"{q}\" ({})", items.len())
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(body.min.x, heading_y),
+        &heading_txt,
+        12.0,
+        CtWeight::Medium,
+        rgb(EditorPalette::TEXT_PRIMARY),
+        panel_bg,
+    );
+
+    let grid_r = Rect::from_min_max(
+        Pos2::new(body.min.x, heading_y + 14.0),
+        Pos2::new(body.max.x, bottom_y),
+    );
+    if !grid_r.is_positive() {
+        return;
+    }
+
+    if items.is_empty() {
+        if paint_empty_search_reset_cta(
+            ui,
+            grid_r,
+            "No matching templates. Clear search/filter",
+            egui::Id::NULL.with(("ed_tpl_cat_empty_reset", child as usize)),
+            cleartype_text,
+            panel_bg,
+        ) {
+            tpl_ui.search_query.clear();
+            tpl_ui.orientation = TemplateOrientationFilter::All;
+            tpl_ui.clips = TemplateClipsFilter::NoLimit;
+            tpl_ui.duration = TemplateDurationFilter::NoLimit;
+            tpl_ui.open_popup = None;
+            tpl_ui.cat_scroll_y = 0.0;
+        }
+    } else if let Some(clicked_id) = paint_template_card_grid(
+        ui,
+        grid_r,
+        &items,
+        state,
+        ui_state,
+        editor_icons,
+        cleartype_text,
+        panel_bg,
+        uv,
+        now,
+        &mut tpl_ui.cat_scroll_y,
+        tpl_ui.selected_preview_id.as_deref(),
+        "ed_tpl_cat_grid",
+    ) {
+        tpl_ui.selected_preview_id = Some(clicked_id);
+    }
 }
 
 /// Renders wrapped `Orientation`, `Clips`, and `Duration` filter dropdown pills matching `f_003.png`.
