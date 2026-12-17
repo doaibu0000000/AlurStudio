@@ -4150,6 +4150,18 @@ fn primary_filter_catalog_covers_featured_through_cool_filter() {
     assert!(featured.iter().any(|f| f.title == "Fresh Morning"));
     assert!(featured.iter().any(|f| f.title == "Low-Key Stark"));
 
+    let mut scenes = std::collections::HashSet::new();
+    for item in featured.iter().take(9) {
+        let sc = item.thumb_scene();
+        assert_ne!(sc, crate::FilterThumbScene::GenericGrade);
+        scenes.insert(sc);
+    }
+    assert_eq!(scenes.len(), 9);
+    assert_eq!(
+        crate::find_filter_preset("flt_latte_flash").unwrap().thumb_scene(),
+        crate::FilterThumbScene::GenericGrade
+    );
+
     let tools = crate::primary_filters_for_category(FilterTreeChild::Tools);
     assert!(tools.iter().any(|f| f.title == "4K"));
     assert!(tools.iter().any(|f| f.title == "Opti-clear"));
