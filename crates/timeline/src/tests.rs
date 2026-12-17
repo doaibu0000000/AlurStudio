@@ -3369,4 +3369,11 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     style.apply_text_animation(TextAnimationKind::In, Some("in_typewriter"));
     assert_eq!(style.active_text_animation_id(TextAnimationKind::In), Some("in_typewriter"));
     assert!((style.text_animation_duration(TextAnimationKind::In) - 1.0).abs() < 1e-6);
+
+    // `In` catalog part 2 expands total `In` presets >= 38 (`f_009`..`f_021`).
+    let all_in = text_animations_matching(TextAnimationKind::In, "", false);
+    assert!(all_in.len() >= 38);
+    assert!(find_text_animation("in_glitter_unfurl").is_some());
+    assert!(find_text_animation("in_left_slide_in").is_some());
+    assert!(find_text_animation("in_heart_hoop_in").is_some());
 }
