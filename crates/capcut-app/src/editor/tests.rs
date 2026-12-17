@@ -17505,6 +17505,129 @@ fn capcut_10_sticker_png_rasterizer_writes_valid_rgba_png_and_inserts_overlay() 
 }
 
 #[test]
+fn capcut_10_stickers_yours_favorites_and_brand_stickers_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerYours", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Yours,
+        capcut_core::editor::StickerTreeChild::Favorites,
+    );
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // 1. Empty Favorites -> click "View stickers" CTA switches to `Stickers > Trending`.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+    let content_cx = (content_min_x + panel_rect.max.x) * 0.5;
+    let body_cy = (content_min_y + 42.0 + panel_rect.max.y - 6.0) * 0.5;
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(content_cx + 80.0, body_cy + 6.0));
+    assert_eq!(
+        st.selected_sticker_nav,
+        capcut_core::editor::StickerTreeSelection::GroupChild(
+            capcut_core::editor::StickerTreeGroup::Stickers,
+            capcut_core::editor::StickerTreeChild::StickersTrending,
+        )
+    );
+
+    // 2. Star `stk_panah_neon_arrow`, return to Favorites, click `+` on card 0 -> adds overlay track 1!
+    assert!(st.toggle_favorite_sticker("stk_panah_neon_arrow"));
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Yours,
+        capcut_core::editor::StickerTreeChild::Favorites,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let left_x = (content_min_x + 12.0).round();
+    let card_size = (((panel_rect.max.x - 12.0 - left_x - 20.0) / 3.0).floor()).clamp(68.0, 92.0);
+    let body_top = (content_min_y + 42.0).round();
+    let add_pos = Pos2::new(left_x + card_size - 13.0, body_top + card_size - 13.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, add_pos);
+    assert_eq!(st.timeline_clips.len(), 1);
+    assert_eq!(st.timeline_clips[0].track_index, 1);
+
+    // 3. Switch to Brand stickers -> shared gear opens No access modal, OK closes it.
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Yours,
+        capcut_core::editor::StickerTreeChild::BrandStickers,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(panel_rect.max.x - 24.0, content_min_y + 20.0));
+    let opened = ctx.data(|d| {
+        d.get_temp::<super::stickers_panel_ui::StickersUiState>(
+            super::stickers_panel_ui::stickers_ui_state_id(),
+        )
+    });
+    assert!(opened.is_some_and(|s| s.no_access_modal_open));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new(screen.center().x, screen.center().y + 61.0));
+    let closed = ctx.data(|d| {
+        d.get_temp::<super::stickers_panel_ui::StickersUiState>(
+            super::stickers_panel_ui::stickers_ui_state_id(),
+        )
+    });
+    assert!(closed.is_some_and(|s| !s.no_access_modal_open));
+}
+
+#[test]
 fn capcut_10_text_yours_full_workflow_favorites_presets_and_ai_fonts_e2e() {
     let ctx = egui::Context::default();
     let icons = EditorIconTextures::load(&ctx);
