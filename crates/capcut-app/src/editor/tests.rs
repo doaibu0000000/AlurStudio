@@ -15166,3 +15166,115 @@ fn capcut_10_text_ai_avatar_background_colors_and_images_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.4, star_c);
     assert!(st.is_ai_bg_favorite("bg_white_loft"));
 }
+
+#[test]
+fn capcut_10_text_ai_avatar_my_avatars_and_notice_modal_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAiAvatarNotice", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).unwrap();
+    st.text_inspector_tab = 4; // `AI avatars`
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let sep_y = (body_top + 14.0 + 28.0).round();
+    let row_y = (sep_y + 10.0 + 20.0 + 8.0).round();
+    let vp_top = (row_y + 34.0).round();
+
+    // 1. Switch to `My avatars` pill -> shows `Create with video` & `Create with photo`.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + 30.0, row_y + 12.0));
+
+    // 2. Click `Create with photo` banner -> opens `Notice` modal (`notice_modal_open == true`).
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(left_x + 80.0, vp_top + 64.0 + 10.0 + 32.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .notice_modal_open
+    );
+
+    // 3. Click `Cancel` on `Notice` modal -> closes without accepting consent.
+    let modal_r = Rect::from_center_size(Pos2::new(634.0, 325.0), Vec2::new(340.0, 248.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(modal_r.max.x - 53.0, modal_r.max.y - 27.0));
+    assert!(!st.ai_avatar_notice_accepted);
+    assert!(
+        !ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .notice_modal_open
+    );
+
+    // 4. Open Notice again -> click `Allow` (if we just prevent OS modal blocking? Note: avoid spawning real Win32 modal in headless test, accept state manually or check button coordinates!).
+    // Instead test clicking `Create with video` opens video wizard modal without native OS popup.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, Pos2::new(left_x + 80.0, vp_top + 32.0));
+    assert!(
+        ctx.data(|d| d.get_temp::<text_ai_avatar_ui::TextAiAvatarUiState>(text_ai_avatar_ui::text_ai_avatar_ui_state_id()))
+            .unwrap()
+            .video_wizard_open
+    );
+}

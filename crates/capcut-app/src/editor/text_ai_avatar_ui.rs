@@ -14,7 +14,8 @@ use eframe::egui::{
 use timeline::{
     AI_AVATAR_BG_COLORS, AI_AVATAR_BG_IMAGES, AI_AVATAR_CATEGORIES, AI_AVATAR_PRESETS,
     AiAvatarBackground, AiAvatarBgImageSpec, AiAvatarCategory, AiAvatarFrameMode,
-    AiAvatarPresetSpec, EditorWorkspaceState, filter_ai_avatars_by_category, find_ai_avatar,
+    AiAvatarPresetSpec, CustomAiAvatarSource, EditorWorkspaceState, filter_ai_avatars_by_category,
+    find_ai_avatar,
 };
 
 use crate::app::rgb;
@@ -45,6 +46,8 @@ pub(super) struct TextAiAvatarUiState {
     pub bg_colors_expanded: bool,
     pub bg_custom_color_open: bool,
     pub custom_bg_rgb: [u8; 3],
+    pub notice_modal_open: bool,
+    pub video_wizard_open: bool,
     pub downloaded_ids: HashSet<String>,
     pub grid_scroll_y: f32,
 }
@@ -63,6 +66,8 @@ impl Default for TextAiAvatarUiState {
             bg_colors_expanded: false,
             bg_custom_color_open: false,
             custom_bg_rgb: [0x2B, 0x8F, 0x9E],
+            notice_modal_open: false,
+            video_wizard_open: false,
             downloaded_ids: HashSet::new(),
             grid_scroll_y: 0.0,
         }
@@ -390,6 +395,11 @@ pub(super) fn show_caption_ai_avatar_tab(
         av_st.category_drawer_open = false;
     }
 
+    if av_st.notice_modal_open {
+        paint_ai_avatar_notice_modal(ui.ctx(), state, &mut av_st, cleartype_text);
+    }
+    poll_custom_photo_avatar_picker(ui.ctx(), state);
+
     ui.ctx().data_mut(|d| d.insert_temp(st_id, av_st));
 }
 
@@ -534,6 +544,7 @@ fn paint_ai_avatar_choose_body(
     panel_bg: Color32,
 ) {
     let presets = filter_ai_avatars_by_category(av_st.active_category);
+    let is_my_avatars = av_st.active_category == AiAvatarCategory::MyAvatars;
     let show_create_card = av_st.active_category == AiAvatarCategory::Trending;
     let total_cards = presets.len() + usize::from(show_create_card);
 
@@ -549,12 +560,20 @@ fn paint_ai_avatar_choose_body(
         all_rows.min(2)
     };
 
-    let grid_h = if total_cards == 0 {
+    let custom_rows = state.custom_ai_avatars.len().div_ceil(3);
+    let grid_h = if is_my_avatars {
+        142.0
+            + if custom_rows > 0 {
+                10.0 + (custom_rows as f32) * cell_h + ((custom_rows.saturating_sub(1)) as f32) * row_gap
+            } else {
+                0.0
+            }
+    } else if total_cards == 0 {
         0.0
     } else {
         (visible_rows as f32) * cell_h + ((visible_rows.saturating_sub(1)) as f32) * row_gap
     };
-    let exp_btn_h = if all_rows > 2 { 22.0 } else { 0.0 };
+    let exp_btn_h = if !is_my_avatars && all_rows > 2 { 22.0 } else { 0.0 };
 
     // Estimate height including Frame + Background sections so wheel scroll covers everything cleanly.
     let frame_col_w = ((inner_w - 24.0) / 4.0).floor().max(46.0);
@@ -594,7 +613,22 @@ fn paint_ai_avatar_choose_body(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(viewport), |ui| {
         ui.set_clip_rect(viewport);
-        if total_cards > 0 {
+        if is_my_avatars {
+            paint_my_avatars_section(
+                ui,
+                viewport,
+                inner_w,
+                col_w,
+                thumb_h,
+                cell_h,
+                col_gap,
+                row_gap,
+                state,
+                av_st,
+                cleartype_text,
+                panel_bg,
+            );
+        } else if total_cards > 0 {
             let max_slots = visible_rows * 3;
             for slot in 0..total_cards.min(max_slots) {
                 let col = slot % 3;
@@ -681,7 +715,7 @@ fn paint_ai_avatar_choose_body(
                 }
             }
 
-            if all_rows > 2 {
+            if !is_my_avatars && all_rows > 2 {
                 let chev_y = (viewport.min.y + grid_h + 2.0 - av_st.grid_scroll_y).round();
                 let chev_r = Rect::from_center_size(
                     Pos2::new(viewport.center().x, chev_y + 8.0),
@@ -1655,4 +1689,393 @@ pub(super) fn paint_bg_image_thumbnail(
         Vec2::new(rect.width() * 0.32, rect.height() * 0.24),
     );
     painter.rect_filled(desk_r, CornerRadius::same(3), floor);
+}
+
+#[derive(Default)]
+struct CustomPhotoAvatarPickState {
+    picking: bool,
+    picked: Option<String>,
+}
+
+fn custom_photo_pick_handle(ctx: &egui::Context) -> Arc<Mutex<CustomPhotoAvatarPickState>> {
+    let id = egui::Id::NULL.with("ed_av_custom_photo_pick_arc");
+    ctx.data(|d| d.get_temp::<Arc<Mutex<CustomPhotoAvatarPickState>>>(id))
+        .unwrap_or_else(|| {
+            let arc = Arc::new(Mutex::new(CustomPhotoAvatarPickState::default()));
+            ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+            arc
+        })
+}
+
+fn launch_custom_photo_picker(ctx: &egui::Context) {
+    let arc = custom_photo_pick_handle(ctx);
+    let mut launch = false;
+    if let Ok(mut guard) = arc.lock() {
+        if !guard.picking {
+            guard.picking = true;
+            launch = true;
+        }
+    }
+    if launch {
+        let ctx_clone = ctx.clone();
+        std::thread::spawn(move || {
+            let picked = super::media_context_menu::pick_single_file_win32(
+                "Open",
+                "Image files (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All files (*.*)\0*.*\0\0",
+            );
+            if let Ok(mut guard) = arc.lock() {
+                guard.picking = false;
+                guard.picked = picked.map(|p| p.to_string_lossy().replace('\\', "/"));
+            }
+            ctx_clone.request_repaint();
+        });
+    }
+}
+
+fn poll_custom_photo_avatar_picker(ctx: &egui::Context, state: &mut EditorWorkspaceState) {
+    let arc = custom_photo_pick_handle(ctx);
+    let picked = arc.lock().ok().and_then(|mut g| g.picked.take());
+    if let Some(path) = picked {
+        let fname = path
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.split('.').next())
+            .unwrap_or("Photo Avatar")
+            .to_owned();
+        let cid = state.add_custom_ai_avatar(
+            fname,
+            CustomAiAvatarSource::Photo,
+            path,
+            media::local_time_hms(),
+        );
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.set_custom_ai_avatar(Some(&cid));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_my_avatars_section(
+    ui: &mut egui::Ui,
+    viewport: Rect,
+    inner_w: f32,
+    col_w: f32,
+    thumb_h: f32,
+    cell_h: f32,
+    col_gap: f32,
+    row_gap: f32,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+) {
+    let mut y = (viewport.min.y - av_st.grid_scroll_y).round();
+    let card_h = 64.0_f32;
+    let gap = 10.0_f32;
+
+    // 1. Banner 1: `Create with video [✦ 0]` (`ins_032.png`).
+    let vid_r = Rect::from_min_size(Pos2::new(viewport.min.x, y), Vec2::new(inner_w, card_h));
+    if vid_r.max.y >= viewport.min.y && vid_r.min.y <= viewport.max.y {
+        let resp = ui.interact(
+            vid_r.intersect(viewport),
+            egui::Id::NULL.with("ed_av_create_video_banner"),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cbg = if resp.hovered() { Color32::from_rgb(0x36, 0x36, 0x3C) } else { Color32::from_rgb(0x2E, 0x2E, 0x33) };
+        ui.painter().rect_filled(vid_r, CornerRadius::same(8), cbg);
+        paint_add_portrait_glyph(ui.painter(), Pos2::new(vid_r.min.x + 24.0, vid_r.center().y), Color32::from_rgb(0xD8, 0xD8, 0xE2));
+        let tx = vid_r.min.x + 44.0;
+        let title_y = (vid_r.center().y - 8.0).round();
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tx, title_y),
+            "Create with video",
+            12.0,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            cbg,
+        );
+        let tw = cleartype_text.measure_width(ui, "Create with video", 12.0, CtWeight::SemiBold, Color32::WHITE, cbg);
+        // Small credit pill badge (`[✦ 0]` matching `ins_032.png`).
+        let badge_r = Rect::from_min_size(Pos2::new(tx + tw + 8.0, title_y - 7.0), Vec2::new(34.0, 14.0));
+        ui.painter().rect_filled(badge_r, CornerRadius::same(3), Color32::from_rgb(0x23, 0x23, 0x28));
+        ui.painter().rect_stroke(
+            badge_r,
+            CornerRadius::same(3),
+            Stroke::new(0.8, Color32::from_rgb(0x52, 0x52, 0x5C)),
+            StrokeKind::Inside,
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            badge_r.center(),
+            "✦ 0",
+            9.5,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::BRAND_CYAN),
+            Color32::from_rgb(0x23, 0x23, 0x28),
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tx, (vid_r.center().y + 10.0).round()),
+            "Create your AI avatar with a 10s video.",
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x98, 0x98, 0xA2),
+            cbg,
+        );
+        paint_right_chevron(ui.painter(), Pos2::new(vid_r.max.x - 16.0, vid_r.center().y), Color32::from_rgb(0x9E, 0x9E, 0xA8));
+        if resp.clicked() {
+            av_st.video_wizard_open = true;
+        }
+    }
+    y += card_h + gap;
+
+    // 2. Banner 2: `Create with photo` (`ins_032.png`).
+    let ph_r = Rect::from_min_size(Pos2::new(viewport.min.x, y), Vec2::new(inner_w, card_h));
+    if ph_r.max.y >= viewport.min.y && ph_r.min.y <= viewport.max.y {
+        let resp = ui.interact(
+            ph_r.intersect(viewport),
+            egui::Id::NULL.with("ed_av_create_photo_banner"),
+            Sense::click(),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let cbg = if resp.hovered() { Color32::from_rgb(0x36, 0x36, 0x3C) } else { Color32::from_rgb(0x2E, 0x2E, 0x33) };
+        ui.painter().rect_filled(ph_r, CornerRadius::same(8), cbg);
+        paint_photo_glyph(ui.painter(), Pos2::new(ph_r.min.x + 24.0, ph_r.center().y), Color32::from_rgb(0xD8, 0xD8, 0xE2));
+        let tx = ph_r.min.x + 44.0;
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tx, (ph_r.center().y - 8.0).round()),
+            "Create with photo",
+            12.0,
+            CtWeight::SemiBold,
+            Color32::WHITE,
+            cbg,
+        );
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(tx, (ph_r.center().y + 10.0).round()),
+            "Make your photo talk or sing.",
+            10.0,
+            CtWeight::Regular,
+            Color32::from_rgb(0x98, 0x98, 0xA2),
+            cbg,
+        );
+        paint_right_chevron(ui.painter(), Pos2::new(ph_r.max.x - 16.0, ph_r.center().y), Color32::from_rgb(0x9E, 0x9E, 0xA8));
+        if resp.clicked() {
+            if state.ai_avatar_notice_accepted {
+                launch_custom_photo_picker(ui.ctx());
+            } else {
+                av_st.notice_modal_open = true;
+            }
+        }
+    }
+    y += card_h + 12.0;
+
+    // 3. Saved `CustomAiAvatar` 3-column grid below banners (`My avatars`).
+    if state.custom_ai_avatars.is_empty() {
+        return;
+    }
+    let (_, sel_custom) = active_ai_avatar_ids(state);
+    let mut del_id: Option<String> = None;
+    let mut sel_id: Option<String> = None;
+    let avatars = state.custom_ai_avatars.clone();
+    for (idx, cav) in avatars.iter().enumerate() {
+        let col = idx % 3;
+        let row = idx / 3;
+        let cx = (viewport.min.x + (col as f32) * (col_w + col_gap)).round();
+        let cy = (y + (row as f32) * (cell_h + row_gap)).round();
+        let cr = Rect::from_min_size(Pos2::new(cx, cy), Vec2::new(col_w, thumb_h));
+        if cr.max.y < viewport.min.y || cr.min.y > viewport.max.y {
+            continue;
+        }
+        let del_r = Rect::from_center_size(Pos2::new(cr.max.x - 12.0, cr.min.y + 12.0), Vec2::splat(16.0));
+        let resp = ui.interact(
+            cr.intersect(viewport),
+            egui::Id::NULL.with(("ed_av_custom_card", idx, &cav.id)),
+            Sense::click(),
+        );
+        let dresp = ui.interact(
+            del_r.intersect(viewport),
+            egui::Id::NULL.with(("ed_av_custom_del", idx, &cav.id)),
+            Sense::click(),
+        );
+        if resp.hovered() || dresp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let is_sel = sel_custom.as_deref() == Some(cav.id.as_str());
+        paint_avatar_portrait(ui.painter(), cr, &AI_AVATAR_PRESETS[idx % AI_AVATAR_PRESETS.len()], false);
+        let badge_txt = match cav.source {
+            CustomAiAvatarSource::Video => "VIDEO",
+            CustomAiAvatarSource::Photo => "PHOTO",
+        };
+        let tag_r = Rect::from_min_size(Pos2::new(cr.min.x + 6.0, cr.min.y + 6.0), Vec2::new(38.0, 14.0));
+        ui.painter().rect_filled(tag_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(16, 18, 22, 200));
+        cleartype_text.paint_center_w(
+            ui,
+            tag_r.center(),
+            badge_txt,
+            8.5,
+            CtWeight::SemiBold,
+            rgb(EditorPalette::BRAND_CYAN),
+            Color32::from_rgb(0x16, 0x18, 0x1C),
+        );
+        if is_sel {
+            ui.painter().rect_stroke(
+                cr,
+                CornerRadius::same(8),
+                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                StrokeKind::Inside,
+            );
+        }
+        if resp.hovered() || dresp.hovered() {
+            ui.painter().circle_filled(del_r.center(), 7.5, Color32::from_rgba_unmultiplied(20, 20, 24, 210));
+            cleartype_text.paint_center_w(ui, del_r.center(), "×", 11.0, CtWeight::SemiBold, Color32::WHITE, Color32::from_rgb(0x14, 0x14, 0x18));
+        }
+        let fitted = truncate_label(ui, cleartype_text, &cav.name, 10.0, col_w - 2.0, panel_bg);
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(cx, (cr.max.y + 9.0).round()),
+            &fitted,
+            10.0,
+            CtWeight::Regular,
+            if is_sel { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
+            panel_bg,
+        );
+        if dresp.clicked() {
+            del_id = Some(cav.id.clone());
+        } else if resp.clicked() {
+            sel_id = Some(cav.id.clone());
+        }
+    }
+
+    if let Some(did) = del_id {
+        state.remove_custom_ai_avatar(&did);
+    } else if let Some(sid) = sel_id {
+        if let Some(clip) = state.selected_text_clip_mut() {
+            let st = clip
+                .text_style
+                .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+            st.set_custom_ai_avatar(Some(&sid));
+        }
+    }
+}
+
+fn paint_right_chevron(painter: &egui::Painter, c: Pos2, col: Color32) {
+    painter.line_segment([Pos2::new(c.x - 2.5, c.y - 4.0), Pos2::new(c.x + 2.5, c.y)], Stroke::new(1.4, col));
+    painter.line_segment([Pos2::new(c.x + 2.5, c.y), Pos2::new(c.x - 2.5, c.y + 4.0)], Stroke::new(1.4, col));
+}
+
+fn paint_photo_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let r = Rect::from_center_size(c, Vec2::new(16.0, 14.0));
+    painter.rect_stroke(r, CornerRadius::same(2), Stroke::new(1.3, col), StrokeKind::Inside);
+    painter.circle_filled(Pos2::new(r.min.x + 4.5, r.min.y + 4.5), 1.5, col);
+    painter.line_segment([Pos2::new(r.min.x + 2.5, r.max.y - 2.5), Pos2::new(r.min.x + 6.5, r.center().y)], Stroke::new(1.3, col));
+    painter.line_segment([Pos2::new(r.min.x + 6.5, r.center().y), Pos2::new(r.max.x - 2.5, r.max.y - 2.5)], Stroke::new(1.3, col));
+}
+
+fn paint_ai_avatar_notice_modal(
+    ctx: &egui::Context,
+    state: &mut EditorWorkspaceState,
+    av_st: &mut TextAiAvatarUiState,
+    cleartype_text: &mut ClearTypeTextCache,
+) {
+    const W: f32 = 340.0;
+    const H: f32 = 248.0;
+    let screen = ctx.content_rect();
+    let modal_r = Rect::from_center_size(screen.center(), Vec2::new(W, H));
+    let mbg = Color32::from_rgb(0x28, 0x28, 0x2B);
+
+    egui::Area::new(egui::Id::NULL.with("ed_av_notice_modal"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(modal_r.min)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(modal_r, CornerRadius::same(10), mbg);
+            ui.painter().rect_stroke(
+                modal_r,
+                CornerRadius::same(10),
+                Stroke::new(1.0, Color32::from_rgb(0x3E, 0x3E, 0x45)),
+                StrokeKind::Inside,
+            );
+            let x0 = modal_r.min.x + 20.0;
+            cleartype_text.paint_left_center_w(
+                ui,
+                Pos2::new(x0, modal_r.min.y + 24.0),
+                "Notice",
+                14.0,
+                CtWeight::SemiBold,
+                Color32::WHITE,
+                mbg,
+            );
+
+            let body_lines = [
+                "By using this feature, you confirm that you own or have",
+                "permission to use the uploaded photo, video, or audio.",
+                "You agree that your content will comply with laws, not",
+                "infringe third-party rights, and adhere to AlurStudio's",
+                "Community Guidelines. You take full responsibility for",
+                "any infringement or misuse. We are not liable for",
+                "unauthorized use of uploaded content. By using this",
+                "feature, you agree to our Terms of Service and Privacy",
+                "Policy, including indemnity provisions.",
+            ];
+            for (li, line) in body_lines.iter().enumerate() {
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(x0, modal_r.min.y + 48.0 + (li as f32) * 16.5),
+                    line,
+                    11.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xC2, 0xC2, 0xCA),
+                    mbg,
+                );
+            }
+
+            let btn_y = modal_r.max.y - 40.0;
+            let allow_r = Rect::from_min_size(Pos2::new(modal_r.max.x - 166.0, btn_y), Vec2::new(70.0, 26.0));
+            let cancel_r = Rect::from_min_size(Pos2::new(modal_r.max.x - 88.0, btn_y), Vec2::new(70.0, 26.0));
+            let allow_resp = ui.interact(allow_r, egui::Id::NULL.with("ed_av_notice_allow"), Sense::click());
+            let cancel_resp = ui.interact(cancel_r, egui::Id::NULL.with("ed_av_notice_cancel"), Sense::click());
+            if allow_resp.hovered() || cancel_resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let cyan = if allow_resp.hovered() {
+                rgb(EditorPalette::BRAND_CYAN_HOVER)
+            } else {
+                rgb(EditorPalette::BRAND_CYAN)
+            };
+            ui.painter().rect_filled(allow_r, CornerRadius::same(6), cyan);
+            cleartype_text.paint_center_w(
+                ui,
+                allow_r.center(),
+                "Allow",
+                11.0,
+                CtWeight::SemiBold,
+                Color32::from_rgb(0x0E, 0x16, 0x18),
+                cyan,
+            );
+            let cbg = if cancel_resp.hovered() {
+                Color32::from_rgb(0x4C, 0x4C, 0x52)
+            } else {
+                Color32::from_rgb(0x40, 0x40, 0x45)
+            };
+            ui.painter().rect_filled(cancel_r, CornerRadius::same(6), cbg);
+            cleartype_text.paint_center_w(ui, cancel_r.center(), "Cancel", 11.0, CtWeight::SemiBold, Color32::WHITE, cbg);
+
+            if cancel_resp.clicked() {
+                av_st.notice_modal_open = false;
+            } else if allow_resp.clicked() {
+                state.ai_avatar_notice_accepted = true;
+                av_st.notice_modal_open = false;
+                launch_custom_photo_picker(ctx);
+            }
+        });
 }
