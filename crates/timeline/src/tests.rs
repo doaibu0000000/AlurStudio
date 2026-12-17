@@ -3359,4 +3359,14 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     style.in_anim_id = Some("in_typewriter".to_owned());
     style.apply_text_animation(TextAnimationKind::In, None);
     assert_eq!(style.active_text_animation_id(TextAnimationKind::In), None);
+
+    // `In` catalog part 1 & search filtering (`Typewriter`, `Spray Sunlight`, `Blue Wave`).
+    let in_part1 = text_animations_matching(TextAnimationKind::In, "", false);
+    assert!(in_part1.len() >= 18);
+    let tw = text_animations_matching(TextAnimationKind::In, "typewriter", false);
+    assert!(tw.iter().any(|(_, s)| s.id == "in_typewriter"));
+    assert!(tw.iter().any(|(_, s)| s.id == "in_neon_typing"));
+    style.apply_text_animation(TextAnimationKind::In, Some("in_typewriter"));
+    assert_eq!(style.active_text_animation_id(TextAnimationKind::In), Some("in_typewriter"));
+    assert!((style.text_animation_duration(TextAnimationKind::In) - 1.0).abs() < 1e-6);
 }
