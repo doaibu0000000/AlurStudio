@@ -75,6 +75,12 @@ pub(super) fn show_text_effects_subtab(
         .ctx()
         .data(|d| d.get_temp::<TextEffectsUiState>(st_id))
         .unwrap_or_default();
+    fx_state.favorites.clear();
+    for (idx, spec) in TEXT_EFFECT_PRESETS.iter().enumerate() {
+        if state.is_text_effect_favorite(spec.id) {
+            fx_state.favorites.insert(idx);
+        }
+    }
 
     let mut cur_style = if is_text {
         state
@@ -523,7 +529,10 @@ pub(super) fn show_text_effects_subtab(
                         );
 
                         if star_resp.clicked() {
-                            if !fx_state.favorites.insert(*spec_idx) {
+                            let added = state.toggle_favorite_text_effect(spec.id);
+                            if added {
+                                fx_state.favorites.insert(*spec_idx);
+                            } else {
                                 fx_state.favorites.remove(spec_idx);
                             }
                         } else if dl_resp.as_ref().is_some_and(|r| r.clicked()) {
