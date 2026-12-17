@@ -529,3 +529,144 @@ pub fn filter_ai_avatars_by_category(category: AiAvatarCategory) -> Vec<&'static
         .filter(|preset| preset.categories.contains(&category))
         .collect()
 }
+
+/// Lookbook pose/outfit preset for CapCut 10.0 `AI avatar > Fashion model`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FashionModelSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub pose: &'static str,
+    pub backdrop_rgb: [u8; 3],
+    pub outfit_rgb: [u8; 3],
+}
+
+pub const FASHION_MODEL_PRESETS: &[FashionModelSpec] = &[
+    FashionModelSpec {
+        id: "fm_runway_minimal",
+        name: "Runway Minimal",
+        pose: "Editorial Walk",
+        backdrop_rgb: [0x2C, 0x2E, 0x36],
+        outfit_rgb: [0xE6, 0xE2, 0xDA],
+    },
+    FashionModelSpec {
+        id: "fm_streetwear",
+        name: "Urban Streetwear",
+        pose: "3/4 Turn",
+        backdrop_rgb: [0x42, 0x48, 0x54],
+        outfit_rgb: [0x38, 0xB6, 0xC4],
+    },
+    FashionModelSpec {
+        id: "fm_studio_blazer",
+        name: "Studio Blazer",
+        pose: "Seated Lookbook",
+        backdrop_rgb: [0x6A, 0x5C, 0x52],
+        outfit_rgb: [0x2A, 0x2D, 0x34],
+    },
+    FashionModelSpec {
+        id: "fm_casual_resort",
+        name: "Resort Linen",
+        pose: "Sunlit Stroll",
+        backdrop_rgb: [0x7C, 0x9C, 0xAE],
+        outfit_rgb: [0xF2, 0xE4, 0xCE],
+    },
+];
+
+/// Looks up a `Fashion model` preset by unique ID.
+#[must_use]
+pub fn find_fashion_model(id: &str) -> Option<&'static FashionModelSpec> {
+    FASHION_MODEL_PRESETS.iter().find(|p| p.id == id)
+}
+
+/// Target language option for CapCut 10.0 `AI avatar > Video translator`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoTranslateLangSpec {
+    pub code: &'static str,
+    pub label: &'static str,
+    pub sample_greeting: &'static str,
+}
+
+pub const VIDEO_TRANSLATE_LANGS: &[VideoTranslateLangSpec] = &[
+    VideoTranslateLangSpec {
+        code: "id",
+        label: "Indonesian",
+        sample_greeting: "Halo semuanya, selamat datang!",
+    },
+    VideoTranslateLangSpec {
+        code: "en",
+        label: "English",
+        sample_greeting: "Hello everyone, welcome back!",
+    },
+    VideoTranslateLangSpec {
+        code: "ja",
+        label: "Japanese",
+        sample_greeting: "皆さん、こんにちは！",
+    },
+    VideoTranslateLangSpec {
+        code: "ko",
+        label: "Korean",
+        sample_greeting: "안녕하세요 여러분!",
+    },
+    VideoTranslateLangSpec {
+        code: "es",
+        label: "Spanish",
+        sample_greeting: "¡Hola a todos, bienvenidos!",
+    },
+    VideoTranslateLangSpec {
+        code: "zh",
+        label: "Mandarin",
+        sample_greeting: "大家好，欢迎观看！",
+    },
+    VideoTranslateLangSpec {
+        code: "fr",
+        label: "French",
+        sample_greeting: "Bonjour à tous, bienvenue !",
+    },
+    VideoTranslateLangSpec {
+        code: "de",
+        label: "German",
+        sample_greeting: "Hallo zusammen, willkommen!",
+    },
+];
+
+/// Looks up a `Video translator` language target by ISO `code`.
+#[must_use]
+pub fn find_translate_lang(code: &str) -> Option<&'static VideoTranslateLangSpec> {
+    VIDEO_TRANSLATE_LANGS.iter().find(|l| l.code == code)
+}
+
+/// Staging preset for CapCut 10.0 `AI avatar > AI dialogue scene`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialogueSceneStyleSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub turn_duration_ms: u32,
+}
+
+pub const DIALOGUE_SCENE_STYLES: &[DialogueSceneStyleSpec] = &[
+    DialogueSceneStyleSpec {
+        id: "dlg_podcast",
+        label: "Podcast Interview",
+        turn_duration_ms: 2800,
+    },
+    DialogueSceneStyleSpec {
+        id: "dlg_debate",
+        label: "Product Showcase Q&A",
+        turn_duration_ms: 2400,
+    },
+    DialogueSceneStyleSpec {
+        id: "dlg_news",
+        label: "Co-Anchor News Desk",
+        turn_duration_ms: 3000,
+    },
+    DialogueSceneStyleSpec {
+        id: "dlg_tutorial",
+        label: "Friendly Tutorial Duo",
+        turn_duration_ms: 2600,
+    },
+];
+
+/// Looks up a dialogue scene preset by ID.
+#[must_use]
+pub fn find_dialogue_scene_style(id: &str) -> Option<&'static DialogueSceneStyleSpec> {
+    DIALOGUE_SCENE_STYLES.iter().find(|s| s.id == id)
+}

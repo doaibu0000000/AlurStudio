@@ -4424,3 +4424,13 @@ fn ai_avatar_bg_images_cover_expanded_studio_rows() {
     assert!(find_ai_avatar_bg_image("bg_podcast_neon").is_some());
     assert!(find_ai_avatar_bg_image("bg_warm_gallery").is_some());
 }
+
+#[test]
+fn ai_avatar_studio_tool_presets_cover_fashion_translate_and_dialogue() {
+    assert!(FASHION_MODEL_PRESETS.len() >= 4);
+    assert!(find_fashion_model("fm_runway_minimal").is_some());
+    assert!(VIDEO_TRANSLATE_LANGS.len() >= 8);
+    assert_eq!(find_translate_lang("id").map(|l| l.label), Some("Indonesian"));
+    assert!(DIALOGUE_SCENE_STYLES.len() >= 4);
+    assert!(find_dialogue_scene_style("dlg_podcast").is_some());
+}
