@@ -19952,7 +19952,7 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
     let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
     let grid_top = (search_bottom + 18.0 + 14.0).round();
 
-    // Star first Featured filter (`Aqua Film`) + apply via cyan `+`
+    // Star first Featured filter (`Cyber Horror`) + apply via cyan `+`
     click_at(
         &ctx,
         &mut st,
@@ -19961,7 +19961,7 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
         0.2,
         Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0),
     );
-    assert!(st.is_filter_favorite("flt_aqua_film"));
+    assert!(st.is_filter_favorite("flt_cyber_horror"));
 
     click_at(
         &ctx,
@@ -19971,9 +19971,9 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
         0.3,
         Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
     );
-    assert!(st.is_filter_downloaded("flt_aqua_film"));
+    assert!(st.is_filter_downloaded("flt_cyber_horror"));
     assert_eq!(st.timeline_clips.len(), 1);
-    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec!["Aqua Film"]);
+    assert_eq!(st.timeline_clips[0].active_effect_badges(), vec!["Cyber Horror"]);
 }
 
 #[test]
@@ -20414,7 +20414,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
     let grid_top = (body_min_y + 28.0 + 18.0 + 14.0).round();
     let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
 
-    // 1. Star `Low-Key Stark` (col 2, row 0) & apply `Aqua Film` (col 0, row 0) onto `c1`.
+    // 1. Star `Old DV` (col 2, row 0) & apply `Cyber Horror` (col 0, row 0) onto `c1`.
     click_at(
         &ctx,
         &mut st,
@@ -20426,7 +20426,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
             grid_top + 13.0,
         ),
     );
-    assert!(st.is_filter_favorite("flt_low_key_stark"));
+    assert!(st.is_filter_favorite("flt_old_dv"));
 
     click_at(
         &ctx,
@@ -20445,7 +20445,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
             .active_filter
             .as_ref()
             .map(|f| f.title.as_str()),
-        Some("Aqua Film")
+        Some("Cyber Horror")
     );
 
     // 2. Navigate `Flash`, toggle Commercial filter popup inline with search bar, apply `Latte Flash`.
@@ -20486,7 +20486,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         Some("Latte Flash")
     );
 
-    // 3. Visit `Favorites`, unstar `Low-Key Stark`, verify empty CTA jumps back to `Featured`.
+    // 3. Visit `Favorites`, unstar `Old DV`, verify empty CTA jumps back to `Featured`.
     st.click_filter_group(FilterTreeGroup::Favorites);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
     let fav_list_top = body.min.y + 30.0;
@@ -20498,7 +20498,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         0.8,
         Pos2::new(body_min_x + card_w - 13.0, fav_list_top + 13.0),
     );
-    assert!(!st.is_filter_favorite("flt_low_key_stark"));
+    assert!(!st.is_filter_favorite("flt_old_dv"));
     click_at(
         &ctx,
         &mut st,
@@ -20559,7 +20559,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
             .active_filter
             .as_ref()
             .map(|f| f.title.as_str()),
-        Some("Aqua Film")
+        Some("Cyber Horror")
     );
     assert!(st.redo_timeline());
     assert_eq!(
