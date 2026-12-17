@@ -683,15 +683,18 @@ fn show_stickers_category_panel(
     );
     let preview_selected = sst.selected_preview_id.clone();
     if items.is_empty() {
-        cleartype_text.paint_center_w(
+        if paint_sticker_empty_reset_cta(
             ui,
-            body_r.center(),
+            body_r,
             "No matching stickers found",
-            11.0,
-            CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
+            "Clear search & filters",
+            cleartype_text,
             panel_bg,
-        );
+            "ed_stk_cat_empty_reset",
+        ) {
+            sst.cat_search.clear();
+            sst.cat_commercial_only = false;
+        }
     } else {
         let clicked = paint_sticker_card_grid(
             ui,
@@ -814,15 +817,17 @@ fn show_stickers_giphy_panel(
     );
     let preview_selected = sst.selected_preview_id.clone();
     if items.is_empty() {
-        cleartype_text.paint_center_w(
+        if paint_sticker_empty_reset_cta(
             ui,
-            body_r.center(),
+            body_r,
             "No GIPHY results found",
-            11.0,
-            CtWeight::Regular,
-            rgb(EditorPalette::TEXT_MUTED),
+            "Clear search",
+            cleartype_text,
             panel_bg,
-        );
+            "ed_stk_giphy_empty_reset",
+        ) {
+            sst.giphy_search.clear();
+        }
     } else {
         let clicked = paint_sticker_card_grid(
             ui,
@@ -1124,48 +1129,52 @@ fn show_stickers_ai_generated_panel(
         gen_bg,
     );
     if gen_resp.clicked() {
-        let prompt = if has_prompt {
-            sst.ai_prompt.trim().to_owned()
+        if state.credits_balance < 4 {
+            ui_state.show_toast("Insufficient AI sticker credits", now);
         } else {
-            AI_STICKER_SHOWCASE_PROMPTS[0].to_owned()
-        };
-        let motif = if prompt.to_ascii_lowercase().contains("cupcake") {
-            StickerVisualMotif::CupcakeCherry
-        } else if prompt.to_ascii_lowercase().contains("arrow") {
-            StickerVisualMotif::PanahArrow
-        } else {
-            StickerVisualMotif::HeartSparkle
-        };
-        let idx = state.next_generated_sticker_id;
-        if let Some((png_path, w, h)) =
-            ensure_sticker_png(&format!("ai_stk_{idx}"), motif, sst.ai_style.accent_rgb())
-        {
-            let short = if prompt.chars().count() > 24 {
-                let s: String = prompt.chars().take(21).collect();
-                format!("{s}...")
+            let prompt = if has_prompt {
+                sst.ai_prompt.trim().to_owned()
             } else {
-                prompt.clone()
+                AI_STICKER_SHOWCASE_PROMPTS[0].to_owned()
             };
-            let ts = media_import::local_time_hms();
-            state.credits_balance = state.credits_balance.saturating_sub(4);
-            state.add_generated_sticker_entry(
-                prompt,
-                short.clone(),
-                sst.ai_style,
-                png_path.clone(),
-                ts,
-            );
-            insert_sticker_png_to_overlay_track(
-                state,
-                ui_state,
-                png_path,
-                format!("{short}.png"),
-                3.0,
-                w,
-                h,
-                &short,
-                now,
-            );
+            let motif = if prompt.to_ascii_lowercase().contains("cupcake") {
+                StickerVisualMotif::CupcakeCherry
+            } else if prompt.to_ascii_lowercase().contains("arrow") {
+                StickerVisualMotif::PanahArrow
+            } else {
+                StickerVisualMotif::HeartSparkle
+            };
+            let idx = state.next_generated_sticker_id;
+            if let Some((png_path, w, h)) =
+                ensure_sticker_png(&format!("ai_stk_{idx}"), motif, sst.ai_style.accent_rgb())
+            {
+                let short = if prompt.chars().count() > 24 {
+                    let s: String = prompt.chars().take(21).collect();
+                    format!("{s}...")
+                } else {
+                    prompt.clone()
+                };
+                let ts = media_import::local_time_hms();
+                state.credits_balance = state.credits_balance.saturating_sub(4);
+                state.add_generated_sticker_entry(
+                    prompt,
+                    short.clone(),
+                    sst.ai_style,
+                    png_path.clone(),
+                    ts,
+                );
+                insert_sticker_png_to_overlay_track(
+                    state,
+                    ui_state,
+                    png_path,
+                    format!("{short}.png"),
+                    3.0,
+                    w,
+                    h,
+                    &short,
+                    now,
+                );
+            }
         }
     }
 
@@ -1368,6 +1377,8 @@ pub(super) fn paint_sticker_card_grid(
                 );
             }
 
+            let is_fav = state.is_sticker_favorite(spec.id);
+            let downloaded = state.is_sticker_downloaded(spec.id);
             paint_catalog_card_overlay_controls(
                 ui.painter(),
                 cr,
@@ -1377,8 +1388,8 @@ pub(super) fn paint_sticker_card_grid(
                 uv,
                 spec.pro,
                 allow_star,
-                state.is_sticker_favorite(spec.id),
-                state.is_sticker_downloaded(spec.id),
+                is_fav,
+                downloaded,
                 hovered,
                 is_selected,
                 act_resp.hovered(),
@@ -1391,6 +1402,16 @@ pub(super) fn paint_sticker_card_grid(
             } else if card_resp.clicked() {
                 preview_clicked = Some(spec.id.to_owned());
             }
+
+            if let Some(sr) = star_resp {
+                sr.on_hover_text(if is_fav { "Remove from Favorites" } else { "Add to Favorites" });
+            }
+            act_resp.on_hover_text(if downloaded { "Add to track" } else { "Download & add" });
+            card_resp.on_hover_text(if spec.pro {
+                format!("{} (Pro)", spec.title)
+            } else {
+                spec.title.to_owned()
+            });
         }
     });
 
@@ -1416,4 +1437,44 @@ pub(super) fn paint_sticker_card_grid(
     }
 
     preview_clicked
+}
+
+fn paint_sticker_empty_reset_cta(
+    ui: &mut egui::Ui,
+    body_r: Rect,
+    message: &str,
+    cta_label: &str,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    salt: &'static str,
+) -> bool {
+    let cy = body_r.center().y;
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(body_r.center().x, cy - 10.0),
+        message,
+        11.0,
+        CtWeight::Regular,
+        rgb(EditorPalette::TEXT_MUTED),
+        panel_bg,
+    );
+    let cta_r = Rect::from_center_size(Pos2::new(body_r.center().x, cy + 12.0), Vec2::new(150.0, 22.0));
+    let resp = ui.interact(cta_r, egui::Id::NULL.with(salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    cleartype_text.paint_center_w(
+        ui,
+        cta_r.center(),
+        cta_label,
+        11.0,
+        CtWeight::Medium,
+        if resp.hovered() {
+            rgb(EditorPalette::BRAND_CYAN_HOVER)
+        } else {
+            rgb(EditorPalette::BRAND_CYAN)
+        },
+        panel_bg,
+    );
+    resp.clicked()
 }

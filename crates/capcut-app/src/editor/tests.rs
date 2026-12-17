@@ -22225,3 +22225,135 @@ fn capcut_10_stickers_yours_brand_space_refresh_and_layout_work() {
     });
     assert!(sst.is_some_and(|s| s.brand_refresh_count == 1));
 }
+
+#[test]
+fn capcut_10_stickers_empty_search_recovery_and_zero_credit_guard_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("StickerSearchReset", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Stickers;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+
+    // 1. Enter non-matching query in Trending, click centered empty-reset CTA -> clears search & filters.
+    let st_id = super::stickers_panel_ui::stickers_ui_state_id();
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            st_id,
+            super::stickers_panel_ui::StickersUiState {
+                cat_search: "zzzz_missing_sticker".to_owned(),
+                cat_commercial_only: true,
+                ..Default::default()
+            },
+        );
+    });
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.0, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0;
+    let content_min_y = panel_rect.min.y + 42.0;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 12.0).round();
+    let top_y = (content_min_y + 10.0).round();
+    let body_top = (top_y + 52.0).round();
+    let body_bot = (panel_rect.max.y - 6.0).max(top_y + 110.0);
+    let cta_pos = Pos2::new((left_x + right_x) * 0.5, (body_top + body_bot) * 0.5 + 12.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![egui::Event::PointerMoved(cta_pos)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.11,
+        vec![
+            egui::Event::PointerMoved(cta_pos),
+            egui::Event::PointerButton {
+                pos: cta_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.12,
+        vec![
+            egui::Event::PointerMoved(cta_pos),
+            egui::Event::PointerButton {
+                pos: cta_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let sst = ctx
+        .data(|d| d.get_temp::<super::stickers_panel_ui::StickersUiState>(st_id))
+        .unwrap();
+    assert!(sst.cat_search.is_empty());
+    assert!(!sst.cat_commercial_only);
+
+    // 2. AI generated with 0 credits blocks generation without panicking or adding entries.
+    st.credits_balance = 0;
+    st.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Stickers,
+        capcut_core::editor::StickerTreeChild::StickersAiGenerated,
+    );
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, vec![]);
+    let gen_pos = Pos2::new(right_x - 50.0, top_y + 178.0);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![egui::Event::PointerMoved(gen_pos)]);
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.31,
+        vec![
+            egui::Event::PointerMoved(gen_pos),
+            egui::Event::PointerButton {
+                pos: gen_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    step(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        0.32,
+        vec![
+            egui::Event::PointerMoved(gen_pos),
+            egui::Event::PointerButton {
+                pos: gen_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(st.generated_stickers.is_empty());
+    assert_eq!(st.credits_balance, 0);
+}
