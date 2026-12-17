@@ -12120,3 +12120,139 @@ fn capcut_10_text_bubble_player_canvas_renders_and_rotates_cleanly() {
         "active SpikyBurst Bubble overlay must emit Mesh + Path vector geometry behind player text (plain meshes={plain_meshes}, bubble meshes={bubble_meshes}; plain paths={plain_paths}, bubble paths={bubble_paths})"
     );
 }
+
+#[test]
+fn capcut_10_text_effects_subtab_search_filter_empty_favorites_and_reset_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextEffectsShell", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.apply_text_effect(Some(0));
+    }
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 460.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            caption_inspector_ui::show_caption_inspector_panel(
+                ui,
+                panel_rect,
+                st,
+                ui_st,
+                &icons,
+                ct,
+            );
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    // Initial render.
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+
+    // Switch to `Effects` subtab (third segment in `Basic | Bubble | Effects`).
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let sub_bar_y = body_top + 24.0;
+    let seg_w = (panel_rect.width() - 28.0) / 3.0;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.0,
+        Pos2::new(panel_rect.min.x + 14.0 + seg_w * 2.5, sub_bar_y),
+    );
+    assert_eq!(st.text_inspector_subtab, 2);
+
+    // Toggle Commercial filter (`[▽]`), Expand drawer (`[▼]`), and Favorites (`[★]`).
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let div_y = (body_top + 12.0 + 24.0 + 10.0).round();
+    let search_bottom = (div_y + 10.0).round() + 28.0;
+    let bar_top = (search_bottom + 12.0).round();
+    let exp_btn = Pos2::new(right_x - 11.0, bar_top + 11.0);
+    let comm_btn = Pos2::new(right_x - 22.0 - 6.0 - 11.0, bar_top + 11.0);
+    let fav_btn = Pos2::new(left_x + 14.0, bar_top + 11.0);
+
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, comm_btn);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, exp_btn);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.3, fav_btn);
+
+    let fx_st = ctx
+        .data(|d| d.get_temp::<text_effects_ui::TextEffectsUiState>(text_effects_ui::text_effects_ui_state_id()))
+        .expect("TextEffectsUiState must persist across frames");
+    assert!(fx_st.commercial_only);
+    assert!(fx_st.categories_expanded);
+    assert!(fx_st.favorites_only);
+
+    // Footer `Reset` on `Effects` subtab clears `text_effect_index` cleanly!
+    let footer_y = panel_rect.max.y - EditorLayoutMetrics::DETAILS_FOOTER_HEIGHT * 0.5;
+    click_at(
+        &ctx,
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+        1.4,
+        Pos2::new(panel_rect.max.x - 12.0 - 32.0, footer_y),
+    );
+    assert_eq!(
+        st.selected_text_clip()
+            .unwrap()
+            .effective_style(&st.caption_style)
+            .text_effect_index,
+        None
+    );
+}
