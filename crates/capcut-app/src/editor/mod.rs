@@ -40,6 +40,7 @@ mod adjustment_panel_ui;
 mod auto_captions_engine;
 mod caption_inspector_ui;
 mod captions_panel_ui;
+mod font_catalog;
 mod media_context_menu;
 mod media_generate_ui;
 mod media_panel;
@@ -620,6 +621,9 @@ pub struct EditorUiState {
     pub dragging_media_ids: Vec<u64>,
     /// True while dragging the `Default text` card from `Text > Add text` onto the Timeline.
     pub dragging_default_text: bool,
+    /// CapCut 10.0 `Font` picker popup state (search, `All`/`Commercial`, `Recently used`, `Presets`, stars).
+    #[allow(dead_code)] // Wired into `caption_inspector_ui` in next PR.
+    font_picker: font_catalog::FontPickerState,
     /// Active CapCut 10.0 `VECollectionView` marquee rubber-band multi-selection (`selectedBox`).
     media_marquee: Option<MediaMarqueeState>,
     /// Computed CapCut timeline drop target (main-track placeholder vs above-track cyan insert line).
