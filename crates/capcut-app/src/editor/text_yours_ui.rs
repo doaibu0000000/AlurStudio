@@ -1819,12 +1819,13 @@ pub(super) fn paint_panel_search_box(
     uv: Rect,
     id_salt: &'static str,
 ) {
-    let search_bg = Color32::from_rgb(0x14, 0x14, 0x14);
+    // CapCut 10.0 catalog search input: #1D1D20 dark fill, 1px #323236 border, crisp icon & placeholder.
+    let search_bg = Color32::from_rgb(0x1D, 0x1D, 0x20);
     ui.painter().rect(
         search_r,
         CornerRadius::same(4),
         search_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x39)),
+        Stroke::new(1.0, Color32::from_rgb(0x32, 0x32, 0x36)),
         StrokeKind::Inside,
     );
     ui.painter().image(
@@ -1834,7 +1835,7 @@ pub(super) fn paint_panel_search_box(
             Vec2::splat(13.0),
         ),
         uv,
-        Color32::from_rgb(0x64, 0x64, 0x6A),
+        Color32::from_rgb(0x6E, 0x6E, 0x74),
     );
     let is_empty = query.is_empty();
     let clear_r = Rect::from_min_size(
@@ -1847,7 +1848,7 @@ pub(super) fn paint_panel_search_box(
         clear_r.min.x - 2.0
     };
     if is_empty {
-        let hint_col = Color32::from_rgb(0x74, 0x76, 0x74);
+        let hint_col = Color32::from_rgb(0x7A, 0x7A, 0x80);
         let hint_max_w = (edit_max_x - (search_r.min.x + 24.0)).max(24.0);
         let hint_disp = fit_label_ellipsis(
             ui,
@@ -1933,9 +1934,15 @@ pub(super) fn paint_catalog_card_overlay_controls(
     act_hovered: bool,
 ) {
     if pro {
+        let badge_r = Rect::from_min_size(card_rect.min + Vec2::splat(4.0), Vec2::splat(16.0));
+        painter.rect_filled(
+            badge_r,
+            CornerRadius::same(4),
+            Color32::from_rgba_unmultiplied(18, 18, 22, 185),
+        );
         painter.image(
             editor_icons.proj_vip_diamond.id(),
-            Rect::from_min_size(card_rect.min + Vec2::splat(5.0), Vec2::splat(12.0)),
+            Rect::from_center_size(badge_r.center(), Vec2::splat(12.0)),
             uv,
             Color32::WHITE,
         );
