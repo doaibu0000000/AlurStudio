@@ -49,6 +49,7 @@ mod player;
 mod text_animation_ui;
 mod text_bubble_ui;
 mod text_effects_ui;
+mod text_to_speech_ui;
 mod text_tracking_ui;
 mod timeline;
 mod timeline_context_menu;
