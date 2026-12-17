@@ -26,7 +26,8 @@ use super::sticker_raster::{
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_brand_empty_space_panel, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_favorites_empty_with_cta, paint_panel_search_box, update_grid_scroll,
+    paint_empty_search_reset_cta_with_caption, paint_favorites_empty_with_cta,
+    paint_panel_search_box, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -748,14 +749,14 @@ fn show_stickers_category_panel(
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 110.0)),
     );
     if items.is_empty() {
-        if paint_sticker_empty_reset_cta(
+        if paint_empty_search_reset_cta_with_caption(
             ui,
             body_r,
-            "No matching stickers found",
+            Some("No matching stickers found"),
             "Clear search & filters",
+            egui::Id::NULL.with("ed_stk_cat_empty_reset"),
             cleartype_text,
             panel_bg,
-            "ed_stk_cat_empty_reset",
         ) {
             sst.cat_search.clear();
             sst.cat_commercial_only = false;
@@ -867,14 +868,14 @@ fn show_stickers_giphy_panel(
         Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 100.0)),
     );
     if items.is_empty() {
-        if paint_sticker_empty_reset_cta(
+        if paint_empty_search_reset_cta_with_caption(
             ui,
             body_r,
-            "No GIPHY results found",
+            Some("No GIPHY results found"),
             "Clear search",
+            egui::Id::NULL.with("ed_stk_giphy_empty_reset"),
             cleartype_text,
             panel_bg,
-            "ed_stk_giphy_empty_reset",
         ) {
             sst.giphy_search.clear();
         }
@@ -1483,44 +1484,4 @@ pub(super) fn paint_sticker_card_grid(
     }
 
     preview_clicked
-}
-
-fn paint_sticker_empty_reset_cta(
-    ui: &mut egui::Ui,
-    body_r: Rect,
-    message: &str,
-    cta_label: &str,
-    cleartype_text: &mut ClearTypeTextCache,
-    panel_bg: Color32,
-    salt: &'static str,
-) -> bool {
-    let cy = body_r.center().y;
-    cleartype_text.paint_center_w(
-        ui,
-        Pos2::new(body_r.center().x, cy - 10.0),
-        message,
-        11.0,
-        CtWeight::Regular,
-        rgb(EditorPalette::TEXT_MUTED),
-        panel_bg,
-    );
-    let cta_r = Rect::from_center_size(Pos2::new(body_r.center().x, cy + 12.0), Vec2::new(150.0, 22.0));
-    let resp = ui.interact(cta_r, egui::Id::NULL.with(salt), Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    cleartype_text.paint_center_w(
-        ui,
-        cta_r.center(),
-        cta_label,
-        11.0,
-        CtWeight::Medium,
-        if resp.hovered() {
-            rgb(EditorPalette::BRAND_CYAN_HOVER)
-        } else {
-            rgb(EditorPalette::BRAND_CYAN)
-        },
-        panel_bg,
-    );
-    resp.clicked()
 }
