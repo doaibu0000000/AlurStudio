@@ -16399,3 +16399,111 @@ fn capcut_10_text_yours_brand_kit_no_access_modal_work() {
             .no_access_modal_open
     );
 }
+
+#[test]
+fn capcut_10_text_yours_ai_fonts_empty_generate_apply_and_delete_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextYoursAiFonts", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).unwrap();
+    st.active_media_tab = MediaMainTab::Text;
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 340.0));
+    let step = |ctx: &egui::Context,
+                st: &mut EditorWorkspaceState,
+                ui_st: &mut EditorUiState,
+                ct: &mut ClearTypeTextCache,
+                t: f64,
+                events: Vec<egui::Event>| {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0)));
+        raw.time = Some(t);
+        raw.events = events;
+        let mut out = ctx.run_ui(raw, |ui| {
+            show_media_panel(ui, panel_rect, st, ui_st, &icons, ct);
+        });
+        out.textures_delta.clear();
+    };
+    let click_at = |ctx: &egui::Context,
+                    st: &mut EditorWorkspaceState,
+                    ui_st: &mut EditorUiState,
+                    ct: &mut ClearTypeTextCache,
+                    t: f64,
+                    pos: Pos2| {
+        step(ctx, st, ui_st, ct, t, vec![egui::Event::PointerMoved(pos)]);
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(
+            ctx,
+            st,
+            ui_st,
+            ct,
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    };
+
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
+    let content_min_x = panel_rect.min.x + EditorLayoutMetrics::MEDIA_TREE_WIDTH;
+    let content_min_y = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (content_min_x + 12.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let top_y = (content_min_y + 10.0).round();
+
+    // 1. Empty `AI fonts` -> click top-right refresh `[↻]` -> increments refresh count.
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.6, Pos2::new((right_x - 20.0).round() + 10.0, top_y + 10.0));
+    assert!(st.saved_ai_fonts.is_empty());
+    assert_eq!(
+        ctx.data(|d| d.get_temp::<text_yours_ui::TextYoursUiState>(text_yours_ui::text_yours_ui_state_id()))
+            .unwrap()
+            .ai_fonts_refresh_count,
+        1
+    );
+
+    // 2. Open `Generate AI font`, enter prompt, click `Generate` -> adds `SavedAiFont` and applies style.
+    st.click_text_group(TextTreeGroup::GenerateAiFont);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, vec![]);
+    let inner_w = (panel_rect.width() - EditorLayoutMetrics::MEDIA_TREE_WIDTH - 28.0).max(160.0);
+    let gen_left_x = (content_min_x + 14.0).round();
+    let box_y = (content_min_y + 16.0 + 26.0).round();
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.8, Pos2::new(gen_left_x + 40.0, box_y + 24.0));
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 0.85, vec![egui::Event::Text("Neon cyber chroma".to_owned())]);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.9, Pos2::new(gen_left_x + inner_w - 46.0, box_y + 98.0 + 14.0));
+    assert_eq!(st.saved_ai_fonts.len(), 1);
+    assert_eq!(st.saved_ai_fonts[0].effect_id.as_deref(), Some("trend_neon_chrome"));
+
+    // 3. Switch to `Yours > AI fonts` -> `+` adds clip with AI font style, then `×` deletes back to empty.
+    st.select_text_child(TextTreeGroup::Yours, TextTreeChild::AiFonts);
+    step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
+    let body_top = (top_y + 28.0).round();
+    let card0_min = Pos2::new(left_x + 1.0, body_top + 4.0);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.1, Pos2::new(card0_min.x + 86.0 - 13.0, card0_min.y + 86.0 - 13.0));
+    assert_eq!(st.caption_clips.len(), 2);
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.2, Pos2::new(card0_min.x + 86.0 - 11.0, card0_min.y + 11.0));
+    assert!(st.saved_ai_fonts.is_empty());
+}

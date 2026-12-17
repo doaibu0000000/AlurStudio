@@ -37,6 +37,8 @@ pub(super) struct TextYoursUiState {
     pub presets_scroll_y: f32,
     pub presets_refresh_count: u32,
     pub no_access_modal_open: bool,
+    pub ai_fonts_scroll_y: f32,
+    pub ai_fonts_refresh_count: u32,
 }
 
 /// Temp storage ID for `TextYoursUiState` (used by editor & deterministic UI tests).
@@ -1283,4 +1285,247 @@ fn paint_brand_kit_no_access_modal(
                 yst.no_access_modal_open = false;
             }
         });
+}
+
+/// Applies a generated `SavedAiFont` visual style onto `clip`.
+pub(super) fn apply_saved_ai_font_to_clip(
+    clip: &mut CaptionClip,
+    font: &::timeline::SavedAiFont,
+    set_sample: bool,
+) {
+    if set_sample {
+        clip.text = font.name.clone();
+    }
+    let st = clip.text_style.get_or_insert_with(CaptionClip::default_text_style);
+    st.bold = font.bold;
+    st.italic = font.italic;
+    st.color_rgba = font.fill_rgba;
+    st.stroke_enabled = true;
+    st.stroke_color_rgba = font.outline_rgba;
+    if let Some(fx_idx) = font.effect_id.as_deref().and_then(find_text_effect_index_by_id) {
+        st.apply_text_effect(Some(fx_idx));
+    } else {
+        st.reset_text_effect();
+    }
+}
+
+fn paint_inbox_tray_glyph(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let st = Stroke::new(1.5, col);
+    // Top flared trapezoid rim + bottom container with center semi-notch (`ai_font_001.png`).
+    let top_l = Pos2::new(c.x - 11.0, c.y - 10.0);
+    let top_r = Pos2::new(c.x + 11.0, c.y - 10.0);
+    let mid_l = Pos2::new(c.x - 15.0, c.y + 1.0);
+    let mid_r = Pos2::new(c.x + 15.0, c.y + 1.0);
+    let bot_l = Pos2::new(c.x - 15.0, c.y + 10.0);
+    let bot_r = Pos2::new(c.x + 15.0, c.y + 10.0);
+    painter.line_segment([top_l, top_r], st);
+    painter.line_segment([top_l, mid_l], st);
+    painter.line_segment([top_r, mid_r], st);
+    painter.line_segment([mid_l, bot_l], st);
+    painter.line_segment([mid_r, bot_r], st);
+    painter.line_segment([bot_l, bot_r], st);
+    painter.line_segment([mid_l, Pos2::new(c.x - 5.5, c.y + 1.0)], st);
+    painter.line_segment([Pos2::new(c.x - 5.5, c.y + 1.0), Pos2::new(c.x - 3.5, c.y + 4.5)], st);
+    painter.line_segment([Pos2::new(c.x - 3.5, c.y + 4.5), Pos2::new(c.x + 3.5, c.y + 4.5)], st);
+    painter.line_segment([Pos2::new(c.x + 3.5, c.y + 4.5), Pos2::new(c.x + 5.5, c.y + 1.0)], st);
+    painter.line_segment([Pos2::new(c.x + 5.5, c.y + 1.0), mid_r], st);
+}
+
+/// Renders CapCut 10.0 `Text > Yours > AI fonts` (`[↻]` top-right refresh button,
+/// centered `No AI fonts yet` empty state, and user-generated AI font cards).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn show_text_yours_ai_fonts_panel(
+    ui: &mut egui::Ui,
+    content_rect: Rect,
+    state: &mut EditorWorkspaceState,
+    ui_state: &mut EditorUiState,
+    editor_icons: &EditorIconTextures,
+    cleartype_text: &mut ClearTypeTextCache,
+    panel_bg: Color32,
+    uv: Rect,
+    now: f64,
+) {
+    let st_id = text_yours_ui_state_id();
+    let mut yst = ui
+        .ctx()
+        .data(|d| d.get_temp::<TextYoursUiState>(st_id))
+        .unwrap_or_default();
+
+    let pad_x = 12.0;
+    let left_x = (content_rect.min.x + pad_x).round();
+    let right_x = (content_rect.max.x - 14.0).round();
+    let top_y = (content_rect.min.y + 10.0).round();
+
+    let ref_r = Rect::from_min_size(Pos2::new((right_x - 20.0).round(), top_y), Vec2::splat(20.0));
+    let ref_resp = ui.interact(ref_r, egui::Id::NULL.with("ed_txt_aifonts_refresh_btn"), Sense::click());
+    if ref_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    paint_refresh_circle_glyph(
+        ui.painter(),
+        ref_r.center(),
+        if ref_resp.hovered() { Color32::WHITE } else { Color32::from_rgb(0xBC, 0xBC, 0xC6) },
+    );
+    if ref_resp.clicked() {
+        yst.ai_fonts_refresh_count += 1;
+        ui_state.show_toast("AI fonts refreshed", now);
+    }
+
+    let body_r = Rect::from_min_max(
+        Pos2::new(left_x, (top_y + 28.0).round()),
+        Pos2::new(right_x, (content_rect.max.y - 6.0).max(top_y + 80.0)),
+    );
+    if state.saved_ai_fonts.is_empty() {
+        paint_inbox_tray_glyph(
+            ui.painter(),
+            Pos2::new(body_r.center().x.round(), body_r.center().y.round() - 18.0),
+            Color32::from_rgb(0x58, 0x58, 0x62),
+        );
+        cleartype_text.paint_center_w(
+            ui,
+            Pos2::new(body_r.center().x.round(), body_r.center().y.round() + 10.0),
+            "No AI fonts yet",
+            11.0,
+            CtWeight::Regular,
+            rgb(EditorPalette::TEXT_MUTED),
+            panel_bg,
+        );
+    } else {
+        let fonts = state.saved_ai_fonts.clone();
+        let card_w = 86.0_f32;
+        let gap = 12.0_f32;
+        let row_h = card_w + 18.0;
+        let cols = (((body_r.width() + gap) / (card_w + gap)).floor() as usize).max(1);
+        let rows = fonts.len().div_ceil(cols);
+        update_grid_scroll(ui, body_r, (rows as f32) * (row_h + 6.0), &mut yst.ai_fonts_scroll_y);
+
+        let mut remove_id: Option<String> = None;
+        let mut apply_font: Option<::timeline::SavedAiFont> = None;
+        let mut add_font: Option<::timeline::SavedAiFont> = None;
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body_r), |ui| {
+            ui.set_clip_rect(body_r);
+            for (slot, font_item) in fonts.iter().enumerate() {
+                let col = slot % cols;
+                let row = slot / cols;
+                let cr = Rect::from_min_size(
+                    Pos2::new(
+                        (body_r.min.x + 1.0 + (col as f32) * (card_w + gap)).round(),
+                        (body_r.min.y + 4.0 + (row as f32) * (row_h + 6.0) - yst.ai_fonts_scroll_y).round(),
+                    ),
+                    Vec2::splat(card_w),
+                );
+                if cr.max.y + 18.0 < body_r.min.y || cr.min.y > body_r.max.y {
+                    continue;
+                }
+                let del_r = Rect::from_min_size(Pos2::new(cr.max.x - 18.0, cr.min.y + 4.0), Vec2::splat(14.0));
+                let add_r = Rect::from_min_size(Pos2::new(cr.max.x - 22.0, cr.max.y - 22.0), Vec2::splat(18.0));
+                let over_sub = ui.input(|i| {
+                    i.pointer.interact_pos().is_some_and(|p| del_r.contains(p) || add_r.contains(p))
+                });
+                let card_resp = ui.interact(
+                    if over_sub { Rect::NOTHING } else { cr.intersect(body_r) },
+                    egui::Id::NULL.with(("ed_txt_aifont_card", &font_item.id)),
+                    Sense::click(),
+                );
+                let del_resp = ui.interact(
+                    del_r.intersect(body_r),
+                    egui::Id::NULL.with(("ed_txt_aifont_del", &font_item.id)),
+                    Sense::click(),
+                );
+                let add_resp = ui.interact(
+                    add_r.intersect(body_r),
+                    egui::Id::NULL.with(("ed_txt_aifont_add", &font_item.id)),
+                    Sense::click(),
+                );
+                let hovered = card_resp.hovered() || del_resp.hovered() || add_resp.hovered();
+                if hovered {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+
+                let cbg = Color32::from_rgb(0x2F, 0x2F, 0x35);
+                ui.painter().rect_filled(cr, CornerRadius::same(8), cbg);
+                if hovered {
+                    ui.painter().rect_stroke(
+                        cr,
+                        CornerRadius::same(8),
+                        Stroke::new(1.3, rgb(EditorPalette::BRAND_CYAN)),
+                        StrokeKind::Inside,
+                    );
+                }
+                let glow = Color32::from_rgba_unmultiplied(
+                    font_item.glow_rgba[0],
+                    font_item.glow_rgba[1],
+                    font_item.glow_rgba[2],
+                    70,
+                );
+                ui.painter().circle_filled(cr.center(), 20.0, glow);
+                let fg = Color32::from_rgba_unmultiplied(
+                    font_item.fill_rgba[0],
+                    font_item.fill_rgba[1],
+                    font_item.fill_rgba[2],
+                    255,
+                );
+                ui.painter().text(
+                    cr.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Aa",
+                    FontId::new(22.0, FontFamily::Proportional),
+                    fg,
+                );
+                if hovered {
+                    let dc = del_r.center();
+                    let ds = Stroke::new(1.4, Color32::from_rgb(0xD8, 0xD8, 0xE2));
+                    ui.painter().circle_filled(dc, 7.0, Color32::from_rgba_unmultiplied(20, 20, 24, 200));
+                    ui.painter().line_segment([Pos2::new(dc.x - 3.0, dc.y - 3.0), Pos2::new(dc.x + 3.0, dc.y + 3.0)], ds);
+                    ui.painter().line_segment([Pos2::new(dc.x - 3.0, dc.y + 3.0), Pos2::new(dc.x + 3.0, dc.y - 3.0)], ds);
+
+                    let bcol = if add_resp.hovered() {
+                        rgb(EditorPalette::BRAND_CYAN_HOVER)
+                    } else {
+                        rgb(EditorPalette::BRAND_CYAN)
+                    };
+                    ui.painter().circle_filled(add_r.center(), 9.0, bcol);
+                    ui.painter().image(editor_icons.media_card_add.id(), add_r, uv, Color32::WHITE);
+                }
+                cleartype_text.paint_center_w(
+                    ui,
+                    Pos2::new(cr.center().x, cr.max.y + 9.0),
+                    &font_item.name,
+                    10.0,
+                    CtWeight::Regular,
+                    Color32::from_rgb(0xBE, 0xBE, 0xC8),
+                    panel_bg,
+                );
+                if del_resp.clicked() {
+                    remove_id = Some(font_item.id.clone());
+                } else if add_resp.clicked() || card_resp.double_clicked() {
+                    add_font = Some(font_item.clone());
+                } else if card_resp.clicked() {
+                    apply_font = Some(font_item.clone());
+                }
+            }
+        });
+
+        if let Some(id) = remove_id {
+            state.remove_saved_ai_font(&id);
+        } else if let Some(font_item) = add_font {
+            if state.add_default_text_clip(state.timeline_playhead_secs, DEFAULT_TEXT_DURATION_SECS).is_some() {
+                if let Some(clip) = state.selected_text_clip_mut() {
+                    apply_saved_ai_font_to_clip(clip, &font_item, true);
+                }
+                state.auto_saved_time = Some(media_import::local_time_hms());
+                ui_state.reset_player_cache();
+                ui_state.show_toast(format!("Added AI font \"{}\" to track", font_item.name), now);
+            }
+        } else if let Some(font_item) = apply_font {
+            if let Some(clip) = state.selected_text_clip_mut() {
+                apply_saved_ai_font_to_clip(clip, &font_item, false);
+                ui_state.reset_player_cache();
+                ui_state.show_toast(format!("Applied AI font \"{}\"", font_item.name), now);
+            }
+        }
+    }
+
+    ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }

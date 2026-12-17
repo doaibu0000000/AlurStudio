@@ -5973,6 +5973,19 @@ pub(super) fn show_text_panel_content(
                 now,
             );
         }
+        TextTreeSelection::GroupChild(TextTreeGroup::Yours, TextTreeChild::AiFonts) => {
+            super::text_yours_ui::show_text_yours_ai_fonts_panel(
+                ui,
+                content_rect,
+                state,
+                ui_state,
+                editor_icons,
+                cleartype_text,
+                panel_bg,
+                uv,
+                now,
+            );
+        }
         TextTreeSelection::AutoCaptions => {
             super::captions_panel_ui::render_auto_captions_or_lyrics_panel(
                 ui,
@@ -6003,6 +6016,7 @@ pub(super) fn show_text_panel_content(
             super::captions_panel_ui::render_generate_ai_font_panel(
                 ui,
                 content_rect,
+                state,
                 ui_state,
                 cleartype_text,
                 panel_bg,
