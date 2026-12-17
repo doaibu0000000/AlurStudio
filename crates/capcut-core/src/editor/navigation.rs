@@ -500,3 +500,242 @@ impl AudioInspectorTab {
         }
     }
 }
+
+/// Top-level left sidebar sections inside CapCut 10.0 `Audio` tab (`f_003.png`..`f_107.png`):
+/// `Import` (leaf), `Yours` (`v`), `Generate [Seed Audio]` (`v`), `Music` (`v`), `Sound effects` (`v`), `Copyright` (leaf).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioTreeGroup {
+    Import,
+    Yours,
+    Generate,
+    Music,
+    SoundEffects,
+    Copyright,
+}
+
+impl AudioTreeGroup {
+    pub const ALL: [Self; 6] = [
+        Self::Import,
+        Self::Yours,
+        Self::Generate,
+        Self::Music,
+        Self::SoundEffects,
+        Self::Copyright,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Import => "Import",
+            Self::Yours => "Yours",
+            Self::Generate => "Generate",
+            Self::Music => "Music",
+            Self::SoundEffects => "Sound effects",
+            Self::Copyright => "Copyright",
+        }
+    }
+
+    #[must_use]
+    pub const fn badge_text(self) -> Option<&'static str> {
+        match self {
+            Self::Generate => Some("Seed Audio"),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn has_children(self) -> bool {
+        !self.children().is_empty()
+    }
+
+    #[must_use]
+    pub const fn children(self) -> &'static [AudioTreeChild] {
+        match self {
+            Self::Import | Self::Copyright => &[],
+            Self::Yours => &[AudioTreeChild::Favorites, AudioTreeChild::BrandMusic],
+            Self::Generate => &[AudioTreeChild::AudioGenerator],
+            Self::Music => &[
+                AudioTreeChild::MusicVlog,
+                AudioTreeChild::MusicMarketing,
+                AudioTreeChild::MusicCute,
+                AudioTreeChild::MusicDreamy,
+                AudioTreeChild::MusicTravel,
+                AudioTreeChild::MusicBeauty,
+                AudioTreeChild::MusicFitness,
+                AudioTreeChild::MusicParty,
+                AudioTreeChild::MusicPhonk,
+                AudioTreeChild::MusicHipHop,
+                AudioTreeChild::MusicReggaeton,
+                AudioTreeChild::MusicEdm,
+                AudioTreeChild::MusicDisco,
+                AudioTreeChild::MusicAsianMusic,
+                AudioTreeChild::MusicPeace,
+                AudioTreeChild::MusicAfrobeats,
+                AudioTreeChild::MusicBirthday,
+                AudioTreeChild::MusicFunk,
+                AudioTreeChild::MusicSorrow,
+                AudioTreeChild::MusicEpic,
+                AudioTreeChild::MusicClassical,
+                AudioTreeChild::MusicPiano,
+                AudioTreeChild::MusicJazz,
+                AudioTreeChild::MusicRomantic,
+                AudioTreeChild::MusicRock,
+                AudioTreeChild::MusicHealing,
+            ],
+            Self::SoundEffects => &[
+                AudioTreeChild::SfxTrending,
+                AudioTreeChild::SfxAsmr,
+                AudioTreeChild::SfxSwooshes,
+                AudioTreeChild::SfxVarietyShow,
+                AudioTreeChild::SfxVlog,
+                AudioTreeChild::SfxComedy,
+                AudioTreeChild::SfxGaming,
+                AudioTreeChild::SfxMachines,
+                AudioTreeChild::SfxDing,
+                AudioTreeChild::SfxCartoon,
+                AudioTreeChild::SfxCheers,
+                AudioTreeChild::SfxFunny,
+                AudioTreeChild::SfxTense,
+                AudioTreeChild::SfxCity,
+                AudioTreeChild::SfxAmbience,
+                AudioTreeChild::SfxStings,
+            ],
+        }
+    }
+}
+
+/// Sub-category leaf entries inside expandable `AudioTreeGroup` sections (`Yours`, `Generate`, `Music`, `Sound effects`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioTreeChild {
+    Favorites,
+    BrandMusic,
+    AudioGenerator,
+    MusicVlog,
+    MusicMarketing,
+    MusicCute,
+    MusicDreamy,
+    MusicTravel,
+    MusicBeauty,
+    MusicFitness,
+    MusicParty,
+    MusicPhonk,
+    MusicHipHop,
+    MusicReggaeton,
+    MusicEdm,
+    MusicDisco,
+    MusicAsianMusic,
+    MusicPeace,
+    MusicAfrobeats,
+    MusicBirthday,
+    MusicFunk,
+    MusicSorrow,
+    MusicEpic,
+    MusicClassical,
+    MusicPiano,
+    MusicJazz,
+    MusicRomantic,
+    MusicRock,
+    MusicHealing,
+    SfxTrending,
+    SfxAsmr,
+    SfxSwooshes,
+    SfxVarietyShow,
+    SfxVlog,
+    SfxComedy,
+    SfxGaming,
+    SfxMachines,
+    SfxDing,
+    SfxCartoon,
+    SfxCheers,
+    SfxFunny,
+    SfxTense,
+    SfxCity,
+    SfxAmbience,
+    SfxStings,
+}
+
+impl AudioTreeChild {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Favorites => "Favorites",
+            Self::BrandMusic => "Brand music",
+            Self::AudioGenerator => "Audio generator",
+            Self::MusicVlog | Self::SfxVlog => "Vlog",
+            Self::MusicMarketing => "Marketing",
+            Self::MusicCute => "Cute",
+            Self::MusicDreamy => "Dreamy",
+            Self::MusicTravel => "Travel",
+            Self::MusicBeauty => "Beauty",
+            Self::MusicFitness => "Fitness",
+            Self::MusicParty => "Party",
+            Self::MusicPhonk => "Phonk",
+            Self::MusicHipHop => "Hip-Hop",
+            Self::MusicReggaeton => "Reggaeton",
+            Self::MusicEdm => "EDM",
+            Self::MusicDisco => "Disco",
+            Self::MusicAsianMusic => "Asian Music",
+            Self::MusicPeace => "Peace",
+            Self::MusicAfrobeats => "Afrobeats",
+            Self::MusicBirthday => "Birthday",
+            Self::MusicFunk => "Funk",
+            Self::MusicSorrow => "Sorrow",
+            Self::MusicEpic => "Epic",
+            Self::MusicClassical => "Classical",
+            Self::MusicPiano => "Piano",
+            Self::MusicJazz => "Jazz",
+            Self::MusicRomantic => "Romantic",
+            Self::MusicRock => "Rock",
+            Self::MusicHealing => "Healing",
+            Self::SfxTrending => "Trending",
+            Self::SfxAsmr => "ASMR",
+            Self::SfxSwooshes => "Swooshes",
+            Self::SfxVarietyShow => "Variety Show",
+            Self::SfxComedy => "Comedy",
+            Self::SfxGaming => "Gaming",
+            Self::SfxMachines => "Machines",
+            Self::SfxDing => "Ding",
+            Self::SfxCartoon => "Cartoon",
+            Self::SfxCheers => "Cheers",
+            Self::SfxFunny => "Funny",
+            Self::SfxTense => "Tense",
+            Self::SfxCity => "City",
+            Self::SfxAmbience => "Ambience",
+            Self::SfxStings => "Stings",
+        }
+    }
+}
+
+/// Active selection inside the Editor `Audio` left navigation tree (`f_003.png` default `Music > Vlog`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioTreeSelection {
+    Import,
+    GroupChild(AudioTreeGroup, AudioTreeChild),
+    Copyright,
+}
+
+impl Default for AudioTreeSelection {
+    fn default() -> Self {
+        Self::GroupChild(AudioTreeGroup::Music, AudioTreeChild::MusicVlog)
+    }
+}
+
+impl AudioTreeSelection {
+    #[must_use]
+    pub const fn group(self) -> AudioTreeGroup {
+        match self {
+            Self::Import => AudioTreeGroup::Import,
+            Self::GroupChild(group, _) => group,
+            Self::Copyright => AudioTreeGroup::Copyright,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Import => "Import",
+            Self::GroupChild(_, child) => child.label(),
+            Self::Copyright => "Copyright",
+        }
+    }
+}
