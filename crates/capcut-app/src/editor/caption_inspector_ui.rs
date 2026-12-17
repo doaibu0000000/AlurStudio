@@ -21,7 +21,7 @@ use timeline::{caption_word_time_span, CaptionCaseMode, EditorWorkspaceState};
 
 use super::auto_captions_engine::scan_captions_for_filler_words;
 use super::captions_panel_ui::paint_chevron;
-use super::font_catalog::{FontCatalogEntry, FontPreviewStyle};
+use super::font_catalog::FontCatalogEntry;
 use super::{paint_panel_shell, EditorUiState};
 use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
@@ -1612,15 +1612,49 @@ impl FontPickerRow {
     }
 }
 
-#[must_use]
-fn font_preview_weight(style: FontPreviewStyle) -> CtWeight {
-    match style {
-        FontPreviewStyle::BoldSans | FontPreviewStyle::DisplayHeavy => CtWeight::Bold,
-        FontPreviewStyle::Sans
-        | FontPreviewStyle::Serif
-        | FontPreviewStyle::ItalicSerif
-        | FontPreviewStyle::Mono => CtWeight::Regular,
+/// Paints a font row's preview name in its live typeface (Windows DirectWrite TTF/OTF for installed
+/// fonts, styled representative typography for cloud presets, or crisp `System` UI sans) and returns
+/// the rendered width for positioning trailing badges.
+#[allow(clippy::too_many_arguments)]
+fn paint_font_picker_row_label(
+    ui: &mut egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    entry: &FontCatalogEntry,
+    pos: Pos2,
+    fg: Color32,
+    bg: Color32,
+    max_text_w: f32,
+) -> f32 {
+    if entry.name == "System" {
+        cleartype_text.paint_left_center_w(ui, pos, &entry.name, 11.5, CtWeight::Regular, fg, bg);
+        return cleartype_text
+            .measure_width(ui, &entry.name, 11.5, CtWeight::Regular, fg, bg)
+            .min(max_text_w);
     }
+
+    let (fam, italic) = super::font_catalog::resolve_picker_preview_font(ui.ctx(), entry);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_text_w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    job.append(
+        &entry.name,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::new(12.0, fam),
+            color: fg,
+            italics: italic,
+            ..Default::default()
+        },
+    );
+    let galley = ui.painter().layout_job(job);
+    let w = galley.size().x.min(max_text_w);
+    let draw_pos = Pos2::new(pos.x, (pos.y - galley.size().y * 0.5).round());
+    ui.painter().galley(draw_pos, galley, Color32::TRANSPARENT);
+    w
 }
 
 /// Renders CapCut 10.0's floating `Font` picker popup (`240×518` `#2F2F2F` panel with search bar,
@@ -2071,49 +2105,20 @@ fn show_font_picker_popup(
 
                                 let text_x = (rr.min.x + 24.0).round();
                                 let text_y = rr.center().y.round();
-                                let weight = font_preview_weight(entry.preview_style);
                                 let fg = if sel {
                                     Color32::WHITE
                                 } else {
                                     Color32::from_rgb(0xDC, 0xDC, 0xE2)
                                 };
                                 let max_text_w = (action_left_x - text_x - if entry.is_pro { 22.0 } else { 6.0 }).max(24.0);
-                                let raw_w = cleartype_text.measure_width(
+                                let label_w = paint_font_picker_row_label(
                                     ui,
-                                    &entry.name,
-                                    11.5,
-                                    weight,
-                                    fg,
-                                    bg,
-                                );
-                                let display_name: std::borrow::Cow<'_, str> = if raw_w <= max_text_w {
-                                    std::borrow::Cow::Borrowed(entry.name.as_str())
-                                } else {
-                                    let mut truncated = String::new();
-                                    for ch in entry.name.chars() {
-                                        let mut cand = truncated.clone();
-                                        cand.push(ch);
-                                        cand.push('…');
-                                        if cleartype_text.measure_width(ui, &cand, 11.5, weight, fg, bg)
-                                            > max_text_w
-                                            && !truncated.is_empty()
-                                        {
-                                            break;
-                                        }
-                                        truncated.push(ch);
-                                    }
-                                    truncated.push('…');
-                                    std::borrow::Cow::Owned(truncated)
-                                };
-                                let label_w = raw_w.min(max_text_w);
-                                cleartype_text.paint_left_center_w(
-                                    ui,
+                                    cleartype_text,
+                                    entry,
                                     Pos2::new(text_x, text_y),
-                                    &display_name,
-                                    11.5,
-                                    weight,
                                     fg,
                                     bg,
+                                    max_text_w,
                                 );
 
                                 if entry.is_pro {

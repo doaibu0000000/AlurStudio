@@ -6,7 +6,10 @@
 //! search, `All`/`Commercial` filtering, `Recently used` history, favorites (`☆`), and download
 //! tracking (`↓`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use eframe::egui;
 
 /// Visual preview family fallback for CapCut preset fonts before local TTF download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,6 +437,393 @@ mod dwrite_enum {
         }
         out
     }
+
+    const IID_IDWRITE_LOCAL_FONT_FILE_LOADER: Guid = Guid {
+        data1: 0xb2d9_f3ec,
+        data2: 0xc9fe,
+        data3: 0x4a11,
+        data4: [0xa2, 0xec, 0xd8, 0x62, 0x08, 0xf7, 0xc0, 0xa2],
+    };
+
+    /// Resolves a Windows system font family via DirectWrite (`IDWriteFontCollection::FindFamilyName` ->
+    /// `CreateFontFace` -> `GetFiles` -> `IDWriteLocalFontFileLoader::GetFilePathFromKey`) and reads its
+    /// raw SFNT/TTC bytes plus `IDWriteFontFace::GetIndex` collection face index.
+    pub(super) unsafe fn load_system_font_file_and_index(
+        family_name: &str,
+        bold: bool,
+    ) -> Option<(Vec<u8>, u32)> {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        use std::path::PathBuf;
+
+        let mut factory: *mut c_void = std::ptr::null_mut();
+        if unsafe { DWriteCreateFactory(0, &IID_IDWRITE_FACTORY, &mut factory) } < 0
+            || factory.is_null()
+        {
+            return None;
+        }
+
+        let get_collection: extern "system" fn(*mut c_void, *mut *mut c_void, i32) -> i32 =
+            unsafe { std::mem::transmute(vtable_fn(factory, 3)) };
+        let mut collection: *mut c_void = std::ptr::null_mut();
+        if get_collection(factory, &mut collection, 0) < 0 || collection.is_null() {
+            unsafe { release(factory) };
+            return None;
+        }
+
+        // IDWriteFontCollection::FindFamilyName (slot 5) & GetFontFamily (slot 4)
+        let find_family: extern "system" fn(*mut c_void, *const u16, *mut u32, *mut i32) -> i32 =
+            unsafe { std::mem::transmute(vtable_fn(collection, 5)) };
+        let get_family: extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+            unsafe { std::mem::transmute(vtable_fn(collection, 4)) };
+
+        let fam_utf16: Vec<u16> = family_name.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut fam_idx = 0u32;
+        let mut exists = 0i32;
+        let mut family: *mut c_void = std::ptr::null_mut();
+        let mut font: *mut c_void = std::ptr::null_mut();
+        let mut face: *mut c_void = std::ptr::null_mut();
+        let mut font_file: *mut c_void = std::ptr::null_mut();
+        let mut loader: *mut c_void = std::ptr::null_mut();
+        let mut local_loader: *mut c_void = std::ptr::null_mut();
+        let mut result: Option<(Vec<u8>, u32)> = None;
+
+        if find_family(collection, fam_utf16.as_ptr(), &mut fam_idx, &mut exists) >= 0
+            && exists != 0
+            && get_family(collection, fam_idx, &mut family) >= 0
+            && !family.is_null()
+        {
+            // IDWriteFontFamily::GetFirstMatchingFont (slot 7): weight 700/400, stretch=5 NORMAL, style=0 NORMAL.
+            let first_match: extern "system" fn(*mut c_void, u32, u32, u32, *mut *mut c_void) -> i32 =
+                unsafe { std::mem::transmute(vtable_fn(family, 7)) };
+            let weight = if bold { 700 } else { 400 };
+            if first_match(family, weight, 5, 0, &mut font) >= 0 && !font.is_null() {
+                // IDWriteFont::CreateFontFace (slot 13)
+                let create_face: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                    unsafe { std::mem::transmute(vtable_fn(font, 13)) };
+                if create_face(font, &mut face) >= 0 && !face.is_null() {
+                    // IDWriteFontFace::GetFiles (slot 4) & GetIndex (slot 5)
+                    let get_files: extern "system" fn(*mut c_void, *mut u32, *mut *mut c_void) -> i32 =
+                        unsafe { std::mem::transmute(vtable_fn(face, 4)) };
+                    let get_index: extern "system" fn(*mut c_void) -> u32 =
+                        unsafe { std::mem::transmute(vtable_fn(face, 5)) };
+                    let face_index = get_index(face);
+                    let mut num_files = 0u32;
+                    if get_files(face, &mut num_files, std::ptr::null_mut()) >= 0
+                        && num_files == 1
+                        && get_files(face, &mut num_files, &mut font_file) >= 0
+                        && !font_file.is_null()
+                    {
+                        // IDWriteFontFile::GetReferenceKey (slot 3) & GetLoader (slot 4)
+                        let get_ref_key: extern "system" fn(
+                            *mut c_void,
+                            *mut *const c_void,
+                            *mut u32,
+                        ) -> i32 = unsafe { std::mem::transmute(vtable_fn(font_file, 3)) };
+                        let get_loader: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 =
+                            unsafe { std::mem::transmute(vtable_fn(font_file, 4)) };
+                        let mut key_ptr: *const c_void = std::ptr::null();
+                        let mut key_size = 0u32;
+                        if get_ref_key(font_file, &mut key_ptr, &mut key_size) >= 0
+                            && !key_ptr.is_null()
+                            && get_loader(font_file, &mut loader) >= 0
+                            && !loader.is_null()
+                        {
+                            // IUnknown::QueryInterface (slot 0) -> IDWriteLocalFontFileLoader
+                            let qi: extern "system" fn(
+                                *mut c_void,
+                                *const Guid,
+                                *mut *mut c_void,
+                            ) -> i32 = unsafe { std::mem::transmute(vtable_fn(loader, 0)) };
+                            if qi(loader, &IID_IDWRITE_LOCAL_FONT_FILE_LOADER, &mut local_loader) >= 0
+                                && !local_loader.is_null()
+                            {
+                                // IDWriteLocalFontFileLoader: GetFilePathLengthFromKey (slot 4), GetFilePathFromKey (slot 5)
+                                let get_path_len: extern "system" fn(
+                                    *mut c_void,
+                                    *const c_void,
+                                    u32,
+                                    *mut u32,
+                                ) -> i32 = unsafe { std::mem::transmute(vtable_fn(local_loader, 4)) };
+                                let get_path: extern "system" fn(
+                                    *mut c_void,
+                                    *const c_void,
+                                    u32,
+                                    *mut u16,
+                                    u32,
+                                ) -> i32 = unsafe { std::mem::transmute(vtable_fn(local_loader, 5)) };
+                                let mut path_len = 0u32;
+                                if get_path_len(local_loader, key_ptr, key_size, &mut path_len) >= 0
+                                    && path_len > 0
+                                    && path_len < 4096
+                                {
+                                    let mut path_buf = vec![0u16; (path_len + 1) as usize];
+                                    if get_path(
+                                        local_loader,
+                                        key_ptr,
+                                        key_size,
+                                        path_buf.as_mut_ptr(),
+                                        path_len + 1,
+                                    ) >= 0
+                                    {
+                                        let os = OsString::from_wide(&path_buf[..path_len as usize]);
+                                        if let Ok(bytes) = std::fs::read(PathBuf::from(os)) {
+                                            if is_valid_sfnt_or_ttc(&bytes) {
+                                                result = Some((bytes, face_index));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        unsafe {
+            release(local_loader);
+            release(loader);
+            release(font_file);
+            release(face);
+            release(font);
+            release(family);
+            release(collection);
+            release(factory);
+        }
+        result
+    }
+
+    #[must_use]
+    fn is_valid_sfnt_or_ttc(bytes: &[u8]) -> bool {
+        if bytes.len() < 12 {
+            return false;
+        }
+        matches!(
+            &bytes[..4],
+            [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"ttcf" | b"true"
+        )
+    }
+}
+
+#[derive(Clone)]
+struct LoadedDynamicFace {
+    data_key: String,
+    egui_family_name: String,
+    font_data: Arc<egui::FontData>,
+}
+
+#[derive(Default)]
+struct DynamicFontRegistry {
+    attempted: HashSet<(String, bool)>,
+    faces: HashMap<(String, bool), LoadedDynamicFace>,
+    generation: u64,
+}
+
+fn dynamic_font_registry() -> &'static Mutex<DynamicFontRegistry> {
+    static REGISTRY: OnceLock<Mutex<DynamicFontRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(DynamicFontRegistry::default()))
+}
+
+fn base_font_definitions_cached() -> &'static egui::FontDefinitions {
+    static BASE: OnceLock<egui::FontDefinitions> = OnceLock::new();
+    BASE.get_or_init(crate::app::base_font_definitions)
+}
+
+#[must_use]
+fn dynamic_egui_family_name(lower_name: &str, bold: bool) -> String {
+    format!("WinFont::{lower_name}::{}", if bold { "b" } else { "r" })
+}
+
+#[must_use]
+fn preset_preview_spec_by_name(name: &str) -> Option<FontPreviewStyle> {
+    CAPCUT_PRESET_SPECS
+        .iter()
+        .find(|&&(preset_name, _, _, _)| preset_name.eq_ignore_ascii_case(name))
+        .map(|&(_, _, _, style)| style)
+}
+
+#[must_use]
+fn representative_windows_font_for_style(style: FontPreviewStyle) -> (&'static str, bool, bool) {
+    match style {
+        FontPreviewStyle::Sans => ("Arial", false, false),
+        FontPreviewStyle::BoldSans => ("Arial", true, false),
+        FontPreviewStyle::Serif => ("Georgia", false, false),
+        FontPreviewStyle::ItalicSerif => ("Georgia", false, true),
+        FontPreviewStyle::Mono => ("Consolas", false, false),
+        FontPreviewStyle::DisplayHeavy => ("Impact", true, false),
+    }
+}
+
+#[must_use]
+fn load_system_font_bytes_cross_platform(family_name: &str, bold: bool) -> Option<(Vec<u8>, u32)> {
+    #[cfg(target_os = "windows")]
+    {
+        unsafe { dwrite_enum::load_system_font_file_and_index(family_name, bold) }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (family_name, bold);
+        None
+    }
+}
+
+fn ensure_single_windows_font_loaded(ctx: &egui::Context, family_name: &str, bold: bool) -> bool {
+    let trimmed = family_name.trim();
+    if trimmed.is_empty() || matches!(trimmed, "System" | "Segoe UI" | "Consolas") {
+        return false;
+    }
+    let key = (trimmed.to_ascii_lowercase(), bold);
+    let already_attempted = {
+        let mut reg = dynamic_font_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if reg.attempted.contains(&key) {
+            true
+        } else {
+            reg.attempted.insert(key.clone());
+            false
+        }
+    };
+
+    if !already_attempted {
+        if let Some((bytes, face_index)) = load_system_font_bytes_cross_platform(trimmed, bold) {
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = face_index;
+            let data_key = format!("winfont_{}_{}", key.0, if bold { "b" } else { "r" });
+            let egui_family_name = dynamic_egui_family_name(&key.0, bold);
+            let face = LoadedDynamicFace {
+                data_key,
+                egui_family_name,
+                font_data: Arc::new(data),
+            };
+            let mut reg = dynamic_font_registry().lock().unwrap_or_else(|e| e.into_inner());
+            reg.faces.insert(key.clone(), face);
+            reg.generation += 1;
+        }
+    }
+
+    let gen_id = egui::Id::NULL.with("ed_winfont_ctx_gen");
+    let ctx_gen = ctx.data(|d| d.get_temp::<u64>(gen_id)).unwrap_or(0);
+    let updated_defs: Option<(u64, egui::FontDefinitions)> = {
+        let reg = dynamic_font_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if reg.generation > 0 && ctx_gen != reg.generation {
+            let mut defs = base_font_definitions_cached().clone();
+            let prop_fallback: Vec<String> = defs
+                .families
+                .get(&egui::FontFamily::Proportional)
+                .cloned()
+                .unwrap_or_default();
+            for face in reg.faces.values() {
+                defs.font_data
+                    .insert(face.data_key.clone(), Arc::clone(&face.font_data));
+                let mut chain = vec![face.data_key.clone()];
+                chain.extend(prop_fallback.iter().cloned());
+                defs.families.insert(
+                    egui::FontFamily::Name(face.egui_family_name.clone().into()),
+                    chain,
+                );
+            }
+            Some((reg.generation, defs))
+        } else {
+            None
+        }
+    };
+
+    if let Some((new_gen, defs)) = updated_defs {
+        ctx.set_fonts(defs);
+        ctx.data_mut(|d| d.insert_temp(gen_id, new_gen));
+    }
+
+    let reg = dynamic_font_registry().lock().unwrap_or_else(|e| e.into_inner());
+    reg.faces.contains_key(&key)
+}
+
+/// Ensures real Windows TrueType/OpenType font bytes for `font_family` (or its preset preview
+/// equivalent when rendering a cloud preset) are loaded into `ctx`.
+pub(super) fn ensure_caption_font_loaded(ctx: &egui::Context, font_family: &str, bold: bool) {
+    if matches!(font_family, "System" | "Segoe UI" | "Consolas") || font_family.trim().is_empty() {
+        return;
+    }
+    if ensure_single_windows_font_loaded(ctx, font_family, bold) {
+        return;
+    }
+    if let Some(style) = preset_preview_spec_by_name(font_family) {
+        let (rep_name, rep_bold, _) = representative_windows_font_for_style(style);
+        let _ = ensure_single_windows_font_loaded(ctx, rep_name, bold || rep_bold);
+    }
+}
+
+/// Resolves an already-loaded dynamic `egui::FontFamily` for a system font or CapCut preset, if
+/// present (returning `None` for built-ins or unattempted fonts).
+#[must_use]
+pub(super) fn resolve_loaded_egui_font_family(
+    font_family: &str,
+    bold: bool,
+) -> Option<egui::FontFamily> {
+    let lower = font_family.trim().to_ascii_lowercase();
+    let reg = dynamic_font_registry().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(face) = reg
+        .faces
+        .get(&(lower.clone(), bold))
+        .or_else(|| reg.faces.get(&(lower, false)))
+    {
+        return Some(egui::FontFamily::Name(face.egui_family_name.clone().into()));
+    }
+    if let Some(style) = preset_preview_spec_by_name(font_family) {
+        let (rep_name, rep_bold, _) = representative_windows_font_for_style(style);
+        if rep_name == "Consolas" {
+            return Some(egui::FontFamily::Monospace);
+        }
+        let rep_lower = rep_name.to_ascii_lowercase();
+        let target_bold = bold || rep_bold;
+        if let Some(face) = reg
+            .faces
+            .get(&(rep_lower.clone(), target_bold))
+            .or_else(|| reg.faces.get(&(rep_lower, false)))
+        {
+            return Some(egui::FontFamily::Name(face.egui_family_name.clone().into()));
+        }
+    }
+    None
+}
+
+/// Resolves the visual preview font family & italic hint for a row in the CapCut 10.0 Font Picker.
+pub(super) fn resolve_picker_preview_font(
+    ctx: &egui::Context,
+    entry: &FontCatalogEntry,
+) -> (egui::FontFamily, bool) {
+    if entry.name == "System" {
+        return (egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into()), false);
+    }
+    if entry.name == "Consolas" {
+        return (egui::FontFamily::Monospace, false);
+    }
+    if entry.name == "Segoe UI" {
+        return (egui::FontFamily::Proportional, false);
+    }
+    if !entry.is_preset {
+        let want_bold = matches!(
+            entry.preview_style,
+            FontPreviewStyle::BoldSans | FontPreviewStyle::DisplayHeavy
+        );
+        ensure_caption_font_loaded(ctx, &entry.name, want_bold);
+        if let Some(fam) = resolve_loaded_egui_font_family(&entry.name, want_bold) {
+            let italic = matches!(entry.preview_style, FontPreviewStyle::ItalicSerif);
+            return (fam, italic);
+        }
+    }
+    let (rep_name, rep_bold, rep_italic) = representative_windows_font_for_style(entry.preview_style);
+    if rep_name == "Consolas" {
+        return (egui::FontFamily::Monospace, false);
+    }
+    ensure_caption_font_loaded(ctx, rep_name, rep_bold);
+    let fam = resolve_loaded_egui_font_family(rep_name, rep_bold).unwrap_or_else(|| {
+        if rep_bold {
+            egui::FontFamily::Name(crate::app::HERO_FONT_FAMILY.into())
+        } else {
+            egui::FontFamily::Name(crate::app::MEDIUM_FONT_FAMILY.into())
+        }
+    });
+    (fam, rep_italic)
 }
 
 #[cfg(test)]

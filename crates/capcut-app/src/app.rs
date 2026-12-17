@@ -302,7 +302,9 @@ fn load_png_texture(
     Some(ctx.load_texture(texture_id, color_image, egui::TextureOptions::LINEAR))
 }
 
-fn configure_fonts(ctx: &egui::Context) {
+/// Builds the baseline `FontDefinitions` (`Inter-*` geometric UI fonts + Windows `Segoe UI`
+/// UI/Brand families) used at startup and when augmenting dynamic caption system fonts.
+pub(crate) fn base_font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
 
     fonts.font_data.insert(
@@ -372,7 +374,11 @@ fn configure_fonts(ctx: &egui::Context) {
             .insert(FontFamily::Name(BRAND_FONT_FAMILY.into()), fallback);
     }
 
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+fn configure_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(base_font_definitions());
 }
 
 #[cfg(target_os = "windows")]
