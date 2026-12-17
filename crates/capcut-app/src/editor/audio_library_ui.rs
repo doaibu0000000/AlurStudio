@@ -27,9 +27,9 @@ use crate::media_playback::VideoPlaybackEngine;
 use super::caption_inspector_ui::paint_cyan_switch;
 use super::text_effects_ui::{paint_drawer_chevron, paint_star_glyph};
 use super::text_yours_ui::{
-    paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
-    paint_commercial_filter_popup, paint_favorites_empty_with_cta, paint_pill_tab,
-    paint_refresh_circle_glyph, update_grid_scroll,
+    fit_label_ellipsis, paint_brand_empty_space_panel, paint_commercial_filter_button_with_flag,
+    paint_commercial_filter_popup, paint_favorites_empty_with_cta, paint_panel_search_box,
+    paint_pill_tab, paint_refresh_circle_glyph, update_grid_scroll,
 };
 use super::tts_worker::paint_audition_equalizer;
 use super::{media_import, paint_small_chevron, EditorIconTextures, EditorUiState};
@@ -247,30 +247,6 @@ fn poll_audio_track_audition(ctx: &egui::Context) -> Option<String> {
         rt.active_track_id = None;
     }
     rt.active_track_id.clone()
-}
-
-fn fit_label_ellipsis(
-    ui: &egui::Ui,
-    cleartype_text: &mut ClearTypeTextCache,
-    raw: &str,
-    size: f32,
-    weight: CtWeight,
-    fg: Color32,
-    bg: Color32,
-    max_w: f32,
-) -> String {
-    if cleartype_text.measure_width(ui, raw, size, weight, fg, bg) <= max_w {
-        return raw.to_owned();
-    }
-    let mut out = String::new();
-    for ch in raw.chars() {
-        let cand = format!("{out}{ch}...");
-        if cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) > max_w {
-            break;
-        }
-        out.push(ch);
-    }
-    format!("{out}...")
 }
 
 /// Inserts an audio WAV/file path onto the dedicated timeline Audio track at playhead.
@@ -904,17 +880,17 @@ fn show_audio_catalog_panel(
         .unwrap_or_default();
     let playing_id = ast.preview_playing_id.clone();
 
-    let (hint_text, empty_msg, salt_prefix, browser) = match kind {
+    let (hint_text, empty_msg, search_salt, browser) = match kind {
         AudioLibraryKind::Music => (
             "People are searching power arabic israyanibeni",
             "No matching music tracks found",
-            "ed_aud_music",
+            "ed_aud_music_search",
             &mut ast.music_browser,
         ),
         AudioLibraryKind::SoundEffect => (
             "People are searching typing",
             "No matching sound effects found",
-            "ed_aud_sfx",
+            "ed_aud_sfx_search",
             &mut ast.sfx_browser,
         ),
     };
@@ -935,106 +911,16 @@ fn show_audio_catalog_panel(
         Pos2::new(left_x, top_y),
         Pos2::new((flt_r.min.x - 6.0).max(left_x + 90.0), top_y + 24.0),
     );
-    let search_bg = Color32::from_rgb(0x14, 0x14, 0x14);
-    ui.painter().rect(
+    paint_panel_search_box(
+        ui,
         search_r,
-        CornerRadius::same(4),
-        search_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x39)),
-        StrokeKind::Inside,
-    );
-    ui.painter().image(
+        &mut browser.search,
+        hint_text,
         editor_icons.media_bar_search.id(),
-        Rect::from_center_size(
-            Pos2::new((search_r.min.x + 12.0).round(), search_r.center().y.round()),
-            Vec2::splat(13.0),
-        ),
+        cleartype_text,
         uv,
-        Color32::from_rgb(0x64, 0x64, 0x6A),
+        search_salt,
     );
-    let is_empty = browser.search.is_empty();
-    let clear_r = Rect::from_min_size(
-        Pos2::new((search_r.max.x - 20.0).round(), (search_r.min.y + 4.0).round()),
-        Vec2::splat(16.0),
-    );
-    let edit_max_x = if is_empty {
-        search_r.max.x - 6.0
-    } else {
-        clear_r.min.x - 2.0
-    };
-    if is_empty {
-        let hint_max_w = (edit_max_x - (search_r.min.x + 24.0)).max(24.0);
-        let hint = fit_label_ellipsis(
-            ui,
-            cleartype_text,
-            hint_text,
-            10.5,
-            CtWeight::Regular,
-            Color32::from_rgb(0x74, 0x76, 0x74),
-            search_bg,
-            hint_max_w,
-        );
-        cleartype_text.paint_left_center_w(
-            ui,
-            Pos2::new((search_r.min.x + 24.0).round(), search_r.center().y.round()),
-            &hint,
-            10.5,
-            CtWeight::Regular,
-            Color32::from_rgb(0x74, 0x76, 0x74),
-            search_bg,
-        );
-    }
-    let edit_r = Rect::from_min_max(
-        Pos2::new((search_r.min.x + 20.0).round(), (search_r.min.y + 4.0).round()),
-        Pos2::new(edit_max_x.max(search_r.min.x + 28.0), (search_r.max.y - 3.0).round()),
-    );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
-        let mut visuals = ui.style().visuals.clone();
-        visuals.extreme_bg_color = Color32::TRANSPARENT;
-        visuals.selection.stroke = Stroke::NONE;
-        if is_empty {
-            visuals.text_cursor.stroke = Stroke::NONE;
-        }
-        *ui.visuals_mut() = visuals;
-        ui.add_sized(
-            edit_r.size(),
-            egui::TextEdit::singleline(&mut browser.search)
-                .id_salt((salt_prefix, "search_input"))
-                .font(FontId::new(11.0, FontFamily::Proportional))
-                .text_color(Color32::WHITE)
-                .frame(egui::Frame::NONE),
-        );
-    });
-    if !is_empty {
-        let clr_resp = ui.interact(
-            clear_r,
-            egui::Id::NULL.with((salt_prefix, "search_clear")),
-            Sense::click(),
-        );
-        if clr_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let cc = clear_r.center();
-        let cst = Stroke::new(
-            1.4,
-            if clr_resp.hovered() {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(0x88, 0x88, 0x92)
-            },
-        );
-        ui.painter().line_segment(
-            [Pos2::new(cc.x - 3.5, cc.y - 3.5), Pos2::new(cc.x + 3.5, cc.y + 3.5)],
-            cst,
-        );
-        ui.painter().line_segment(
-            [Pos2::new(cc.x + 3.5, cc.y - 3.5), Pos2::new(cc.x - 3.5, cc.y + 3.5)],
-            cst,
-        );
-        if clr_resp.clicked() {
-            browser.search.clear();
-        }
-    }
 
     let heading = if browser.search.trim().is_empty() {
         child.label().to_owned()

@@ -1676,6 +1676,32 @@ pub(super) fn show_text_yours_ai_fonts_panel(
     ui.ctx().data_mut(|d| d.insert_temp(st_id, yst));
 }
 
+/// Measures and truncates `raw` with `"..."` when wider than `max_w`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn fit_label_ellipsis(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    raw: &str,
+    size: f32,
+    weight: CtWeight,
+    fg: Color32,
+    bg: Color32,
+    max_w: f32,
+) -> String {
+    if cleartype_text.measure_width(ui, raw, size, weight, fg, bg) <= max_w {
+        return raw.to_owned();
+    }
+    let mut out = String::new();
+    for ch in raw.chars() {
+        let cand = format!("{out}{ch}...");
+        if cleartype_text.measure_width(ui, &cand, size, weight, fg, bg) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    format!("{out}...")
+}
+
 /// Shared dark CapCut Panel 1 search box with magnifying glass, placeholder truncation,
 /// single-line input, and optional clear (`×`) button.
 #[allow(clippy::too_many_arguments)]
@@ -1719,22 +1745,16 @@ pub(super) fn paint_panel_search_box(
     if is_empty {
         let hint_col = Color32::from_rgb(0x74, 0x76, 0x74);
         let hint_max_w = (edit_max_x - (search_r.min.x + 24.0)).max(24.0);
-        let mut hint_disp = hint.to_owned();
-        if cleartype_text.measure_width(ui, &hint_disp, 10.5, CtWeight::Regular, hint_col, search_bg)
-            > hint_max_w
-        {
-            let mut s = String::new();
-            for ch in hint.chars() {
-                let cand = format!("{s}{ch}...");
-                if cleartype_text.measure_width(ui, &cand, 10.5, CtWeight::Regular, hint_col, search_bg)
-                    > hint_max_w
-                {
-                    break;
-                }
-                s.push(ch);
-            }
-            hint_disp = format!("{s}...");
-        }
+        let hint_disp = fit_label_ellipsis(
+            ui,
+            cleartype_text,
+            hint,
+            10.5,
+            CtWeight::Regular,
+            hint_col,
+            search_bg,
+            hint_max_w,
+        );
         cleartype_text.paint_left_center_w(
             ui,
             Pos2::new((search_r.min.x + 24.0).round(), search_r.center().y.round()),
