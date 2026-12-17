@@ -774,6 +774,12 @@ impl StickerTreeGroup {
         matches!(self, Self::Shapes)
     }
 
+    /// Returns whether this top-level `Stickers` group starts expanded when opening a new draft.
+    #[must_use]
+    pub const fn is_initially_expanded(self) -> bool {
+        matches!(self, Self::Stickers)
+    }
+
     #[must_use]
     pub const fn children(self) -> &'static [StickerTreeChild] {
         match self {
@@ -986,6 +992,22 @@ impl StickerTreeSelection {
             Self::Shapes => "Shapes",
         }
     }
+}
+
+/// Visual layout and color constants matching CapCut 10.0's `Stickers` tab (`media_panel`).
+pub struct StickerPanelMetrics;
+
+impl StickerPanelMetrics {
+    pub const CARD_TILE_RGB: [u8; 3] = [0x2D, 0x2D, 0x31];
+    pub const CARD_MIN_SIZE: f32 = 68.0;
+    pub const CARD_MAX_SIZE: f32 = 108.0;
+    pub const CARD_GAP: f32 = 10.0;
+    pub const CARD_CORNER_RADIUS: u8 = 8;
+    pub const CARD_ART_INSET: f32 = 6.0;
+    pub const TREE_TOP_PADDING: f32 = 15.0;
+    pub const TREE_ROW_PITCH: f32 = 32.0;
+    pub const PANEL_TOP_PADDING: f32 = 15.0;
+    pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
 }
 
 /// Top-level collapsible sections inside the CapCut 10.0 Editor `Effects` left navigation tree.

@@ -85,6 +85,11 @@ mod tests {
         assert_eq!(StickerTreeChild::StickersTrending.category_accent(), StickerCategoryAccent::None);
         assert!(StickerTreeGroup::Shapes.is_footer_docked());
         assert!(!StickerTreeGroup::Giphy.is_footer_docked());
+        assert!(StickerTreeGroup::Stickers.is_initially_expanded());
+        assert!(!StickerTreeGroup::Yours.is_initially_expanded());
+        assert_eq!(StickerPanelMetrics::CARD_TILE_RGB, [0x2D, 0x2D, 0x31]);
+        assert_eq!(StickerPanelMetrics::CARD_MAX_SIZE, 108.0);
+        assert_eq!(StickerPanelMetrics::PANEL_TOP_PADDING, 15.0);
     }
 
     #[test]
