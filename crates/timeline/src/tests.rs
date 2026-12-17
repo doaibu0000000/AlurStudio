@@ -3759,4 +3759,70 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     );
     assert!(com_stickers.iter().all(|s| s.commercial_free));
     assert_eq!(AI_STICKER_SHOWCASE_PROMPTS[0], "a cupcake with a cherry on top");
+
+    // `Stickers` workspace state, favorites, AI history, and overlay track placement.
+    assert_eq!(
+        ws_av.selected_sticker_nav,
+        capcut_core::editor::StickerTreeSelection::GroupChild(
+            capcut_core::editor::StickerTreeGroup::Stickers,
+            capcut_core::editor::StickerTreeChild::StickersTrending,
+        )
+    );
+    assert!(ws_av.is_sticker_group_expanded(capcut_core::editor::StickerTreeGroup::Stickers));
+    assert!(!ws_av.is_sticker_group_expanded(capcut_core::editor::StickerTreeGroup::Yours));
+
+    ws_av.click_sticker_group(capcut_core::editor::StickerTreeGroup::Yours);
+    assert!(ws_av.is_sticker_group_expanded(capcut_core::editor::StickerTreeGroup::Yours));
+    assert_eq!(
+        ws_av.selected_sticker_nav,
+        capcut_core::editor::StickerTreeSelection::GroupChild(
+            capcut_core::editor::StickerTreeGroup::Yours,
+            capcut_core::editor::StickerTreeChild::Favorites,
+        )
+    );
+    ws_av.click_sticker_group(capcut_core::editor::StickerTreeGroup::Shapes);
+    assert_eq!(
+        ws_av.selected_sticker_nav,
+        capcut_core::editor::StickerTreeSelection::Shapes
+    );
+    ws_av.select_sticker_child(
+        capcut_core::editor::StickerTreeGroup::Giphy,
+        capcut_core::editor::StickerTreeChild::GiphyGifs,
+    );
+    assert!(ws_av.is_sticker_group_expanded(capcut_core::editor::StickerTreeGroup::Giphy));
+
+    assert!(ws_av.toggle_favorite_sticker("stk_panah_neon_arrow"));
+    assert!(ws_av.is_sticker_favorite("stk_panah_neon_arrow"));
+    ws_av.mark_sticker_downloaded("stk_panah_neon_arrow");
+    assert!(ws_av.is_sticker_downloaded("stk_panah_neon_arrow"));
+
+    let ai_id = ws_av.add_generated_sticker_entry(
+        "a cupcake with a cherry on top".to_owned(),
+        "a cupcake with a cherry on...".to_owned(),
+        AiStickerStyle::Cartoon3D,
+        "C:/tmp/cupcake.png".to_owned(),
+        "12:00:00".to_owned(),
+    );
+    assert_eq!(ws_av.generated_stickers.len(), 1);
+    assert!(ws_av.remove_generated_sticker_entry(&ai_id));
+    assert!(ws_av.generated_stickers.is_empty());
+
+    let (_smid, scid) = ws_av
+        .add_sticker_overlay_clip(
+            "C:/tmp/stk_arrow.png".to_owned(),
+            "Panah Neon Arrow.png".to_owned(),
+            3.0,
+            256,
+            256,
+            0.0,
+            "12:00:01".to_owned(),
+        )
+        .expect("overlay clip");
+    let sclip = ws_av
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == scid)
+        .expect("sticker clip");
+    assert_eq!(sclip.track_index, 1);
+    assert!((sclip.transform.scale_x - 38.0).abs() < 0.01);
 }

@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 use capcut_core::editor::{
     normalize_media_path_key, AudioInspectorTab, AudioTreeChild, AudioTreeGroup,
     AudioTreeSelection, EditorLayoutMode, ImportedMediaAsset, MediaAssetKind, MediaMainTab,
-    MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab, TextTreeChild,
-    TextTreeGroup, TextTreeSelection, VideoBasicSubTab, VideoInspectorTab,
+    MediaTreeChild, MediaTreeGroup, ProjectDetails, ProjectInspectorTab, StickerTreeChild,
+    StickerTreeGroup, StickerTreeSelection, TextTreeChild, TextTreeGroup, TextTreeSelection,
+    VideoBasicSubTab, VideoInspectorTab,
 };
 
 use crate::ai_avatar::{CustomAiAvatar, CustomAiAvatarSource};
@@ -12,6 +13,7 @@ use crate::audio_library::{
     find_audio_track, AudioCopyrightOutcome, GeneratedAudioEntry, SeedAudioModel,
 };
 use crate::clip::{SavedTextPreset, TextOverlayKind, CaptionClip, CaptionStyle, TimelineClip};
+use crate::sticker_library::{AiStickerStyle, GeneratedStickerEntry};
 use crate::text_library::{
     build_ai_font_from_prompt, default_brand_text_presets, BrandTextPreset, SavedAiFont,
 };
@@ -32,6 +34,8 @@ pub struct EditorWorkspaceState {
     pub expanded_text_groups: [bool; 7],
     pub selected_audio_nav: AudioTreeSelection,
     pub expanded_audio_groups: [bool; 6],
+    pub selected_sticker_nav: StickerTreeSelection,
+    pub expanded_sticker_groups: [bool; 4],
     pub details: ProjectDetails,
     pub timeline: TimelineToolState,
     pub imported_media: Vec<ImportedMediaAsset>,
@@ -94,6 +98,13 @@ pub struct EditorWorkspaceState {
     /// Generated `Seed Audio` entries listed inside `Audio > Generate > Audio generator > History`.
     pub generated_audio_history: Vec<GeneratedAudioEntry>,
     pub next_generated_audio_id: u64,
+    /// Starred sticker/shape/GIPHY IDs displayed inside `Stickers > Yours > Favorites`.
+    pub favorite_sticker_ids: HashSet<String>,
+    /// Downloaded sticker/GIPHY IDs (`[⬇]` -> `[+]`).
+    pub downloaded_sticker_ids: HashSet<String>,
+    /// AI generated sticker history items (`Stickers > Stickers > AI generated`).
+    pub generated_stickers: Vec<GeneratedStickerEntry>,
+    pub next_generated_sticker_id: u64,
     /// Whether Panel 2's `Captions` tab is in CapCut 10.0 `Remove filler words` (`FilterWordsView`) mode.
     pub caption_filter_words_mode: bool,
     pub timeline_playhead_secs: f64,
@@ -254,6 +265,9 @@ impl EditorWorkspaceState {
             // CapCut 10.0 `Audio` left tree defaults to `Music > Vlog` expanded (`Import/Yours/Generate/Sound effects` collapsed).
             selected_audio_nav: AudioTreeSelection::default(),
             expanded_audio_groups: [false, false, false, true, false, false],
+            // CapCut 10.0 `Stickers` left tree defaults to `Stickers > Trending` expanded (`f_002.png`).
+            selected_sticker_nav: StickerTreeSelection::default(),
+            expanded_sticker_groups: [false, true, false, false],
             details: ProjectDetails::new_draft(draft_name, projects_root),
             timeline: TimelineToolState::default(),
             imported_media: Vec::new(),
@@ -293,6 +307,10 @@ impl EditorWorkspaceState {
             downloaded_audio_ids: HashSet::new(),
             generated_audio_history: Vec::new(),
             next_generated_audio_id: 1,
+            favorite_sticker_ids: HashSet::new(),
+            downloaded_sticker_ids: HashSet::new(),
+            generated_stickers: Vec::new(),
+            next_generated_sticker_id: 1,
             caption_filter_words_mode: false,
             timeline_playhead_secs: 0.0,
             main_track: MainTrackHeaderState::default(),
@@ -819,6 +837,51 @@ impl EditorWorkspaceState {
         if group.children().contains(&child) {
             self.expanded_audio_groups[group as usize] = true;
             self.selected_audio_nav = AudioTreeSelection::GroupChild(group, child);
+        }
+    }
+
+    /// Returns whether the given `Stickers` tab left-tree group is currently expanded.
+    #[must_use]
+    pub const fn is_sticker_group_expanded(&self, group: StickerTreeGroup) -> bool {
+        group.has_children() && self.expanded_sticker_groups[group as usize]
+    }
+
+    /// Returns whether the given `Stickers` tab top-level group is currently active.
+    #[must_use]
+    pub fn is_sticker_group_active(&self, group: StickerTreeGroup) -> bool {
+        self.selected_sticker_nav.group() == group
+    }
+
+    /// Handles clicking a top-level item in the `Stickers` tab left navigation tree:
+    /// `Shapes` selects directly; expandable groups (`Yours`, `Stickers`, `GIPHY`)
+    /// toggle expansion and select their first child when opened.
+    pub fn click_sticker_group(&mut self, group: StickerTreeGroup) {
+        match group {
+            StickerTreeGroup::Shapes => {
+                self.selected_sticker_nav = StickerTreeSelection::Shapes;
+            }
+            StickerTreeGroup::Yours | StickerTreeGroup::Stickers | StickerTreeGroup::Giphy => {
+                let idx = group as usize;
+                self.expanded_sticker_groups[idx] = !self.expanded_sticker_groups[idx];
+                if self.expanded_sticker_groups[idx] && self.selected_sticker_nav.group() != group {
+                    let first = if group == StickerTreeGroup::Stickers {
+                        StickerTreeChild::StickersTrending
+                    } else if let Some(&c) = group.children().first() {
+                        c
+                    } else {
+                        return;
+                    };
+                    self.selected_sticker_nav = StickerTreeSelection::GroupChild(group, first);
+                }
+            }
+        }
+    }
+
+    /// Selects a sub-category child under an expandable `Stickers` tab group.
+    pub fn select_sticker_child(&mut self, group: StickerTreeGroup, child: StickerTreeChild) {
+        if group.children().contains(&child) {
+            self.expanded_sticker_groups[group as usize] = true;
+            self.selected_sticker_nav = StickerTreeSelection::GroupChild(group, child);
         }
     }
 
@@ -2395,6 +2458,132 @@ impl EditorWorkspaceState {
         let before = self.generated_audio_history.len();
         self.generated_audio_history.retain(|e| e.id != id);
         self.generated_audio_history.len() < before
+    }
+
+    /// Toggles `★` favorite state for a Sticker/Shape/GIPHY item ID (`Stickers > Yours > Favorites`).
+    pub fn toggle_favorite_sticker(&mut self, sticker_id: &str) -> bool {
+        Self::toggle_favorite_id(&mut self.favorite_sticker_ids, sticker_id)
+    }
+
+    #[must_use]
+    pub fn is_sticker_favorite(&self, sticker_id: &str) -> bool {
+        self.favorite_sticker_ids.contains(sticker_id)
+    }
+
+    /// Marks a Sticker/Shape/GIPHY item as locally cached (`[⬇]` -> `[+]`).
+    pub fn mark_sticker_downloaded(&mut self, sticker_id: &str) {
+        self.downloaded_sticker_ids.insert(sticker_id.to_owned());
+    }
+
+    #[must_use]
+    pub fn is_sticker_downloaded(&self, sticker_id: &str) -> bool {
+        self.downloaded_sticker_ids.contains(sticker_id)
+    }
+
+    /// Records an AI-generated sticker entry inside `Stickers > Stickers > AI generated`.
+    pub fn add_generated_sticker_entry(
+        &mut self,
+        prompt: String,
+        title: String,
+        style: AiStickerStyle,
+        png_path: String,
+        created_label: String,
+    ) -> String {
+        let idx = self.next_generated_sticker_id;
+        self.next_generated_sticker_id += 1;
+        let id = format!("ai_stk_{idx}");
+        self.generated_stickers.insert(
+            0,
+            GeneratedStickerEntry {
+                id: id.clone(),
+                prompt,
+                title,
+                style,
+                png_path,
+                created_label,
+            },
+        );
+        id
+    }
+
+    /// Removes an AI-generated sticker entry by `id`.
+    pub fn remove_generated_sticker_entry(&mut self, id: &str) -> bool {
+        let before = self.generated_stickers.len();
+        self.generated_stickers.retain(|e| e.id != id);
+        self.generated_stickers.len() < before
+    }
+
+    /// Places a Sticker/Shape/GIPHY PNG onto the lowest free overlay track (`track_index >= 1`)
+    /// at `start_secs`, with undo history, centered overlay scale, and player focus.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_sticker_overlay_clip(
+        &mut self,
+        path: String,
+        file_name: String,
+        duration_secs: f64,
+        width: u32,
+        height: u32,
+        start_secs: f64,
+        saved_hms: String,
+    ) -> Option<(u64, u64)> {
+        let dur = duration_secs.max(1.0);
+        let placed_start = start_secs.max(0.0);
+        let mid = self.add_imported_media(
+            path,
+            file_name,
+            MediaAssetKind::Photo,
+            dur,
+            width,
+            height,
+            30.0,
+            saved_hms.clone(),
+        );
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+
+        let max_existing = self.overlay_track_count().max(1);
+        let mut target_track = max_existing + 1;
+        for track_idx in 1..=max_existing {
+            if !self.is_track_locked(track_idx)
+                && !self.has_overlap_on_track(track_idx, placed_start, dur, None)
+            {
+                target_track = track_idx;
+                break;
+            }
+        }
+        if self.overlay_tracks.len() < target_track {
+            self.overlay_tracks
+                .resize(target_track, OverlayTrackHeaderState::default());
+        }
+
+        let clip_id = self.next_timeline_clip_id;
+        self.next_timeline_clip_id += 1;
+        let mut transform = capcut_core::editor::VideoTransform::default();
+        transform.scale_x = 38.0;
+        transform.scale_y = 38.0;
+
+        self.timeline_clips.push(TimelineClip {
+            id: clip_id,
+            media_id: mid,
+            track_index: target_track,
+            start_secs: placed_start,
+            trim_in_secs: 0.0,
+            trim_out_secs: dur,
+            transform,
+            transform_keyframes: capcut_core::editor::TransformKeyframes::default(),
+            blend: capcut_core::editor::VideoBlendSettings::default(),
+            volume_db: 0.0,
+            disabled: false,
+            quick_tools: crate::clip::ClipQuickTools::default(),
+            meta: crate::clip::ClipExtendedMeta::default(),
+        });
+        self.sync_overlay_tracks();
+        self.select_single_timeline_clip(clip_id);
+        self.is_playing = false;
+        self.video_inspector_tab = VideoInspectorTab::Video;
+        self.video_sub_tab = VideoBasicSubTab::Basic;
+        self.auto_saved_time = Some(saved_hms);
+        Some((mid, clip_id))
     }
 
     /// Evaluates active timeline clips with audible sound for CapCut 10.0 `Audio > Copyright > Check`.
