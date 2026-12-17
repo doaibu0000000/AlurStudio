@@ -224,6 +224,16 @@ pub(super) fn show_caption_inspector_panel(
                 cleartype_text,
                 panel_bg,
             ),
+            3 => super::text_to_speech_ui::show_caption_tts_tab(
+                ui,
+                body_rect,
+                state,
+                ui_state,
+                cleartype_text,
+                panel_bg,
+                now,
+                true,
+            ),
             other => {
                 let title = tabs.get(other).copied().unwrap_or("Text");
                 cleartype_text.paint_center_w(
@@ -275,6 +285,16 @@ pub(super) fn show_caption_inspector_panel(
                 state,
                 cleartype_text,
                 panel_bg,
+                false,
+            ),
+            3 => super::text_to_speech_ui::show_caption_tts_tab(
+                ui,
+                body_rect,
+                state,
+                ui_state,
+                cleartype_text,
+                panel_bg,
+                now,
                 false,
             ),
             other => {
