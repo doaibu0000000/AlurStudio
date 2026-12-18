@@ -872,11 +872,54 @@ pub(super) fn paint_player_active_filter_overlay(
                 StrokeKind::Inside,
             );
         }
-        _ => {
+        FilterColorGradeKind::TealFilm | FilterColorGradeKind::CoolMint => {
+            // Split-tone teal shadow wash + airy cool sky highlight band
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(tr, tg, tb, (tint_a / 2).max(10)),
+            );
+            let bottom_shadow = Rect::from_min_max(
+                Pos2::new(base_rect.min.x, base_rect.min.y + base_rect.height() * 0.58),
+                base_rect.max,
+            );
+            canvas_painter.rect_filled(
+                bottom_shadow,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(18, 56, 62, (tint_a / 2).max(10)),
+            );
+        }
+        FilterColorGradeKind::VibrantPop => {
             canvas_painter.rect_filled(
                 base_rect,
                 CornerRadius::ZERO,
                 Color32::from_rgba_unmultiplied(tr, tg, tb, tint_a),
+            );
+            canvas_painter.circle_filled(
+                base_rect.center(),
+                base_rect.width().min(base_rect.height()) * 0.34,
+                Color32::from_rgba_unmultiplied(255, 240, 210, (tint_a / 3).max(6)),
+            );
+        }
+        FilterColorGradeKind::Early2000s | FilterColorGradeKind::FlashStudio => {
+            canvas_painter.rect_filled(
+                base_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(tr, tg, tb, (tint_a / 2).max(10)),
+            );
+            canvas_painter.circle_filled(
+                Pos2::new(
+                    base_rect.center().x - base_rect.width() * 0.14,
+                    base_rect.center().y - base_rect.height() * 0.12,
+                ),
+                base_rect.width().min(base_rect.height()) * 0.30,
+                Color32::from_rgba_unmultiplied(255, 244, 250, (tint_a / 2).max(10)),
+            );
+            canvas_painter.rect_stroke(
+                base_rect.shrink(1.0),
+                CornerRadius::ZERO,
+                Stroke::new(3.0, Color32::from_rgba_unmultiplied(20, 22, 34, (edge_a / 2).max(10))),
+                StrokeKind::Inside,
             );
         }
     }

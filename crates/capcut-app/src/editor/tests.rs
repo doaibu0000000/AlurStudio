@@ -20316,6 +20316,19 @@ fn capcut_10_filters_live_player_color_grade_renders_work() {
     });
     assert!(out_removed.shapes.is_empty());
     out_removed.textures_delta.clear();
+
+    // Switching grade presets updates Player overlay cleanly across TealFilm & Early2000s.
+    let (_cid2, _) = st.apply_filter_to_timeline("flt_latte_flash", 0.0, "12:00:03".to_owned()).unwrap();
+    let mut raw_flash = egui::RawInput::default();
+    raw_flash.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0)));
+    let mut out_flash = ctx.run_ui(raw_flash, |ui| {
+        let p = ui.painter().with_clip_rect(base_rect);
+        super::filters_panel_ui::paint_player_active_filter_overlay(
+            ui, &p, base_rect, 0.5, &st, &mut ct,
+        );
+    });
+    assert!(out_flash.shapes.len() >= 3);
+    out_flash.textures_delta.clear();
 }
 
 #[test]
