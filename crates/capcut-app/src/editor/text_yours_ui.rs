@@ -1965,13 +1965,13 @@ pub(super) fn paint_panel_search_box(
     uv: Rect,
     id_salt: &'static str,
 ) {
-    // CapCut 10.0 catalog search input: #1D1D20 dark fill, 1px #323236 border, crisp icon & placeholder.
-    let search_bg = Color32::from_rgb(0x1D, 0x1D, 0x20);
+    // CapCut 10.0 catalog search input: #1B1B1E dark fill, 1px #303034 border, crisp icon & placeholder.
+    let search_bg = Color32::from_rgb(0x1B, 0x1B, 0x1E);
     ui.painter().rect(
         search_r,
         CornerRadius::same(4),
         search_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x32, 0x32, 0x36)),
+        Stroke::new(1.0, Color32::from_rgb(0x30, 0x30, 0x34)),
         StrokeKind::Inside,
     );
     ui.painter().image(
@@ -1981,7 +1981,7 @@ pub(super) fn paint_panel_search_box(
             Vec2::splat(13.0),
         ),
         uv,
-        Color32::from_rgb(0x6E, 0x6E, 0x74),
+        Color32::from_rgb(0x62, 0x62, 0x68),
     );
     let is_empty = query.is_empty();
     let clear_r = Rect::from_min_size(
@@ -1994,7 +1994,7 @@ pub(super) fn paint_panel_search_box(
         clear_r.min.x - 2.0
     };
     if is_empty {
-        let hint_col = Color32::from_rgb(0x7A, 0x7A, 0x80);
+        let hint_col = Color32::from_rgb(0x76, 0x76, 0x7C);
         let hint_max_w = (edit_max_x - (search_r.min.x + 24.0)).max(24.0);
         let hint_disp = fit_label_ellipsis(
             ui,
