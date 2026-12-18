@@ -10,8 +10,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, EffectItemSpec, EffectsCatalogKind, all_effect_presets,
-    filter_effects_catalog,
+    EditorWorkspaceState, EffectItemSpec, EffectVisualMotif, EffectsCatalogKind,
+    all_effect_presets, filter_effects_catalog,
 };
 
 use crate::app::rgb;
@@ -1072,18 +1072,7 @@ pub(super) fn paint_player_active_fx_overlay(
 
     for label in &active_labels {
         if let Some(spec) = all_effect_presets().find(|s| s.title == label) {
-            let [ar, ag, ab] = spec.accent_rgb;
-            canvas_painter.rect_filled(
-                base_rect,
-                CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(ar, ag, ab, 24),
-            );
-            canvas_painter.rect_stroke(
-                base_rect.shrink(2.0),
-                CornerRadius::same(2),
-                Stroke::new(1.5, Color32::from_rgba_unmultiplied(ar, ag, ab, 115)),
-                StrokeKind::Inside,
-            );
+            paint_player_effect_motif(canvas_painter, base_rect, playhead_secs, spec);
         }
     }
 
@@ -1109,4 +1098,117 @@ pub(super) fn paint_player_active_fx_overlay(
         fg,
         pill_bg,
     );
+}
+
+/// Paints motif-specific live viewport shader/overlay feedback for an active Timeline effect.
+fn paint_player_effect_motif(
+    painter: &egui::Painter,
+    rect: Rect,
+    playhead_secs: f64,
+    spec: &EffectItemSpec,
+) {
+    let [ar, ag, ab] = spec.accent_rgb;
+    let c = rect.center();
+    let w = rect.width();
+    let h = rect.height();
+    let pulse = ((playhead_secs * 2.5).sin() as f32) * 0.5 + 0.5;
+
+    painter.rect_filled(
+        rect,
+        CornerRadius::ZERO,
+        Color32::from_rgba_unmultiplied(ar, ag, ab, 20),
+    );
+    painter.rect_stroke(
+        rect.shrink(1.5),
+        CornerRadius::same(2),
+        Stroke::new(1.4, Color32::from_rgba_unmultiplied(ar, ag, ab, 110)),
+        StrokeKind::Inside,
+    );
+
+    match spec.motif {
+        EffectVisualMotif::GlitchTapePortrait
+        | EffectVisualMotif::RainbowErrorGlitch
+        | EffectVisualMotif::GlitchScanlines
+        | EffectVisualMotif::HallucinationSplit => {
+            let cyan_edge = Color32::from_rgba_unmultiplied(0, 224, 240, 115);
+            let mag_edge = Color32::from_rgba_unmultiplied(244, 68, 148, 115);
+            painter.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(2.2, cyan_edge));
+            painter.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(2.2, mag_edge));
+            for i in 0..4 {
+                let fy = rect.min.y + h * (0.20 + (i as f32) * 0.19);
+                let bw = w * (0.35 + ((i % 2) as f32) * 0.25);
+                let bx = rect.min.x + w * ((i as f32) * 0.14);
+                let band_col = if matches!(spec.motif, EffectVisualMotif::RainbowErrorGlitch) && i >= 2 {
+                    Color32::from_rgba_unmultiplied(88, 255, 96, 84)
+                } else {
+                    Color32::from_rgba_unmultiplied(ar, ag, ab, 68)
+                };
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw, 3.0)),
+                    CornerRadius::same(1),
+                    band_col,
+                );
+            }
+        }
+        EffectVisualMotif::DotGridHalftone | EffectVisualMotif::ComicHalftone => {
+            let dot_col = Color32::from_rgba_unmultiplied(ar, ag, ab, 72);
+            for gx in [-0.42, -0.34, 0.34, 0.42] {
+                for gy in [-0.36, -0.24, 0.24, 0.36] {
+                    painter.circle_filled(
+                        Pos2::new(c.x + w * gx, c.y + h * gy),
+                        2.6,
+                        dot_col,
+                    );
+                }
+            }
+        }
+        EffectVisualMotif::GoldSparks
+        | EffectVisualMotif::NeonSparkle
+        | EffectVisualMotif::SuperpowersEnergy => {
+            let spark_a = (130.0 + pulse * 95.0) as u8;
+            let sp_col = Color32::from_rgba_unmultiplied(ar, ag, ab, spark_a);
+            for (sx, sy, sr) in [
+                (-0.36, -0.28, 3.0),
+                (0.35, -0.30, 3.4),
+                (-0.30, 0.28, 2.6),
+                (0.38, 0.26, 3.2),
+            ] {
+                let p = Pos2::new(c.x + w * sx, c.y + h * sy);
+                painter.circle_filled(p, sr * 2.1, Color32::from_rgba_unmultiplied(ar, ag, ab, 42));
+                painter.circle_filled(p, sr, sp_col);
+            }
+        }
+        EffectVisualMotif::EarthZoom
+        | EffectVisualMotif::Zoom3d
+        | EffectVisualMotif::AutoVelocity => {
+            let rad = w.min(h) * (0.34 + pulse * 0.04);
+            painter.circle_stroke(
+                c,
+                rad,
+                Stroke::new(1.2, Color32::from_rgba_unmultiplied(ar, ag, ab, 76)),
+            );
+            for (dx0, dy0, dx1, dy1) in [(-0.46, -0.42, -0.30, -0.26), (0.46, 0.42, 0.30, 0.26)] {
+                painter.line_segment(
+                    [Pos2::new(c.x + w * dx0, c.y + h * dy0), Pos2::new(c.x + w * dx1, c.y + h * dy1)],
+                    Stroke::new(1.4, Color32::from_rgba_unmultiplied(ar, ag, ab, 108)),
+                );
+            }
+        }
+        EffectVisualMotif::PinkBandSplit
+        | EffectVisualMotif::ClockCloneSplit
+        | EffectVisualMotif::RecolorSlash => {
+            painter.rect_filled(
+                Rect::from_center_size(c, Vec2::new(w, 6.0)),
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(ar, ag, ab, 76),
+            );
+        }
+        _ => {
+            painter.circle_stroke(
+                c,
+                w.min(h) * 0.38,
+                Stroke::new(1.4, Color32::from_rgba_unmultiplied(ar, ag, ab, 58)),
+            );
+        }
+    }
 }
