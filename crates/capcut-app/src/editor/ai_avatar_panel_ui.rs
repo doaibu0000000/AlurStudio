@@ -333,8 +333,8 @@ fn paint_ai_primary_cta(
         cta_r.center(),
         label,
         11.0,
-        CtWeight::Medium,
-        Color32::from_rgb(0x0B, 0x16, 0x18),
+        CtWeight::SemiBold,
+        Color32::WHITE,
         cyan,
     );
     resp.clicked()
@@ -566,15 +566,16 @@ fn show_fashion_model_view(
             av_panel.fashion_preset_id = spec.id.to_owned();
         }
         let [br, bg_c, bb] = spec.backdrop_rgb;
-        let [or, og, ob] = spec.outfit_rgb;
-        ui.painter().rect_filled(cr, CornerRadius::same(7), Color32::from_rgb(br, bg_c, bb));
-
-        let cx = cr.center().x;
-        ui.painter().circle_filled(Pos2::new(cx, cr.min.y + 22.0), 8.0, Color32::from_rgb(232, 200, 178));
+        super::ai_avatar_thumbs::paint_ai_avatar_raster_thumbnail(
+            ui,
+            cr,
+            &::timeline::AI_AVATAR_PRESETS[idx % ::timeline::AI_AVATAR_PRESETS.len()],
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        );
         ui.painter().rect_filled(
-            Rect::from_center_size(Pos2::new(cx, cr.min.y + 42.0), Vec2::new(22.0, 26.0)),
-            CornerRadius::same(4),
-            Color32::from_rgb(or, og, ob),
+            cr,
+            CornerRadius::same(7),
+            Color32::from_rgba_unmultiplied(br, bg_c, bb, 38),
         );
 
         let footer_bg = Color32::from_rgba_unmultiplied(12, 14, 18, 195);
