@@ -562,6 +562,30 @@ pub(super) fn paint_left_tree_scrollbar(
         .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
 }
 
+/// Shared purple-gold square starburst icon rendered beside `New Year` across CapCut tree panels.
+pub(super) fn paint_fireworks_badge(painter: &egui::Painter, center: Pos2) {
+    let badge = Rect::from_center_size(center, Vec2::splat(12.0));
+    painter.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(104, 44, 126));
+    painter.rect_stroke(
+        badge,
+        CornerRadius::same(3),
+        Stroke::new(0.7, Color32::from_rgb(148, 72, 168)),
+        StrokeKind::Inside,
+    );
+    let gold = Color32::from_rgb(248, 194, 78);
+    let rose = Color32::from_rgb(242, 122, 156);
+    for angle_deg in [0.0_f32, 45.0, 90.0, 135.0] {
+        let rad = angle_deg.to_radians();
+        let dx = rad.cos() * 4.0;
+        let dy = rad.sin() * 4.0;
+        painter.line_segment(
+            [Pos2::new(center.x - dx, center.y - dy), Pos2::new(center.x + dx, center.y + dy)],
+            Stroke::new(1.0, if angle_deg as i32 % 90 == 0 { gold } else { rose }),
+        );
+    }
+    painter.circle_filled(center, 1.5, Color32::from_rgb(255, 236, 152));
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_text_effect_gallery_grid(
     ui: &mut egui::Ui,
