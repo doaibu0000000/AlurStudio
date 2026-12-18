@@ -24,7 +24,8 @@ use super::text_yours_ui::{
     fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_fireworks_badge,
-    paint_panel_search_box, paint_vertical_scroll_fade, update_grid_scroll, CatalogProBadgeStyle,
+    paint_panel_search_box, paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll,
+    CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -287,7 +288,7 @@ pub(super) fn show_effects_left_tree(
                         cbg,
                     );
                     if matches!(accent, EffectsCategoryAccent::SparklePrefix) {
-                        paint_effects_sparkle_prefix(
+                        paint_sparkle_icon(
                             ui.painter(),
                             Pos2::new(child_rect.min.x + 12.5, cy),
                         );
@@ -342,25 +343,6 @@ pub(super) fn show_effects_left_tree(
                 .rect_filled(sb, CornerRadius::same(3), Color32::from_rgb(0x6C, 0x6C, 0x72));
         }
     });
-}
-
-/// Golden double-star sparkle prefix rendered left of `Magic cutout`.
-fn paint_effects_sparkle_prefix(painter: &egui::Painter, center: Pos2) {
-    let gold = Color32::from_rgb(248, 198, 66);
-    let soft_gold = Color32::from_rgb(255, 224, 128);
-    let main_pts = vec![
-        Pos2::new(center.x + 1.0, center.y - 4.8),
-        Pos2::new(center.x + 2.3, center.y - 1.2),
-        Pos2::new(center.x + 5.6, center.y),
-        Pos2::new(center.x + 2.3, center.y + 1.2),
-        Pos2::new(center.x + 1.0, center.y + 4.8),
-        Pos2::new(center.x - 0.3, center.y + 1.2),
-        Pos2::new(center.x - 3.6, center.y),
-        Pos2::new(center.x - 0.3, center.y - 1.2),
-    ];
-    painter.add(egui::Shape::convex_polygon(main_pts, gold, Stroke::NONE));
-    painter.circle_filled(Pos2::new(center.x - 3.2, center.y - 3.0), 1.3, soft_gold);
-    painter.circle_filled(Pos2::new(center.x - 3.0, center.y + 3.2), 1.0, gold);
 }
 
 /// Top-level content dispatcher for CapCut 10.0 Panel 1 `Effects` tab.

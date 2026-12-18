@@ -586,6 +586,25 @@ pub(super) fn paint_fireworks_badge(painter: &egui::Painter, center: Pos2) {
     painter.circle_filled(center, 1.5, Color32::from_rgb(255, 236, 152));
 }
 
+/// Shared golden four-point double sparkle icon (`✨`) across CapCut tree categories.
+pub(super) fn paint_sparkle_icon(painter: &egui::Painter, center: Pos2) {
+    let gold = Color32::from_rgb(248, 198, 66);
+    let soft_gold = Color32::from_rgb(255, 224, 128);
+    let main_pts = vec![
+        Pos2::new(center.x + 1.0, center.y - 4.8),
+        Pos2::new(center.x + 2.3, center.y - 1.2),
+        Pos2::new(center.x + 5.6, center.y),
+        Pos2::new(center.x + 2.3, center.y + 1.2),
+        Pos2::new(center.x + 1.0, center.y + 4.8),
+        Pos2::new(center.x - 0.3, center.y + 1.2),
+        Pos2::new(center.x - 3.6, center.y),
+        Pos2::new(center.x - 0.3, center.y - 1.2),
+    ];
+    painter.add(egui::Shape::convex_polygon(main_pts, gold, Stroke::NONE));
+    painter.circle_filled(Pos2::new(center.x - 3.2, center.y - 3.0), 1.3, soft_gold);
+    painter.circle_filled(Pos2::new(center.x - 3.0, center.y + 3.2), 1.0, gold);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_text_effect_gallery_grid(
     ui: &mut egui::Ui,
