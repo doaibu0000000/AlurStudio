@@ -2,10 +2,11 @@
 //! Left navigation tree (`Favorites`, `Video effects` [28 categories], `Body effects` [17 categories])
 //! and right-hand view dispatcher.
 
-use capcut_core::editor::{EditorPalette, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection};
+use capcut_core::editor::{
+    EditorPalette, EffectPanelMetrics, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
+};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Vec2,
+    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
     EditorWorkspaceState, EffectItemSpec, EffectVisualMotif, EffectsCatalogKind,
@@ -62,7 +63,9 @@ pub(super) fn show_effects_left_tree(
             tree_row_count += g.children().len();
         }
     }
-    let tree_content_h = 15.0 + (tree_row_count as f32) * 32.0 + 8.0;
+    let tree_content_h = EffectPanelMetrics::TREE_TOP_PADDING
+        + (tree_row_count as f32) * EffectPanelMetrics::TREE_ROW_PITCH
+        + 8.0;
     let tree_max_scroll = (tree_content_h - tree_rect.height()).max(0.0);
     if ui.input(|i| i.pointer.hover_pos().is_some_and(|p| tree_rect.contains(p))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -76,13 +79,18 @@ pub(super) fn show_effects_left_tree(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 15.0 - ui_state.effects_tree_scroll_y).round();
+        let mut y = (tree_rect.min.y + EffectPanelMetrics::TREE_TOP_PADDING
+            - ui_state.effects_tree_scroll_y)
+            .round();
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
 
         for &group in EffectsTreeGroup::ALL {
             let expanded = state.is_effects_group_expanded(group);
-            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+            let group_rect = Rect::from_min_size(
+                Pos2::new(row_x, y),
+                Vec2::new(row_w, EffectPanelMetrics::TREE_ROW_HEIGHT),
+            );
             let hit = group_rect.intersect(tree_rect);
             let resp = if hit.is_positive() {
                 ui.interact(
@@ -127,7 +135,7 @@ pub(super) fn show_effects_left_tree(
                 ui,
                 cleartype_text,
                 group.label(),
-                11.0,
+                EffectPanelMetrics::TREE_FONT_SIZE,
                 weight,
                 text_fg,
                 group_bg,
@@ -137,7 +145,7 @@ pub(super) fn show_effects_left_tree(
                 ui,
                 Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
                 &disp_lbl,
-                11.0,
+                EffectPanelMetrics::TREE_FONT_SIZE,
                 weight,
                 text_fg,
                 group_bg,
@@ -156,12 +164,14 @@ pub(super) fn show_effects_left_tree(
                 );
             }
 
-            y += 32.0;
+            y += EffectPanelMetrics::TREE_ROW_PITCH;
 
             if expanded {
                 for &child in group.children() {
-                    let child_rect =
-                        Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                    let child_rect = Rect::from_min_size(
+                        Pos2::new(row_x, y),
+                        Vec2::new(row_w, EffectPanelMetrics::TREE_ROW_HEIGHT),
+                    );
                     let chit = child_rect.intersect(tree_rect);
                     let cresp = if chit.is_positive() {
                         ui.interact(
@@ -184,15 +194,7 @@ pub(super) fn show_effects_left_tree(
                     if cresp.clicked() {
                         state.select_effects_child(group, child);
                     }
-                    let cbg = if selected {
-                        let c = if cresp.hovered() {
-                            Color32::from_rgb(0x45, 0x45, 0x48)
-                        } else {
-                            rgb(EditorPalette::TREE_ACTIVE_BG)
-                        };
-                        ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
-                        c
-                    } else if cresp.hovered() {
+                    let cbg = if cresp.hovered() {
                         let c = Color32::from_rgb(0x2E, 0x2E, 0x32);
                         ui.painter().rect_filled(child_rect, CornerRadius::same(4), c);
                         c
@@ -202,7 +204,7 @@ pub(super) fn show_effects_left_tree(
                     let cfg = if selected {
                         rgb(EditorPalette::BRAND_CYAN)
                     } else {
-                        rgb(EditorPalette::TEXT_SECONDARY)
+                        rgb(EditorPalette::TEXT_PRIMARY)
                     };
                     let cweight = if selected {
                         CtWeight::Medium
@@ -216,18 +218,25 @@ pub(super) fn show_effects_left_tree(
                         ui,
                         cleartype_text,
                         child.label(),
-                        11.0,
+                        EffectPanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
                         cmax_w,
                     );
-                    let txt_w = cleartype_text.measure_width(ui, &cdisp, 11.0, cweight, cfg, cbg);
+                    let txt_w = cleartype_text.measure_width(
+                        ui,
+                        &cdisp,
+                        EffectPanelMetrics::TREE_FONT_SIZE,
+                        cweight,
+                        cfg,
+                        cbg,
+                    );
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
                         &cdisp,
-                        11.0,
+                        EffectPanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
@@ -236,32 +245,13 @@ pub(super) fn show_effects_left_tree(
                         let badge_x = (child_rect.min.x + 8.0 + txt_w + 6.0)
                             .min(child_rect.max.x - 12.0);
                         let cy = child_rect.center().y.round();
-                        if child == EffectsTreeChild::VideoNew {
-                            let nr = Rect::from_center_size(
-                                Pos2::new(badge_x + 4.0, cy),
-                                Vec2::new(16.0, 9.0),
-                            );
-                            ui.painter().rect_filled(
-                                nr,
-                                CornerRadius::same(2),
-                                Color32::from_rgb(r, g, b),
-                            );
-                            ui.painter().text(
-                                nr.center(),
-                                Align2::CENTER_CENTER,
-                                "NEW",
-                                FontId::new(6.0, FontFamily::Proportional),
-                                Color32::from_rgb(0x0B, 0x18, 0x1A),
-                            );
-                        } else {
-                            ui.painter().circle_filled(
-                                Pos2::new(badge_x, cy),
-                                3.2,
-                                Color32::from_rgb(r, g, b),
-                            );
-                        }
+                        ui.painter().circle_filled(
+                            Pos2::new(badge_x, cy),
+                            3.2,
+                            Color32::from_rgb(r, g, b),
+                        );
                     }
-                    y += 32.0;
+                    y += EffectPanelMetrics::TREE_ROW_PITCH;
                 }
             }
         }
