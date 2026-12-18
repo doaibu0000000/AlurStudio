@@ -103,6 +103,23 @@ pub(super) fn rasterize_effect_thumb_rgba(spec: &EffectItemSpec, size: usize) ->
         | EffectVisualMotif::RetroMotion => {
             paint_retro_film_frame_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
         }
+        EffectVisualMotif::EarthZoom | EffectVisualMotif::Zoom3d => {
+            paint_zoom_depth_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        EffectVisualMotif::AutoVelocity => {
+            paint_auto_velocity_motion_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        EffectVisualMotif::PinkBandSplit
+        | EffectVisualMotif::ClockCloneSplit
+        | EffectVisualMotif::RecolorSlash => {
+            paint_split_screen_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
+        }
+        EffectVisualMotif::GlitchScanlines => {
+            paint_glitch_scanlines_portrait(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        EffectVisualMotif::ComicHalftone => {
+            paint_comic_halftone_pop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
         _ => {
             paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
@@ -360,6 +377,82 @@ fn paint_retro_film_frame_scene(
     if matches!(motif, EffectVisualMotif::WarmFilmGrain) {
         c.apply_subtle_film_grain(5);
     }
+}
+
+fn paint_zoom_depth_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([22, 34, 62], bg_rgb, [16, 24, 46], [54, 72, 108]);
+    c.blend_radial_glow(0.50, 0.44, 0.52, accent_rgb, 0.58);
+    for rad_deg in [0.0_f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+        let rad = rad_deg.to_radians();
+        c.blend_segment(
+            0.50 + rad.cos() * 0.22,
+            0.46 + rad.sin() * 0.22,
+            0.50 + rad.cos() * 0.46,
+            0.46 + rad.sin() * 0.46,
+            0.010,
+            accent_rgb,
+            0.52,
+        );
+    }
+    c.blend_ellipse(0.50, 0.46, 0.22, 0.22, 0.05, [218, 228, 244], 0.36);
+    c.blend_ellipse(0.48, 0.86, 0.30, 0.24, 0.05, [24, 28, 40], 0.92);
+    c.blend_ellipse(0.48, 0.44, 0.13, 0.17, 0.04, [224, 192, 174], 0.96);
+}
+
+fn paint_auto_velocity_motion_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient(bg_rgb, [34, 44, 58], [28, 32, 42], [20, 26, 36]);
+    c.blend_radial_glow(0.52, 0.46, 0.46, accent_rgb, 0.44);
+    for (y0, y1) in [(0.24, 0.18), (0.48, 0.40), (0.72, 0.64)] {
+        c.blend_segment(0.08, y0, 0.92, y1, 0.014, accent_rgb, 0.78);
+    }
+    c.blend_ellipse(0.50, 0.86, 0.30, 0.26, 0.05, [30, 32, 40], 0.92);
+    c.blend_ellipse(0.50, 0.44, 0.13, 0.17, 0.04, [220, 186, 168], 0.94);
+}
+
+fn paint_split_screen_scene(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+    motif: EffectVisualMotif,
+) {
+    c.fill_bilinear_gradient(bg_rgb, accent_rgb, [44, 56, 72], bg_rgb);
+    c.blend_ellipse(0.48, 0.88, 0.32, 0.28, 0.05, [28, 32, 42], 0.94);
+    c.blend_ellipse(0.48, 0.42, 0.14, 0.18, 0.04, [224, 188, 170], 0.95);
+    match motif {
+        EffectVisualMotif::PinkBandSplit => {
+            c.fill_norm_rect(0.0, 0.41, 1.0, 0.57, accent_rgb, 0.74);
+        }
+        EffectVisualMotif::ClockCloneSplit => {
+            c.blend_ellipse(0.32, 0.44, 0.11, 0.15, 0.04, [224, 188, 170], 0.48);
+            c.blend_segment(0.50, 0.06, 0.50, 0.94, 0.010, accent_rgb, 0.86);
+        }
+        _ => {
+            c.blend_segment(0.14, 0.10, 0.86, 0.90, 0.016, accent_rgb, 0.90);
+        }
+    }
+}
+
+fn paint_glitch_scanlines_portrait(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([24, 28, 44], bg_rgb, [18, 22, 36], [36, 30, 52]);
+    c.blend_ellipse(0.48, 0.88, 0.32, 0.28, 0.04, [26, 28, 42], 0.94);
+    c.blend_ellipse(0.48, 0.42, 0.14, 0.18, 0.04, [218, 186, 172], 0.95);
+    for (y0, x0, x1, col) in [
+        (0.24, 0.12, 0.84, [246, 72, 128]),
+        (0.40, 0.18, 0.90, accent_rgb),
+        (0.58, 0.08, 0.76, [246, 72, 128]),
+        (0.74, 0.22, 0.88, accent_rgb),
+    ] {
+        c.fill_norm_rect(x0, y0, x1, y0 + 0.045, col, 0.68);
+    }
+    c.apply_rgb_edge_split(4, 0.55);
+}
+
+fn paint_comic_halftone_pop(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([94, 62, 142], bg_rgb, accent_rgb, [118, 74, 152]);
+    c.blend_radial_glow(0.48, 0.42, 0.44, accent_rgb, 0.52);
+    c.blend_ellipse(0.48, 0.88, 0.34, 0.30, 0.02, [28, 24, 46], 0.96);
+    c.blend_ellipse(0.48, 0.42, 0.15, 0.19, 0.02, [242, 206, 174], 0.98);
+    c.apply_halftone_dot_grid(8.2, 2.2, accent_rgb, 0.34);
 }
 
 fn paint_base_studio_backdrop(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
