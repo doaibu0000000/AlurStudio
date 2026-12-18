@@ -24,8 +24,8 @@ use super::text_yours_ui::{
     fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_fireworks_badge,
-    paint_panel_search_box, paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll,
-    CatalogProBadgeStyle,
+    paint_inspector_active_strip_frame, paint_inspector_close_x_button, paint_panel_search_box,
+    paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll, CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -1193,32 +1193,9 @@ pub(crate) fn render_active_effects_inspector_strip(
         return body_rect;
     }
 
-    let card_r = Rect::from_min_size(
-        Pos2::new((body_rect.min.x + 12.0).round(), (body_rect.min.y + 8.0).round()),
-        Vec2::new((body_rect.width() - 24.0).max(80.0).round(), 36.0),
-    );
-    let card_bg = Color32::from_rgb(0x2E, 0x2E, 0x32);
-    ui.painter().rect(
-        card_r,
-        CornerRadius::same(6),
-        card_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)),
-        StrokeKind::Inside,
-    );
-
-    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    let (card_r, _card_bg, tag_w) =
+        paint_inspector_active_strip_frame(ui, cleartype_text, body_rect, 36.0, "Effects", None);
     let row_y = card_r.center().y.round();
-    let tag_txt = "Effects";
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new(card_r.min.x + 10.0, row_y),
-        tag_txt,
-        10.5,
-        CtWeight::SemiBold,
-        cyan,
-        card_bg,
-    );
-    let tag_w = cleartype_text.measure_width(ui, tag_txt, 10.5, CtWeight::SemiBold, cyan, card_bg);
 
     let mut px = (card_r.min.x + 10.0 + tag_w + 8.0).round();
     let max_x = card_r.max.x - 8.0;
@@ -1265,27 +1242,12 @@ pub(crate) fn render_active_effects_inspector_strip(
             Pos2::new((pill_r.max.x - 16.0).round(), (row_y - 7.0).round()),
             Vec2::splat(14.0),
         );
-        let rm_resp = ui.interact(
+        let rm_resp = paint_inspector_close_x_button(
+            ui,
             rm_r,
             egui::Id::NULL.with(("ed_insp_fx_remove", idx)),
-            Sense::click(),
-        );
-        if rm_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        }
-        let rm_col = if rm_resp.hovered() {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(0xA6, 0xA6, 0xB0)
-        };
-        let rc = rm_r.center();
-        ui.painter().line_segment(
-            [Pos2::new(rc.x - 2.5, rc.y - 2.5), Pos2::new(rc.x + 2.5, rc.y + 2.5)],
-            Stroke::new(1.2, rm_col),
-        );
-        ui.painter().line_segment(
-            [Pos2::new(rc.x + 2.5, rc.y - 2.5), Pos2::new(rc.x - 2.5, rc.y + 2.5)],
-            Stroke::new(1.2, rm_col),
+            2.5,
+            1.2,
         );
         if rm_resp.clicked() {
             remove_title = Some(title.clone());
