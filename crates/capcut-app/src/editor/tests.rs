@@ -24467,3 +24467,44 @@ fn capcut_10_text_animation_capcut_10_full_parity_e2e() {
     let anim_frame = evaluate_text_animation(0.0, 3.0, 0.25, &eff_after);
     assert!(anim_frame.alpha_mul < 0.99);
 }
+
+#[test]
+fn capcut_10_text_animation_hairline_vip_glitch_glitter_and_out_loop_work() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAnimHeroParity", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).expect("text clip");
+    st.text_inspector_tab = 1; // `Animation`
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(900.0, 48.0), Vec2::new(360.0, 560.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.1),
+            ..Default::default()
+        },
+        |ui| caption_inspector_ui::show_caption_inspector_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out.textures_delta.clear();
+
+    let vip_id = icons.proj_vip_diamond.id();
+    let mut vip_count = 0usize;
+    let mut glitch_texts = 0usize;
+    for clipped in &out.shapes {
+        match &clipped.shape {
+            egui::epaint::Shape::Mesh(mesh) if mesh.texture_id == vip_id => vip_count += 1,
+            egui::epaint::Shape::Text(text) if text.galley.text() == "ABC 123" => glitch_texts += 1,
+            _ => {}
+        }
+    }
+    assert!(vip_count >= 5, "expected Pro cards to paint proj_vip_diamond gems, got {vip_count}");
+    assert!(glitch_texts >= 2, "expected sheared Glitch Block dual-split labels, got {glitch_texts}");
+
+    let out_fade = ::timeline::find_text_animation("out_fade_out").expect("out_fade_out");
+    let loop_spark = ::timeline::find_text_animation("loop_sparkle_drift").expect("loop_sparkle_drift");
+    assert_eq!(out_fade.card_visual(), ::timeline::TextAnimationCardVisual::GradualReveal);
+    assert_eq!(loop_spark.card_visual(), ::timeline::TextAnimationCardVisual::CrossGlitter);
+}
