@@ -33,6 +33,14 @@ pub enum FilterThumbScene {
     CanyonSky,
     PalmTwilight,
     CarWindowCoast,
+    ChristmasWarm,
+    NewYearSpark,
+    FoodEditorial,
+    NightNeonStreet,
+    SunsetHorizon,
+    MonochromePortrait,
+    RetroFilmCafe,
+    Clean4KPortrait,
     GenericGrade,
 }
 
@@ -65,6 +73,32 @@ impl FilterItemSpec {
             "flt_aqua_film" => FilterThumbScene::CanyonSky,
             "flt_palm_dusk" => FilterThumbScene::PalmTwilight,
             "flt_coastal_drive" => FilterThumbScene::CarWindowCoast,
+            _ => self.category_default_scene(),
+        }
+    }
+
+    fn category_default_scene(&self) -> FilterThumbScene {
+        let by_cat = self.categories.iter().find_map(|cat| match cat {
+            FilterTreeChild::Christmas => Some(FilterThumbScene::ChristmasWarm),
+            FilterTreeChild::NewYear => Some(FilterThumbScene::NewYearSpark),
+            FilterTreeChild::Food => Some(FilterThumbScene::FoodEditorial),
+            FilterTreeChild::Night => Some(FilterThumbScene::NightNeonStreet),
+            FilterTreeChild::Sundown => Some(FilterThumbScene::SunsetHorizon),
+            FilterTreeChild::Mono => Some(FilterThumbScene::MonochromePortrait),
+            FilterTreeChild::Tools => Some(FilterThumbScene::Clean4KPortrait),
+            _ => None,
+        });
+        if let Some(scene) = by_cat {
+            return scene;
+        }
+        match self.grade {
+            FilterColorGradeKind::NightNeon => FilterThumbScene::NightNeonStreet,
+            FilterColorGradeKind::Monochrome | FilterColorGradeKind::DigitalNoir => {
+                FilterThumbScene::MonochromePortrait
+            }
+            FilterColorGradeKind::VintageGrain | FilterColorGradeKind::RetroCcd => {
+                FilterThumbScene::RetroFilmCafe
+            }
             _ => FilterThumbScene::GenericGrade,
         }
     }

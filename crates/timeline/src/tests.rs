@@ -4299,6 +4299,44 @@ fn filters_workspace_navigation_favorites_apply_intensity_and_undo_work() {
         .meta
         .active_filter
         .is_some());
+
+    // 3. Extended category thumbnail scenes map deterministically across non-Featured sections.
+    use crate::{FilterThumbScene, filter_filters_catalog};
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Christmas), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::ChristmasWarm)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::NewYear), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::NewYearSpark)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Food), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::FoodEditorial)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Sundown), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::SunsetHorizon)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Tools), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::Clean4KPortrait)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Mono), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::MonochromePortrait)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Night), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::NightNeonStreet)
+    );
 }
 
 #[test]
