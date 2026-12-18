@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
-use timeline::EffectItemSpec;
+use timeline::{EffectItemSpec, EffectVisualMotif};
 
 use super::thumb_canvas::PixelCanvas;
 
@@ -51,11 +51,64 @@ pub(super) fn paint_effect_raster_thumbnail(
 /// for a CapCut 10.0 `EffectItemSpec`.
 pub(super) fn rasterize_effect_thumb_rgba(spec: &EffectItemSpec, size: usize) -> Vec<u8> {
     let mut canvas = PixelCanvas::new(size);
-    paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+    match spec.motif {
+        EffectVisualMotif::CoolAuraBlur => {
+            paint_blue_studio_sunglasses_portrait(&mut canvas);
+            canvas.blend_radial_glow(0.46, 0.34, 0.46, [156, 184, 240], 0.24);
+        }
+        EffectVisualMotif::DotGridHalftone => {
+            paint_blue_studio_sunglasses_portrait(&mut canvas);
+            canvas.apply_halftone_dot_grid(5.6, 1.4, [212, 222, 238], 0.42);
+        }
+        _ => {
+            paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+    }
     canvas.apply_bottom_vignette(0.24);
     canvas.apply_subtle_film_grain(2);
     canvas.apply_rounded_corners(size as f32 * 0.072);
     canvas.rgba
+}
+
+/// Shared CapCut 10.0 blue-backdrop side-profile portrait with raised hand and sunglasses.
+pub(super) fn paint_blue_studio_sunglasses_portrait(c: &mut PixelCanvas) {
+    c.fill_bilinear_gradient(
+        [86, 142, 202],
+        [66, 118, 178],
+        [62, 108, 166],
+        [44, 82, 134],
+    );
+    c.blend_radial_glow(0.32, 0.44, 0.52, [132, 182, 232], 0.34);
+
+    // Rich voluminous curly dark espresso hair mass flowing right down past shoulder.
+    for (cx, cy, rx, ry, rot) in [
+        (0.56, 0.28, 0.20, 0.16, 0.10),
+        (0.72, 0.44, 0.17, 0.22, -0.18),
+        (0.78, 0.64, 0.14, 0.22, -0.10),
+        (0.68, 0.80, 0.14, 0.18, 0.08),
+    ] {
+        c.blend_rotated_ellipse(cx, cy, rx, ry, rot, 0.06, [18, 16, 20], 0.96);
+    }
+
+    // Profile neck & jawline turned left in soft bronze studio key light.
+    c.blend_rotated_ellipse(0.46, 0.54, 0.085, 0.14, 0.10, 0.03, [156, 116, 92], 0.98);
+    c.blend_rotated_ellipse(0.43, 0.35, 0.14, 0.16, -0.06, 0.03, [188, 144, 116], 0.99);
+    // Ear & cheek shadow nuance
+    c.blend_ellipse(0.53, 0.38, 0.032, 0.055, 0.025, [152, 112, 88], 0.90);
+
+    // Ice-lavender fitted long-sleeve top & bent left arm raised over crown.
+    c.blend_rotated_ellipse(0.46, 0.88, 0.26, 0.32, 0.05, 0.04, [184, 198, 218], 0.99);
+    c.blend_rotated_ellipse(0.58, 0.86, 0.16, 0.28, 0.12, 0.05, [132, 146, 168], 0.92);
+    // Upper arm + bent forearm cradling hair
+    c.blend_segment(0.28, 0.72, 0.10, 0.36, 0.058, [196, 208, 226], 0.99);
+    c.blend_segment(0.10, 0.36, 0.44, 0.19, 0.052, [202, 214, 232], 0.99);
+    c.blend_rotated_ellipse(0.48, 0.20, 0.07, 0.035, 0.12, 0.03, [184, 140, 112], 0.96);
+
+    // Slim retro dark sunglasses angled across left profile bridge.
+    c.blend_segment(0.30, 0.31, 0.44, 0.30, 0.024, [14, 14, 18], 0.98);
+    c.blend_segment(0.44, 0.30, 0.52, 0.33, 0.010, [22, 22, 28], 0.94);
+    c.blend_ellipse(0.36, 0.305, 0.05, 0.022, 0.015, [28, 32, 42], 0.88);
+    c.blend_ellipse(0.36, 0.42, 0.03, 0.012, 0.015, [138, 86, 78], 0.85);
 }
 
 fn paint_base_studio_backdrop(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
@@ -82,10 +135,13 @@ mod tests {
 
     #[test]
     fn effect_thumbs_canvas_renders_rounded_rgba_cleanly() {
-        let rgba = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[0], EFFECT_THUMB_SIZE);
-        assert_eq!(rgba.len(), EFFECT_THUMB_SIZE * EFFECT_THUMB_SIZE * 4);
-        assert_eq!(rgba[3], 0);
+        let spider = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[0], EFFECT_THUMB_SIZE);
+        let dot_grid = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[5], EFFECT_THUMB_SIZE);
+        assert_eq!(spider.len(), EFFECT_THUMB_SIZE * EFFECT_THUMB_SIZE * 4);
+        assert_eq!(dot_grid.len(), EFFECT_THUMB_SIZE * EFFECT_THUMB_SIZE * 4);
+        assert_ne!(spider, dot_grid);
+        assert_eq!(spider[3], 0);
         let center_idx = ((EFFECT_THUMB_SIZE / 2) * EFFECT_THUMB_SIZE + EFFECT_THUMB_SIZE / 2) * 4;
-        assert_eq!(rgba[center_idx + 3], 255);
+        assert_eq!(spider[center_idx + 3], 255);
     }
 }
