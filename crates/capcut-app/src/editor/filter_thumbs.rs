@@ -58,7 +58,15 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
         FilterThumbScene::CanyonSky => paint_canyon_sky(&mut canvas),
         FilterThumbScene::PalmTwilight => paint_palm_twilight(&mut canvas),
         FilterThumbScene::CarWindowCoast => paint_car_window_coast(&mut canvas),
-        FilterThumbScene::GenericGrade => {
+        FilterThumbScene::ChristmasWarm
+        | FilterThumbScene::NewYearSpark
+        | FilterThumbScene::FoodEditorial
+        | FilterThumbScene::NightNeonStreet
+        | FilterThumbScene::SunsetHorizon
+        | FilterThumbScene::MonochromePortrait
+        | FilterThumbScene::RetroFilmCafe
+        | FilterThumbScene::Clean4KPortrait
+        | FilterThumbScene::GenericGrade => {
             paint_color_grade_scene(&mut canvas, spec.grade, spec.bg_rgb, spec.tint_rgb);
         }
     }
