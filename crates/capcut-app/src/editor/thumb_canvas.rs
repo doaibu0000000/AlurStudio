@@ -1,11 +1,54 @@
 //! Pure-Rust supersampled RGBA drawing primitives shared by `Filters` and `Effects`
 //! `144x144` thumbnail generators.
 
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
+
 /// Linearly interpolates between two `u8` channel values by `t in [0.0, 1.0]`.
 pub(super) fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (f32::from(a) + (f32::from(b) - f32::from(a)) * t.clamp(0.0, 1.0))
         .round()
         .clamp(0.0, 255.0) as u8
+}
+
+/// Shared per-panel texture cache for 144x144 generated RGBA card thumbnails.
+#[derive(Clone, Default)]
+struct ThumbTextureCache {
+    textures: HashMap<&'static str, TextureHandle>,
+}
+
+/// Uploads and renders a cached square RGBA texture inside `rect` using `egui` linear filtering.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_cached_rgba_thumbnail(
+    ui: &egui::Ui,
+    rect: Rect,
+    uv: Rect,
+    cache_salt: &'static str,
+    tex_prefix: &'static str,
+    key_id: &'static str,
+    size: usize,
+    rasterize: impl FnOnce() -> Vec<u8>,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let cache_id = egui::Id::NULL.with(cache_salt);
+    let tex_id = {
+        let mut cache = ctx
+            .data(|d| d.get_temp::<ThumbTextureCache>(cache_id))
+            .unwrap_or_default();
+        let tex = cache.textures.entry(key_id).or_insert_with(|| {
+            let rgba = rasterize();
+            let image = ColorImage::from_rgba_unmultiplied([size, size], &rgba);
+            ctx.load_texture(format!("{tex_prefix}{key_id}"), image, TextureOptions::LINEAR)
+        });
+        let id = tex.id();
+        ctx.data_mut(|d| d.insert_temp(cache_id, cache));
+        id
+    };
+    ui.painter().image(tex_id, rect, uv, Color32::WHITE);
 }
 
 /// Offscreen RGBA pixel buffer with antialiased normalized coordinates (`[0.0, 1.0]`).

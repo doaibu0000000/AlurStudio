@@ -1,24 +1,13 @@
 //! Pure-Rust supersampled RGBA thumbnail generator and texture cache
 //! for CapCut 10.0 Panel 1 `Effects` (`Video effects` & `Body effects`) cards.
 
-use std::collections::HashMap;
-
-use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
+use eframe::egui::{self, Rect};
 use timeline::{EffectItemSpec, EffectVisualMotif};
 
-use super::thumb_canvas::PixelCanvas;
+use super::thumb_canvas::{paint_cached_rgba_thumbnail, PixelCanvas};
 
 /// Default rasterized edge size for CapCut `Effects` thumbnail cache entries.
 pub(super) const EFFECT_THUMB_SIZE: usize = 144;
-
-#[derive(Clone, Default)]
-struct EffectThumbCache {
-    textures: HashMap<&'static str, TextureHandle>,
-}
-
-fn cache_id() -> egui::Id {
-    egui::Id::NULL.with("ed_effect_thumb_cache")
-}
 
 /// Renders the cached 144x144 RGBA raster thumbnail for an `EffectItemSpec` inside `rect`.
 pub(super) fn paint_effect_raster_thumbnail(
@@ -27,24 +16,16 @@ pub(super) fn paint_effect_raster_thumbnail(
     spec: &EffectItemSpec,
     uv: Rect,
 ) {
-    if !rect.is_positive() {
-        return;
-    }
-    let ctx = ui.ctx();
-    let tex_id = {
-        let mut cache = ctx
-            .data(|d| d.get_temp::<EffectThumbCache>(cache_id()))
-            .unwrap_or_default();
-        let tex = cache.textures.entry(spec.id).or_insert_with(|| {
-            let rgba = rasterize_effect_thumb_rgba(spec, EFFECT_THUMB_SIZE);
-            let image = ColorImage::from_rgba_unmultiplied([EFFECT_THUMB_SIZE, EFFECT_THUMB_SIZE], &rgba);
-            ctx.load_texture(format!("ed_fx_thumb_{}", spec.id), image, TextureOptions::LINEAR)
-        });
-        let id = tex.id();
-        ctx.data_mut(|d| d.insert_temp(cache_id(), cache));
-        id
-    };
-    ui.painter().image(tex_id, rect, uv, Color32::WHITE);
+    paint_cached_rgba_thumbnail(
+        ui,
+        rect,
+        uv,
+        "ed_effect_thumb_cache",
+        "ed_fx_thumb_",
+        spec.id,
+        EFFECT_THUMB_SIZE,
+        || rasterize_effect_thumb_rgba(spec, EFFECT_THUMB_SIZE),
+    );
 }
 
 /// Builds a square RGBA thumbnail buffer (`size * size * 4`) with rounded corners

@@ -21,9 +21,9 @@ use super::media_import;
 use super::text_yours_ui::{
     fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
-    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
-    paint_panel_search_box, paint_vertical_scroll_fade, update_grid_scroll,
-    update_left_tree_scroll, CatalogProBadgeStyle,
+    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_fireworks_badge,
+    paint_left_tree_scrollbar, paint_panel_search_box, paint_vertical_scroll_fade,
+    update_grid_scroll, update_left_tree_scroll, CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -326,26 +326,7 @@ fn paint_filter_category_accent(
             painter.circle_filled(Pos2::new(center.x + 1.8, center.y + 1.8), 0.9, Color32::from_rgb(246, 200, 70));
         }
         FilterCategoryAccent::Fireworks => {
-            let badge = Rect::from_center_size(center, Vec2::splat(12.0));
-            painter.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(104, 44, 126));
-            painter.rect_stroke(
-                badge,
-                CornerRadius::same(3),
-                Stroke::new(0.7, Color32::from_rgb(148, 72, 168)),
-                StrokeKind::Inside,
-            );
-            let gold = Color32::from_rgb(248, 194, 78);
-            let rose = Color32::from_rgb(242, 122, 156);
-            for angle_deg in [0.0_f32, 45.0, 90.0, 135.0] {
-                let rad = angle_deg.to_radians();
-                let dx = rad.cos() * 4.0;
-                let dy = rad.sin() * 4.0;
-                painter.line_segment(
-                    [Pos2::new(center.x - dx, center.y - dy), Pos2::new(center.x + dx, center.y + dy)],
-                    Stroke::new(1.0, if angle_deg as i32 % 90 == 0 { gold } else { rose }),
-                );
-            }
-            painter.circle_filled(center, 1.5, Color32::from_rgb(255, 236, 152));
+            paint_fireworks_badge(painter, center);
         }
     }
 }

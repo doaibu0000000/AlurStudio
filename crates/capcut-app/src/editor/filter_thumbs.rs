@@ -1,23 +1,12 @@
 //! Pure-Rust supersampled RGBA thumbnail generator and texture cache
 //! for CapCut 10.0 Panel 1 `Filters` preview cards.
 
-use std::collections::HashMap;
-
-use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
+use eframe::egui::{self, Rect};
 use timeline::{FilterColorGradeKind, FilterItemSpec, FilterThumbScene};
 
-use super::thumb_canvas::PixelCanvas;
+use super::thumb_canvas::{paint_cached_rgba_thumbnail, PixelCanvas};
 
 const THUMB_SIZE: usize = 144;
-
-#[derive(Clone, Default)]
-struct FilterThumbCache {
-    textures: HashMap<&'static str, TextureHandle>,
-}
-
-fn cache_id() -> egui::Id {
-    egui::Id::NULL.with("ed_filter_thumb_cache")
-}
 
 /// Renders the cached 144x144 RGBA raster thumbnail for a `FilterItemSpec` inside `rect`.
 pub(super) fn paint_filter_raster_thumbnail(
@@ -26,24 +15,16 @@ pub(super) fn paint_filter_raster_thumbnail(
     spec: &FilterItemSpec,
     uv: Rect,
 ) {
-    if !rect.is_positive() {
-        return;
-    }
-    let ctx = ui.ctx();
-    let tex_id = {
-        let mut cache = ctx
-            .data(|d| d.get_temp::<FilterThumbCache>(cache_id()))
-            .unwrap_or_default();
-        let tex = cache.textures.entry(spec.id).or_insert_with(|| {
-            let rgba = rasterize_filter_thumb_rgba(spec, THUMB_SIZE);
-            let image = ColorImage::from_rgba_unmultiplied([THUMB_SIZE, THUMB_SIZE], &rgba);
-            ctx.load_texture(format!("ed_flt_thumb_{}", spec.id), image, TextureOptions::LINEAR)
-        });
-        let id = tex.id();
-        ctx.data_mut(|d| d.insert_temp(cache_id(), cache));
-        id
-    };
-    ui.painter().image(tex_id, rect, uv, Color32::WHITE);
+    paint_cached_rgba_thumbnail(
+        ui,
+        rect,
+        uv,
+        "ed_filter_thumb_cache",
+        "ed_flt_thumb_",
+        spec.id,
+        THUMB_SIZE,
+        || rasterize_filter_thumb_rgba(spec, THUMB_SIZE),
+    );
 }
 
 /// Builds a square RGBA thumbnail buffer (`size * size * 4`) with rounded corners
