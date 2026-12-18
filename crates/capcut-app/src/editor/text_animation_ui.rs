@@ -606,19 +606,25 @@ pub(super) fn show_caption_animation_tab(
             panel_bg,
         );
         let mut dur = cur_style.text_animation_duration(anim_st.active_kind);
+        let val_r = Rect::from_min_size(
+            Pos2::new((dur_rect.max.x - 34.0).round(), (dur_rect.center().y - 9.0).round()),
+            Vec2::new(34.0, 18.0),
+        );
+        let val_bg = Color32::from_rgb(0x1E, 0x1E, 0x22);
+        ui.painter().rect_filled(val_r, CornerRadius::same(4), val_bg);
         let val_txt = format!("{dur:.1}s");
         cleartype_text.paint_center_w(
             ui,
-            Pos2::new((dur_rect.max.x - 14.0).round(), dur_rect.center().y.round()),
+            val_r.center(),
             &val_txt,
             10.5,
             CtWeight::Medium,
             Color32::from_rgb(0xE8, 0xE8, 0xEE),
-            panel_bg,
+            val_bg,
         );
         let slider_r = Rect::from_min_max(
             Pos2::new((dur_rect.min.x + 56.0).round(), dur_rect.center().y - 7.0),
-            Pos2::new((dur_rect.max.x - 36.0).round(), dur_rect.center().y + 7.0),
+            Pos2::new((val_r.min.x - 6.0).round(), dur_rect.center().y + 7.0),
         );
         let sl_resp = ui.interact(
             slider_r,
@@ -632,7 +638,8 @@ pub(super) fn show_caption_animation_tab(
             && let Some(pos) = sl_resp.interact_pointer_pos()
         {
             let norm = ((pos.x - slider_r.min.x) / slider_r.width().max(1.0)).clamp(0.0, 1.0);
-            dur = (0.1 + norm * 4.9).clamp(0.1, 5.0);
+            let snapped = ((0.1 + norm * 4.9) * 10.0).round() / 10.0;
+            dur = snapped.clamp(0.1, 5.0);
             cur_style.set_text_animation_duration(anim_st.active_kind, dur);
             style_changed = true;
         }
@@ -652,6 +659,13 @@ pub(super) fn show_caption_animation_tab(
             );
         }
         let knob_c = Pos2::new((track_r.min.x + fill_w).round(), track_r.center().y);
+        if sl_resp.hovered() || sl_resp.dragged() {
+            ui.painter().circle_filled(
+                knob_c,
+                8.0,
+                Color32::from_rgba_unmultiplied(0, 216, 224, 52),
+            );
+        }
         ui.painter().circle_filled(knob_c, 5.2, Color32::WHITE);
     }
 
