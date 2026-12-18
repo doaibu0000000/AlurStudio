@@ -92,6 +92,17 @@ pub(super) fn rasterize_effect_thumb_rgba(spec: &EffectItemSpec, size: usize) ->
         EffectVisualMotif::CityscapeSunset => {
             paint_golden_skyline_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
+        EffectVisualMotif::SuperSpot | EffectVisualMotif::HaloBlur => {
+            paint_spotlight_halo_portrait(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        EffectVisualMotif::ColorizeBw => {
+            paint_colorize_bw_split_portrait(&mut canvas, spec.accent_rgb);
+        }
+        EffectVisualMotif::RetroFilmStrip
+        | EffectVisualMotif::WarmFilmGrain
+        | EffectVisualMotif::RetroMotion => {
+            paint_retro_film_frame_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
+        }
         _ => {
             paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
@@ -306,6 +317,48 @@ fn paint_golden_skyline_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: 
         (0.64, 0.54, 0.86, [26, 24, 36]),
     ] {
         c.fill_norm_rect(x0, y0, x1, 1.0, col, 0.96);
+    }
+}
+
+fn paint_spotlight_halo_portrait(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([20, 22, 28], bg_rgb, [14, 16, 22], [32, 34, 42]);
+    c.blend_radial_glow(0.48, 0.38, 0.50, accent_rgb, 0.68);
+    c.blend_radial_glow(0.48, 0.36, 0.24, [255, 248, 234], 0.56);
+    c.blend_ellipse(0.48, 0.90, 0.34, 0.30, 0.05, [22, 24, 30], 0.96);
+    c.blend_ellipse(0.48, 0.40, 0.145, 0.185, 0.04, [228, 198, 182], 0.96);
+}
+
+fn paint_colorize_bw_split_portrait(c: &mut PixelCanvas, accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([56, 58, 62], accent_rgb, [32, 34, 38], [46, 52, 62]);
+    c.fill_norm_rect(0.0, 0.0, 0.5, 1.0, [42, 44, 48], 0.72);
+    c.blend_ellipse(0.48, 0.88, 0.32, 0.28, 0.04, [24, 26, 30], 0.96);
+    c.blend_ellipse(0.48, 0.40, 0.14, 0.18, 0.04, [216, 184, 168], 0.96);
+    c.fill_norm_rect(0.0, 0.0, 0.5, 1.0, [132, 134, 138], 0.32);
+    c.blend_segment(0.5, 0.06, 0.5, 0.94, 0.008, [238, 242, 248], 0.78);
+}
+
+fn paint_retro_film_frame_scene(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+    motif: EffectVisualMotif,
+) {
+    c.fill_bilinear_gradient([36, 32, 36], bg_rgb, [24, 22, 24], [48, 42, 38]);
+    c.blend_radial_glow(0.48, 0.44, 0.48, accent_rgb, 0.46);
+    c.blend_ellipse(0.48, 0.88, 0.32, 0.28, 0.05, [28, 24, 24], 0.94);
+    c.blend_ellipse(0.48, 0.42, 0.14, 0.18, 0.04, [224, 186, 162], 0.96);
+    if matches!(motif, EffectVisualMotif::RetroMotion) {
+        c.blend_ellipse(0.58, 0.42, 0.14, 0.18, 0.08, accent_rgb, 0.30);
+    }
+    // Classic 35mm dark sprocket margins & warm perforations
+    c.fill_norm_rect(0.0, 0.0, 0.12, 1.0, [14, 14, 16], 0.92);
+    c.fill_norm_rect(0.88, 0.0, 1.0, 1.0, [14, 14, 16], 0.92);
+    for sy in [0.14, 0.36, 0.58, 0.80] {
+        c.fill_norm_rect(0.03, sy, 0.09, sy + 0.08, accent_rgb, 0.82);
+        c.fill_norm_rect(0.91, sy, 0.97, sy + 0.08, accent_rgb, 0.82);
+    }
+    if matches!(motif, EffectVisualMotif::WarmFilmGrain) {
+        c.apply_subtle_film_grain(5);
     }
 }
 
