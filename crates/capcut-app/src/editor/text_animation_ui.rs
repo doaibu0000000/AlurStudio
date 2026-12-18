@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use capcut_core::editor::EditorPalette;
+use capcut_core::editor::{EditorPalette, TextAnimationPanelMetrics};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
@@ -76,10 +76,10 @@ pub(super) fn show_caption_animation_tab(
     // 1. Segmented subtab bar (`In | Out | Loop`, `f_001.png`).
     let sub_bar = Rect::from_min_size(
         Pos2::new(left_x, (body_rect.min.y + 12.0).round()),
-        Vec2::new(inner_w, 24.0),
+        Vec2::new(inner_w, TextAnimationPanelMetrics::SUBTAB_HEIGHT),
     );
     ui.painter()
-        .rect_filled(sub_bar, CornerRadius::same(6), Color32::from_rgb(0x23, 0x23, 0x25));
+        .rect_filled(sub_bar, CornerRadius::same(6), Color32::from_rgb(0x24, 0x24, 0x27));
     let seg_w = sub_bar.width() / (TextAnimationKind::ALL.len() as f32);
     for (idx, &kind) in TextAnimationKind::ALL.iter().enumerate() {
         let seg_x0 = (sub_bar.min.x + (idx as f32) * seg_w).round();
@@ -99,11 +99,11 @@ pub(super) fn show_caption_animation_tab(
         }
         let selected = anim_st.active_kind == kind;
         let bg = if selected {
-            Color32::from_rgb(0x38, 0x38, 0x3A)
+            Color32::from_rgb(0x3E, 0x3E, 0x44)
         } else if resp.hovered() {
-            Color32::from_rgb(0x2C, 0x2C, 0x2F)
+            Color32::from_rgb(0x2C, 0x2C, 0x30)
         } else {
-            Color32::from_rgb(0x23, 0x23, 0x25)
+            Color32::from_rgb(0x24, 0x24, 0x27)
         };
         if selected || resp.hovered() {
             ui.painter()
@@ -131,7 +131,7 @@ pub(super) fn show_caption_animation_tab(
     // 2. Search input box (`People are searching Typewriter`, `f_001.png`).
     let search_rect = Rect::from_min_size(
         Pos2::new(left_x, (sub_bar.max.y + 10.0).round()),
-        Vec2::new(inner_w, 28.0),
+        Vec2::new(inner_w, TextAnimationPanelMetrics::SEARCH_BOX_HEIGHT),
     );
     ui.painter().rect(
         search_rect,
@@ -207,8 +207,8 @@ pub(super) fn show_caption_animation_tab(
 
     // 3. `[★]` Favorites & `[All]` filter pills row (`f_001.png`, `f_022.png`).
     let bar_top = (search_rect.max.y + 12.0).round();
-    let pill_h = 22.0;
-    let fav_rect = Rect::from_min_size(Pos2::new(left_x, bar_top), Vec2::new(28.0, pill_h));
+    let pill_h = TextAnimationPanelMetrics::FILTER_PILL_HEIGHT;
+    let fav_rect = Rect::from_min_size(Pos2::new(left_x, bar_top), Vec2::new(30.0, pill_h));
     let fav_resp = ui.interact(
         fav_rect,
         egui::Id::NULL.with("ed_cap_anim_favorites_btn"),
@@ -218,18 +218,18 @@ pub(super) fn show_caption_animation_tab(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let fav_bg = if anim_st.favorites_only {
-        Color32::from_rgb(0x3D, 0x3D, 0x42)
+        Color32::from_rgb(0x46, 0x46, 0x4D)
     } else if fav_resp.hovered() {
-        Color32::from_rgb(0x33, 0x33, 0x37)
+        Color32::from_rgb(0x35, 0x35, 0x3B)
     } else {
-        Color32::from_rgb(0x2B, 0x2B, 0x2E)
+        Color32::from_rgb(0x2D, 0x2D, 0x32)
     };
     ui.painter()
-        .rect_filled(fav_rect, CornerRadius::same(11), fav_bg);
+        .rect_filled(fav_rect, CornerRadius::same(12), fav_bg);
     if anim_st.favorites_only {
         ui.painter().rect_stroke(
             fav_rect,
-            CornerRadius::same(11),
+            CornerRadius::same(12),
             Stroke::new(1.0, rgb(EditorPalette::BRAND_CYAN)),
             StrokeKind::Inside,
         );
@@ -241,7 +241,7 @@ pub(super) fn show_caption_animation_tab(
         if anim_st.favorites_only {
             rgb(EditorPalette::BRAND_CYAN)
         } else {
-            Color32::from_rgb(0xD0, 0xD0, 0xD6)
+            Color32::from_rgb(0xD8, 0xD8, 0xE0)
         },
         true,
     );
@@ -250,7 +250,10 @@ pub(super) fn show_caption_animation_tab(
     }
 
     let all_rect = Rect::from_min_size(
-        Pos2::new((fav_rect.max.x + 8.0).round(), bar_top),
+        Pos2::new(
+            (fav_rect.max.x + TextAnimationPanelMetrics::FILTER_PILL_GAP).round(),
+            bar_top,
+        ),
         Vec2::new(40.0, pill_h),
     );
     let all_resp = ui.interact(
@@ -263,24 +266,24 @@ pub(super) fn show_caption_animation_tab(
     }
     let all_selected = !anim_st.favorites_only;
     let all_bg = if all_selected {
-        Color32::from_rgb(0x3B, 0x3B, 0x40)
+        Color32::from_rgb(0x46, 0x46, 0x4D)
     } else if all_resp.hovered() {
-        Color32::from_rgb(0x32, 0x32, 0x36)
+        Color32::from_rgb(0x35, 0x35, 0x3A)
     } else {
-        Color32::from_rgb(0x28, 0x28, 0x2B)
+        Color32::from_rgb(0x2A, 0x2A, 0x2F)
     };
     ui.painter()
-        .rect_filled(all_rect, CornerRadius::same(11), all_bg);
+        .rect_filled(all_rect, CornerRadius::same(12), all_bg);
     cleartype_text.paint_center_w(
         ui,
         all_rect.center().round(),
         "All",
-        10.5,
+        11.0,
         if all_selected { CtWeight::Medium } else { CtWeight::Regular },
         if all_selected {
             Color32::WHITE
         } else {
-            Color32::from_rgb(0xB4, 0xB4, 0xBC)
+            Color32::from_rgb(0xC0, 0xC0, 0xC8)
         },
         all_bg,
     );
