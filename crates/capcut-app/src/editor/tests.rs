@@ -20816,7 +20816,15 @@ fn capcut_10_templates_portrait_cards_star_and_apply_work() {
     let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
     let card_w = (((body_w - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
     let card_h = (card_w * 1.48).round();
-    let grid_top = (panel_rect.min.y + tab_bar_h + 12.0 + 28.0 + 10.0 + 32.0 + 24.0 + 14.0 + 14.0).round();
+    let row1_y = panel_rect.min.y
+        + tab_bar_h
+        + capcut_core::editor::TemplatePanelMetrics::PANEL_TOP_PADDING
+        + capcut_core::editor::TemplatePanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_TOP_GAP;
+    let row2_y = row1_y
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_WRAP_GAP;
+    let grid_top = (row2_y + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT + 14.0 + 14.0).round();
 
     // Star `EPIC TRANSITION` (col 0, row 0) + apply template onto timeline.
     click_at(
@@ -20920,8 +20928,14 @@ fn capcut_10_templates_orientation_clips_duration_popups_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let row1_y = panel_rect.min.y + tab_bar_h + 12.0 + 28.0 + 10.0;
-    let row2_y = row1_y + 32.0;
+    let row1_y = panel_rect.min.y
+        + tab_bar_h
+        + capcut_core::editor::TemplatePanelMetrics::PANEL_TOP_PADDING
+        + capcut_core::editor::TemplatePanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_TOP_GAP;
+    let row2_y = row1_y
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_WRAP_GAP;
 
     // 1. Open `Orientation` pill -> select `Landscape` (index 1)
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, Pos2::new(body_min_x + 40.0, row1_y + 12.0));
@@ -20941,7 +20955,7 @@ fn capcut_10_templates_orientation_clips_duration_popups_work() {
         &mut ui_st,
         &mut ct,
         0.4,
-        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 12.0),
+        Pos2::new(body_min_x + 108.0 + 8.0 + 40.0, row1_y + 12.0),
     );
     click_at(
         &ctx,
@@ -20949,7 +20963,7 @@ fn capcut_10_templates_orientation_clips_duration_popups_work() {
         &mut ui_st,
         &mut ct,
         0.5,
-        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 5.0 * 28.0 + 13.0),
+        Pos2::new(body_min_x + 108.0 + 8.0 + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 5.0 * 28.0 + 13.0),
     );
 
     // 3. Open `Duration` pill -> select `30-60 seconds` (index 3)
@@ -21062,7 +21076,8 @@ fn capcut_10_templates_yours_cta_search_and_reset_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, vec![]);
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_y =
+        panel_rect.min.y + tab_bar_h + capcut_core::editor::TemplatePanelMetrics::PANEL_TOP_PADDING;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
         Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
@@ -21114,7 +21129,15 @@ fn capcut_10_templates_yours_cta_search_and_reset_work() {
         );
     });
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, vec![]);
-    let grid_top = (body_min_y + 28.0 + 10.0 + 32.0 + 24.0 + 14.0 + 14.0).round();
+    let grid_top = (body_min_y
+        + capcut_core::editor::TemplatePanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_TOP_GAP
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_WRAP_GAP
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT
+        + 14.0
+        + 14.0)
+        .round();
     let grid_r = Rect::from_min_max(
         Pos2::new(body_min_x, grid_top),
         Pos2::new(body.max.x, panel_rect.max.y - 8.0),
@@ -21244,14 +21267,19 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
 
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_y =
+        panel_rect.min.y + tab_bar_h + capcut_core::editor::TemplatePanelMetrics::PANEL_TOP_PADDING;
     let body = Rect::from_min_max(
         Pos2::new(body_min_x, body_min_y),
         Pos2::new(panel_rect.max.x - 15.0, panel_rect.max.y - 12.0),
     );
-    let row1_y = body_min_y + 28.0 + 10.0;
-    let row2_y = row1_y + 32.0;
-    let grid_top = (row2_y + 24.0 + 14.0 + 14.0).round();
+    let row1_y = body_min_y
+        + capcut_core::editor::TemplatePanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_TOP_GAP;
+    let row2_y = row1_y
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT
+        + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_WRAP_GAP;
+    let grid_top = (row2_y + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT + 14.0 + 14.0).round();
     let card_w = (((body.width() - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
     let card_h = (card_w * 1.48).round();
 
@@ -21285,7 +21313,7 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
         &mut ui_st,
         &mut ct,
         0.5,
-        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 12.0),
+        Pos2::new(body_min_x + 108.0 + 8.0 + 40.0, row1_y + 12.0),
     );
     click_at(
         &ctx,
@@ -21293,7 +21321,7 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
         &mut ui_st,
         &mut ct,
         0.6,
-        Pos2::new(body_min_x + 104.0 + 8.0 + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 1.0 * 28.0 + 13.0),
+        Pos2::new(body_min_x + 108.0 + 8.0 + 40.0, row1_y + 24.0 + 4.0 + 6.0 + 1.0 * 28.0 + 13.0),
     );
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.7, Pos2::new(body_min_x + 40.0, row2_y + 12.0));
     click_at(
