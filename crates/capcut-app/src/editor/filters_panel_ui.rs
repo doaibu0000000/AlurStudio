@@ -78,7 +78,10 @@ pub(super) fn show_filters_left_tree(
 
         for &group in FilterTreeGroup::ALL {
             let expanded = state.is_filter_group_expanded(group);
-            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+            let group_rect = Rect::from_min_size(
+                Pos2::new(row_x, y),
+                Vec2::new(row_w, FilterPanelMetrics::TREE_ROW_HEIGHT),
+            );
             let hit = group_rect.intersect(tree_rect);
             let resp = if hit.is_positive() {
                 ui.interact(
@@ -156,8 +159,10 @@ pub(super) fn show_filters_left_tree(
 
             if expanded {
                 for &child in group.children() {
-                    let child_rect =
-                        Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                    let child_rect = Rect::from_min_size(
+                        Pos2::new(row_x, y),
+                        Vec2::new(row_w, FilterPanelMetrics::TREE_ROW_HEIGHT),
+                    );
                     let chit = child_rect.intersect(tree_rect);
                     let cresp = if chit.is_positive() {
                         ui.interact(
@@ -257,13 +262,15 @@ pub(super) fn show_filters_left_tree(
             );
         }
 
-        paint_left_tree_scrollbar(
-            ui,
-            tree_rect,
-            tree_content_h,
-            tree_max_scroll,
-            ui_state.filter_tree_scroll_y,
-        );
+        if ui.rect_contains_pointer(tree_rect) || ui_state.filter_tree_scroll_y > 0.5 {
+            paint_left_tree_scrollbar(
+                ui,
+                tree_rect,
+                tree_content_h,
+                tree_max_scroll,
+                ui_state.filter_tree_scroll_y,
+            );
+        }
     });
 }
 
@@ -277,43 +284,62 @@ fn paint_filter_category_accent(
         FilterCategoryAccent::None => {}
         FilterCategoryAccent::ChristmasTree => {
             painter.rect_filled(
-                Rect::from_center_size(Pos2::new(center.x, center.y + 4.0), Vec2::new(2.2, 2.4)),
+                Rect::from_center_size(Pos2::new(center.x, center.y + 4.4), Vec2::new(2.2, 2.6)),
                 CornerRadius::ZERO,
                 Color32::from_rgb(138, 86, 48),
             );
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    Pos2::new(center.x, center.y - 5.2),
-                    Pos2::new(center.x - 3.6, center.y - 0.6),
-                    Pos2::new(center.x + 3.6, center.y - 0.6),
+                    Pos2::new(center.x, center.y - 5.4),
+                    Pos2::new(center.x - 2.8, center.y - 1.8),
+                    Pos2::new(center.x + 2.8, center.y - 1.8),
                 ],
-                Color32::from_rgb(66, 178, 88),
+                Color32::from_rgb(80, 202, 104),
                 Stroke::NONE,
             ));
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    Pos2::new(center.x, center.y - 2.6),
-                    Pos2::new(center.x - 4.4, center.y + 3.0),
-                    Pos2::new(center.x + 4.4, center.y + 3.0),
+                    Pos2::new(center.x, center.y - 3.3),
+                    Pos2::new(center.x - 3.8, center.y + 0.6),
+                    Pos2::new(center.x + 3.8, center.y + 0.6),
                 ],
-                Color32::from_rgb(52, 152, 74),
+                Color32::from_rgb(60, 178, 82),
                 Stroke::NONE,
             ));
-            painter.circle_filled(Pos2::new(center.x, center.y - 5.2), 1.1, Color32::from_rgb(246, 206, 68));
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(center.x, center.y - 1.2),
+                    Pos2::new(center.x - 4.7, center.y + 3.3),
+                    Pos2::new(center.x + 4.7, center.y + 3.3),
+                ],
+                Color32::from_rgb(46, 150, 66),
+                Stroke::NONE,
+            ));
+            painter.circle_filled(Pos2::new(center.x, center.y - 5.5), 1.2, Color32::from_rgb(250, 210, 66));
+            painter.circle_filled(Pos2::new(center.x - 1.6, center.y + 0.1), 0.9, Color32::from_rgb(236, 88, 88));
+            painter.circle_filled(Pos2::new(center.x + 1.8, center.y + 1.8), 0.9, Color32::from_rgb(246, 200, 70));
         }
         FilterCategoryAccent::Fireworks => {
-            let glow = Color32::from_rgb(246, 186, 78);
-            let spark = Color32::from_rgb(228, 108, 148);
+            let badge = Rect::from_center_size(center, Vec2::splat(12.0));
+            painter.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(104, 44, 126));
+            painter.rect_stroke(
+                badge,
+                CornerRadius::same(3),
+                Stroke::new(0.7, Color32::from_rgb(148, 72, 168)),
+                StrokeKind::Inside,
+            );
+            let gold = Color32::from_rgb(248, 194, 78);
+            let rose = Color32::from_rgb(242, 122, 156);
             for angle_deg in [0.0_f32, 45.0, 90.0, 135.0] {
                 let rad = angle_deg.to_radians();
-                let dx = rad.cos() * 4.4;
-                let dy = rad.sin() * 4.4;
+                let dx = rad.cos() * 4.0;
+                let dy = rad.sin() * 4.0;
                 painter.line_segment(
                     [Pos2::new(center.x - dx, center.y - dy), Pos2::new(center.x + dx, center.y + dy)],
-                    Stroke::new(1.1, if angle_deg as i32 % 90 == 0 { glow } else { spark }),
+                    Stroke::new(1.0, if angle_deg as i32 % 90 == 0 { gold } else { rose }),
                 );
             }
-            painter.circle_filled(center, 1.8, Color32::from_rgb(255, 224, 138));
+            painter.circle_filled(center, 1.5, Color32::from_rgb(255, 236, 152));
         }
     }
 }
