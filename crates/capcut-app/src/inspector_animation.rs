@@ -571,6 +571,7 @@ pub fn render_animation_inspector_tab(
     let sel_id = egui::Id::NULL.with("ed_anim_selected_idx");
     let fav_id = egui::Id::NULL.with("ed_anim_favorites");
     let search_id = egui::Id::NULL.with("ed_anim_search_query");
+    let dur_id = egui::Id::NULL.with("ed_anim_duration_secs");
 
     let mut active_sub = ui.ctx().data(|d| d.get_temp::<usize>(sub_id)).unwrap_or(0);
     let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0); // 0 = ★
@@ -579,6 +580,7 @@ pub fn render_animation_inspector_tab(
     let mut selected_idx = ui.ctx().data(|d| d.get_temp::<(usize, usize)>(sel_id)).unwrap_or((1, 0));
     let mut favorites = ui.ctx().data(|d| d.get_temp::<Vec<(usize, usize)>>(fav_id)).unwrap_or_default();
     let mut search_query = ui.ctx().data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
+    let mut anim_duration = ui.ctx().data(|d| d.get_temp::<f32>(dur_id)).unwrap_or(0.5);
 
     let left_x = (body_rect.min.x + 12.0).round();
     let right_x = (body_rect.max.x - 12.0).round();
@@ -794,10 +796,12 @@ pub fn render_animation_inspector_tab(
         }
     });
 
-    // 5. Scrollable body area below category pills.
+    // 5. Scrollable body area below category pills (+ bottom Duration bar when active).
+    let show_duration_bar = selected_idx.1 != 0;
+    let bottom_reserve = if show_duration_bar { 38.0 } else { 4.0 };
     let grid_rect = Rect::from_min_max(
         Pos2::new(body_rect.min.x, strip_rect.max.y + 8.0),
-        Pos2::new(body_rect.max.x, (body_rect.max.y - 4.0).max(strip_rect.max.y + 8.0)),
+        Pos2::new(body_rect.max.x, (body_rect.max.y - bottom_reserve).max(strip_rect.max.y + 8.0)),
     );
 
     if active_cat == 0 && favorites.is_empty() {
@@ -1042,6 +1046,72 @@ pub fn render_animation_inspector_tab(
             );
         }
     });
+
+    if show_duration_bar {
+        let dur_y = (body_rect.max.y - 34.0).round();
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(left_x, dur_y), Vec2::new(content_w, 1.0)),
+            CornerRadius::ZERO,
+            Color32::from_rgb(0x2D, 0x2D, 0x32),
+        );
+        let bar_r = Rect::from_min_size(Pos2::new(left_x, dur_y + 4.0), Vec2::new(content_w, 28.0));
+        cleartype_text.paint_left_center_w(
+            ui,
+            Pos2::new(bar_r.min.x, bar_r.center().y.round()),
+            "Duration",
+            10.5,
+            CtWeight::Regular,
+            Color32::from_rgb(0xC8, 0xC8, 0xD0),
+            panel_bg,
+        );
+        let val_r = Rect::from_min_size(
+            Pos2::new((bar_r.max.x - 34.0).round(), (bar_r.center().y - 9.0).round()),
+            Vec2::new(34.0, 18.0),
+        );
+        let val_bg = Color32::from_rgb(0x1E, 0x1E, 0x22);
+        ui.painter().rect_filled(val_r, CornerRadius::same(4), val_bg);
+        let slider_r = Rect::from_min_max(
+            Pos2::new((bar_r.min.x + 56.0).round(), bar_r.center().y - 7.0),
+            Pos2::new((val_r.min.x - 6.0).round(), bar_r.center().y + 7.0),
+        );
+        let sl_resp = ui.interact(slider_r, egui::Id::NULL.with("ed_anim_dur_slider"), Sense::click_and_drag());
+        if sl_resp.hovered() || sl_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if (sl_resp.clicked() || sl_resp.dragged())
+            && let Some(pos) = sl_resp.interact_pointer_pos()
+        {
+            let norm = ((pos.x - slider_r.min.x) / slider_r.width().max(1.0)).clamp(0.0, 1.0);
+            anim_duration = (((0.1 + norm * 4.9) * 10.0).round() / 10.0).clamp(0.1, 5.0);
+            ui.ctx().data_mut(|d| d.insert_temp(dur_id, anim_duration));
+        }
+        let val_txt = format!("{anim_duration:.1}s");
+        cleartype_text.paint_center_w(
+            ui,
+            val_r.center(),
+            &val_txt,
+            10.5,
+            CtWeight::Medium,
+            Color32::from_rgb(0xE8, 0xE8, 0xEE),
+            val_bg,
+        );
+        let frac = ((anim_duration - 0.1) / 4.9).clamp(0.0, 1.0);
+        let track_r = Rect::from_center_size(slider_r.center(), Vec2::new(slider_r.width(), 3.0));
+        ui.painter().rect_filled(track_r, CornerRadius::same(1), Color32::from_rgb(0x3C, 0x3C, 0x42));
+        let fill_w = (track_r.width() * frac).round();
+        if fill_w > 0.0 {
+            ui.painter().rect_filled(
+                Rect::from_min_size(track_r.min, Vec2::new(fill_w, 3.0)),
+                CornerRadius::same(1),
+                rgb(EditorPalette::BRAND_CYAN),
+            );
+        }
+        let knob_c = Pos2::new((track_r.min.x + fill_w).round(), track_r.center().y);
+        if sl_resp.hovered() || sl_resp.dragged() {
+            ui.painter().circle_filled(knob_c, 8.0, Color32::from_rgba_unmultiplied(0, 216, 224, 52));
+        }
+        ui.painter().circle_filled(knob_c, 5.2, Color32::WHITE);
+    }
 }
 
 fn fit_video_anim_label(
