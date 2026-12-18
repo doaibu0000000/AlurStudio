@@ -393,23 +393,16 @@ pub(super) fn show_caption_animation_tab(
                         }
                         let selected = active_id.is_none();
                         paint_clear_anim_card(ui.painter(), cr, selected, resp.hovered());
-                        let lbl_y = (cr.max.y + 10.0).round();
-                        if lbl_y + 6.0 <= grid_rect.max.y {
-                            let lbl_col = if selected {
-                                Color32::WHITE
-                            } else {
-                                rgb(EditorPalette::TEXT_SECONDARY)
-                            };
-                            cleartype_text.paint_center_w(
-                                ui,
-                                Pos2::new(cr.center().x.round(), lbl_y),
-                                "None",
-                                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
-                                CtWeight::Regular,
-                                lbl_col,
-                                panel_bg,
-                            );
-                        }
+                        paint_anim_card_caption(
+                            ui,
+                            cleartype_text,
+                            cr,
+                            grid_rect,
+                            "None",
+                            card_w,
+                            selected,
+                            panel_bg,
+                        );
                         if resp.clicked() {
                             cur_style.apply_text_animation(anim_st.active_kind, None);
                             style_changed = true;
@@ -486,33 +479,16 @@ pub(super) fn show_caption_animation_tab(
                             star_r,
                             dl_r,
                         );
-                        let lbl_y = (cr.max.y + 10.0).round();
-                        if lbl_y + 6.0 <= grid_rect.max.y {
-                            let lbl_col = if selected {
-                                Color32::WHITE
-                            } else {
-                                rgb(EditorPalette::TEXT_SECONDARY)
-                            };
-                            let trunc = super::text_yours_ui::fit_label_middle_ellipsis(
-                                ui,
-                                cleartype_text,
-                                spec.name,
-                                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
-                                CtWeight::Regular,
-                                lbl_col,
-                                panel_bg,
-                                card_w + 2.0,
-                            );
-                            cleartype_text.paint_center_w(
-                                ui,
-                                Pos2::new(cr.center().x.round(), lbl_y),
-                                &trunc,
-                                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
-                                CtWeight::Regular,
-                                lbl_col,
-                                panel_bg,
-                            );
-                        }
+                        paint_anim_card_caption(
+                            ui,
+                            cleartype_text,
+                            cr,
+                            grid_rect,
+                            spec.name,
+                            card_w,
+                            selected,
+                            panel_bg,
+                        );
 
                         if star_resp.clicked() {
                             if !anim_st.favorites.insert(spec.id.to_owned()) {
@@ -717,6 +693,59 @@ fn paint_clear_anim_card(painter: &egui::Painter, cr: Rect, selected: bool, hove
     );
 }
 
+/// Paints one circular translucent dark backdrop pill behind a bottom-right card action icon.
+fn paint_anim_action_circle(painter: &egui::Painter, center: Pos2) {
+    let radius = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE * 0.5;
+    painter.circle_filled(center, radius, Color32::from_rgba_unmultiplied(18, 18, 22, 195));
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(0.6, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
+    );
+}
+
+/// Renders centered below-card caption with CapCut 10.0 pixel-measured middle-ellipsis (`...`).
+#[allow(clippy::too_many_arguments)]
+fn paint_anim_card_caption(
+    ui: &mut egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    cr: Rect,
+    grid_rect: Rect,
+    label: &str,
+    card_w: f32,
+    selected: bool,
+    panel_bg: Color32,
+) {
+    let lbl_y = (cr.max.y + 10.0).round();
+    if lbl_y + 6.0 > grid_rect.max.y {
+        return;
+    }
+    let lbl_col = if selected {
+        Color32::WHITE
+    } else {
+        rgb(EditorPalette::TEXT_SECONDARY)
+    };
+    let disp = super::text_yours_ui::fit_label_middle_ellipsis(
+        ui,
+        cleartype_text,
+        label,
+        TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
+        CtWeight::Regular,
+        lbl_col,
+        panel_bg,
+        card_w + 2.0,
+    );
+    cleartype_text.paint_center_w(
+        ui,
+        Pos2::new(cr.center().x.round(), lbl_y),
+        &disp,
+        TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
+        CtWeight::Regular,
+        lbl_col,
+        panel_bg,
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_anim_card_chrome(
     ui: &mut egui::Ui,
@@ -758,11 +787,7 @@ fn paint_anim_card_chrome(
         paint_pro_diamond(ui.painter(), Pos2::new(cr.min.x + 10.0, cr.min.y + 10.0));
     }
 
-    let badge_bg = Color32::from_rgba_unmultiplied(18, 18, 22, 195);
-    let badge_rim = Stroke::new(0.6, Color32::from_rgba_unmultiplied(255, 255, 255, 24));
-    let badge_radius = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE * 0.5;
-    ui.painter().circle_filled(star_r.center(), badge_radius, badge_bg);
-    ui.painter().circle_stroke(star_r.center(), badge_radius, badge_rim);
+    paint_anim_action_circle(ui.painter(), star_r.center());
     let star_col = if favorited {
         Color32::from_rgb(0xFF, 0xCC, 0x38)
     } else {
@@ -771,8 +796,7 @@ fn paint_anim_card_chrome(
     paint_star_glyph(ui.painter(), star_r.center(), 4.3, star_col, favorited);
 
     if !downloaded {
-        ui.painter().circle_filled(dl_r.center(), badge_radius, badge_bg);
-        ui.painter().circle_stroke(dl_r.center(), badge_radius, badge_rim);
+        paint_anim_action_circle(ui.painter(), dl_r.center());
         paint_download_badge(ui.painter(), dl_r.center());
     }
 }
