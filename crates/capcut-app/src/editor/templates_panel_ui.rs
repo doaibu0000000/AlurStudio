@@ -375,7 +375,13 @@ pub(super) fn show_templates_panel_content(
         .unwrap_or_default();
 
     let selection = state.selected_template_nav;
-    let body = content_rect.shrink2(Vec2::new(14.0, 12.0));
+    let body = Rect::from_min_max(
+        Pos2::new(
+            content_rect.min.x + 14.0,
+            content_rect.min.y + TemplatePanelMetrics::PANEL_TOP_PADDING,
+        ),
+        Pos2::new(content_rect.max.x - 14.0, content_rect.max.y - 12.0),
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
         ui.set_clip_rect(content_rect);
         match selection {
@@ -498,7 +504,10 @@ fn show_templates_category_browser(
     uv: Rect,
     now: f64,
 ) {
-    let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
+    let search_r = Rect::from_min_size(
+        body.min,
+        Vec2::new(body.width(), TemplatePanelMetrics::SEARCH_BOX_HEIGHT),
+    );
     paint_panel_search_box(
         ui,
         search_r,
@@ -513,7 +522,7 @@ fn show_templates_category_browser(
     let filters_bottom = show_templates_filter_row(
         ui,
         body,
-        search_r.max.y + 10.0,
+        search_r.max.y + TemplatePanelMetrics::FILTER_ROW_TOP_GAP,
         tpl_ui,
         cleartype_text,
     );
@@ -597,18 +606,24 @@ fn show_templates_filter_row(
     let clips_val = tpl_ui.clips.pill_value_label();
     let dur_val = tpl_ui.duration.label().to_owned();
 
-    let ori_w = 104.0_f32;
-    let clips_w = 102.0_f32;
-    let dur_w = 128.0_f32;
+    let ori_w = 108.0_f32;
+    let clips_w = 104.0_f32;
+    let dur_w = 124.0_f32;
+    let pill_h = TemplatePanelMetrics::FILTER_PILL_HEIGHT;
+    let pill_gap = TemplatePanelMetrics::FILTER_PILL_GAP;
+    let row_step = pill_h + TemplatePanelMetrics::FILTER_ROW_WRAP_GAP;
 
-    let ori_r = Rect::from_min_size(Pos2::new(body.min.x, top_y), Vec2::new(ori_w, 24.0));
-    let clips_r = Rect::from_min_size(Pos2::new(ori_r.max.x + 8.0, top_y), Vec2::new(clips_w, 24.0));
-    let dur_pos = if clips_r.max.x + 8.0 + dur_w <= body.max.x {
-        Pos2::new(clips_r.max.x + 8.0, top_y)
+    let ori_r = Rect::from_min_size(Pos2::new(body.min.x, top_y), Vec2::new(ori_w, pill_h));
+    let clips_r = Rect::from_min_size(
+        Pos2::new(ori_r.max.x + pill_gap, top_y),
+        Vec2::new(clips_w, pill_h),
+    );
+    let dur_pos = if clips_r.max.x + pill_gap + dur_w <= body.max.x {
+        Pos2::new(clips_r.max.x + pill_gap, top_y)
     } else {
-        Pos2::new(body.min.x, top_y + 32.0)
+        Pos2::new(body.min.x, top_y + row_step)
     };
-    let dur_r = Rect::from_min_size(dur_pos, Vec2::new(dur_w, 24.0));
+    let dur_r = Rect::from_min_size(dur_pos, Vec2::new(dur_w, pill_h));
 
     let ori_open = tpl_ui.open_popup == Some(TemplatesFilterPopup::Orientation);
     let clips_open = tpl_ui.open_popup == Some(TemplatesFilterPopup::Clips);
@@ -697,35 +712,36 @@ fn paint_template_filter_pill(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let bg = if open || active {
-        Color32::from_rgb(0x36, 0x36, 0x3D)
+        Color32::from_rgb(0x38, 0x38, 0x3F)
     } else if resp.hovered() {
-        Color32::from_rgb(0x2F, 0x2F, 0x35)
+        Color32::from_rgb(0x33, 0x33, 0x39)
     } else {
-        Color32::from_rgb(0x26, 0x26, 0x2B)
+        Color32::from_rgb(0x2C, 0x2C, 0x30)
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    let prefix_col = rgb(EditorPalette::TEXT_MUTED);
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    let prefix_col = Color32::from_rgb(0x8C, 0x8C, 0x94);
     let val_col = if active {
         rgb(EditorPalette::BRAND_CYAN)
     } else {
         rgb(EditorPalette::TEXT_PRIMARY)
     };
-    let prefix_w = cleartype_text.measure_width(ui, prefix, 10.5, CtWeight::Regular, prefix_col, bg);
+    let prefix_w = cleartype_text.measure_width(ui, prefix, 11.0, CtWeight::Regular, prefix_col, bg);
     cleartype_text.paint_left_center_w(
         ui,
         Pos2::new(rect.min.x + 8.0, rect.center().y.round()),
         prefix,
-        10.5,
+        11.0,
         CtWeight::Regular,
         prefix_col,
         bg,
     );
-    let max_val_w = (rect.width() - prefix_w - 28.0).max(16.0);
+    let val_x = (rect.min.x + 8.0 + prefix_w + TemplatePanelMetrics::FILTER_VALUE_GAP).round();
+    let max_val_w = (rect.max.x - 16.0 - val_x).max(16.0);
     let disp_val = fit_label_ellipsis(
         ui,
         cleartype_text,
         value,
-        10.5,
+        11.0,
         CtWeight::Regular,
         val_col,
         bg,
@@ -733,9 +749,9 @@ fn paint_template_filter_pill(
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(rect.min.x + 8.0 + prefix_w + 3.0, rect.center().y.round()),
+        Pos2::new(val_x, rect.center().y.round()),
         &disp_val,
-        10.5,
+        11.0,
         CtWeight::Regular,
         val_col,
         bg,
