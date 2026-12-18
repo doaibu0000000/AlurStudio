@@ -23082,6 +23082,62 @@ fn capcut_10_middle_ellipsis_truncates_hardwood_record_cleanly() {
 }
 
 #[test]
+fn capcut_10_filters_idle_cards_are_borderless_with_matching_captions() {
+    use capcut_core::editor::FilterPanelMetrics;
+
+    fn collect_rect_shapes(shape: &egui::epaint::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => out.push(r.clone()),
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    collect_rect_shapes(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltBorderless", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+        ..Default::default()
+    };
+    input.time = Some(0.1);
+    let mut rects = Vec::new();
+    let mut hw_caption = String::new();
+    let mut out = ctx.run_ui(input, |ui| {
+        show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct);
+        hw_caption = super::text_yours_ui::fit_label_middle_ellipsis(
+            ui,
+            &mut ct,
+            "Hardwood Record",
+            FilterPanelMetrics::CARD_CAPTION_FONT_SIZE,
+            crate::cleartype_text::CtWeight::Regular,
+            super::rgb(EditorPalette::TEXT_SECONDARY),
+            super::rgb(EditorPalette::PANEL_BG),
+            92.0,
+        );
+    });
+    for clipped in &out.shapes {
+        collect_rect_shapes(&clipped.shape, &mut rects);
+    }
+    out.textures_delta.clear();
+
+    let idle_card_border = rects.iter().any(|r| {
+        r.stroke.color == Color32::from_rgb(0x34, 0x34, 0x38) && r.rect.width() >= 68.0
+    });
+    assert!(!idle_card_border, "Idle Filter cards should be borderless without #343438 outlines");
+    assert!(hw_caption.contains("..."), "Expected middle ellipsis on Hardwood Record at 92px, got {hw_caption}");
+}
+
+#[test]
 fn capcut_10_filters_capcut_10_parity_featured_middle_ellipsis_filter_and_undo_e2e() {
     use ::timeline::{filter_filters_catalog, FilterThumbScene};
     use capcut_core::editor::{FilterCategoryAccent, FilterPanelMetrics, FilterTreeChild, FilterTreeSelection};
