@@ -41,6 +41,15 @@ pub(super) fn rasterize_template_thumb_rgba(
     match spec.style {
         TemplateVisualStyle::TransitSplitThree => paint_transit_three_split_scene(&mut canvas),
         TemplateVisualStyle::SplitHipHopCats => paint_split_hiphop_cats_scene(&mut canvas),
+        TemplateVisualStyle::PolaroidCollage => {
+            paint_polaroid_collage_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        TemplateVisualStyle::SeedanceMotion => {
+            paint_seedance_neon_stage_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        TemplateVisualStyle::EpicTransition => {
+            paint_epic_cinema_action_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
         _ => paint_base_poster_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb),
     }
     canvas.apply_bottom_vignette(0.24);
@@ -141,6 +150,53 @@ fn paint_split_hiphop_cats_scene(c: &mut PixelCanvas) {
 
     // Subtle central split seam blending both halves cleanly matching CapCut collage
     c.blend_segment(0.495, 0.04, 0.495, 0.96, 0.005, [34, 38, 44], 0.72);
+}
+
+fn paint_polaroid_collage_poster(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([64, 118, 178], bg_rgb, [38, 72, 118], accent_rgb);
+    c.blend_radial_glow(0.38, 0.24, 0.44, [242, 246, 252], 0.36);
+    for (cx, cy, bw, bh, tint) in [
+        (0.32, 0.26, 0.40, 0.24, [118, 172, 214]),
+        (0.66, 0.42, 0.40, 0.24, [238, 186, 128]),
+        (0.38, 0.58, 0.42, 0.24, [166, 146, 198]),
+    ] {
+        c.fill_norm_rect(
+            cx - bw * 0.5,
+            cy - bh * 0.5,
+            cx + bw * 0.5,
+            cy + bh * 0.5 + 0.04,
+            [242, 240, 234],
+            0.96,
+        );
+        c.fill_norm_rect(
+            cx - bw * 0.43,
+            cy - bh * 0.42,
+            cx + bw * 0.43,
+            cy + bh * 0.36,
+            tint,
+            0.96,
+        );
+        c.blend_ellipse(cx, cy, bw * 0.14, bh * 0.22, 0.03, [252, 244, 224], 0.72);
+    }
+}
+
+fn paint_seedance_neon_stage_poster(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([22, 16, 44], bg_rgb, [14, 12, 26], [62, 26, 74]);
+    c.blend_radial_glow(0.50, 0.42, 0.56, accent_rgb, 0.62);
+    c.blend_ellipse(0.50, 0.44, 0.36, 0.23, 0.06, accent_rgb, 0.42);
+    c.blend_ellipse(0.50, 0.44, 0.29, 0.185, 0.04, bg_rgb, 0.78);
+    c.blend_ellipse(0.50, 0.72, 0.22, 0.20, 0.04, [18, 16, 26], 0.96);
+    c.blend_ellipse(0.50, 0.38, 0.11, 0.08, 0.03, [236, 206, 192], 0.96);
+    c.blend_segment(0.14, 0.52, 0.86, 0.34, 0.012, accent_rgb, 0.82);
+}
+
+fn paint_epic_cinema_action_poster(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([20, 22, 34], bg_rgb, [12, 14, 22], [44, 22, 28]);
+    c.blend_radial_glow(0.50, 0.40, 0.52, accent_rgb, 0.56);
+    c.fill_norm_rect(0.08, 0.16, 0.92, 0.62, [28, 30, 42], 0.88);
+    c.fill_norm_rect(0.12, 0.20, 0.88, 0.58, accent_rgb, 0.36);
+    c.blend_segment(0.12, 0.20, 0.88, 0.58, 0.014, accent_rgb, 0.76);
+    c.blend_segment(0.88, 0.20, 0.12, 0.58, 0.014, [242, 244, 250], 0.54);
 }
 
 fn paint_base_poster_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
