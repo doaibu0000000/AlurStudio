@@ -2091,7 +2091,7 @@ pub(super) fn paint_catalog_card_pro_badge(
             );
         }
         CatalogProBadgeStyle::SoftPeriwinkle => {
-            let badge_r = Rect::from_min_size(card_rect.min + Vec2::splat(4.0), Vec2::splat(16.0));
+            let badge_r = Rect::from_min_size(card_rect.min + Vec2::splat(3.5), Vec2::splat(15.0));
             painter.rect_filled(
                 badge_r,
                 CornerRadius::same(4),
@@ -2100,12 +2100,12 @@ pub(super) fn paint_catalog_card_pro_badge(
             painter.rect_stroke(
                 badge_r,
                 CornerRadius::same(4),
-                Stroke::new(0.6, Color32::from_rgba_unmultiplied(212, 208, 255, 58)),
+                Stroke::new(0.5, Color32::from_rgba_unmultiplied(218, 214, 255, 48)),
                 StrokeKind::Inside,
             );
             painter.image(
                 editor_icons.proj_vip_diamond.id(),
-                Rect::from_center_size(badge_r.center(), Vec2::splat(13.0)),
+                Rect::from_center_size(badge_r.center(), Vec2::splat(12.5)),
                 uv,
                 Color32::WHITE,
             );
@@ -2201,22 +2201,22 @@ pub(super) fn paint_catalog_card_overlay_controls_styled(
     } else {
         painter.circle_filled(
             act_rect.center(),
-            9.0,
-            Color32::from_rgba_unmultiplied(16, 16, 18, 200),
+            8.5,
+            Color32::from_rgba_unmultiplied(22, 22, 26, 180),
         );
         painter.circle_stroke(
             act_rect.center(),
-            9.0,
-            Stroke::new(0.8, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
+            8.5,
+            Stroke::new(0.6, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
         );
         let dc = act_rect.center();
-        let dst = Stroke::new(1.3, Color32::from_rgb(0xDC, 0xDC, 0xE4));
+        let dst = Stroke::new(1.25, Color32::from_rgb(0xE8, 0xE8, 0xEE));
         // Downward arrow stem + chevron head above horizontal tray bar with end ticks (`⤓`).
-        painter.line_segment([Pos2::new(dc.x, dc.y - 4.0), Pos2::new(dc.x, dc.y + 1.4)], dst);
-        painter.line_segment([Pos2::new(dc.x - 2.6, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.6)], dst);
-        painter.line_segment([Pos2::new(dc.x + 2.6, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.6)], dst);
-        painter.line_segment([Pos2::new(dc.x - 3.6, dc.y + 3.6), Pos2::new(dc.x + 3.6, dc.y + 3.6)], dst);
-        painter.line_segment([Pos2::new(dc.x - 3.6, dc.y + 2.1), Pos2::new(dc.x - 3.6, dc.y + 3.6)], dst);
-        painter.line_segment([Pos2::new(dc.x + 3.6, dc.y + 2.1), Pos2::new(dc.x + 3.6, dc.y + 3.6)], dst);
+        painter.line_segment([Pos2::new(dc.x, dc.y - 3.8), Pos2::new(dc.x, dc.y + 1.3)], dst);
+        painter.line_segment([Pos2::new(dc.x - 2.5, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.5)], dst);
+        painter.line_segment([Pos2::new(dc.x + 2.5, dc.y - 1.0), Pos2::new(dc.x, dc.y + 1.5)], dst);
+        painter.line_segment([Pos2::new(dc.x - 3.5, dc.y + 3.4), Pos2::new(dc.x + 3.5, dc.y + 3.4)], dst);
+        painter.line_segment([Pos2::new(dc.x - 3.5, dc.y + 1.9), Pos2::new(dc.x - 3.5, dc.y + 3.4)], dst);
+        painter.line_segment([Pos2::new(dc.x + 3.5, dc.y + 1.9), Pos2::new(dc.x + 3.5, dc.y + 3.4)], dst);
     }
 }
