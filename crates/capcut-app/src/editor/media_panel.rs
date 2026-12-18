@@ -1970,6 +1970,17 @@ pub(super) fn show_media_panel(
             }
             if resp.clicked() {
                 state.active_media_tab = tab;
+                if needs_scroll {
+                    let vis_left = header_rect.min.x + 26.0;
+                    let vis_right = header_rect.max.x - 26.0;
+                    if trect.max.x > vis_right {
+                        ui_state.media_tab_scroll_x =
+                            (ui_state.media_tab_scroll_x + (trect.max.x - vis_right)).min(max_scroll_x);
+                    } else if trect.min.x < vis_left {
+                        ui_state.media_tab_scroll_x =
+                            (ui_state.media_tab_scroll_x - (vis_left - trect.min.x)).max(0.0);
+                    }
+                }
             }
             let icon_tex = if is_sel { sel_tex } else { norm_tex };
             let icon_rect = Rect::from_min_size(
