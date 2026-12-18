@@ -1238,7 +1238,28 @@ pub(super) fn paint_avatar_portrait(
         );
     }
 
-    // Eyes & smile.
+    // Eyes, eyebrows & smile.
+    let brow_col = if preset.has_hijab {
+        Color32::from_rgb(0x28, 0x22, 0x22)
+    } else {
+        hair
+    };
+    let brow_stroke = Stroke::new((head_r * 0.085).max(1.0), brow_col);
+    painter.line_segment(
+        [
+            Pos2::new(head_c.x - head_r * 0.50, head_c.y - head_r * 0.24),
+            Pos2::new(head_c.x - head_r * 0.18, head_c.y - head_r * 0.27),
+        ],
+        brow_stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(head_c.x + head_r * 0.18, head_c.y - head_r * 0.27),
+            Pos2::new(head_c.x + head_r * 0.50, head_c.y - head_r * 0.24),
+        ],
+        brow_stroke,
+    );
+
     let eye_col = Color32::from_rgb(0x20, 0x1E, 0x22);
     painter.circle_filled(
         Pos2::new(head_c.x - head_r * 0.34, head_c.y - head_r * 0.05),
@@ -1257,6 +1278,29 @@ pub(super) fn paint_avatar_portrait(
         ],
         Stroke::new((head_r * 0.09).max(1.0), Color32::from_rgb(0xB4, 0x6A, 0x64)),
     );
+
+    if matches!(preset.portrait_style, ::timeline::AiAvatarPortraitStyle::ParkBraidsHoodie) {
+        for bx in [head_c.x - head_r * 0.92, head_c.x + head_r * 0.92] {
+            for step in 0..4 {
+                painter.circle_filled(
+                    Pos2::new(bx, head_c.y + head_r * (0.42 + step as f32 * 0.38)),
+                    (head_r * 0.18).max(1.4),
+                    hair,
+                );
+            }
+        }
+    } else if matches!(preset.portrait_style, ::timeline::AiAvatarPortraitStyle::NeonGamingStream) {
+        painter.circle_filled(
+            Pos2::new(head_c.x - head_r * 1.05, head_c.y),
+            (head_r * 0.24).max(1.8),
+            Color32::from_rgb(0x1C, 0xDC, 0xE6),
+        );
+        painter.circle_filled(
+            Pos2::new(head_c.x + head_r * 1.05, head_c.y),
+            (head_r * 0.24).max(1.8),
+            Color32::from_rgb(0xE0, 0x4C, 0xAC),
+        );
+    }
 
     // Optional stylish glasses (`Leo-Student`, `James-Game`, `Devon`).
     if preset.has_glasses {
@@ -2883,10 +2927,11 @@ fn paint_step2_add_speech_section(
     let card_bg = Color32::from_rgb(0x23, 0x23, 0x27);
     ui.painter().rect_filled(card_r, CornerRadius::same(8), card_bg);
     let thumb_r = Rect::from_min_size(Pos2::new(card_r.min.x + 6.0, card_r.min.y + 6.0), Vec2::splat(36.0));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     if let Some(p) = active_preset {
-        paint_avatar_portrait(ui.painter(), thumb_r, p, false);
+        super::ai_avatar_thumbs::paint_ai_avatar_raster_thumbnail(ui, thumb_r, p, uv);
     } else if active_custom.is_some() {
-        paint_avatar_portrait(ui.painter(), thumb_r, &custom_avatar_fallback_spec(), false);
+        super::ai_avatar_thumbs::paint_ai_avatar_raster_thumbnail(ui, thumb_r, &custom_avatar_fallback_spec(), uv);
     } else {
         ui.painter().rect_filled(thumb_r, CornerRadius::same(6), Color32::from_rgb(0x2E, 0x2E, 0x34));
     }
