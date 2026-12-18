@@ -332,18 +332,21 @@ pub(super) fn show_caption_animation_tab(
         grid_items.extend(matches.into_iter().map(|(idx, _)| Some(idx)));
 
         const COLS: usize = 4;
-        let gap = 8.0;
+        let gap = TextAnimationPanelMetrics::CARD_GAP;
         let card_w = ((inner_w - 8.0 - 3.0 * gap) / (COLS as f32))
             .floor()
             .clamp(42.0, 68.0);
-        let card_h = (card_w * 0.80).round().max(38.0);
+        let card_h = (card_w * TextAnimationPanelMetrics::CARD_HEIGHT_RATIO)
+            .round()
+            .max(42.0);
         let label_h = 20.0;
-        let row_pitch = card_h + label_h + 6.0;
+        let row_pitch = card_h + label_h + TextAnimationPanelMetrics::CARD_ROW_GAP;
         let total_rows = grid_items.len().div_ceil(COLS);
         let content_h = if total_rows == 0 {
             0.0
         } else {
-            (total_rows as f32) * (card_h + label_h) + ((total_rows - 1) as f32) * 6.0
+            (total_rows as f32) * (card_h + label_h)
+                + ((total_rows - 1) as f32) * TextAnimationPanelMetrics::CARD_ROW_GAP
         };
         let max_scroll = (content_h - grid_rect.height()).max(0.0);
         if ui.rect_contains_pointer(grid_rect) && max_scroll > 0.0 {
@@ -392,17 +395,18 @@ pub(super) fn show_caption_animation_tab(
                         paint_clear_anim_card(ui.painter(), cr, selected, resp.hovered());
                         let lbl_y = (cr.max.y + 10.0).round();
                         if lbl_y + 6.0 <= grid_rect.max.y {
+                            let lbl_col = if selected {
+                                Color32::WHITE
+                            } else {
+                                rgb(EditorPalette::TEXT_SECONDARY)
+                            };
                             cleartype_text.paint_center_w(
                                 ui,
                                 Pos2::new(cr.center().x.round(), lbl_y),
                                 "None",
-                                9.5,
+                                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
                                 CtWeight::Regular,
-                                if selected {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_rgb(0x9C, 0x9C, 0xA6)
-                                },
+                                lbl_col,
                                 panel_bg,
                             );
                         }
@@ -479,18 +483,28 @@ pub(super) fn show_caption_animation_tab(
                         );
                         let lbl_y = (cr.max.y + 10.0).round();
                         if lbl_y + 6.0 <= grid_rect.max.y {
-                            let trunc = truncate_card_label(spec.name, 11);
+                            let lbl_col = if selected {
+                                Color32::WHITE
+                            } else {
+                                rgb(EditorPalette::TEXT_SECONDARY)
+                            };
+                            let trunc = super::text_yours_ui::fit_label_middle_ellipsis(
+                                ui,
+                                cleartype_text,
+                                spec.name,
+                                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                                CtWeight::Regular,
+                                lbl_col,
+                                panel_bg,
+                                card_w + 2.0,
+                            );
                             cleartype_text.paint_center_w(
                                 ui,
                                 Pos2::new(cr.center().x.round(), lbl_y),
                                 &trunc,
-                                9.5,
+                                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
                                 CtWeight::Regular,
-                                if selected {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_rgb(0x9C, 0x9C, 0xA6)
-                                },
+                                lbl_col,
                                 panel_bg,
                             );
                         }
@@ -636,31 +650,26 @@ pub(super) fn show_caption_animation_tab(
     }
 }
 
-fn truncate_card_label(s: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max_chars {
-        s.to_owned()
-    } else {
-        let keep = max_chars.saturating_sub(2).max(3);
-        let head: String = chars.into_iter().take(keep).collect();
-        format!("{head}..")
-    }
-}
-
 fn paint_clear_anim_card(painter: &egui::Painter, cr: Rect, selected: bool, hovered: bool) {
     let bg = if hovered {
-        Color32::from_rgb(0x34, 0x34, 0x38)
+        Color32::from_rgb(0x31, 0x31, 0x36)
     } else {
-        Color32::from_rgb(0x2B, 0x2B, 0x2E)
+        Color32::from_rgb(0x25, 0x25, 0x29)
     };
     let border = if selected {
-        Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
+        Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
     } else if hovered {
         Stroke::new(1.0, Color32::from_rgb(0x64, 0x64, 0x6E))
     } else {
-        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3A, 0x3E))
+        Stroke::new(1.0, Color32::from_rgb(0x36, 0x36, 0x3B))
     };
-    painter.rect(cr, CornerRadius::same(7), bg, border, StrokeKind::Inside);
+    painter.rect(
+        cr,
+        CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS),
+        bg,
+        border,
+        StrokeKind::Inside,
+    );
 
     let c = cr.center();
     let r = (cr.height() * 0.24).clamp(8.0, 13.0);
@@ -703,8 +712,13 @@ fn paint_anim_card_chrome(
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
     );
     if hovered || selected {
-        ui.painter()
-            .rect(cr, CornerRadius::same(7), Color32::TRANSPARENT, border, StrokeKind::Inside);
+        ui.painter().rect(
+            cr,
+            CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS),
+            Color32::TRANSPARENT,
+            border,
+            StrokeKind::Inside,
+        );
     }
 
     paint_text_animation_art(ui.painter(), cr, spec);

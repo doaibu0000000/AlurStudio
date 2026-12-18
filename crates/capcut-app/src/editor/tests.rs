@@ -12770,9 +12770,11 @@ fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
     let inner_w = (right_x - left_x).max(160.0);
     let search_bottom = (body_top + 12.0).round() + 24.0 + 10.0 + 28.0;
     let grid_top = (search_bottom + 12.0 + 22.0 + 12.0).round();
-    let gap = 8.0;
+    let gap = capcut_core::editor::TextAnimationPanelMetrics::CARD_GAP;
     let card_w = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
-    let card_h = (card_w * 0.80).round().max(38.0);
+    let card_h = (card_w * capcut_core::editor::TextAnimationPanelMetrics::CARD_HEIGHT_RATIO)
+        .round()
+        .max(42.0);
 
     // 1. Click card (0, 1) -> `in_phantom_smoke`, marking downloaded and revealing Duration bar!
     let card1 = Rect::from_min_size(
@@ -13016,9 +13018,11 @@ fn capcut_10_text_animation_caption_tab_search_filter_and_preset_roundtrip() {
     let seg_w = inner_w / 3.0;
     let search_bottom = (body_top + 12.0).round() + 24.0 + 10.0 + 28.0;
     let grid_top = (search_bottom + 12.0 + 22.0 + 12.0).round();
-    let gap = 8.0;
+    let gap = capcut_core::editor::TextAnimationPanelMetrics::CARD_GAP;
     let card_w = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
-    let card_h = (card_w * 0.80).round().max(38.0);
+    let card_h = (card_w * capcut_core::editor::TextAnimationPanelMetrics::CARD_HEIGHT_RATIO)
+        .round()
+        .max(42.0);
 
     // 1. Switch to `Out` subtab and select first non-None `Out` card (`out_fade_out`).
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, Pos2::new(left_x + seg_w * 1.5, sub_bar_y));
