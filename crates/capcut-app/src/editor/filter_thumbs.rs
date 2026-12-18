@@ -558,21 +558,23 @@ fn paint_coastal_sunhat(c: &mut PixelCanvas) {
     c.blend_rotated_ellipse(0.24, 0.72, 0.18, 0.06, -0.45, 0.04, [202, 152, 122], 0.96);
     // Wide-brim woven beige straw hat casting soft rim shadow
     c.blend_rotated_ellipse(0.38, 0.36, 0.26, 0.12, -0.22, 0.04, [224, 204, 162], 0.98);
+    c.blend_rotated_ellipse(0.38, 0.34, 0.21, 0.085, -0.22, 0.05, [242, 226, 192], 0.45);
     c.blend_rotated_ellipse(0.36, 0.42, 0.22, 0.09, -0.22, 0.04, [152, 124, 88], 0.58);
     c.blend_rotated_ellipse(0.39, 0.30, 0.12, 0.08, -0.18, 0.04, [202, 178, 132], 0.98);
-    c.blend_segment(0.28, 0.34, 0.48, 0.29, 0.012, [96, 72, 52], 0.75);
+    c.blend_segment(0.28, 0.34, 0.48, 0.29, 0.012, [96, 72, 52], 0.78);
     // Sunlit face leaning on hand & dark brunette hair
     c.blend_ellipse(0.36, 0.49, 0.105, 0.10, 0.04, [196, 146, 120], 0.98);
-    c.blend_rotated_ellipse(0.30, 0.51, 0.055, 0.10, 0.15, 0.04, [38, 28, 24], 0.92);
+    c.blend_rotated_ellipse(0.30, 0.51, 0.055, 0.10, 0.15, 0.04, [38, 28, 24], 0.94);
+    c.blend_segment(0.46, 0.58, 0.62, 0.72, 0.014, [72, 50, 40], 0.75);
 }
 
 /// CapCut 10.0 `Pulp Retro Film`: burnt-sienna dusk desert band, dark fedora silhouette & amber half-lit face.
 fn paint_noir_fedora_portrait(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([104, 46, 28], [156, 78, 38]);
-    c.blend_radial_glow(0.50, 0.48, 0.65, [176, 92, 46], 0.36);
+    c.fill_vertical_gradient([112, 48, 28], [166, 80, 38]);
+    c.blend_radial_glow(0.50, 0.46, 0.66, [188, 98, 48], 0.42);
     // Dark dusk horizon ridge across lower half
     c.fill_norm_rect(0.0, 0.55, 1.0, 1.0, [44, 22, 14], 0.92);
-    c.fill_norm_rect(0.0, 0.54, 1.0, 0.56, [132, 62, 32], 0.55);
+    c.fill_norm_rect(0.0, 0.535, 1.0, 0.56, [156, 72, 34], 0.62);
     // Broad sharp charcoal-brown suit shoulders, dark tie & amber shirt collar
     c.blend_ellipse(0.50, 0.96, 0.41, 0.36, 0.04, [20, 12, 10], 0.99);
     c.blend_segment(0.33, 0.60, 0.48, 0.98, 0.022, [10, 6, 6], 0.98);
@@ -582,6 +584,7 @@ fn paint_noir_fedora_portrait(c: &mut PixelCanvas) {
     // Chiaroscuro amber-lit face (left warm, right deep umber shadow)
     c.blend_ellipse(0.50, 0.39, 0.115, 0.155, 0.04, [168, 98, 62], 0.98);
     c.blend_ellipse(0.56, 0.41, 0.075, 0.135, 0.05, [48, 24, 16], 0.68);
+    c.blend_segment(0.495, 0.33, 0.495, 0.43, 0.011, [196, 120, 76], 0.55);
     c.blend_ellipse(0.455, 0.365, 0.022, 0.014, 0.02, [28, 14, 12], 0.85);
     c.blend_ellipse(0.545, 0.365, 0.022, 0.014, 0.02, [28, 14, 12], 0.85);
     // Iconic wide-brim fedora silhouette & pinched crown
@@ -605,16 +608,17 @@ fn paint_sunlit_ripple_fade(c: &mut PixelCanvas) {
         (0.20, 0.70, 0.18, 0.04, 0.38),
         (0.82, 0.68, 0.15, 0.035, 0.48),
         (0.26, 0.46, 0.12, 0.025, 0.34),
+        (0.68, 0.86, 0.14, 0.025, -0.25),
     ] {
-        c.blend_rotated_ellipse(cx, cy, rx, ry, a, 0.05, [224, 220, 210], 0.62);
+        c.blend_rotated_ellipse(cx, cy, rx, ry, a, 0.05, [224, 220, 210], 0.64);
     }
     // Tilted backlit chest/shoulder catching lifted CCD sunlight
     c.blend_rotated_ellipse(0.42, 0.78, 0.30, 0.24, -0.45, 0.06, [186, 154, 134], 0.96);
-    c.blend_radial_glow(0.32, 0.68, 0.22, [228, 206, 188], 0.56);
+    c.blend_radial_glow(0.32, 0.68, 0.24, [232, 210, 192], 0.62);
     // Submerged dark wet hair framing face + profile tilted upward
-    c.blend_rotated_ellipse(0.60, 0.46, 0.18, 0.22, -0.35, 0.07, [62, 50, 44], 0.90);
+    c.blend_rotated_ellipse(0.60, 0.46, 0.18, 0.22, -0.35, 0.07, [60, 48, 42], 0.92);
     c.blend_rotated_ellipse(0.50, 0.46, 0.14, 0.16, -0.42, 0.04, [196, 162, 140], 0.98);
-    c.blend_rotated_ellipse(0.46, 0.43, 0.06, 0.09, -0.40, 0.04, [232, 208, 190], 0.62);
+    c.blend_rotated_ellipse(0.46, 0.43, 0.06, 0.09, -0.40, 0.04, [234, 210, 192], 0.66);
 }
 
 /// CapCut 10.0 `Aqua Film`: deep sapphire sky, towering cumulus clouds & terracotta desert canyon boulder.
