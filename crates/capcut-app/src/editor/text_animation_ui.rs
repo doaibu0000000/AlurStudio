@@ -19,9 +19,10 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::text_effects_ui::{
-    paint_diamond_sparkle, paint_download_badge, paint_empty_favorites_state, paint_pro_diamond,
-    paint_search_loupe, paint_star_glyph,
+    paint_diamond_sparkle, paint_download_badge, paint_empty_favorites_state, paint_search_loupe,
+    paint_star_glyph,
 };
+use super::EditorIconTextures;
 
 /// Temp storage ID for `TextAnimationUiState` (exposed for deterministic Inspector UI tests).
 pub(super) fn text_animation_ui_state_id() -> egui::Id {
@@ -58,6 +59,7 @@ pub(super) fn show_caption_animation_tab(
     ui: &mut egui::Ui,
     body_rect: Rect,
     state: &mut EditorWorkspaceState,
+    editor_icons: &EditorIconTextures,
     cleartype_text: &mut ClearTypeTextCache,
     panel_bg: Color32,
     is_text: bool,
@@ -204,6 +206,13 @@ pub(super) fn show_caption_animation_tab(
             anim_st.search_query.clear();
         }
     }
+
+    // Hairline horizontal divider under search box matching CapCut 10.0.
+    let div_y = (search_rect.max.y + 6.0).round();
+    ui.painter().line_segment(
+        [Pos2::new(left_x, div_y), Pos2::new(right_x, div_y)],
+        Stroke::new(1.0, Color32::from_rgb(0x2D, 0x2D, 0x32)),
+    );
 
     // 3. `[★]` Favorites & `[All]` filter pills row (`f_001.png`, `f_022.png`).
     let bar_top = (search_rect.max.y + 12.0).round();
@@ -472,6 +481,7 @@ pub(super) fn show_caption_animation_tab(
                             ui,
                             cr,
                             spec,
+                            editor_icons,
                             selected,
                             hovered,
                             downloaded,
@@ -751,6 +761,7 @@ fn paint_anim_card_chrome(
     ui: &mut egui::Ui,
     cr: Rect,
     spec: &TextAnimationSpec,
+    editor_icons: &EditorIconTextures,
     selected: bool,
     hovered: bool,
     downloaded: bool,
@@ -784,7 +795,10 @@ fn paint_anim_card_chrome(
     paint_text_animation_art(ui.painter(), cr, spec);
 
     if spec.is_pro {
-        paint_pro_diamond(ui.painter(), Pos2::new(cr.min.x + 10.0, cr.min.y + 10.0));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let pro_r = Rect::from_min_size(Pos2::new(cr.min.x + 4.0, cr.min.y + 4.0), Vec2::splat(13.0));
+        ui.painter()
+            .image(editor_icons.proj_vip_diamond.id(), pro_r, uv, Color32::WHITE);
     }
 
     paint_anim_action_circle(ui.painter(), star_r.center());
