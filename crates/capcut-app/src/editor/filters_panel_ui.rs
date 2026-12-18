@@ -622,6 +622,7 @@ pub(super) fn paint_filter_card_grid(
     let row_pitch = card_w + title_h + FilterPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * row_pitch + 4.0;
+    let max_scroll = (total_h - body_r.height()).max(0.0);
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
@@ -738,7 +739,31 @@ pub(super) fn paint_filter_card_grid(
                 preview_clicked = Some(spec.id.to_owned());
             }
         }
+
+        if max_scroll > 0.0 && *scroll_y < max_scroll - 0.5 {
+            let fade_start = (body_r.max.y - 10.0).max(body_r.min.y);
+            paint_vertical_scroll_fade(
+                ui.painter(),
+                body_r.min.x,
+                body_r.max.x,
+                fade_start,
+                body_r.max.y,
+                4,
+                196.0,
+                panel_bg,
+            );
+        }
     });
+
+    if max_scroll > 0.0 && (ui.rect_contains_pointer(body_r) || *scroll_y > 0.5) {
+        let track_h = (body_r.height() - 12.0).max(20.0);
+        let thumb_h = (track_h * (body_r.height() / total_h)).max(20.0);
+        let ratio = (*scroll_y / max_scroll).clamp(0.0, 1.0);
+        let ty = body_r.min.y + 6.0 + (track_h - thumb_h) * ratio;
+        let sb = Rect::from_min_size(Pos2::new(body_r.max.x + 4.0, ty), Vec2::new(3.0, thumb_h));
+        ui.painter()
+            .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
+    }
 
     if let Some(spec) = toggle_fav {
         state.toggle_favorite_filter(spec.id);
