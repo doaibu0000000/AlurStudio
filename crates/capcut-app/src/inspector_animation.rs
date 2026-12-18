@@ -510,6 +510,51 @@ const ANIM_COMBO_CARDS: &[AnimCardSpec] = &[
     AnimCardSpec { label: "Bisect 1", pro: false, download: true, tone: 2 },
 ];
 
+const ANIM_LIGHT_CARDS: &[AnimCardSpec] = &[
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Cyan Bloom", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Pink Leak", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Warm Flare", pro: true, download: true, tone: 7 },
+    AnimCardSpec { label: "Halo Flash", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Neon Flicker", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Prism Glow", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Sunburst Sweep", pro: false, download: true, tone: 7 },
+    AnimCardSpec { label: "Starlight", pro: true, download: true, tone: 6 },
+    AnimCardSpec { label: "Soft Strobe", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Aurora Sweep", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Flash Out", pro: false, download: true, tone: 6 },
+];
+
+const ANIM_GLITCH_CARDS: &[AnimCardSpec] = &[
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Glitch Slide", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Glitch Noise", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "RGB Slice", pro: false, download: true, tone: 3 },
+    AnimCardSpec { label: "Stepped Glitch", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Chrom...Break", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Signal Drop", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "VHS Jitter", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "TV Static", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Glitch Stripe", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "CRT Scan", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Error Pop", pro: true, download: true, tone: 4 },
+];
+
+const ANIM_MASK_CARDS: &[AnimCardSpec] = &[
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Circle Open", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Circle Close", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Diagonal Wipe", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Vertical Open", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Horizon Open", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Diamond Open", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Heart Reveal", pro: true, download: true, tone: 4 },
+    AnimCardSpec { label: "Split Screen", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Film Curtain", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Shutter In", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Blinds Open", pro: false, download: true, tone: 2 },
+];
+
 /// Renders CapCut 9.9 `Animation` inspector body inside `body_rect`.
 pub fn render_animation_inspector_tab(
     ui: &mut egui::Ui,
@@ -731,18 +776,24 @@ pub fn render_animation_inspector_tab(
         return;
     }
 
-    let entries: Vec<(usize, usize)> = if active_cat == 0 {
-        favorites.clone()
-    } else if active_sub == 0 && active_cat == 1 {
-        (0..ANIM_IN_TRENDING_CARDS.len()).map(|i| (1, i)).collect()
-    } else if active_sub == 0 && active_cat == 2 {
-        (0..ANIM_IN_BASIC_CARDS.len()).map(|i| (2, i)).collect()
-    } else if active_sub == 1 && (active_cat == 1 || active_cat == 2) {
-        (0..ANIM_OUT_CARDS.len()).map(|i| (3, i)).collect()
-    } else if active_sub == 2 && (active_cat == 1 || active_cat == 2) {
-        (0..ANIM_COMBO_CARDS.len()).map(|i| (4, i)).collect()
-    } else {
-        Vec::new()
+    let entries: Vec<(usize, usize)> = match active_cat {
+        0 => favorites.clone(),
+        3 => (0..ANIM_LIGHT_CARDS.len()).map(|i| (5, i)).collect(),
+        4 => (0..ANIM_GLITCH_CARDS.len()).map(|i| (6, i)).collect(),
+        5 => (0..ANIM_MASK_CARDS.len()).map(|i| (7, i)).collect(),
+        _ if active_sub == 0 && active_cat == 1 => {
+            (0..ANIM_IN_TRENDING_CARDS.len()).map(|i| (1, i)).collect()
+        }
+        _ if active_sub == 0 && active_cat == 2 => {
+            (0..ANIM_IN_BASIC_CARDS.len()).map(|i| (2, i)).collect()
+        }
+        _ if active_sub == 1 && (active_cat == 1 || active_cat == 2) => {
+            (0..ANIM_OUT_CARDS.len()).map(|i| (3, i)).collect()
+        }
+        _ if active_sub == 2 && (active_cat == 1 || active_cat == 2) => {
+            (0..ANIM_COMBO_CARDS.len()).map(|i| (4, i)).collect()
+        }
+        _ => Vec::new(),
     };
 
     if entries.is_empty() {
@@ -786,6 +837,9 @@ pub fn render_animation_inspector_tab(
                 2 => &ANIM_IN_BASIC_CARDS[card_idx],
                 3 => &ANIM_OUT_CARDS[card_idx],
                 4 => &ANIM_COMBO_CARDS[card_idx],
+                5 => &ANIM_LIGHT_CARDS[card_idx],
+                6 => &ANIM_GLITCH_CARDS[card_idx],
+                7 => &ANIM_MASK_CARDS[card_idx],
                 _ => &ANIM_IN_TRENDING_CARDS[card_idx],
             };
             let entry = (cat_key, card_idx);
