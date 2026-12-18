@@ -2,8 +2,9 @@
 //! Left navigation tree (`Yours`, `Templates` [23 categories]) and right-hand view dispatcher.
 
 use capcut_core::editor::{
-    EditorPalette, TemplateClipsFilter, TemplateDurationFilter, TemplateOrientationFilter,
-    TemplateTreeChild, TemplateTreeGroup, TemplateTreeSelection,
+    EditorPalette, TemplateCategoryAccent, TemplateClipsFilter, TemplateDurationFilter,
+    TemplateOrientationFilter, TemplatePanelMetrics, TemplateTreeChild, TemplateTreeGroup,
+    TemplateTreeSelection,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense,
@@ -95,13 +96,18 @@ pub(super) fn show_templates_left_tree(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 15.0 - ui_state.template_tree_scroll_y).round();
+        let mut y = (tree_rect.min.y + TemplatePanelMetrics::TREE_TOP_PADDING
+            - ui_state.template_tree_scroll_y)
+            .round();
         let row_x = (tree_rect.min.x + 8.0).round();
         let row_w = (tree_rect.width() - 16.0).max(40.0);
 
         for &group in TemplateTreeGroup::ALL.iter() {
             let expanded = state.is_template_group_expanded(group);
-            let group_rect = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+            let group_rect = Rect::from_min_size(
+                Pos2::new(row_x, y),
+                Vec2::new(row_w, TemplatePanelMetrics::TREE_ROW_HEIGHT),
+            );
             let hit = group_rect.intersect(tree_rect);
             let resp = if hit.is_positive() {
                 ui.interact(
@@ -145,7 +151,7 @@ pub(super) fn show_templates_left_tree(
                 ui,
                 cleartype_text,
                 group.label(),
-                11.0,
+                TemplatePanelMetrics::TREE_FONT_SIZE,
                 weight,
                 text_fg,
                 group_bg,
@@ -155,7 +161,7 @@ pub(super) fn show_templates_left_tree(
                 ui,
                 Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
                 &disp_lbl,
-                11.0,
+                TemplatePanelMetrics::TREE_FONT_SIZE,
                 weight,
                 text_fg,
                 group_bg,
@@ -172,12 +178,14 @@ pub(super) fn show_templates_left_tree(
                 },
             );
 
-            y += 32.0;
+            y += TemplatePanelMetrics::TREE_ROW_PITCH;
 
             if expanded && group == TemplateTreeGroup::Templates {
                 for &child in group.children() {
-                    let child_rect =
-                        Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 24.0));
+                    let child_rect = Rect::from_min_size(
+                        Pos2::new(row_x, y),
+                        Vec2::new(row_w, TemplatePanelMetrics::TREE_ROW_HEIGHT),
+                    );
                     let chit = child_rect.intersect(tree_rect);
                     let cresp = if chit.is_positive() {
                         ui.interact(
@@ -218,21 +226,28 @@ pub(super) fn show_templates_left_tree(
                     let cfg = if selected {
                         rgb(EditorPalette::BRAND_CYAN)
                     } else {
-                        rgb(EditorPalette::TEXT_SECONDARY)
+                        rgb(EditorPalette::TEXT_PRIMARY)
                     };
                     let cweight = if selected {
                         CtWeight::Medium
                     } else {
                         CtWeight::Regular
                     };
-                    let has_tag = child.badge_tag().is_some();
-                    let right_pad = if has_tag { 22.0 } else { 10.0 };
+                    let accent = child.category_accent();
+                    let right_pad = if matches!(
+                        accent,
+                        TemplateCategoryAccent::SparkleSuffix | TemplateCategoryAccent::FlameSuffix
+                    ) {
+                        22.0
+                    } else {
+                        10.0
+                    };
                     let cmax_w = (child_rect.width() - 8.0 - right_pad).max(24.0);
                     let cdisp = fit_label_ellipsis(
                         ui,
                         cleartype_text,
                         child.label(),
-                        11.0,
+                        TemplatePanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
@@ -241,12 +256,19 @@ pub(super) fn show_templates_left_tree(
                     if cdisp != child.label() {
                         cresp.on_hover_text(child.label());
                     }
-                    let txt_w = cleartype_text.measure_width(ui, &cdisp, 11.0, cweight, cfg, cbg);
+                    let txt_w = cleartype_text.measure_width(
+                        ui,
+                        &cdisp,
+                        TemplatePanelMetrics::TREE_FONT_SIZE,
+                        cweight,
+                        cfg,
+                        cbg,
+                    );
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
                         &cdisp,
-                        11.0,
+                        TemplatePanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
@@ -272,7 +294,7 @@ pub(super) fn show_templates_left_tree(
                             );
                         }
                     }
-                    y += 32.0;
+                    y += TemplatePanelMetrics::TREE_ROW_PITCH;
                 }
             }
         }
