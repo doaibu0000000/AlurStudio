@@ -805,7 +805,12 @@ fn paint_ai_avatar_choose_body(
                 let is_sel = selected_id.as_deref() == Some(preset.id);
                 let is_dl = av_st.downloaded_ids.contains(preset.id) || is_sel;
 
-                paint_avatar_portrait(ui.painter(), card_r, preset, false);
+                super::ai_avatar_thumbs::paint_ai_avatar_raster_thumbnail(
+                    ui,
+                    card_r,
+                    preset,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                );
                 if !is_dl {
                     let dl_c = Pos2::new(card_r.max.x - 13.0, card_r.max.y - 13.0);
                     ui.painter().circle_filled(dl_c, 9.0, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
