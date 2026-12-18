@@ -617,7 +617,7 @@ pub(super) fn paint_filter_card_grid(
                 Vec2::splat(card_w),
             );
             let title_r = Rect::from_min_size(
-                Pos2::new(thumb_r.min.x, thumb_r.max.y + 3.0),
+                Pos2::new(thumb_r.min.x, thumb_r.max.y + FilterPanelMetrics::CARD_TITLE_TOP_GAP),
                 Vec2::new(card_w, 16.0),
             );
             let act_r = Rect::from_min_size(
@@ -652,17 +652,14 @@ pub(super) fn paint_filter_card_grid(
             let is_selected = selected_id == Some(spec.id);
             paint_filter_raster_thumbnail(ui, thumb_r, spec, uv);
 
-            let border_stroke = if hovered || is_selected {
-                Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN))
-            } else {
-                Stroke::new(1.0, Color32::from_rgb(0x34, 0x34, 0x38))
-            };
-            ui.painter().rect_stroke(
-                thumb_r,
-                CornerRadius::same(FilterPanelMetrics::CARD_CORNER_RADIUS),
-                border_stroke,
-                StrokeKind::Inside,
-            );
+            if hovered || is_selected {
+                ui.painter().rect_stroke(
+                    thumb_r,
+                    CornerRadius::same(FilterPanelMetrics::CARD_CORNER_RADIUS),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
 
             paint_catalog_card_overlay_controls_styled(
                 ui.painter(),
@@ -690,7 +687,7 @@ pub(super) fn paint_filter_card_grid(
                 ui,
                 cleartype_text,
                 spec.title,
-                10.5,
+                FilterPanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
                 title_fg,
                 panel_bg,
@@ -700,7 +697,7 @@ pub(super) fn paint_filter_card_grid(
                 ui,
                 Pos2::new(title_r.min.x, title_r.center().y.round()),
                 &title_disp,
-                10.5,
+                FilterPanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
                 title_fg,
                 panel_bg,
