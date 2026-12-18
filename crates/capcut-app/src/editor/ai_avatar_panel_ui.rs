@@ -2,7 +2,7 @@
 //! Left tool selector (`Avatar library`, `Photo to avatar`, `Video to avatar`,
 //! `Fashion model`, `Video translator`, `AI dialogue scene`) and right view dispatcher.
 
-use capcut_core::editor::{AiAvatarTreeItem, EditorPalette};
+use capcut_core::editor::{AiAvatarPanelMetrics, AiAvatarTreeItem, EditorPalette};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
@@ -79,12 +79,15 @@ pub(super) fn show_ai_avatar_left_tree(
 ) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
-        let mut y = (tree_rect.min.y + 15.0).round();
+        let mut y = (tree_rect.min.y + AiAvatarPanelMetrics::TREE_TOP_PADDING).round();
         let row_x = (tree_rect.min.x + 8.0).round();
-        let row_w = (tree_rect.width() - 16.0).max(40.0);
+        let row_w = (tree_rect.width() - 18.0).max(40.0);
 
         for &item in AiAvatarTreeItem::ALL.iter() {
-            let row_r = Rect::from_min_size(Pos2::new(row_x, y), Vec2::new(row_w, 28.0));
+            let row_r = Rect::from_min_size(
+                Pos2::new(row_x, y),
+                Vec2::new(row_w, AiAvatarPanelMetrics::TREE_ROW_HEIGHT),
+            );
             let hit = row_r.intersect(tree_rect);
             let resp = if hit.is_positive() {
                 ui.interact(
@@ -116,9 +119,10 @@ pub(super) fn show_ai_avatar_left_tree(
             } else if resp.hovered() {
                 Color32::from_rgb(0x34, 0x34, 0x39)
             } else {
-                Color32::from_rgb(0x27, 0x27, 0x2B)
+                Color32::from_rgb(0x2A, 0x2A, 0x2E)
             };
-            ui.painter().rect_filled(row_r, CornerRadius::same(6), bg);
+            ui.painter()
+                .rect_filled(row_r, CornerRadius::same(AiAvatarPanelMetrics::TREE_ROW_RADIUS), bg);
 
             let fg = if selected {
                 rgb(EditorPalette::BRAND_CYAN)
@@ -130,12 +134,12 @@ pub(super) fn show_ai_avatar_left_tree(
             } else {
                 CtWeight::Regular
             };
-            let max_lbl_w = (row_r.width() - if item.is_pro() { 24.0 } else { 14.0 }).max(24.0);
+            let max_lbl_w = (row_r.width() - if item.is_pro() { 18.0 } else { 12.0 }).max(24.0);
             let disp = fit_label_ellipsis(
                 ui,
                 cleartype_text,
                 item.label(),
-                11.0,
+                AiAvatarPanelMetrics::TREE_FONT_SIZE,
                 weight,
                 fg,
                 bg,
@@ -145,7 +149,7 @@ pub(super) fn show_ai_avatar_left_tree(
                 ui,
                 Pos2::new(row_r.min.x + 8.0, row_r.center().y.round()),
                 &disp,
-                11.0,
+                AiAvatarPanelMetrics::TREE_FONT_SIZE,
                 weight,
                 fg,
                 bg,
@@ -155,15 +159,16 @@ pub(super) fn show_ai_avatar_left_tree(
             }
 
             if item.is_pro() {
+                let bsz = AiAvatarPanelMetrics::PRO_BADGE_SIZE;
                 let badge_r = Rect::from_min_size(
-                    Pos2::new((row_r.max.x - 13.0).round(), (row_r.min.y + 2.0).round()),
-                    Vec2::splat(11.0),
+                    Pos2::new((row_r.max.x - 9.0).round(), (row_r.min.y - 3.0).round()),
+                    Vec2::splat(bsz),
                 );
                 ui.painter()
                     .image(editor_icons.proj_vip_diamond.id(), badge_r, uv, Color32::WHITE);
             }
 
-            y += 34.0;
+            y += AiAvatarPanelMetrics::TREE_ROW_PITCH;
         }
         let _ = panel_bg;
     });
