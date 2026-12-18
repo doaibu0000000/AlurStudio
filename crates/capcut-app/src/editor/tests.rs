@@ -20813,9 +20813,15 @@ fn capcut_10_templates_portrait_cards_star_and_apply_work() {
 
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
-    let card_h = (card_w * 1.48).round();
+    let body_w = (panel_rect.max.x - 1.0 - body_min_x - 14.0
+        - capcut_core::editor::TemplatePanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(210.0);
+    let gap = capcut_core::editor::TemplatePanelMetrics::CARD_GAP;
+    let card_w = (((body_w - gap) / 2.0).floor()).clamp(
+        capcut_core::editor::TemplatePanelMetrics::CARD_MIN_WIDTH,
+        capcut_core::editor::TemplatePanelMetrics::CARD_MAX_WIDTH,
+    );
+    let card_h = (card_w * capcut_core::editor::TemplatePanelMetrics::CARD_HEIGHT_RATIO).round();
     let row1_y = panel_rect.min.y
         + tab_bar_h
         + capcut_core::editor::TemplatePanelMetrics::PANEL_TOP_PADDING
@@ -20985,9 +20991,14 @@ fn capcut_10_templates_orientation_clips_duration_popups_work() {
     assert_eq!(tpl_ui.duration, TemplateDurationFilter::Sec30To60);
 
     // Applying first matching card in Travel (`Coastal Travel Reel`, 7 clips -> 6 rendered slots).
-    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
-    let card_h = (card_w * 1.48).round();
+    let body_w = (panel_rect.max.x - 1.0 - body_min_x - 14.0
+        - capcut_core::editor::TemplatePanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(210.0);
+    let card_w = (((body_w - capcut_core::editor::TemplatePanelMetrics::CARD_GAP) / 2.0).floor()).clamp(
+        capcut_core::editor::TemplatePanelMetrics::CARD_MIN_WIDTH,
+        capcut_core::editor::TemplatePanelMetrics::CARD_MAX_WIDTH,
+    );
+    let card_h = (card_w * capcut_core::editor::TemplatePanelMetrics::CARD_HEIGHT_RATIO).round();
     let grid_top = (row2_y + 24.0 + 14.0 + 14.0).round();
     click_at(
         &ctx,
@@ -21101,8 +21112,13 @@ fn capcut_10_templates_yours_cta_search_and_reset_work() {
     st.toggle_saved_template("tpl_anime_miku_pop");
     st.click_template_group(TemplateTreeGroup::Yours);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
-    let card_w = (((body.width() - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
-    let card_h = (card_w * 1.48).round();
+    let card_w = (((body.width() - capcut_core::editor::TemplatePanelMetrics::CARD_GAP) / 2.0)
+        .floor())
+        .clamp(
+            capcut_core::editor::TemplatePanelMetrics::CARD_MIN_WIDTH,
+            capcut_core::editor::TemplatePanelMetrics::CARD_MAX_WIDTH,
+        );
+    let card_h = (card_w * capcut_core::editor::TemplatePanelMetrics::CARD_HEIGHT_RATIO).round();
     click_at(
         &ctx,
         &mut st,
@@ -21280,8 +21296,14 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
         + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT
         + capcut_core::editor::TemplatePanelMetrics::FILTER_ROW_WRAP_GAP;
     let grid_top = (row2_y + capcut_core::editor::TemplatePanelMetrics::FILTER_PILL_HEIGHT + 14.0 + 14.0).round();
-    let card_w = (((body.width() - 12.0) / 2.0).floor()).clamp(96.0, 148.0);
-    let card_h = (card_w * 1.48).round();
+    let grid_w = (body.width() - capcut_core::editor::TemplatePanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(210.0);
+    let gap = capcut_core::editor::TemplatePanelMetrics::CARD_GAP;
+    let card_w = (((grid_w - gap) / 2.0).floor()).clamp(
+        capcut_core::editor::TemplatePanelMetrics::CARD_MIN_WIDTH,
+        capcut_core::editor::TemplatePanelMetrics::CARD_MAX_WIDTH,
+    );
+    let card_h = (card_w * capcut_core::editor::TemplatePanelMetrics::CARD_HEIGHT_RATIO).round();
 
     // 1. Star `Cute Cat Beat` (col 1, row 0) in `For you`.
     click_at(
@@ -21290,7 +21312,7 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + (card_w + 12.0) + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + (card_w + gap) + card_w - 13.0, grid_top + 13.0),
     );
     assert!(st.is_template_saved("tpl_cute_cat_beat"));
 
@@ -21355,6 +21377,10 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
     );
 
     // 3. Visit `Yours`, unstar `Cute Cat Beat`, verify `"View templates"` CTA resets back to `For you`.
+    let yours_card_w = (((body.width() - gap) / 2.0).floor()).clamp(
+        capcut_core::editor::TemplatePanelMetrics::CARD_MIN_WIDTH,
+        capcut_core::editor::TemplatePanelMetrics::CARD_MAX_WIDTH,
+    );
     st.click_template_group(TemplateTreeGroup::Yours);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 1.0, vec![]);
     click_at(
@@ -21363,7 +21389,7 @@ fn capcut_10_templates_tab_full_e2e_yours_categories_filters_player_and_undo() {
         &mut ui_st,
         &mut ct,
         1.1,
-        Pos2::new(body_min_x + card_w - 13.0, body_min_y + 30.0 + 13.0),
+        Pos2::new(body_min_x + yours_card_w - 13.0, body_min_y + 30.0 + 13.0),
     );
     assert!(!st.is_template_saved("tpl_cute_cat_beat"));
     click_at(
