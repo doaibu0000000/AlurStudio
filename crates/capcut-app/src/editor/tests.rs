@@ -24159,3 +24159,147 @@ fn capcut_10_templates_capcut_10_full_parity_tree_thumbs_player_and_inspector_e2
         Some("tpl_epic_transition")
     );
 }
+
+#[test]
+fn capcut_10_ai_avatar_full_parity_sidebar_thumbs_stepper_and_footer_e2e() {
+    use ::timeline::{
+        AI_AVATAR_CATEGORIES, AiAvatarCategory, AiAvatarPortraitStyle,
+        filter_ai_avatars_by_category,
+    };
+    use capcut_core::editor::{AiAvatarPanelMetrics, AiAvatarTreeItem};
+
+    // 1. All 6 AI avatar sidebar tools carry Pro corner badges and exact portrait metrics.
+    assert_eq!(AiAvatarTreeItem::ALL.len(), 6);
+    assert!(AiAvatarTreeItem::ALL.iter().all(|i| i.is_pro()));
+    assert_eq!(AiAvatarPanelMetrics::CARD_THUMB_W, 144);
+    assert_eq!(AiAvatarPanelMetrics::CARD_THUMB_H, 208);
+    assert!((AiAvatarPanelMetrics::CARD_HEIGHT_RATIO - 1.44).abs() < 0.01);
+    assert!((AiAvatarPanelMetrics::CARD_CAPTION_FONT_SIZE - 11.5).abs() < 0.01);
+    assert!((AiAvatarPanelMetrics::FOOTER_CTA_WIDTH - 78.0).abs() < 0.01);
+    assert_eq!(AI_AVATAR_CATEGORIES.len(), 21);
+
+    // 2. Hero Trending presenters render distinct `144x208` RGBA portrait posters.
+    let trending = filter_ai_avatars_by_category(AiAvatarCategory::Trending);
+    assert!(trending.len() >= 2);
+    assert_eq!(trending[0].id, "amara_lifestyle");
+    assert_eq!(trending[0].portrait_style, AiAvatarPortraitStyle::ParkBraidsHoodie);
+    assert_eq!(trending[1].id, "rania_lifestyle");
+    assert_eq!(trending[1].name, "Rania-Lifestyle-Indoor");
+    assert_eq!(trending[1].portrait_style, AiAvatarPortraitStyle::IndoorHijabSage);
+
+    let amara_rgba = super::ai_avatar_thumbs::rasterize_ai_avatar_thumb_rgba(&trending[0], 144, 208);
+    let rania_rgba = super::ai_avatar_thumbs::rasterize_ai_avatar_thumb_rgba(&trending[1], 144, 208);
+    assert_eq!(amara_rgba.len(), 144 * 208 * 4);
+    assert_eq!(amara_rgba[3], 0);
+    assert_eq!(rania_rgba[3], 0);
+    assert_ne!(amara_rgba, rania_rgba);
+
+    // 3. Sidebar navigation + Avatar library right pane (`Next` -> Step 2) + Player compositor.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("AiAvatarParityE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::AiAvatar;
+    let _tid = st.add_default_text_clip(0.0, 4.0).expect("text clip");
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 420.0));
+    let step = |t: f64, events: Vec<egui::Event>, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                events,
+                ..Default::default()
+            },
+            |ui| show_media_panel(ui, panel_rect, st, ui_st, &icons, ct),
+        );
+        out.textures_delta.clear();
+    };
+    let click_at = |t: f64, pos: Pos2, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        step(t, vec![egui::Event::PointerMoved(pos)], st, ui_st, ct);
+        step(
+            t + 0.01,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+        step(
+            t + 0.02,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            st,
+            ui_st,
+            ct,
+        );
+    };
+
+    step(0.10, vec![], &mut st, &mut ui_st, &mut ct);
+    let tab_bar_h = 51.0_f32;
+    let tree_x = panel_rect.min.x + 1.0 + 48.0;
+    let tree_top = panel_rect.min.y + tab_bar_h + AiAvatarPanelMetrics::TREE_TOP_PADDING;
+
+    // Click row 2 (`Video to avatar`) then back to row 0 (`Avatar library`).
+    click_at(
+        0.20,
+        Pos2::new(tree_x, tree_top + 2.0 * AiAvatarPanelMetrics::TREE_ROW_PITCH + 14.0),
+        &mut st,
+        &mut ui_st,
+        &mut ct,
+    );
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::VideoToAvatar);
+
+    click_at(0.30, Pos2::new(tree_x, tree_top + 14.0), &mut st, &mut ui_st, &mut ct);
+    assert_eq!(st.selected_ai_avatar_tool, AiAvatarTreeItem::AvatarLibrary);
+
+    // Click cyan `Next` footer CTA -> advances to `AddSpeech` step.
+    let next_pos = Pos2::new(panel_rect.max.x - 14.0 - 34.0, panel_rect.max.y - 20.0);
+    click_at(0.40, next_pos, &mut st, &mut ui_st, &mut ct);
+    let av_ui = ctx
+        .data(|d| {
+            d.get_temp::<super::text_ai_avatar_ui::TextAiAvatarUiState>(
+                super::text_ai_avatar_ui::text_ai_avatar_ui_state_id(),
+            )
+        })
+        .expect("ai avatar state");
+    assert_eq!(av_ui.step, super::text_ai_avatar_ui::AiAvatarWizardStep::AddSpeech);
+
+    // Select Amara on caption clip and verify Player AI avatar overlay draws composition shapes.
+    if let Some(clip) = st.selected_text_clip_mut() {
+        let ts = clip
+            .text_style
+            .get_or_insert_with(::timeline::CaptionClip::default_text_style);
+        ts.set_ai_avatar(Some("amara_lifestyle"));
+    }
+    let player_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut out_player = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.50),
+            ..Default::default()
+        },
+        |ui| {
+            let p = ui.painter().with_clip_rect(player_rect);
+            super::text_ai_avatar_ui::paint_player_ai_avatar_overlay(&p, player_rect, 0.5, &st);
+        },
+    );
+    assert!(out_player.shapes.len() >= 6);
+    out_player.textures_delta.clear();
+}
