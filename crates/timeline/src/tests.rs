@@ -3385,9 +3385,13 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
 
     // Verify all 3 `Animation` categories (`In`, `Out`, `Loop`) have unique IDs and full presets.
     let mut anim_ids = std::collections::HashSet::new();
+    let mut anim_visuals = std::collections::HashSet::new();
     for spec in TEXT_ANIMATION_PRESETS {
         assert!(anim_ids.insert(spec.id), "duplicate TextAnimationSpec id: {}", spec.id);
+        anim_visuals.insert(spec.card_visual());
     }
+    assert!(anim_visuals.contains(&TextAnimationCardVisual::Typewriter));
+    assert!(anim_visuals.contains(&TextAnimationCardVisual::ThunderSmoke));
     assert!(text_animations_matching(TextAnimationKind::Out, "", false).len() >= 16);
     assert!(text_animations_matching(TextAnimationKind::Loop, "", false).len() >= 16);
     style.apply_text_animation(TextAnimationKind::Out, Some("out_fade_out"));
