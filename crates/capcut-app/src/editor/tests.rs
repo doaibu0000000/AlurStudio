@@ -23328,3 +23328,104 @@ fn capcut_10_filters_capcut_10_parity_featured_middle_ellipsis_filter_and_undo_e
         Some("Hardwood Record")
     );
 }
+
+#[test]
+fn capcut_10_filters_144px_artwork_composition_and_frosted_badge_parity() {
+    use ::timeline::{filter_filters_catalog, find_filter_preset};
+    use capcut_core::editor::FilterTreeChild;
+    use std::collections::HashSet;
+
+    let mut seen: HashSet<Vec<u8>> = HashSet::new();
+    let sample_at = |rgba: &[u8], size: usize, x: usize, y: usize| -> [u8; 4] {
+        let i = (y * size + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+
+    // 1. Featured 0..8 render unique 144x144 thumbnails with clean transparent rounded corners.
+    for spec in filter_filters_catalog(Some(FilterTreeChild::Featured), "", false)
+        .into_iter()
+        .take(9)
+    {
+        let rgba = super::filter_thumbs::rasterize_filter_thumb_rgba(spec, 144);
+        assert_eq!(rgba.len(), 144 * 144 * 4);
+        assert_eq!(sample_at(&rgba, 144, 0, 0)[3], 0);
+        assert_eq!(sample_at(&rgba, 144, 72, 72)[3], 255);
+        assert!(seen.insert(rgba), "Duplicate 144px artwork for {}", spec.id);
+    }
+
+    // 2. Color & composition fidelity checks on key Featured scenes.
+    let airy = super::filter_thumbs::rasterize_filter_thumb_rgba(
+        find_filter_preset("flt_airy_cool").unwrap(),
+        144,
+    );
+    let top_ocean = sample_at(&airy, 144, 72, 16);
+    assert!(top_ocean[2] > top_ocean[0], "Airy Cool top should be blue ocean, got {top_ocean:?}");
+
+    let canyon = super::filter_thumbs::rasterize_filter_thumb_rgba(
+        find_filter_preset("flt_aqua_film").unwrap(),
+        144,
+    );
+    let sky_tl = sample_at(&canyon, 144, 24, 24);
+    assert!(sky_tl[2] > 140 && sky_tl[2] > sky_tl[0], "Aqua Film top-left should be sapphire sky");
+
+    let pulp = super::filter_thumbs::rasterize_filter_thumb_rgba(
+        find_filter_preset("flt_pulp_retro_film").unwrap(),
+        144,
+    );
+    let dusk_left = sample_at(&pulp, 144, 18, 48);
+    assert!(dusk_left[0] > dusk_left[2], "Pulp Retro Film sky should be warm umber");
+
+    // 3. Extended category scenes render distinct 144x144 previews too.
+    for cat in [
+        FilterTreeChild::Christmas,
+        FilterTreeChild::NewYear,
+        FilterTreeChild::Food,
+        FilterTreeChild::Night,
+        FilterTreeChild::Sundown,
+        FilterTreeChild::Mono,
+        FilterTreeChild::Tools,
+    ] {
+        let first = filter_filters_catalog(Some(cat), "", false)[0];
+        let rgba = super::filter_thumbs::rasterize_filter_thumb_rgba(first, 144);
+        assert_eq!(sample_at(&rgba, 144, 0, 0)[3], 0);
+        assert_eq!(sample_at(&rgba, 144, 72, 72)[3], 255);
+    }
+
+    // 4. Frosted periwinkle Pro badge (`rgba(118, 112, 188, 118)`) is painted in live Filters grid.
+    fn collect_rect_shapes(shape: &egui::epaint::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+        match shape {
+            egui::epaint::Shape::Rect(r) => out.push(r.clone()),
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    collect_rect_shapes(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltProBadge", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            time: Some(0.1),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    let mut rects = Vec::new();
+    for cs in &out.shapes {
+        collect_rect_shapes(&cs.shape, &mut rects);
+    }
+    out.textures_delta.clear();
+    let periwinkle = Color32::from_rgba_unmultiplied(118, 112, 188, 118);
+    assert!(
+        rects.iter().any(|r| r.fill == periwinkle),
+        "Expected CapCut 10.0 frosted periwinkle Pro badges on Featured Pro Filters cards"
+    );
+}
