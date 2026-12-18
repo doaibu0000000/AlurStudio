@@ -464,6 +464,52 @@ const ANIM_IN_BASIC_CARDS: [AnimCardSpec; 179] = [
     AnimCardSpec { label: "Spin Blur", pro: true, download: true, tone: 1 },
 ];
 
+const ANIM_OUT_CARDS: &[AnimCardSpec] = &[
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Fade Out", pro: false, download: false, tone: 5 },
+    AnimCardSpec { label: "Zoom Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Slide Left", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Slide Right", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Slide Up", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Slide Down", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Wipe Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Flip Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Swing Bottom", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Black Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Flash Out", pro: false, download: true, tone: 6 },
+    AnimCardSpec { label: "Shutter Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Blur Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Shrink Out", pro: false, download: true, tone: 5 },
+    AnimCardSpec { label: "Roll Out", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Split Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Spiral Out", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Curtain Close", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Dust Blown-O", pro: false, download: true, tone: 5 },
+];
+
+const ANIM_COMBO_CARDS: &[AnimCardSpec] = &[
+    AnimCardSpec { label: "None", pro: false, download: false, tone: 0 },
+    AnimCardSpec { label: "Pendulum 1", pro: false, download: false, tone: 1 },
+    AnimCardSpec { label: "Pendulum 2", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Zoom 1", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Zoom 2", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Bounce 1", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Bounce 2", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Distort Left", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Distort Right", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Flip 1", pro: false, download: true, tone: 1 },
+    AnimCardSpec { label: "Wobble", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Stretch", pro: false, download: true, tone: 2 },
+    AnimCardSpec { label: "Train 1", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Train 2", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Spin 1", pro: true, download: true, tone: 1 },
+    AnimCardSpec { label: "Spin 2", pro: true, download: true, tone: 2 },
+    AnimCardSpec { label: "Crystal 1", pro: true, download: true, tone: 3 },
+    AnimCardSpec { label: "Kaleidoscope", pro: true, download: true, tone: 7 },
+    AnimCardSpec { label: "Glitch Split", pro: true, download: true, tone: 5 },
+    AnimCardSpec { label: "Bisect 1", pro: false, download: true, tone: 2 },
+];
+
 /// Renders CapCut 9.9 `Animation` inspector body inside `body_rect`.
 pub fn render_animation_inspector_tab(
     ui: &mut egui::Ui,
@@ -691,6 +737,10 @@ pub fn render_animation_inspector_tab(
         (0..ANIM_IN_TRENDING_CARDS.len()).map(|i| (1, i)).collect()
     } else if active_sub == 0 && active_cat == 2 {
         (0..ANIM_IN_BASIC_CARDS.len()).map(|i| (2, i)).collect()
+    } else if active_sub == 1 && (active_cat == 1 || active_cat == 2) {
+        (0..ANIM_OUT_CARDS.len()).map(|i| (3, i)).collect()
+    } else if active_sub == 2 && (active_cat == 1 || active_cat == 2) {
+        (0..ANIM_COMBO_CARDS.len()).map(|i| (4, i)).collect()
     } else {
         Vec::new()
     };
@@ -732,10 +782,11 @@ pub fn render_animation_inspector_tab(
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
         ui.set_clip_rect(grid_rect);
         for (pos_i, &(cat_key, card_idx)) in entries.iter().enumerate() {
-            let item = if cat_key == 2 {
-                &ANIM_IN_BASIC_CARDS[card_idx]
-            } else {
-                &ANIM_IN_TRENDING_CARDS[card_idx]
+            let item = match cat_key {
+                2 => &ANIM_IN_BASIC_CARDS[card_idx],
+                3 => &ANIM_OUT_CARDS[card_idx],
+                4 => &ANIM_COMBO_CARDS[card_idx],
+                _ => &ANIM_IN_TRENDING_CARDS[card_idx],
             };
             let entry = (cat_key, card_idx);
             let row = pos_i / cols;
