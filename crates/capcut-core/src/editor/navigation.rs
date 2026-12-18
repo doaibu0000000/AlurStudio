@@ -1613,13 +1613,16 @@ pub struct FilterPanelMetrics;
 impl FilterPanelMetrics {
     pub const TREE_TOP_PADDING: f32 = 15.0;
     pub const TREE_ROW_PITCH: f32 = 32.0;
+    pub const TREE_ROW_HEIGHT: f32 = 24.0;
     pub const PANEL_TOP_PADDING: f32 = 15.0;
     pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
     pub const CARD_MIN_SIZE: f32 = 68.0;
     pub const CARD_MAX_SIZE: f32 = 108.0;
     pub const CARD_GAP: f32 = 10.0;
-    pub const CARD_CORNER_RADIUS: u8 = 8;
+    pub const CARD_CORNER_RADIUS: u8 = 7;
+    pub const CARD_TITLE_TOP_GAP: f32 = 4.0;
     pub const CARD_TITLE_HEIGHT: f32 = 20.0;
+    pub const CARD_CAPTION_FONT_SIZE: f32 = 12.0;
     pub const CARD_ROW_SPACING: f32 = 6.0;
 }
 

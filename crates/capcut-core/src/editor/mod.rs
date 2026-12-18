@@ -149,6 +149,10 @@ mod tests {
         assert_eq!(FilterPanelMetrics::SEARCH_BOX_HEIGHT, 24.0);
         assert_eq!(FilterPanelMetrics::CARD_MAX_SIZE, 108.0);
         assert_eq!(FilterPanelMetrics::PANEL_TOP_PADDING, 15.0);
+        assert_eq!(FilterPanelMetrics::TREE_ROW_HEIGHT, 24.0);
+        assert_eq!(FilterPanelMetrics::CARD_CORNER_RADIUS, 7);
+        assert_eq!(FilterPanelMetrics::CARD_CAPTION_FONT_SIZE, 12.0);
+        assert_eq!(FilterPanelMetrics::CARD_TITLE_TOP_GAP, 4.0);
     }
 
     #[test]
