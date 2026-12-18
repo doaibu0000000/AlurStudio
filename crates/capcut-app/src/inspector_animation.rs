@@ -827,40 +827,8 @@ pub fn render_animation_inspector_tab(
         return;
     }
 
-    let mut entries: Vec<(usize, usize)> = match active_cat {
-        0 => favorites.clone(),
-        3 => (0..ANIM_LIGHT_CARDS.len()).map(|i| (5, i)).collect(),
-        4 => (0..ANIM_GLITCH_CARDS.len()).map(|i| (6, i)).collect(),
-        5 => (0..ANIM_MASK_CARDS.len()).map(|i| (7, i)).collect(),
-        _ if active_sub == 0 && active_cat == 1 => {
-            (0..ANIM_IN_TRENDING_CARDS.len()).map(|i| (1, i)).collect()
-        }
-        _ if active_sub == 0 && active_cat == 2 => {
-            (0..ANIM_IN_BASIC_CARDS.len()).map(|i| (2, i)).collect()
-        }
-        _ if active_sub == 1 && (active_cat == 1 || active_cat == 2) => {
-            (0..ANIM_OUT_CARDS.len()).map(|i| (3, i)).collect()
-        }
-        _ if active_sub == 2 && (active_cat == 1 || active_cat == 2) => {
-            (0..ANIM_COMBO_CARDS.len()).map(|i| (4, i)).collect()
-        }
-        _ => Vec::new(),
-    };
-    let query_needle = search_query.trim().to_ascii_lowercase();
-    if !query_needle.is_empty() {
-        entries.retain(|&(cat_key, card_idx)| {
-            let item = match cat_key {
-                2 => &ANIM_IN_BASIC_CARDS[card_idx],
-                3 => &ANIM_OUT_CARDS[card_idx],
-                4 => &ANIM_COMBO_CARDS[card_idx],
-                5 => &ANIM_LIGHT_CARDS[card_idx],
-                6 => &ANIM_GLITCH_CARDS[card_idx],
-                7 => &ANIM_MASK_CARDS[card_idx],
-                _ => &ANIM_IN_TRENDING_CARDS[card_idx],
-            };
-            item.tone != 0 && item.label.to_ascii_lowercase().contains(&query_needle)
-        });
-    }
+    let entries = filter_video_anim_entries(active_sub, active_cat, &favorites, &search_query);
+    let query_needle = search_query.trim();
 
     if entries.is_empty() {
         cleartype_text.paint_center_w(
@@ -899,14 +867,8 @@ pub fn render_animation_inspector_tab(
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
         ui.set_clip_rect(grid_rect);
         for (pos_i, &(cat_key, card_idx)) in entries.iter().enumerate() {
-            let item = match cat_key {
-                2 => &ANIM_IN_BASIC_CARDS[card_idx],
-                3 => &ANIM_OUT_CARDS[card_idx],
-                4 => &ANIM_COMBO_CARDS[card_idx],
-                5 => &ANIM_LIGHT_CARDS[card_idx],
-                6 => &ANIM_GLITCH_CARDS[card_idx],
-                7 => &ANIM_MASK_CARDS[card_idx],
-                _ => &ANIM_IN_TRENDING_CARDS[card_idx],
+            let Some(item) = resolve_video_anim_spec(cat_key, card_idx) else {
+                continue;
             };
             let entry = (cat_key, card_idx);
             let row = pos_i / cols;
@@ -1112,6 +1074,56 @@ pub fn render_animation_inspector_tab(
         }
         ui.painter().circle_filled(knob_c, 5.2, Color32::WHITE);
     }
+}
+
+/// Returns the static catalog slice backing a `cat_key` (`1..=7`).
+fn video_anim_catalog(cat_key: usize) -> &'static [AnimCardSpec] {
+    match cat_key {
+        2 => &ANIM_IN_BASIC_CARDS,
+        3 => ANIM_OUT_CARDS,
+        4 => ANIM_COMBO_CARDS,
+        5 => ANIM_LIGHT_CARDS,
+        6 => ANIM_GLITCH_CARDS,
+        7 => ANIM_MASK_CARDS,
+        _ => &ANIM_IN_TRENDING_CARDS,
+    }
+}
+
+/// Resolves a single Video Animation card spec safely by catalog key and index.
+fn resolve_video_anim_spec(cat_key: usize, card_idx: usize) -> Option<&'static AnimCardSpec> {
+    video_anim_catalog(cat_key).get(card_idx)
+}
+
+/// Computes the ordered `(cat_key, card_idx)` list for the active Video Animation tab/category/query.
+fn filter_video_anim_entries(
+    active_sub: usize,
+    active_cat: usize,
+    favorites: &[(usize, usize)],
+    query: &str,
+) -> Vec<(usize, usize)> {
+    let cat_key_opt = match active_cat {
+        0 => None,
+        3 => Some(5),
+        4 => Some(6),
+        5 => Some(7),
+        1 if active_sub == 0 => Some(1),
+        2 if active_sub == 0 => Some(2),
+        1 | 2 if active_sub == 1 => Some(3),
+        1 | 2 if active_sub == 2 => Some(4),
+        _ => return Vec::new(),
+    };
+    let mut entries: Vec<(usize, usize)> = match cat_key_opt {
+        None => favorites.to_vec(),
+        Some(key) => (0..video_anim_catalog(key).len()).map(|i| (key, i)).collect(),
+    };
+    let needle = query.trim().to_ascii_lowercase();
+    if !needle.is_empty() {
+        entries.retain(|&(cat_key, card_idx)| {
+            resolve_video_anim_spec(cat_key, card_idx)
+                .is_some_and(|item| item.tone != 0 && item.label.to_ascii_lowercase().contains(&needle))
+        });
+    }
+    entries
 }
 
 fn fit_video_anim_label(
