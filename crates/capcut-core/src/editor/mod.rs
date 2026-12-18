@@ -199,6 +199,23 @@ mod tests {
         assert_eq!(TemplateTreeChild::Pasangan.label(), "pasangan");
         assert_eq!(TemplateTreeChild::Olahraga.label(), "olahraga");
         assert_eq!(TemplateTreeChild::Anime.label(), "Anime");
+        assert_eq!(
+            TemplateTreeChild::Spark.category_accent(),
+            TemplateCategoryAccent::SparkleSuffix
+        );
+        assert_eq!(
+            TemplateTreeChild::Seedance2.category_accent(),
+            TemplateCategoryAccent::FlameSuffix
+        );
+        assert_eq!(
+            TemplateTreeChild::Pro.category_accent(),
+            TemplateCategoryAccent::ProSuffix
+        );
+        assert_eq!(TemplateTreeChild::ForYou.category_accent(), TemplateCategoryAccent::None);
+        assert_eq!(TemplatePanelMetrics::SEARCH_BOX_HEIGHT, 24.0);
+        assert_eq!(TemplatePanelMetrics::TREE_FONT_SIZE, 11.5);
+        assert_eq!(TemplatePanelMetrics::CARD_HEIGHT_RATIO, 1.56);
+        assert_eq!(TemplatePanelMetrics::CARD_CORNER_RADIUS, 8);
     }
 
     #[test]
