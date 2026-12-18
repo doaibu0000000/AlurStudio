@@ -1362,12 +1362,14 @@ pub(super) fn paint_player_active_template_overlay(
     if !base_rect.is_positive() {
         return;
     }
-    let mut active: Option<(String, u16, u16, String, [u8; 3], [u8; 3])> = None;
+    let mut active: Option<(String, u16, u16, String, [u8; 3], [u8; 3], TemplateVisualStyle)> =
+        None;
     for (clip, _asset) in state.active_visible_video_clips_at(playhead_secs) {
         if let Some(tpl) = &clip.meta.active_template {
             let spec = find_template_preset(&tpl.template_id);
             let bg = spec.map_or([24, 28, 40], |s| s.bg_rgb);
             let accent = spec.map_or([0, 224, 240], |s| s.accent_rgb);
+            let style = spec.map_or(TemplateVisualStyle::EpicTransition, |s| s.style);
             active = Some((
                 tpl.title.clone(),
                 tpl.slot_index,
@@ -1375,10 +1377,12 @@ pub(super) fn paint_player_active_template_overlay(
                 tpl.overlay_text.clone(),
                 bg,
                 accent,
+                style,
             ));
         }
     }
-    let Some((title, slot_idx, total_slots, overlay_text, [br, bg_c, bb], [ar, ag, ab])) = active
+    let Some((title, slot_idx, total_slots, overlay_text, [br, bg_c, bb], [ar, ag, ab], style)) =
+        active
     else {
         return;
     };
@@ -1386,7 +1390,7 @@ pub(super) fn paint_player_active_template_overlay(
     canvas_painter.rect_filled(
         base_rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(br, bg_c, bb, 52),
+        Color32::from_rgba_unmultiplied(br, bg_c, bb, 44),
     );
     canvas_painter.rect_stroke(
         base_rect.shrink(4.0),
@@ -1394,6 +1398,64 @@ pub(super) fn paint_player_active_template_overlay(
         Stroke::new(2.0, Color32::from_rgba_unmultiplied(ar, ag, ab, 175)),
         StrokeKind::Inside,
     );
+
+    let guide_stroke = Stroke::new(1.2, Color32::from_rgba_unmultiplied(ar, ag, ab, 92));
+    match style {
+        TemplateVisualStyle::TransitSplitThree => {
+            let y1 = base_rect.min.y + base_rect.height() / 3.0;
+            let y2 = base_rect.min.y + (base_rect.height() * 2.0) / 3.0;
+            canvas_painter.line_segment(
+                [Pos2::new(base_rect.min.x + 6.0, y1), Pos2::new(base_rect.max.x - 6.0, y1)],
+                guide_stroke,
+            );
+            canvas_painter.line_segment(
+                [Pos2::new(base_rect.min.x + 6.0, y2), Pos2::new(base_rect.max.x - 6.0, y2)],
+                guide_stroke,
+            );
+        }
+        TemplateVisualStyle::SplitHipHopCats => {
+            let mid_x = base_rect.center().x;
+            canvas_painter.line_segment(
+                [Pos2::new(mid_x, base_rect.min.y + 8.0), Pos2::new(mid_x, base_rect.max.y - 8.0)],
+                guide_stroke,
+            );
+        }
+        TemplateVisualStyle::PolaroidCollage => {
+            canvas_painter.rect_stroke(
+                base_rect.shrink2(Vec2::new(18.0, 14.0)),
+                CornerRadius::same(3),
+                guide_stroke,
+                StrokeKind::Inside,
+            );
+        }
+        TemplateVisualStyle::SeedanceMotion | TemplateVisualStyle::VelocitySync => {
+            canvas_painter.circle_stroke(
+                base_rect.center(),
+                base_rect.width().min(base_rect.height()) * 0.34,
+                guide_stroke,
+            );
+        }
+        TemplateVisualStyle::RetroCinema => {
+            let bar_h = (base_rect.height() * 0.11).clamp(8.0, 22.0);
+            canvas_painter.rect_filled(
+                Rect::from_min_size(base_rect.min, Vec2::new(base_rect.width(), bar_h)),
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(8, 10, 12, 165),
+            );
+            canvas_painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(base_rect.min.x, base_rect.max.y - bar_h),
+                    Vec2::new(base_rect.width(), bar_h),
+                ),
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(8, 10, 12, 165),
+            );
+        }
+        TemplateVisualStyle::EpicTransition
+        | TemplateVisualStyle::UrbanBeat
+        | TemplateVisualStyle::DailyVlog
+        | TemplateVisualStyle::CuteBeat => {}
+    }
 
     if !overlay_text.is_empty() {
         let fg = Color32::from_rgb(ar, ag, ab);
