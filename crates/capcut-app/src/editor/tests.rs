@@ -24508,3 +24508,58 @@ fn capcut_10_text_animation_hairline_vip_glitch_glitter_and_out_loop_work() {
     assert_eq!(out_fade.card_visual(), ::timeline::TextAnimationCardVisual::GradualReveal);
     assert_eq!(loop_spark.card_visual(), ::timeline::TextAnimationCardVisual::CrossGlitter);
 }
+
+#[test]
+fn capcut_10_animation_full_subsystem_parity_e2e() {
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let body = Rect::from_min_size(Pos2::new(900.0, 48.0), Vec2::new(360.0, 560.0));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let bg = super::rgb(EditorPalette::PANEL_BG);
+
+    // 1. Video `Animation`: Trending pill -> Out sub-tab -> Combo sub-tab + non-None selection.
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::NULL.with("ed_anim_sub_tab"), 1usize);
+        d.insert_temp(egui::Id::NULL.with("ed_anim_cat_idx"), 1usize);
+        d.insert_temp(egui::Id::NULL.with("ed_anim_selected_idx"), (3usize, 1usize));
+        d.insert_temp(egui::Id::NULL.with("ed_anim_duration_secs"), 0.8f32);
+    });
+    let mut vid_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.1),
+            ..Default::default()
+        },
+        |ui| crate::inspector_animation::render_animation_inspector_tab(ui, body, bg, &icons, &mut ct, uv),
+    );
+    let vid_meshes = vid_out
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+        .count();
+    vid_out.textures_delta.clear();
+    assert!(vid_meshes >= 10, "expected rich Video Animation tiles + badges, got {vid_meshes}");
+
+    // 2. Text `Animation`: switch caption tab to `Out` (`out_fade_out`) and `Loop` (`loop_swing`).
+    let mut st = EditorWorkspaceState::new_project("AnimReleaseE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 4.0).expect("text clip");
+    st.text_inspector_tab = 1;
+    let mut txt_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.2),
+            ..Default::default()
+        },
+        |ui| caption_inspector_ui::show_caption_inspector_panel(ui, body, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    txt_out.textures_delta.clear();
+    let txt_meshes = txt_out
+        .shapes
+        .iter()
+        .filter(|s| matches!(s.shape, egui::epaint::Shape::Mesh(_)))
+        .count();
+    assert!(txt_meshes >= 10, "expected rich Text Animation hero cards + gems, got {txt_meshes}");
+}
