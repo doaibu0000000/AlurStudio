@@ -2,7 +2,7 @@
 //! for CapCut 10.0 Panel 1 `Templates` cards (`144x224` portrait posters).
 
 use eframe::egui::{self, Rect};
-use timeline::TemplateItemSpec;
+use timeline::{TemplateItemSpec, TemplateVisualStyle};
 
 use super::thumb_canvas::{paint_cached_rgba_thumbnail_dims, PixelCanvas};
 
@@ -38,11 +38,65 @@ pub(super) fn rasterize_template_thumb_rgba(
     height: usize,
 ) -> Vec<u8> {
     let mut canvas = PixelCanvas::new_rect(width, height);
-    paint_base_poster_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+    match spec.style {
+        TemplateVisualStyle::TransitSplitThree => paint_transit_three_split_scene(&mut canvas),
+        _ => paint_base_poster_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb),
+    }
     canvas.apply_bottom_vignette(0.24);
     canvas.apply_subtle_film_grain(2);
     canvas.apply_rounded_corners(width as f32 * 0.068);
     canvas.rgba
+}
+
+/// CapCut 10.0 `For you` Card 1 (`ONE / TWO / THREE`): 3-strip metro platform, escalator & subway scenes.
+fn paint_transit_three_split_scene(c: &mut PixelCanvas) {
+    // Strip 1 (y: 0.00..0.33): Red/white commuter train arriving behind waiting passengers.
+    c.fill_norm_rect(0.0, 0.0, 1.0, 0.335, [28, 28, 34], 1.0);
+    c.fill_norm_rect(0.0, 0.0, 1.0, 0.14, [186, 48, 44], 0.92);
+    c.fill_norm_rect(0.0, 0.12, 1.0, 0.24, [218, 214, 206], 0.94);
+    for wx in [0.06, 0.24, 0.44, 0.64, 0.84] {
+        c.fill_norm_rect(wx, 0.04, wx + 0.12, 0.16, [24, 28, 36], 0.88);
+    }
+    // Commuters standing along platform
+    for (cx, w, col, head_col) in [
+        (0.14, 0.08, [34, 38, 46], [208, 172, 152]),
+        (0.32, 0.075, [152, 86, 52], [38, 28, 24]),
+        (0.50, 0.07, [38, 42, 52], [214, 180, 160]),
+        (0.66, 0.08, [26, 72, 134], [28, 24, 24]),
+        (0.84, 0.075, [42, 40, 44], [198, 164, 144]),
+    ] {
+        c.blend_ellipse(cx, 0.15, w * 0.48, 0.036, 0.02, head_col, 0.96);
+        c.blend_ellipse(cx, 0.26, w, 0.08, 0.03, col, 0.98);
+    }
+
+    // Strip 2 (y: 0.335..0.665): Golden-warm metro escalator perspective & person in blue cap.
+    c.fill_norm_rect(0.0, 0.335, 1.0, 0.665, [142, 108, 72], 1.0);
+    c.blend_radial_glow(0.50, 0.46, 0.38, [238, 198, 142], 0.68);
+    // Perspective handrails & steps converging toward center
+    c.blend_segment(0.04, 0.66, 0.38, 0.36, 0.018, [58, 52, 50], 0.94);
+    c.blend_segment(0.96, 0.66, 0.62, 0.36, 0.018, [58, 52, 50], 0.94);
+    c.blend_segment(0.14, 0.66, 0.42, 0.36, 0.010, [196, 178, 152], 0.72);
+    c.blend_segment(0.86, 0.66, 0.58, 0.36, 0.010, [196, 178, 152], 0.72);
+    // Person in blue baseball cap & light parka on escalator
+    c.blend_ellipse(0.50, 0.41, 0.075, 0.045, 0.02, [42, 92, 172], 0.98);
+    c.blend_ellipse(0.50, 0.55, 0.14, 0.08, 0.03, [224, 218, 210], 0.98);
+    c.blend_ellipse(0.50, 0.60, 0.085, 0.055, 0.025, [34, 38, 46], 0.96);
+
+    // Strip 3 (y: 0.665..1.00): Teal-gold metro station tracks left + bright platform right.
+    c.fill_norm_rect(0.0, 0.665, 1.0, 1.0, [48, 96, 134], 1.0);
+    c.blend_radial_glow(0.42, 0.78, 0.42, [132, 206, 234], 0.64);
+    c.fill_norm_rect(0.56, 0.665, 1.0, 1.0, [216, 198, 178], 0.92);
+    // Subway train on left tracks with yellow stripe
+    c.fill_norm_rect(0.04, 0.74, 0.48, 0.96, [228, 232, 238], 0.94);
+    c.fill_norm_rect(0.04, 0.84, 0.48, 0.88, [238, 182, 54], 0.96);
+    c.fill_norm_rect(0.10, 0.76, 0.24, 0.82, [34, 48, 66], 0.92);
+    // Waiting traveler silhouette on right platform
+    c.blend_ellipse(0.76, 0.77, 0.042, 0.034, 0.02, [214, 180, 162], 0.96);
+    c.blend_ellipse(0.76, 0.88, 0.075, 0.08, 0.03, [26, 30, 38], 0.98);
+
+    // Crisp horizontal strip dividers
+    c.fill_norm_rect(0.0, 0.330, 1.0, 0.339, [16, 18, 22], 0.96);
+    c.fill_norm_rect(0.0, 0.662, 1.0, 0.671, [16, 18, 22], 0.96);
 }
 
 fn paint_base_poster_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
@@ -76,6 +130,12 @@ mod tests {
         );
         assert_eq!(rgba.len(), TEMPLATE_THUMB_W * TEMPLATE_THUMB_H * 4);
         assert_eq!(rgba[3], 0);
+        // Strip 2 warm amber center differs from Strip 1 red-train top and Strip 3 teal track bottom.
+        let top_idx = ((TEMPLATE_THUMB_H / 10) * TEMPLATE_THUMB_W + 16) * 4;
+        let mid_idx = ((TEMPLATE_THUMB_H / 2) * TEMPLATE_THUMB_W + 24) * 4;
+        let bot_idx = ((TEMPLATE_THUMB_H * 5 / 6) * TEMPLATE_THUMB_W + 24) * 4;
+        assert_ne!(rgba[top_idx..top_idx + 3], rgba[mid_idx..mid_idx + 3]);
+        assert_ne!(rgba[mid_idx..mid_idx + 3], rgba[bot_idx..bot_idx + 3]);
         let center_idx =
             ((TEMPLATE_THUMB_H / 2) * TEMPLATE_THUMB_W + TEMPLATE_THUMB_W / 2) * 4;
         assert_eq!(rgba[center_idx + 3], 255);
