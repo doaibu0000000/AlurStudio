@@ -256,6 +256,25 @@ impl PixelCanvas {
         }
     }
 
+    pub fn apply_rgb_edge_split(&mut self, shift_px: usize, mix: f32) {
+        if shift_px == 0 || mix <= 0.001 {
+            return;
+        }
+        let orig = self.rgba.clone();
+        let m = mix.clamp(0.0, 1.0);
+        for y in 0..self.size {
+            for x in 0..self.size {
+                let rx = x.saturating_sub(shift_px);
+                let bx = (x + shift_px).min(self.size.saturating_sub(1));
+                let idx = (y * self.size + x) * 4;
+                let r_src = orig[(y * self.size + rx) * 4];
+                let b_src = orig[(y * self.size + bx) * 4 + 2];
+                self.rgba[idx] = lerp_u8(orig[idx], r_src, m);
+                self.rgba[idx + 2] = lerp_u8(orig[idx + 2], b_src, m);
+            }
+        }
+    }
+
     pub fn apply_subtle_film_grain(&mut self, amplitude: i16) {
         if amplitude <= 0 {
             return;
