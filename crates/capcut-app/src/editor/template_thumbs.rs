@@ -40,6 +40,7 @@ pub(super) fn rasterize_template_thumb_rgba(
     let mut canvas = PixelCanvas::new_rect(width, height);
     match spec.style {
         TemplateVisualStyle::TransitSplitThree => paint_transit_three_split_scene(&mut canvas),
+        TemplateVisualStyle::SplitHipHopCats => paint_split_hiphop_cats_scene(&mut canvas),
         _ => paint_base_poster_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb),
     }
     canvas.apply_bottom_vignette(0.24);
@@ -99,6 +100,49 @@ fn paint_transit_three_split_scene(c: &mut PixelCanvas) {
     c.fill_norm_rect(0.0, 0.662, 1.0, 0.671, [16, 18, 22], 0.96);
 }
 
+/// CapCut 10.0 `For you` Card 2 (`Cute Cat Beat`): split half-face tabby in LA snapback + British shorthair.
+fn paint_split_hiphop_cats_scene(c: &mut PixelCanvas) {
+    // Left backdrop: blurred charcoal indoor room; Right backdrop: soft slate curtain wall
+    c.fill_bilinear_gradient([68, 72, 82], [96, 102, 114], [48, 52, 62], [82, 88, 100]);
+    c.fill_norm_rect(0.50, 0.0, 1.0, 1.0, [118, 124, 134], 0.68);
+    c.blend_radial_glow(0.68, 0.44, 0.42, [192, 198, 210], 0.42);
+
+    // Left tabby cat half-head, cheek fur, ear glint & sharp amber eye under brim
+    c.blend_ellipse(0.36, 0.72, 0.24, 0.28, 0.04, [112, 106, 98], 0.96);
+    c.blend_ellipse(0.38, 0.56, 0.20, 0.19, 0.04, [148, 136, 122], 0.98);
+    c.blend_ellipse(0.41, 0.62, 0.09, 0.06, 0.03, [218, 210, 198], 0.92);
+    // Dark brown tabby stripes & moody narrow eye
+    for dy in [0.49, 0.55, 0.61] {
+        c.blend_segment(0.20, dy, 0.34, dy - 0.02, 0.014, [48, 42, 38], 0.78);
+    }
+    c.blend_ellipse(0.38, 0.50, 0.052, 0.026, 0.015, [28, 24, 22], 0.96);
+    c.blend_ellipse(0.39, 0.50, 0.018, 0.018, 0.01, [168, 148, 98], 0.85);
+
+    // Tall navy-black fitted cap crown left with crisp white `LA` monogram & wide visor brim
+    c.blend_ellipse(0.34, 0.24, 0.25, 0.18, 0.03, [32, 38, 52], 0.99);
+    c.blend_rotated_ellipse(0.34, 0.38, 0.28, 0.048, -0.04, 0.02, [22, 26, 38], 0.99);
+    // Sharp white `L` & `A` embroidery on cap front
+    c.blend_segment(0.27, 0.19, 0.27, 0.29, 0.011, [242, 244, 248], 0.96);
+    c.blend_segment(0.27, 0.29, 0.33, 0.29, 0.011, [242, 244, 248], 0.96);
+    c.blend_segment(0.35, 0.29, 0.385, 0.19, 0.010, [242, 244, 248], 0.96);
+    c.blend_segment(0.385, 0.19, 0.42, 0.29, 0.010, [242, 244, 248], 0.96);
+    c.blend_segment(0.365, 0.255, 0.405, 0.255, 0.008, [242, 244, 248], 0.94);
+
+    // Right cute cream-silver shorthair cat half-face with wide dark round eye & dark snapback cap
+    c.blend_ellipse(0.64, 0.72, 0.25, 0.26, 0.04, [156, 152, 146], 0.96);
+    c.blend_ellipse(0.62, 0.50, 0.22, 0.18, 0.04, [218, 214, 208], 0.98);
+    // Cute cat ear peeking & dark backward snapback cap top right
+    c.blend_rotated_ellipse(0.76, 0.34, 0.10, 0.07, 0.35, 0.03, [142, 136, 130], 0.92);
+    c.blend_rotated_ellipse(0.64, 0.26, 0.23, 0.13, 0.14, 0.03, [26, 30, 42], 0.99);
+    // Giant round glossy eye with pinpoint white catchlight + pink-beige nose
+    c.blend_ellipse(0.64, 0.46, 0.072, 0.056, 0.015, [14, 16, 22], 0.98);
+    c.blend_ellipse(0.62, 0.445, 0.018, 0.014, 0.01, [242, 246, 255], 0.94);
+    c.blend_ellipse(0.50, 0.56, 0.038, 0.022, 0.02, [138, 108, 106], 0.92);
+
+    // Subtle central split seam blending both halves cleanly matching CapCut collage
+    c.blend_segment(0.495, 0.04, 0.495, 0.96, 0.005, [34, 38, 44], 0.72);
+}
+
 fn paint_base_poster_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
     let top_r = [
         bg_rgb[0].saturating_add(24),
@@ -136,6 +180,13 @@ mod tests {
         let bot_idx = ((TEMPLATE_THUMB_H * 5 / 6) * TEMPLATE_THUMB_W + 24) * 4;
         assert_ne!(rgba[top_idx..top_idx + 3], rgba[mid_idx..mid_idx + 3]);
         assert_ne!(rgba[mid_idx..mid_idx + 3], rgba[bot_idx..bot_idx + 3]);
+        let cat_rgba = rasterize_template_thumb_rgba(
+            &TEMPLATE_CATALOG_PRIMARY[1],
+            TEMPLATE_THUMB_W,
+            TEMPLATE_THUMB_H,
+        );
+        assert_eq!(cat_rgba.len(), TEMPLATE_THUMB_W * TEMPLATE_THUMB_H * 4);
+        assert_ne!(rgba, cat_rgba);
         let center_idx =
             ((TEMPLATE_THUMB_H / 2) * TEMPLATE_THUMB_W + TEMPLATE_THUMB_W / 2) * 4;
         assert_eq!(rgba[center_idx + 3], 255);
