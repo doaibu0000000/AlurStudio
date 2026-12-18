@@ -23976,3 +23976,186 @@ fn capcut_10_effects_capcut_10_full_parity_tree_thumbs_player_and_inspector_e2e(
     assert!(st.undo_timeline());
     assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["Rainbow Error".to_owned()]);
 }
+
+#[test]
+fn capcut_10_templates_capcut_10_full_parity_tree_thumbs_player_and_inspector_e2e() {
+    use std::collections::HashSet;
+    use ::timeline::{all_template_presets, TemplateVisualStyle};
+    use capcut_core::editor::{
+        TemplateCategoryAccent, TemplatePanelMetrics, TemplateTreeChild, TemplateTreeSelection,
+    };
+
+    // 1. Metrics, category accents (`Spark ✨`, `Seedance 2.0 🔥`, `Pro`), and tree click navigation.
+    assert!((TemplatePanelMetrics::SEARCH_BOX_HEIGHT - 24.0).abs() < 0.01);
+    assert!((TemplatePanelMetrics::FILTER_PILL_HEIGHT - 24.0).abs() < 0.01);
+    assert!((TemplatePanelMetrics::FILTER_VALUE_GAP - 5.0).abs() < 0.01);
+    assert!((TemplatePanelMetrics::CARD_GAP - 14.0).abs() < 0.01);
+    assert!((TemplatePanelMetrics::CARD_GRID_RIGHT_GAP - 36.0).abs() < 0.01);
+    assert!((TemplatePanelMetrics::CARD_MAX_WIDTH - 132.0).abs() < 0.01);
+    assert_eq!(
+        TemplateTreeChild::Spark.category_accent(),
+        TemplateCategoryAccent::SparkleSuffix
+    );
+    assert_eq!(
+        TemplateTreeChild::Seedance2.category_accent(),
+        TemplateCategoryAccent::FlameSuffix
+    );
+    assert_eq!(
+        TemplateTreeChild::Pro.category_accent(),
+        TemplateCategoryAccent::ProSuffix
+    );
+    assert_eq!(TemplateTreeChild::ALL.len(), 23);
+
+    // 2. Portrait 144×224 thumbnails across all hero styles have rounded corners, opaque centers, and distinct artwork.
+    assert_eq!(super::template_thumbs::TEMPLATE_THUMB_W, 144);
+    assert_eq!(super::template_thumbs::TEMPLATE_THUMB_H, 224);
+    let mut style_samples = Vec::new();
+    for style in [
+        TemplateVisualStyle::TransitSplitThree,
+        TemplateVisualStyle::SplitHipHopCats,
+        TemplateVisualStyle::PolaroidCollage,
+        TemplateVisualStyle::SeedanceMotion,
+        TemplateVisualStyle::RetroCinema,
+    ] {
+        let spec = all_template_presets()
+            .into_iter()
+            .find(|s| s.style == style)
+            .expect("template style present");
+        let rgba = super::template_thumbs::rasterize_template_thumb_rgba(spec, 144, 224);
+        assert_eq!(rgba.len(), (144 * 224 * 4) as usize);
+        assert_eq!(rgba[3], 0, "top-left corner must be rounded-transparent for {}", spec.id);
+        let center_idx = ((112 * 144 + 72) * 4) as usize;
+        assert_eq!(rgba[center_idx + 3], 255, "center pixel must be opaque for {}", spec.id);
+        style_samples.push(rgba);
+    }
+    let unique_count: HashSet<&Vec<u8>> = style_samples.iter().collect();
+    assert_eq!(unique_count.len(), 5, "all 5 template hero styles must render distinct artwork");
+
+    // 3. Tree click navigation + timeline apply -> selection sync -> Player guides -> Inspector detach & Undo.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TemplatesParityE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Templates;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(500.0, 420.0));
+    let tree_x = panel_rect.min.x + 54.0;
+    let seedance_y = panel_rect.min.y + 187.0;
+    for (t, evs) in [
+        (0.10, vec![]),
+        (
+            0.16,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(tree_x, seedance_y)),
+                egui::Event::PointerButton {
+                    pos: Pos2::new(tree_x, seedance_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+        (
+            0.22,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(tree_x, seedance_y)),
+                egui::Event::PointerButton {
+                    pos: Pos2::new(tree_x, seedance_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+    ] {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                events: evs,
+                ..Default::default()
+            },
+            |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+        );
+        out.textures_delta.clear();
+    }
+    assert_eq!(
+        st.selected_template_nav,
+        TemplateTreeSelection::Category(TemplateTreeChild::Seedance2)
+    );
+
+    let (cid, slots) = st
+        .apply_template_to_timeline("tpl_epic_transition", 0.0, "12:00:00".to_owned())
+        .expect("applied Transit split template");
+    assert!(slots >= 3);
+    st.selected_timeline_clip_id = Some(cid);
+    let mut out_sync = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.28),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out_sync.textures_delta.clear();
+    let tpl_state = ctx
+        .data(|d| {
+            d.get_temp::<super::templates_panel_ui::TemplatesUiState>(
+                super::templates_panel_ui::templates_ui_state_id(),
+            )
+        })
+        .expect("templates ui state");
+    assert_eq!(tpl_state.selected_preview_id.as_deref(), Some("tpl_epic_transition"));
+
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut out_player = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.32),
+            ..Default::default()
+        },
+        |ui| {
+            let p = ui.painter().with_clip_rect(base_rect);
+            super::templates_panel_ui::paint_player_active_template_overlay(
+                ui, &p, base_rect, 0.25, &st, &mut ct,
+            );
+        },
+    );
+    assert!(out_player.shapes.len() >= 6);
+    out_player.textures_delta.clear();
+
+    let insp_rect = Rect::from_min_size(Pos2::new(920.0, 44.0), Vec2::new(340.0, 420.0));
+    let bg = super::rgb(EditorPalette::PANEL_BG);
+    let mut rem_rect = Rect::NOTHING;
+    let mut out_insp = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.36),
+            ..Default::default()
+        },
+        |ui| {
+            rem_rect = super::render_active_template_inspector_strip(
+                ui,
+                insp_rect,
+                &mut st,
+                &mut ct,
+                bg,
+            );
+        },
+    );
+    out_insp.textures_delta.clear();
+    assert!(rem_rect.min.y > insp_rect.min.y + 30.0);
+    assert!(st.remove_template_from_clip(cid));
+    assert!(st.timeline_clips[0].meta.active_template.is_none());
+    assert!(st.undo_timeline());
+    assert_eq!(
+        st.timeline_clips[0]
+            .meta
+            .active_template
+            .as_ref()
+            .map(|t| t.template_id.as_str()),
+        Some("tpl_epic_transition")
+    );
+}
