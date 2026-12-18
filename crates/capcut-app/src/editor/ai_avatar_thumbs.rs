@@ -40,8 +40,10 @@ pub(super) fn rasterize_ai_avatar_thumb_rgba(
 ) -> Vec<u8> {
     let mut canvas = PixelCanvas::new_rect(width, height);
     match spec.portrait_style {
-        AiAvatarPortraitStyle::ParkBraidsHoodie
-        | AiAvatarPortraitStyle::IndoorHijabSage
+        AiAvatarPortraitStyle::ParkBraidsHoodie => {
+            paint_park_braids_hoodie_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::IndoorHijabSage
         | AiAvatarPortraitStyle::NeonGamingStream
         | AiAvatarPortraitStyle::DaylightWindowStudio
         | AiAvatarPortraitStyle::ExecutiveLaptop
@@ -203,4 +205,55 @@ pub(super) fn paint_studio_face_features(
         }
         canvas.blend_segment(lx + 0.042 * scale, eye_y - 0.010 * scale, rx_eye - 0.042 * scale, eye_y - 0.010 * scale, 0.006 * scale, fr, 0.92);
     }
+}
+
+/// Outdoor park bokeh portrait (`Amara-Lifestyle-Outdoor`): leafy bokeh background, warm
+/// mottled knit hoodie, and twin dark braided pigtails framing the face.
+fn paint_park_braids_hoodie_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    canvas.fill_vertical_gradient([38, 60, 38], [52, 68, 46]);
+    // Defocused park tree canopy & warm bokeh spots matching CapCut's first Trending card.
+    canvas.blend_radial_glow(0.22, 0.16, 0.30, [94, 134, 72], 0.44);
+    canvas.blend_radial_glow(0.78, 0.18, 0.34, [82, 122, 68], 0.40);
+    canvas.blend_radial_glow(0.14, 0.42, 0.18, [188, 198, 178], 0.28);
+    canvas.blend_radial_glow(0.84, 0.48, 0.16, [170, 176, 152], 0.22);
+    canvas.blend_segment(0.15, 0.38, 0.15, 0.72, 0.018, [156, 160, 150], 0.38);
+
+    // Cream mottled knit hoodie & soft collar fold.
+    let hood_base = [212, 194, 168];
+    let hood_shade = [164, 144, 122];
+    let hood_fold = [126, 108, 92];
+    canvas.blend_ellipse(0.50, 0.88, 0.45, 0.32, 0.03, hood_base, 0.99);
+    canvas.blend_ellipse(0.50, 0.62, 0.24, 0.12, 0.04, hood_shade, 0.72);
+    canvas.blend_ellipse(0.50, 0.86, 0.36, 0.18, 0.07, hood_shade, 0.36);
+    for (fx, fy, w) in [
+        (0.28, 0.80, 0.055),
+        (0.42, 0.88, 0.06),
+        (0.62, 0.79, 0.05),
+        (0.70, 0.92, 0.06),
+    ] {
+        canvas.blend_rotated_ellipse(fx, fy, w, 0.022, 0.4, 0.05, hood_fold, 0.35);
+    }
+
+    // Neck + chin shadow + center-parted facial core.
+    canvas.blend_ellipse(0.50, 0.56, 0.105, 0.10, 0.02, spec.skin_rgb, 1.0);
+    canvas.blend_ellipse(0.50, 0.51, 0.095, 0.042, 0.03, [158, 114, 88], 0.48);
+    paint_studio_face_features(canvas, spec, 0.50, 0.38, 1.0);
+
+    // Two dark braided pigtails over left & right shoulders.
+    let braid_dark = spec.hair_rgb;
+    let braid_hi = [68, 60, 62];
+    for step in 0..8 {
+        let t = step as f32 / 7.0;
+        let by = 0.43 + t * 0.47;
+        let offset = 0.21 + t * 0.035;
+        let bead_rx = 0.046 - t * 0.012;
+        let bead_ry = 0.038 - t * 0.008;
+        for bx in [0.50 - offset, 0.50 + offset] {
+            canvas.blend_rotated_ellipse(bx, by, bead_rx, bead_ry, 0.35, 0.02, braid_dark, 0.98);
+            if step % 2 == 0 {
+                canvas.blend_ellipse(bx - 0.008, by - 0.008, bead_rx * 0.42, bead_ry * 0.32, 0.04, braid_hi, 0.48);
+            }
+        }
+    }
+    canvas.blend_segment(0.50, 0.20, 0.50, 0.24, 0.005, [224, 188, 162], 0.55);
 }
