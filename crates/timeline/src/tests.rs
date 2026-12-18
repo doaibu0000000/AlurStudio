@@ -4415,6 +4415,15 @@ fn primary_template_catalog_covers_for_you_through_velocity() {
     }
     assert_eq!(TEMPLATE_CATALOG_PRIMARY[0].title, "EPIC TRANSITION");
     assert!(TEMPLATE_CATALOG_PRIMARY[0].featured);
+    assert_eq!(
+        TEMPLATE_CATALOG_PRIMARY[0].style,
+        crate::TemplateVisualStyle::TransitSplitThree
+    );
+    assert_eq!(
+        TEMPLATE_CATALOG_PRIMARY[1].style,
+        crate::TemplateVisualStyle::SplitHipHopCats
+    );
+    assert!(!TEMPLATE_CATALOG_PRIMARY[1].featured);
 }
 
 #[test]

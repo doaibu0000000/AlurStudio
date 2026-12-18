@@ -25,6 +25,8 @@ impl TemplateAspectOrientation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateVisualStyle {
+    TransitSplitThree,
+    SplitHipHopCats,
     EpicTransition,
     CuteBeat,
     PolaroidCollage,
@@ -88,23 +90,23 @@ pub const TEMPLATE_CATALOG_PRIMARY: &[TemplateItemSpec] = &[
     TemplateItemSpec {
         id: "tpl_epic_transition",
         title: "EPIC TRANSITION",
-        overlay_text: "EPIC TRANSITION",
-        keywords: "epic transition for you action whip zoom cinema beat",
+        overlay_text: "ONE / TWO / THREE",
+        keywords: "epic transition one two three transit metro escalator for you velocity",
         categories: &[TemplateTreeChild::ForYou, TemplateTreeChild::Velocity],
         featured: true,
         pro: false,
         orientation: TemplateAspectOrientation::Portrait,
         clip_count: 6,
         duration_secs: 14.0,
-        bg_rgb: [18, 22, 34],
-        accent_rgb: [236, 54, 48],
-        style: TemplateVisualStyle::EpicTransition,
+        bg_rgb: [28, 34, 46],
+        accent_rgb: [248, 248, 252],
+        style: TemplateVisualStyle::TransitSplitThree,
     },
     TemplateItemSpec {
         id: "tpl_cute_cat_beat",
         title: "Cute Cat Beat",
-        overlay_text: "semua mau yang",
-        keywords: "cat cute beat lyric portrait pet meme for you",
+        overlay_text: "LA CAT BEAT",
+        keywords: "cat cute beat split cap la tabby british shorthair for you",
         categories: &[
             TemplateTreeChild::ForYou,
             TemplateTreeChild::KehidupanSehariHari,
@@ -114,9 +116,9 @@ pub const TEMPLATE_CATALOG_PRIMARY: &[TemplateItemSpec] = &[
         orientation: TemplateAspectOrientation::Portrait,
         clip_count: 3,
         duration_secs: 12.0,
-        bg_rgb: [122, 118, 126],
-        accent_rgb: [110, 134, 214],
-        style: TemplateVisualStyle::CuteBeat,
+        bg_rgb: [122, 128, 138],
+        accent_rgb: [236, 240, 248],
+        style: TemplateVisualStyle::SplitHipHopCats,
     },
     TemplateItemSpec {
         id: "tpl_spark_collage",
