@@ -1033,10 +1033,11 @@ pub(super) fn paint_text_animation_art(
             let mut pts = Vec::with_capacity(9);
             for i in 0..9 {
                 let u = (i as f32) / 8.0 - 0.5;
-                pts.push(Pos2::new(center.x + u * cr.width() * 0.68, center.y + 7.5 + (u * 7.0).sin() * 2.8));
+                pts.push(Pos2::new(center.x + u * cr.width() * 0.68, center.y + 8.5 + (u * 7.0).sin() * 2.8));
             }
             painter.add(egui::Shape::line(pts, Stroke::new(1.5, accent)));
-            painter.text(center + Vec2::new(0.0, -2.0), egui::Align2::CENTER_CENTER, "ABC123", font, accent);
+            painter.text(center + Vec2::new(1.0, -1.5), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center + Vec2::new(0.0, -2.5), egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
         }
         TextAnimationMotion::Glitch => {
             painter.text(
@@ -1062,7 +1063,11 @@ pub(super) fn paint_text_animation_art(
                 center + Vec2::new(8.0, 4.0),
                 center + Vec2::new(18.0, -5.0),
             ];
-            painter.add(egui::Shape::line(pts, Stroke::new(1.1, soft)));
+            painter.add(egui::Shape::line(pts, Stroke::new(1.2, accent)));
+            painter.line_segment(
+                [center + Vec2::new(-18.0, 8.5), center + Vec2::new(18.0, 8.5)],
+                Stroke::new(1.0, mist),
+            );
             painter.text(center + Vec2::new(0.0, -2.0), egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
         }
         TextAnimationMotion::StarFlow => {
@@ -1088,7 +1093,8 @@ pub(super) fn paint_text_animation_art(
             painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, accent);
         }
         TextAnimationMotion::FireBurn => {
-            for (dx, dy, rad) in [(-14.0, -9.0, 1.5), (-2.0, -11.0, 1.8), (11.0, -8.5, 1.4)] {
+            painter.circle_filled(center + Vec2::new(0.0, 2.0), 14.0, mist);
+            for (dx, dy, rad) in [(-14.0, -9.0, 1.5), (-2.0, -11.0, 1.8), (11.0, -8.5, 1.4), (5.0, -12.5, 1.1)] {
                 painter.circle_filled(center + Vec2::new(dx, dy), rad, accent);
             }
             painter.text(center + Vec2::new(0.0, 1.2), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), accent);
@@ -1118,11 +1124,12 @@ pub(super) fn paint_text_animation_art(
         | TextAnimationMotion::SlideUp
         | TextAnimationMotion::SlideDown
         | TextAnimationMotion::LiquidDrop => {
+            let dir_sign = if spec.kind == timeline::TextAnimationKind::Out { -1.0 } else { 1.0 };
             let trail = match spec.motion {
-                TextAnimationMotion::SlideLeft => Vec2::new(6.0, 0.0),
-                TextAnimationMotion::SlideRight => Vec2::new(-6.0, 0.0),
-                TextAnimationMotion::SlideUp => Vec2::new(0.0, 5.0),
-                _ => Vec2::new(0.0, -5.0),
+                TextAnimationMotion::SlideLeft => Vec2::new(6.0 * dir_sign, 0.0),
+                TextAnimationMotion::SlideRight => Vec2::new(-6.0 * dir_sign, 0.0),
+                TextAnimationMotion::SlideUp => Vec2::new(0.0, 5.0 * dir_sign),
+                _ => Vec2::new(0.0, -5.0 * dir_sign),
             };
             painter.text(center + trail, egui::Align2::CENTER_CENTER, "ABC123", font.clone(), mist);
             painter.text(center + trail * 0.5, egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
@@ -1144,8 +1151,10 @@ pub(super) fn paint_text_animation_art(
             painter.text(center + Vec2::new(0.0, -2.5), egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
         }
         TextAnimationMotion::OrbitSpin => {
-            painter.circle_stroke(center, 14.5, Stroke::new(1.0, soft));
-            painter.circle_filled(center + Vec2::new(14.5, 0.0), 2.0, accent);
+            painter.circle_stroke(center, 15.0, Stroke::new(1.0, soft));
+            painter.circle_filled(center + Vec2::new(-15.0, 0.0), 1.5, mist);
+            painter.circle_filled(center + Vec2::new(15.0, 0.0), 2.1, accent);
+            painter.text(center + Vec2::new(0.8, 0.8), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), mist);
             painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
         }
     }
