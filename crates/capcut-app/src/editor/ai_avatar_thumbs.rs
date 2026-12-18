@@ -46,12 +46,22 @@ pub(super) fn rasterize_ai_avatar_thumb_rgba(
         AiAvatarPortraitStyle::IndoorHijabSage => {
             paint_indoor_hijab_sage_portrait(&mut canvas, spec);
         }
-        AiAvatarPortraitStyle::NeonGamingStream
-        | AiAvatarPortraitStyle::DaylightWindowStudio
-        | AiAvatarPortraitStyle::ExecutiveLaptop
-        | AiAvatarPortraitStyle::Academic3D
-        | AiAvatarPortraitStyle::OutdoorWalking
-        | AiAvatarPortraitStyle::ClassicPresenter => {
+        AiAvatarPortraitStyle::NeonGamingStream => {
+            paint_neon_gaming_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::DaylightWindowStudio => {
+            paint_daylight_window_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::ExecutiveLaptop => {
+            paint_executive_laptop_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::Academic3D => {
+            paint_academic_3d_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::OutdoorWalking => {
+            paint_outdoor_walking_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::ClassicPresenter => {
             paint_studio_presenter_base(&mut canvas, spec);
         }
     }
@@ -292,4 +302,70 @@ fn paint_indoor_hijab_sage_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPre
     canvas.blend_rotated_ellipse(0.58, 0.68, 0.18, 0.06, -0.18, 0.05, hijab_deep, 0.40);
 
     paint_studio_face_features(canvas, spec, 0.52, 0.26, 0.92);
+}
+
+/// Cyber-neon gamer stream portrait with teal/magenta rim lighting and stereo headset.
+fn paint_neon_gaming_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    canvas.fill_vertical_gradient([18, 44, 54], [24, 20, 44]);
+    canvas.blend_radial_glow(0.18, 0.22, 0.42, [0, 212, 224], 0.42);
+    canvas.blend_radial_glow(0.84, 0.28, 0.38, [224, 72, 168], 0.34);
+    canvas.blend_segment(0.12, 0.14, 0.46, 0.08, 0.014, [96, 232, 240], 0.55);
+
+    canvas.blend_ellipse(0.50, 0.90, 0.42, 0.32, 0.03, spec.outfit_rgb, 0.98);
+    canvas.blend_ellipse(0.50, 0.56, 0.105, 0.10, 0.02, spec.skin_rgb, 1.0);
+    // Stereo gaming headset arch & ear cushions.
+    canvas.blend_ellipse(0.50, 0.34, 0.24, 0.22, 0.03, [34, 38, 46], 0.95);
+    canvas.blend_ellipse(0.28, 0.38, 0.048, 0.085, 0.02, [28, 220, 230], 0.72);
+    canvas.blend_ellipse(0.72, 0.38, 0.048, 0.085, 0.02, [224, 76, 172], 0.72);
+    paint_studio_face_features(canvas, spec, 0.50, 0.38, 1.0);
+}
+
+/// Daylight loft portrait framed against bright glass window mullions matching CapCut Row 2 right.
+fn paint_daylight_window_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    canvas.fill_vertical_gradient([224, 228, 234], [164, 170, 178]);
+    // Diagonal window mullion frames in daylight room.
+    for x in [0.18, 0.48, 0.78] {
+        canvas.blend_segment(x, 0.0, x + 0.12, 0.58, 0.020, [56, 62, 70], 0.78);
+    }
+    canvas.blend_segment(0.0, 0.36, 1.0, 0.24, 0.018, [56, 62, 70], 0.78);
+    canvas.blend_radial_glow(0.62, 0.22, 0.45, [255, 252, 244], 0.34);
+
+    if spec.female && !spec.has_hijab {
+        canvas.blend_ellipse(0.50, 0.42, 0.28, 0.26, 0.04, spec.hair_rgb, 0.96);
+    }
+    canvas.blend_ellipse(0.50, 0.90, 0.42, 0.32, 0.03, spec.outfit_rgb, 0.98);
+    canvas.blend_ellipse(0.50, 0.56, 0.105, 0.10, 0.02, spec.skin_rgb, 1.0);
+    paint_studio_face_features(canvas, spec, 0.50, 0.38, 1.0);
+}
+
+/// Executive studio presenter with warm architectural interior depth and tailored collar lapels.
+fn paint_executive_laptop_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    paint_studio_presenter_base(canvas, spec);
+    canvas.fill_norm_rect(0.08, 0.12, 0.26, 0.42, [196, 184, 168], 0.24);
+    canvas.fill_norm_rect(0.46, 0.64, 0.54, 0.98, [238, 240, 245], 0.90);
+    canvas.blend_segment(0.38, 0.62, 0.48, 0.84, 0.022, [34, 42, 54], 0.78);
+    canvas.blend_segment(0.62, 0.62, 0.52, 0.84, 0.022, [34, 42, 54], 0.78);
+}
+
+/// Stylized 3D academic classroom presenter with chalkboard glow and knit collar accent.
+fn paint_academic_3d_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    canvas.fill_vertical_gradient([32, 68, 64], [22, 42, 44]);
+    canvas.blend_radial_glow(0.30, 0.26, 0.38, [120, 212, 186], 0.24);
+    if spec.female && !spec.has_hijab {
+        canvas.blend_ellipse(0.50, 0.42, 0.28, 0.25, 0.04, spec.hair_rgb, 0.96);
+    }
+    canvas.blend_ellipse(0.50, 0.90, 0.42, 0.32, 0.03, spec.outfit_rgb, 0.98);
+    canvas.blend_ellipse(0.50, 0.66, 0.14, 0.10, 0.03, [236, 238, 242], 0.92);
+    canvas.blend_ellipse(0.50, 0.56, 0.105, 0.10, 0.02, spec.skin_rgb, 1.0);
+    paint_studio_face_features(canvas, spec, 0.50, 0.37, 1.02);
+}
+
+/// Sunny outdoor street portrait with golden sun rim light and layered jacket silhouette.
+fn paint_outdoor_walking_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    canvas.fill_vertical_gradient([86, 114, 134], [52, 66, 72]);
+    canvas.blend_radial_glow(0.76, 0.16, 0.36, [255, 224, 166], 0.44);
+    canvas.blend_ellipse(0.50, 0.90, 0.43, 0.32, 0.03, spec.outfit_rgb, 0.99);
+    canvas.blend_segment(0.42, 0.64, 0.48, 0.92, 0.018, [232, 232, 238], 0.68);
+    canvas.blend_ellipse(0.50, 0.56, 0.105, 0.10, 0.02, spec.skin_rgb, 1.0);
+    paint_studio_face_features(canvas, spec, 0.50, 0.37, 1.0);
 }
