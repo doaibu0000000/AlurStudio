@@ -19,11 +19,11 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 use super::filter_thumbs::paint_filter_raster_thumbnail;
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls,
+    fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
     paint_panel_search_box, paint_vertical_scroll_fade, update_grid_scroll,
-    update_left_tree_scroll,
+    update_left_tree_scroll, CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -664,7 +664,7 @@ pub(super) fn paint_filter_card_grid(
                 StrokeKind::Inside,
             );
 
-            paint_catalog_card_overlay_controls(
+            paint_catalog_card_overlay_controls_styled(
                 ui.painter(),
                 thumb_r,
                 star_r,
@@ -672,6 +672,7 @@ pub(super) fn paint_filter_card_grid(
                 editor_icons,
                 uv,
                 spec.pro,
+                CatalogProBadgeStyle::SoftPeriwinkle,
                 true,
                 state.is_filter_favorite(spec.id),
                 state.is_filter_downloaded(spec.id),

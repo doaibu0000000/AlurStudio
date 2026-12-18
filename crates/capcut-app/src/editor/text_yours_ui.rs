@@ -2061,6 +2061,58 @@ pub(super) fn paint_panel_search_box(
     }
 }
 
+/// Visual backing style for top-left `Pro` diamond badges on CapCut catalog thumbnails.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CatalogProBadgeStyle {
+    DarkBackdrop,
+    SoftPeriwinkle,
+}
+
+pub(super) fn paint_catalog_card_pro_badge(
+    painter: &egui::Painter,
+    card_rect: Rect,
+    editor_icons: &EditorIconTextures,
+    uv: Rect,
+    style: CatalogProBadgeStyle,
+) {
+    match style {
+        CatalogProBadgeStyle::DarkBackdrop => {
+            let badge_r = Rect::from_min_size(card_rect.min + Vec2::splat(4.0), Vec2::splat(16.0));
+            painter.rect_filled(
+                badge_r,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(18, 18, 22, 185),
+            );
+            painter.image(
+                editor_icons.proj_vip_diamond.id(),
+                Rect::from_center_size(badge_r.center(), Vec2::splat(12.0)),
+                uv,
+                Color32::WHITE,
+            );
+        }
+        CatalogProBadgeStyle::SoftPeriwinkle => {
+            let badge_r = Rect::from_min_size(card_rect.min + Vec2::splat(4.0), Vec2::splat(16.0));
+            painter.rect_filled(
+                badge_r,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(118, 112, 188, 118),
+            );
+            painter.rect_stroke(
+                badge_r,
+                CornerRadius::same(4),
+                Stroke::new(0.6, Color32::from_rgba_unmultiplied(212, 208, 255, 58)),
+                StrokeKind::Inside,
+            );
+            painter.image(
+                editor_icons.proj_vip_diamond.id(),
+                Rect::from_center_size(badge_r.center(), Vec2::splat(13.0)),
+                uv,
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
 /// Paints top-left `Pro` diamond badge, optional hover/starred `☆/★` favorite toggle,
 /// and bottom-right `[⬇]` / cyan `[+]` overlay buttons shared across Stickers & Effects card grids.
 #[allow(clippy::too_many_arguments)]
@@ -2079,19 +2131,44 @@ pub(super) fn paint_catalog_card_overlay_controls(
     is_selected: bool,
     act_hovered: bool,
 ) {
+    paint_catalog_card_overlay_controls_styled(
+        painter,
+        card_rect,
+        star_rect,
+        act_rect,
+        editor_icons,
+        uv,
+        pro,
+        CatalogProBadgeStyle::DarkBackdrop,
+        show_star,
+        is_fav,
+        downloaded,
+        hovered,
+        is_selected,
+        act_hovered,
+    );
+}
+
+/// Styled variant of [`paint_catalog_card_overlay_controls`] allowing per-panel `Pro` badge styling.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_catalog_card_overlay_controls_styled(
+    painter: &egui::Painter,
+    card_rect: Rect,
+    star_rect: Rect,
+    act_rect: Rect,
+    editor_icons: &EditorIconTextures,
+    uv: Rect,
+    pro: bool,
+    pro_style: CatalogProBadgeStyle,
+    show_star: bool,
+    is_fav: bool,
+    downloaded: bool,
+    hovered: bool,
+    is_selected: bool,
+    act_hovered: bool,
+) {
     if pro {
-        let badge_r = Rect::from_min_size(card_rect.min + Vec2::splat(4.0), Vec2::splat(16.0));
-        painter.rect_filled(
-            badge_r,
-            CornerRadius::same(4),
-            Color32::from_rgba_unmultiplied(18, 18, 22, 185),
-        );
-        painter.image(
-            editor_icons.proj_vip_diamond.id(),
-            Rect::from_center_size(badge_r.center(), Vec2::splat(12.0)),
-            uv,
-            Color32::WHITE,
-        );
+        paint_catalog_card_pro_badge(painter, card_rect, editor_icons, uv, pro_style);
     }
 
     if show_star && (hovered || is_fav) {
