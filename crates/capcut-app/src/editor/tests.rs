@@ -12774,7 +12774,7 @@ fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
     let card_w = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
     let card_h = (card_w * 0.80).round().max(38.0);
 
-    // 1. Click card (0, 1) -> `in_spray_sunlight`, marking downloaded and revealing Duration bar!
+    // 1. Click card (0, 1) -> `in_phantom_smoke`, marking downloaded and revealing Duration bar!
     let card1 = Rect::from_min_size(
         Pos2::new((left_x + card_w + gap).round(), grid_top),
         Vec2::new(card_w, card_h),
@@ -12786,10 +12786,10 @@ fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
             .effective_style(&st.caption_style)
             .in_anim_id
             .as_deref(),
-        Some("in_spray_sunlight")
+        Some("in_phantom_smoke")
     );
 
-    // 2. Click star icon inside card (0, 2) (`in_thunder_smoke`) without changing selected animation!
+    // 2. Click star icon inside card (0, 2) (`in_soaked_in`) without changing selected animation!
     let card2 = Rect::from_min_size(
         Pos2::new((left_x + 2.0 * (card_w + gap)).round(), grid_top),
         Vec2::new(card_w, card_h),
@@ -12799,7 +12799,7 @@ fn capcut_10_text_animation_grid_selection_star_duration_and_clear_work() {
     let anim_st = ctx
         .data(|d| d.get_temp::<text_animation_ui::TextAnimationUiState>(text_animation_ui::text_animation_ui_state_id()))
         .unwrap();
-    assert!(anim_st.favorites.contains("in_thunder_smoke"));
+    assert!(anim_st.favorites.contains("in_soaked_in"));
 
     // 3. Click `Duration` slider near 50% (`~2.55s`) while active animation bar is visible.
     let dur_bar_top = (panel_rect.max.y - 6.0 - 36.0 + 6.0).round();
