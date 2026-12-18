@@ -58,11 +58,19 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
         FilterThumbScene::CanyonSky => paint_canyon_sky(&mut canvas),
         FilterThumbScene::PalmTwilight => paint_palm_twilight(&mut canvas),
         FilterThumbScene::CarWindowCoast => paint_car_window_coast(&mut canvas),
-        FilterThumbScene::ChristmasWarm
-        | FilterThumbScene::NewYearSpark
-        | FilterThumbScene::FoodEditorial
-        | FilterThumbScene::NightNeonStreet
-        | FilterThumbScene::SunsetHorizon
+        FilterThumbScene::ChristmasWarm => {
+            paint_christmas_warm_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::NewYearSpark => {
+            paint_new_year_spark_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::FoodEditorial => {
+            paint_food_editorial_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::NightNeonStreet => {
+            paint_night_neon_street_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::SunsetHorizon
         | FilterThumbScene::MonochromePortrait
         | FilterThumbScene::RetroFilmCafe
         | FilterThumbScene::Clean4KPortrait
@@ -670,6 +678,64 @@ fn paint_car_window_coast(c: &mut PixelCanvas) {
     c.blend_segment(0.32, 0.06, 0.20, 0.96, 0.012, [74, 78, 86], 0.72);
     // Exterior side mirror silhouette lower-left inside window opening
     c.blend_rotated_ellipse(0.30, 0.86, 0.15, 0.14, -0.15, 0.03, [14, 16, 20], 0.98);
+}
+
+fn paint_christmas_warm_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([22, 46, 34], bg_rgb, [14, 24, 20], [32, 22, 20]);
+    for (cx, cy, r, col) in [
+        (0.22, 0.24, 0.12, [246, 202, 108]),
+        (0.76, 0.28, 0.11, [238, 128, 104]),
+        (0.68, 0.72, 0.10, tint_rgb),
+        (0.18, 0.66, 0.09, [252, 226, 152]),
+    ] {
+        c.blend_radial_glow(cx, cy, r, col, 0.72);
+    }
+    // Evergreen silhouette foreground bough + warm knit portrait
+    c.blend_ellipse(0.84, 0.34, 0.24, 0.32, 0.08, [18, 52, 34], 0.84);
+    c.blend_ellipse(0.46, 0.84, 0.34, 0.30, 0.05, [132, 34, 34], 0.92);
+    c.blend_ellipse(0.46, 0.44, 0.15, 0.19, 0.04, [234, 198, 178], 0.96);
+    c.blend_radial_glow(0.46, 0.42, 0.24, tint_rgb, 0.22);
+}
+
+fn paint_new_year_spark_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([26, 18, 42], bg_rgb, [14, 12, 24], [38, 22, 36]);
+    c.blend_radial_glow(0.56, 0.34, 0.38, tint_rgb, 0.76);
+    c.blend_radial_glow(0.56, 0.34, 0.16, [255, 244, 196], 0.88);
+    for (dx, dy) in [
+        (-0.24, -0.06),
+        (0.24, -0.08),
+        (-0.18, 0.18),
+        (0.20, 0.16),
+        (0.0, -0.22),
+    ] {
+        c.blend_segment(0.56, 0.34, 0.56 + dx, 0.34 + dy, 0.008, [255, 228, 138], 0.85);
+    }
+    c.blend_ellipse(0.42, 0.84, 0.32, 0.30, 0.05, [22, 18, 30], 0.95);
+    c.blend_ellipse(0.42, 0.46, 0.14, 0.18, 0.04, [228, 186, 162], 0.95);
+}
+
+fn paint_food_editorial_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([196, 168, 136], tint_rgb, [132, 102, 78], bg_rgb);
+    c.blend_radial_glow(0.28, 0.24, 0.48, [252, 238, 212], 0.55);
+    // Plated ceramic dish top-down + warm roasted center & sprig accent
+    c.blend_ellipse(0.50, 0.54, 0.34, 0.34, 0.04, [238, 232, 222], 0.96);
+    c.blend_ellipse(0.50, 0.54, 0.25, 0.25, 0.05, [218, 210, 198], 0.92);
+    c.blend_ellipse(0.48, 0.53, 0.15, 0.13, 0.05, [186, 114, 58], 0.95);
+    c.blend_ellipse(0.56, 0.48, 0.07, 0.05, 0.04, [96, 144, 68], 0.90);
+}
+
+fn paint_night_neon_street_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([14, 20, 36], bg_rgb, [8, 10, 18], [18, 26, 44]);
+    for (bx, bw, bh) in [(0.08, 0.22, 0.62), (0.36, 0.24, 0.78), (0.68, 0.24, 0.58)] {
+        c.fill_norm_rect(bx, 1.0 - bh, bx + bw, 0.70, [14, 16, 24], 0.95);
+    }
+    // Neon signage & wet street reflections
+    c.fill_norm_rect(0.40, 0.34, 0.56, 0.42, tint_rgb, 0.92);
+    c.blend_radial_glow(0.48, 0.38, 0.30, tint_rgb, 0.58);
+    c.blend_radial_glow(0.24, 0.52, 0.22, [242, 92, 164], 0.50);
+    c.fill_norm_rect(0.0, 0.68, 1.0, 1.0, [12, 14, 22], 0.88);
+    c.blend_ellipse(0.48, 0.82, 0.18, 0.08, 0.14, tint_rgb, 0.46);
+    c.blend_ellipse(0.26, 0.84, 0.12, 0.06, 0.14, [242, 92, 164], 0.38);
 }
 
 fn paint_color_grade_scene(
