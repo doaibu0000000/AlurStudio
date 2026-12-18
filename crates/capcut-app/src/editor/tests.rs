@@ -19947,10 +19947,11 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
 
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
-    let body_w = (panel_rect.max.x - 1.0 - 12.0) - body_min_x;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let body_w = (panel_rect.max.x - 1.0 - 12.0 - 44.0) - body_min_x;
+    let card_w = (((body_w - 24.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * 0.98).round();
     let search_bottom = panel_rect.min.y + tab_bar_h + 15.0 + 24.0;
-    let grid_top = (search_bottom + 10.0).round();
+    let grid_top = (search_bottom + 8.0).round();
 
     // Star first Featured filter (`Cyber Horror`) + apply via cyan `+`
     click_at(
@@ -19969,7 +19970,7 @@ fn capcut_10_filters_card_thumbnails_star_and_apply_work() {
         &mut ui_st,
         &mut ct,
         0.3,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert!(st.is_filter_downloaded("flt_cyber_horror"));
     assert_eq!(st.timeline_clips.len(), 1);
@@ -20089,14 +20090,15 @@ fn capcut_10_filters_favorites_empty_cta_and_starred_grid_work() {
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, vec![]);
 
     let list_top = body.min.y + 30.0;
-    let card_w = (((body.width() - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_w = (((body.width() - 44.0 - 24.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * 0.98).round();
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.4,
-        Pos2::new(body_min_x + card_w - 13.0, list_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, list_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips
@@ -20222,7 +20224,9 @@ fn capcut_10_filters_category_browser_search_and_commercial_work() {
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
     let body_min_y = panel_rect.min.y + tab_bar_h + 15.0;
     let body_max_x = panel_rect.max.x - 13.0;
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let grid_max_x = body_max_x - 44.0;
+    let card_w = (((grid_max_x - body_min_x - 24.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * 0.98).round();
     let grid_top = (body_min_y + 24.0 + 14.0 + 14.0).round();
 
     click_at(
@@ -20231,7 +20235,7 @@ fn capcut_10_filters_category_browser_search_and_commercial_work() {
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips
@@ -20411,8 +20415,9 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         Pos2::new(body_min_x, body_min_y),
         Pos2::new(body_max_x, panel_rect.max.y - 8.0),
     );
-    let grid_top = (body_min_y + 24.0 + 10.0).round();
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let grid_top = (body_min_y + 24.0 + 8.0).round();
+    let card_w = (((body_max_x - 44.0 - body_min_x - 24.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * 0.98).round();
 
     // 1. Star `Old DV` (col 2, row 0) & apply `Cyber Horror` (col 0, row 0) onto `c1`.
     click_at(
@@ -20422,7 +20427,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         &mut ct,
         0.2,
         Pos2::new(
-            body_min_x + 2.0 * (card_w + 10.0) + card_w - 13.0,
+            body_min_x + 2.0 * (card_w + 12.0) + card_w - 13.0,
             grid_top + 13.0,
         ),
     );
@@ -20434,7 +20439,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         &mut ui_st,
         &mut ct,
         0.3,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips
@@ -20472,7 +20477,7 @@ fn capcut_10_filters_tab_full_e2e_favorites_categories_player_and_undo() {
         &mut ui_st,
         &mut ct,
         0.6,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips
@@ -23256,11 +23261,17 @@ fn capcut_10_filters_capcut_10_parity_featured_middle_ellipsis_filter_and_undo_e
 
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 12.0;
     let body_max_x = panel_rect.max.x - 13.0;
+    let search_max_x = body_max_x - FilterPanelMetrics::CARD_GRID_RIGHT_GAP;
     let top_y = panel_rect.min.y + 51.0 + FilterPanelMetrics::PANEL_TOP_PADDING;
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor())
-        .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
-    assert!(card_w >= 100.0, "Expected full-width 3-column card >= 100px, got {card_w}");
-    let grid_top = (top_y + FilterPanelMetrics::SEARCH_BOX_HEIGHT + 10.0).round();
+    let card_w = (((search_max_x - body_min_x - 2.0 * FilterPanelMetrics::GRID_ALIGNED_GAP) / 3.0)
+        .floor())
+    .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
+    let card_h = (card_w * FilterPanelMetrics::CARD_HEIGHT_RATIO).round();
+    assert!(
+        (84.0..=92.0).contains(&card_w),
+        "Expected CapCut 10.0 search-aligned 3-column card ~86-88px, got {card_w}"
+    );
+    let grid_top = (top_y + FilterPanelMetrics::SEARCH_BOX_HEIGHT + FilterPanelMetrics::GRID_TOP_SPACING).round();
 
     // Toggle Commercial filter and apply `Hardwood Record` (col 1, row 0).
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.1, Pos2::new(body_max_x - 16.0, top_y + 12.0));
@@ -23273,14 +23284,14 @@ fn capcut_10_filters_capcut_10_parity_featured_middle_ellipsis_filter_and_undo_e
         .cat_commercial_only
     );
 
-    let card1_x = (body_min_x + card_w + 10.0).round();
+    let card1_x = (body_min_x + card_w + FilterPanelMetrics::GRID_ALIGNED_GAP).round();
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.3,
-        Pos2::new(card1_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(card1_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips
