@@ -91,10 +91,16 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
         FilterThumbScene::BeachCoastal => {
             paint_beach_coastal_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
         }
-        FilterThumbScene::FilmHalation
-        | FilterThumbScene::CreamySoft
-        | FilterThumbScene::FlashPortrait
-        | FilterThumbScene::GenericGrade => {
+        FilterThumbScene::FilmHalation => {
+            paint_film_halation_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::CreamySoft => {
+            paint_creamy_soft_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::FlashPortrait => {
+            paint_flash_portrait_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::GenericGrade => {
             paint_color_grade_scene(&mut canvas, spec.grade, spec.bg_rgb, spec.tint_rgb);
         }
     }
@@ -823,6 +829,36 @@ fn paint_beach_coastal_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8
     c.fill_norm_rect(0.0, 0.50, 1.0, 1.0, [226, 206, 172], 0.96);
     c.blend_ellipse(0.56, 0.72, 0.48, 0.22, 0.20, bg_rgb, 0.28);
     paint_feathery_palm_crown(c, 0.14, 0.18, 0.78, [34, 62, 42], [44, 78, 52]);
+}
+
+fn paint_film_halation_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([52, 44, 42], bg_rgb, [24, 20, 22], [36, 26, 24]);
+    // Warm amber halation highlight glow on left frame edge (35mm print bleed)
+    c.blend_radial_glow(0.18, 0.36, 0.36, [238, 128, 86], 0.48);
+    c.blend_radial_glow(0.52, 0.38, 0.42, tint_rgb, 0.38);
+    c.blend_ellipse(0.52, 0.86, 0.34, 0.30, 0.05, [22, 18, 20], 0.96);
+    c.blend_ellipse(0.52, 0.40, 0.15, 0.19, 0.04, [212, 178, 158], 0.94);
+    c.blend_ellipse(0.52, 0.24, 0.19, 0.15, 0.06, [38, 28, 26], 0.92);
+}
+
+fn paint_creamy_soft_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([238, 228, 218], tint_rgb, bg_rgb, [202, 186, 172]);
+    c.blend_radial_glow(0.34, 0.30, 0.56, [255, 248, 240], 0.68);
+    // Airy cream knitwear bust & rosy pastel skin illumination
+    c.blend_ellipse(0.48, 0.90, 0.38, 0.30, 0.05, [228, 216, 202], 0.95);
+    c.blend_ellipse(0.48, 0.56, 0.09, 0.14, 0.04, [238, 204, 188], 0.98);
+    c.blend_ellipse(0.48, 0.32, 0.16, 0.20, 0.05, [242, 210, 196], 0.98);
+    c.blend_ellipse(0.48, 0.20, 0.20, 0.14, 0.06, [118, 92, 76], 0.88);
+}
+
+fn paint_flash_portrait_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([34, 34, 42], bg_rgb, [16, 16, 22], [24, 24, 32]);
+    // Direct front point-and-shoot flash burst centered behind subject
+    c.blend_radial_glow(0.48, 0.38, 0.44, tint_rgb, 0.78);
+    c.blend_radial_glow(0.48, 0.38, 0.22, [255, 250, 252], 0.64);
+    c.blend_ellipse(0.50, 0.88, 0.34, 0.30, 0.04, [18, 18, 24], 0.98);
+    c.blend_ellipse(0.48, 0.40, 0.15, 0.19, 0.04, [238, 212, 202], 0.98);
+    c.blend_ellipse(0.48, 0.24, 0.19, 0.14, 0.05, [26, 24, 30], 0.96);
 }
 
 fn paint_color_grade_scene(
