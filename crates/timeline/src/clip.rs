@@ -2020,6 +2020,42 @@ pub enum TextAnimationMotion {
     OrbitSpin,
 }
 
+/// Card thumbnail visual scene style used to rasterize CapCut 10.0 `Animation` posters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextAnimationCardVisual {
+    PhantomSmoke,
+    SoakedIn,
+    ThunderSmoke,
+    GlitchBlock,
+    GradualReveal,
+    FractureWave,
+    CrossGlitter,
+    Typewriter,
+    FireSpark,
+    NeonGlow,
+    WaveSweep,
+    OrbitSpin,
+    ClassicMotion,
+}
+
+impl TextAnimationCardVisual {
+    pub const ALL: [Self; 13] = [
+        Self::PhantomSmoke,
+        Self::SoakedIn,
+        Self::ThunderSmoke,
+        Self::GlitchBlock,
+        Self::GradualReveal,
+        Self::FractureWave,
+        Self::CrossGlitter,
+        Self::Typewriter,
+        Self::FireSpark,
+        Self::NeonGlow,
+        Self::WaveSweep,
+        Self::OrbitSpin,
+        Self::ClassicMotion,
+    ];
+}
+
 /// Declarative definition for one CapCut 10.0 `Animation` (`In` / `Out` / `Loop`) preset card.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextAnimationSpec {
@@ -2032,6 +2068,54 @@ pub struct TextAnimationSpec {
     pub keywords: &'static str,
     pub accent_rgba: [u8; 4],
     pub default_duration_secs: f32,
+}
+
+impl TextAnimationSpec {
+    /// Resolves the raster card composition style for this animation preset.
+    #[must_use]
+    pub fn card_visual(&self) -> TextAnimationCardVisual {
+        match self.id {
+            "in_phantom_smoke" => TextAnimationCardVisual::PhantomSmoke,
+            "in_soaked_in" => TextAnimationCardVisual::SoakedIn,
+            "in_thunder_smoke" => TextAnimationCardVisual::ThunderSmoke,
+            "in_glitch_block" => TextAnimationCardVisual::GlitchBlock,
+            "in_gradual_reveal" => TextAnimationCardVisual::GradualReveal,
+            "in_fracture_wave" => TextAnimationCardVisual::FractureWave,
+            "in_cross_glitter" => TextAnimationCardVisual::CrossGlitter,
+            _ => match self.motion {
+                TextAnimationMotion::Typewriter | TextAnimationMotion::TypewriterCursor => {
+                    TextAnimationCardVisual::Typewriter
+                }
+                TextAnimationMotion::FireBurn | TextAnimationMotion::SprayParticle => {
+                    TextAnimationCardVisual::FireSpark
+                }
+                TextAnimationMotion::FlickerGlow | TextAnimationMotion::RadarPulse => {
+                    TextAnimationCardVisual::NeonGlow
+                }
+                TextAnimationMotion::WaveMotion | TextAnimationMotion::StarFlow => {
+                    TextAnimationCardVisual::WaveSweep
+                }
+                TextAnimationMotion::OrbitSpin | TextAnimationMotion::SpaceFlip => {
+                    TextAnimationCardVisual::OrbitSpin
+                }
+                TextAnimationMotion::SmokeReveal => TextAnimationCardVisual::PhantomSmoke,
+                TextAnimationMotion::Glitch => TextAnimationCardVisual::GlitchBlock,
+                TextAnimationMotion::SqueezeFocus
+                | TextAnimationMotion::ZoomPop
+                | TextAnimationMotion::SlideLeft
+                | TextAnimationMotion::SlideRight
+                | TextAnimationMotion::SlideUp
+                | TextAnimationMotion::SlideDown
+                | TextAnimationMotion::SlantedOpen
+                | TextAnimationMotion::Bounce
+                | TextAnimationMotion::ScanlineWarp
+                | TextAnimationMotion::LiquidDrop
+                | TextAnimationMotion::HeartBurst
+                | TextAnimationMotion::SwingTilt
+                | TextAnimationMotion::FloatDrift => TextAnimationCardVisual::ClassicMotion,
+            },
+        }
+    }
 }
 
 /// Catalog of CapCut 10.0 `Animation` presets across `In`, `Out`, and `Loop` subtabs.
