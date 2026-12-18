@@ -15,6 +15,11 @@ pub enum EffectsCatalogKind {
 pub enum EffectVisualMotif {
     PortraitGlow,
     CoolAuraBlur,
+    GlitchTapePortrait,
+    WetCherryStain,
+    LaserNexusSkyline,
+    RainbowErrorGlitch,
+    DotGridHalftone,
     GoldSparks,
     ButterbearFrame,
     FashionFullBody,
