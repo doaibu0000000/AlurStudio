@@ -14907,8 +14907,8 @@ fn capcut_10_text_ai_avatar_card_selection_and_expand_collapse_work() {
     let sep_y = (body_top + 14.0 + 28.0).round();
     let row_y = (sep_y + 10.0 + 20.0 + 8.0).round();
     let vp_top = (row_y + 34.0).round();
-    let col_w = ((inner_w - 16.0) / 3.0).floor();
-    let thumb_h = (col_w * 1.18).round();
+    let col_w = ((inner_w - capcut_core::editor::AiAvatarPanelMetrics::CARD_GAP * 2.0) / 3.0).floor();
+    let thumb_h = (col_w * capcut_core::editor::AiAvatarPanelMetrics::CARD_HEIGHT_RATIO).round();
 
     // 1. Under `Trending`, slot 1 (middle column on row 0) is `amara_lifestyle`. Click to select & download.
     let amara_c = Pos2::new(left_x + col_w + 8.0 + col_w * 0.5, vp_top + thumb_h * 0.5);
@@ -15758,8 +15758,8 @@ fn capcut_10_text_ai_avatar_full_wizard_preset_and_reset_e2e() {
     let ai_hdr_y = sep_y + 10.0;
     let row_y = (ai_hdr_y + 20.0 + 8.0).round();
     let vp_top = (row_y + 34.0).round();
-    let col_w = ((inner_w - 16.0) / 3.0).floor();
-    let thumb_h = (col_w * 1.18).round();
+    let col_w = ((inner_w - capcut_core::editor::AiAvatarPanelMetrics::CARD_GAP * 2.0) / 3.0).floor();
+    let thumb_h = (col_w * capcut_core::editor::AiAvatarPanelMetrics::CARD_HEIGHT_RATIO).round();
     let cell_h = thumb_h + 18.0;
 
     // 1. Open floating category drawer, pick `Trending` pill (col 1 row 0) -> closes drawer.

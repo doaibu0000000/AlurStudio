@@ -668,11 +668,11 @@ fn paint_ai_avatar_choose_body(
     let show_create_card = av_st.active_category == AiAvatarCategory::Trending;
     let total_cards = presets.len() + usize::from(show_create_card);
 
-    let col_gap = 8.0_f32;
-    let row_gap = 10.0_f32;
+    let col_gap = AiAvatarPanelMetrics::CARD_GAP;
+    let row_gap = AiAvatarPanelMetrics::CARD_ROW_GAP;
     let col_w = ((inner_w - col_gap * 2.0) / 3.0).floor().max(62.0);
-    let thumb_h = (col_w * 1.18).round();
-    let cell_h = thumb_h + 18.0;
+    let thumb_h = (col_w * AiAvatarPanelMetrics::CARD_HEIGHT_RATIO).round();
+    let cell_h = thumb_h + 22.0;
     let all_rows = total_cards.div_ceil(3);
     let visible_rows = if av_st.grid_expanded {
         all_rows
@@ -781,17 +781,24 @@ fn paint_ai_avatar_choose_body(
                     let cbg = if resp.hovered() {
                         Color32::from_rgb(0x34, 0x34, 0x39)
                     } else {
-                        Color32::from_rgb(0x2B, 0x2B, 0x30)
+                        Color32::from_rgb(0x2A, 0x2A, 0x2E)
                     };
-                    ui.painter().rect_filled(card_r, CornerRadius::same(8), cbg);
+                    let cr = CornerRadius::same(AiAvatarPanelMetrics::CARD_CORNER_RADIUS);
+                    ui.painter().rect_filled(card_r, cr, cbg);
+                    ui.painter().rect_stroke(
+                        card_r,
+                        cr,
+                        Stroke::new(1.0, Color32::from_rgb(0x35, 0x35, 0x3A)),
+                        StrokeKind::Inside,
+                    );
                     paint_add_portrait_glyph(ui.painter(), card_r.center(), Color32::from_rgb(0xE2, 0xE2, 0xE8));
                     cleartype_text.paint_center_w(
                         ui,
-                        Pos2::new(card_r.center().x, label_y),
+                        Pos2::new(card_r.center().x, (card_r.max.y + 11.0).round()),
                         "Create",
-                        10.0,
+                        AiAvatarPanelMetrics::CARD_CAPTION_FONT_SIZE,
                         CtWeight::Regular,
-                        Color32::from_rgb(0xD8, 0xD8, 0xDE),
+                        rgb(EditorPalette::TEXT_SECONDARY),
                         panel_bg,
                     );
                     if resp.clicked() {
@@ -816,32 +823,45 @@ fn paint_ai_avatar_choose_body(
                     ui.painter().circle_filled(dl_c, 9.0, Color32::from_rgba_unmultiplied(18, 18, 22, 185));
                     paint_download_badge(ui.painter(), dl_c);
                 }
+                let card_radius = CornerRadius::same(AiAvatarPanelMetrics::CARD_CORNER_RADIUS);
                 if is_sel {
                     ui.painter().rect_stroke(
                         card_r,
-                        CornerRadius::same(8),
+                        card_radius,
                         Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                         StrokeKind::Inside,
                     );
                 } else if resp.hovered() {
                     ui.painter().rect_stroke(
                         card_r,
-                        CornerRadius::same(8),
+                        card_radius,
                         Stroke::new(1.0, Color32::from_rgb(0x78, 0x78, 0x82)),
                         StrokeKind::Inside,
                     );
                 }
 
-                let fitted_name = truncate_label(ui, cleartype_text, preset.name, 10.0, col_w - 2.0, panel_bg);
-                cleartype_text.paint_left_center_w(
+                let fitted_name = truncate_label(
                     ui,
-                    Pos2::new(cx, label_y),
-                    &fitted_name,
-                    10.0,
-                    CtWeight::Regular,
-                    if is_sel { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
+                    cleartype_text,
+                    preset.name,
+                    AiAvatarPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                    col_w - 2.0,
                     panel_bg,
                 );
+                cleartype_text.paint_left_center_w(
+                    ui,
+                    Pos2::new(cx, (card_r.max.y + 11.0).round()),
+                    &fitted_name,
+                    AiAvatarPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                    CtWeight::Regular,
+                    if is_sel {
+                        Color32::WHITE
+                    } else {
+                        rgb(EditorPalette::TEXT_SECONDARY)
+                    },
+                    panel_bg,
+                );
+                let _ = label_y;
                 if resp.clicked() {
                     clicked_preset = Some(preset.id);
                 }
@@ -901,6 +921,18 @@ fn paint_ai_avatar_choose_body(
             cleartype_text,
             panel_bg,
         );
+        if max_scroll > 0.5 && av_st.grid_scroll_y < max_scroll - 1.0 {
+            super::text_yours_ui::paint_vertical_scroll_fade(
+                ui.painter(),
+                viewport.min.x,
+                viewport.max.x,
+                viewport.max.y - 18.0,
+                viewport.max.y,
+                10,
+                210.0,
+                panel_bg,
+            );
+        }
     });
 
     if clicked_create {
