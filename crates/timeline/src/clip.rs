@@ -2077,11 +2077,13 @@ impl TextAnimationSpec {
         match self.id {
             "in_phantom_smoke" => TextAnimationCardVisual::PhantomSmoke,
             "in_soaked_in" => TextAnimationCardVisual::SoakedIn,
-            "in_thunder_smoke" => TextAnimationCardVisual::ThunderSmoke,
+            "in_thunder_smoke" | "out_smoke_dissolve" => TextAnimationCardVisual::ThunderSmoke,
             "in_glitch_block" => TextAnimationCardVisual::GlitchBlock,
-            "in_gradual_reveal" => TextAnimationCardVisual::GradualReveal,
-            "in_fracture_wave" => TextAnimationCardVisual::FractureWave,
-            "in_cross_glitter" => TextAnimationCardVisual::CrossGlitter,
+            "in_gradual_reveal" | "out_fade_out" => TextAnimationCardVisual::GradualReveal,
+            "in_fracture_wave" | "out_wave_out" => TextAnimationCardVisual::FractureWave,
+            "in_cross_glitter" | "out_spark_spray" | "loop_sparkle_drift" => {
+                TextAnimationCardVisual::CrossGlitter
+            }
             _ => match self.motion {
                 TextAnimationMotion::Typewriter | TextAnimationMotion::TypewriterCursor => {
                     TextAnimationCardVisual::Typewriter
@@ -3166,9 +3168,12 @@ fn apply_endpoint_motion(motion: TextAnimationMotion, p: f32, frame: &mut TextAn
             frame.alpha_mul *= e;
             frame.rotation_delta_deg += (1.0 - e) * 18.0 * (p * 9.0).sin();
         }
-        TextAnimationMotion::SprayParticle
-        | TextAnimationMotion::StarFlow
-        | TextAnimationMotion::FireBurn
+        TextAnimationMotion::SprayParticle | TextAnimationMotion::StarFlow => {
+            frame.alpha_mul *= e;
+            frame.scale_mul *= 0.86 + 0.14 * ease_out_back(p);
+            frame.offset_norm[1] += (1.0 - e) * 0.04;
+        }
+        TextAnimationMotion::FireBurn
         | TextAnimationMotion::ScanlineWarp
         | TextAnimationMotion::HeartBurst => {
             frame.alpha_mul *= e;
