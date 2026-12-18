@@ -18429,9 +18429,14 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
-    let grid_top = (search_bottom + 18.0 + 14.0).round();
+    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
+    let search_bottom = panel_rect.min.y
+        + tab_bar_h
+        + capcut_core::editor::EffectPanelMetrics::PANEL_TOP_PADDING
+        + capcut_core::editor::EffectPanelMetrics::SEARCH_BOX_HEIGHT;
+    let header_top = (search_bottom + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING).round();
+    let grid_top = (header_top + 26.0).round();
 
     // Star toggle on first card (`Spider Daze`) top-right corner
     let star_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0);
@@ -18439,7 +18444,7 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
     assert!(st.is_effect_favorite("vfx_spider_daze"));
 
     // Click `[+]` apply button on first card (`Spider Daze`) bottom-right corner
-    let add_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0);
+    let add_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, add_pos);
     assert!(st.is_effect_downloaded("vfx_spider_daze"));
     assert_eq!(st.timeline_clips.len(), 1);
@@ -18523,7 +18528,8 @@ fn capcut_10_effects_favorites_pills_empty_cta_and_starred_grid_work() {
 
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
+    let body_min_y =
+        panel_rect.min.y + tab_bar_h + capcut_core::editor::EffectPanelMetrics::PANEL_TOP_PADDING;
 
     // 1. Switch to `Body effects` pill -> click empty state `View body effects` CTA link
     click_at(
@@ -18554,8 +18560,9 @@ fn capcut_10_effects_favorites_pills_empty_cta_and_starred_grid_work() {
     st.click_effects_group(EffectsTreeGroup::Favorites);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
 
-    let card_w = (((body_r.width() - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let add_fav0 = Pos2::new(body_min_x + card_w - 13.0, body_r.min.y + card_w - 13.0);
+    let card_w = (((body_r.width() - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
+    let add_fav0 = Pos2::new(body_min_x + card_w - 13.0, body_r.min.y + card_h - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, add_fav0);
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["Flash".to_owned()]);
@@ -18636,8 +18643,12 @@ fn capcut_10_effects_video_browser_search_commercial_filter_and_apply_work() {
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_max_x = panel_rect.max.x - 15.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
-    let header_top = body_min_y + 28.0 + 8.0;
+    let body_min_y =
+        panel_rect.min.y + tab_bar_h + capcut_core::editor::EffectPanelMetrics::PANEL_TOP_PADDING;
+    let header_top = (body_min_y
+        + capcut_core::editor::EffectPanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING)
+        .round();
 
     // 1. Toggle `Commercial` filter via top-right filter button + popup row 1 (`Commercial`)
     let flt_btn = Pos2::new(body_max_x - 19.0, header_top + 12.0);
@@ -18647,21 +18658,22 @@ fn capcut_10_effects_video_browser_search_commercial_filter_and_apply_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, comm_row);
 
     // First Commercial card under `Classic` is `Halo Blur` (since `Supernova Spot` is non-commercial!)
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
-    let grid_top = header_top + 30.0;
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
+    let grid_top = (header_top + 26.0).round();
     click_at(
         &ctx,
         &mut st,
         &mut ui_st,
         &mut ct,
         0.4,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["Halo Blur".to_owned()]);
 
     // 2. Search `"Retro"` across Video effects and apply first search hit (`Colorize B&W` under Commercial)
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 14.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 12.0));
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![egui::Event::Text("Retro".to_owned())]);
     click_at(
         &ctx,
@@ -18669,7 +18681,7 @@ fn capcut_10_effects_video_browser_search_commercial_filter_and_apply_work() {
         &mut ui_st,
         &mut ct,
         0.65,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips[0].meta.active_effects,
@@ -18752,10 +18764,15 @@ fn capcut_10_effects_body_browser_categories_filter_and_apply_work() {
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_max_x = panel_rect.max.x - 15.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
-    let header_top = body_min_y + 28.0 + 8.0;
-    let grid_top = header_top + 30.0;
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let body_min_y =
+        panel_rect.min.y + tab_bar_h + capcut_core::editor::EffectPanelMetrics::PANEL_TOP_PADDING;
+    let header_top = (body_min_y
+        + capcut_core::editor::EffectPanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING)
+        .round();
+    let grid_top = (header_top + 26.0).round();
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
 
     // 1. Toggle Commercial filter under `Body effects > Selfie` -> only `<3 Love` remains; apply it!
     let flt_btn = Pos2::new(body_max_x - 19.0, header_top + 12.0);
@@ -18769,14 +18786,14 @@ fn capcut_10_effects_body_browser_categories_filter_and_apply_work() {
         &mut ui_st,
         &mut ct,
         0.4,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["<3 Love".to_owned()]);
 
     // 2. Switch to `Body effects > Image`, search `"Man 4"` and apply onto same selected clip!
     st.select_effects_child(EffectsTreeGroup::BodyEffects, EffectsTreeChild::BodyImage);
-    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 14.0));
+    click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, Pos2::new(body_min_x + 40.0, body_min_y + 12.0));
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.55, vec![egui::Event::Text("Man 4".to_owned())]);
     click_at(
         &ctx,
@@ -18784,7 +18801,7 @@ fn capcut_10_effects_body_browser_categories_filter_and_apply_work() {
         &mut ui_st,
         &mut ct,
         0.65,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips[0].meta.active_effects,
@@ -18895,10 +18912,15 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
     let body_max_x = panel_rect.max.x - 15.0;
-    let body_min_y = panel_rect.min.y + tab_bar_h + 12.0;
-    let header_top = body_min_y + 28.0 + 8.0;
-    let grid_top = header_top + 30.0;
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
+    let body_min_y =
+        panel_rect.min.y + tab_bar_h + capcut_core::editor::EffectPanelMetrics::PANEL_TOP_PADDING;
+    let header_top = (body_min_y
+        + capcut_core::editor::EffectPanelMetrics::SEARCH_BOX_HEIGHT
+        + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING)
+        .round();
+    let grid_top = (header_top + 26.0).round();
+    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
 
     // 1. Star `Wet Cherry Stain` (col 2, row 0) & apply `Spider Daze` (col 0, row 0)
     click_at(
@@ -18917,7 +18939,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         &mut ui_st,
         &mut ct,
         0.3,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(st.timeline_clips.len(), 1);
     let fx_clip_id = st.timeline_clips[0].id;
@@ -18956,7 +18978,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         &mut ui_st,
         &mut ct,
         0.7,
-        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0),
+        Pos2::new(body_min_x + card_w - 13.0, grid_top + card_h - 13.0),
     );
     assert_eq!(
         st.timeline_clips[0].active_effect_badges(),
