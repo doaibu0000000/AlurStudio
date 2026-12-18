@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use capcut_core::editor::EditorPalette;
+use capcut_core::editor::{AiAvatarPanelMetrics, EditorPalette};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
@@ -235,9 +235,12 @@ pub(super) fn show_caption_ai_avatar_tab(
             // Scrollable horizontal category pill strip (`My avatars | Trending | Marketing | Gaming`).
             let strip_r = Rect::from_min_max(
                 Pos2::new(left_x, row_y),
-                Pos2::new((drw_btn_r.min.x - 6.0).max(left_x + 40.0), row_y + 24.0),
+                Pos2::new(
+                    (drw_btn_r.min.x - 6.0).max(left_x + 40.0),
+                    row_y + AiAvatarPanelMetrics::CATEGORY_PILL_HEIGHT,
+                ),
             );
-            let pill_gap = 6.0_f32;
+            let pill_gap = AiAvatarPanelMetrics::CATEGORY_PILL_GAP;
             let mut pill_widths = Vec::with_capacity(AI_AVATAR_CATEGORIES.len());
             let mut total_w = 0.0_f32;
             for &cat in &AI_AVATAR_CATEGORIES {
@@ -249,7 +252,7 @@ pub(super) fn show_caption_ai_avatar_tab(
                     Color32::WHITE,
                     panel_bg,
                 );
-                let pw = (w + 18.0).ceil();
+                let pw = (w + 20.0).ceil();
                 pill_widths.push(pw);
                 total_w += pw + pill_gap;
             }
@@ -267,7 +270,10 @@ pub(super) fn show_caption_ai_avatar_tab(
                 let mut px = (strip_r.min.x - av_st.category_scroll_x).round();
                 for (idx, &cat) in AI_AVATAR_CATEGORIES.iter().enumerate() {
                     let pw = pill_widths[idx];
-                    let pr = Rect::from_min_size(Pos2::new(px, row_y), Vec2::new(pw, 24.0));
+                    let pr = Rect::from_min_size(
+                        Pos2::new(px, row_y),
+                        Vec2::new(pw, AiAvatarPanelMetrics::CATEGORY_PILL_HEIGHT),
+                    );
                     px += pw + pill_gap;
                     if pr.max.x < strip_r.min.x || pr.min.x > strip_r.max.x {
                         continue;
@@ -282,11 +288,11 @@ pub(super) fn show_caption_ai_avatar_tab(
                     }
                     let active = av_st.active_category == cat;
                     let bg = if active {
-                        Color32::from_rgb(0x4A, 0x4A, 0x50)
+                        Color32::from_rgb(0x46, 0x46, 0x4D)
                     } else if resp.hovered() {
-                        Color32::from_rgb(0x34, 0x34, 0x38)
+                        Color32::from_rgb(0x35, 0x35, 0x3A)
                     } else {
-                        Color32::from_rgb(0x2B, 0x2B, 0x2F)
+                        Color32::from_rgb(0x2B, 0x2B, 0x30)
                     };
                     ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
                     cleartype_text.paint_center_w(
@@ -295,7 +301,7 @@ pub(super) fn show_caption_ai_avatar_tab(
                         cat.label(),
                         11.0,
                         if active { CtWeight::SemiBold } else { CtWeight::Regular },
-                        if active { Color32::WHITE } else { Color32::from_rgb(0xC8, 0xC8, 0xCE) },
+                        if active { Color32::WHITE } else { Color32::from_rgb(0xC4, 0xC4, 0xCC) },
                         bg,
                     );
                     if resp.clicked() {
@@ -383,23 +389,27 @@ pub(super) fn show_caption_ai_avatar_tab(
     }
 
     // Bottom footer separator + navigation / cyan CTA (`Next` / `Back` + `Generate`, `ins_001.png`).
-    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, panel_bg);
+    let footer_bg = Color32::from_rgb(0x24, 0x24, 0x28);
+    ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, footer_bg);
     ui.painter().line_segment(
         [footer_rect.min, Pos2::new(footer_rect.max.x, footer_rect.min.y)],
-        Stroke::new(1.0, Color32::from_rgb(0x2C, 0x2C, 0x30)),
+        Stroke::new(1.0, Color32::from_rgb(0x2F, 0x2F, 0x35)),
     );
     let is_step1 = av_st.step == AiAvatarWizardStep::ChooseAvatar;
     let generating = super::tts_worker::is_generate_tts_in_flight(ui.ctx());
     let cta_w = if is_step1 {
-        68.0
+        AiAvatarPanelMetrics::FOOTER_CTA_WIDTH
     } else if generating {
         92.0
     } else {
-        76.0
+        78.0
     };
     let cta_r = Rect::from_min_size(
-        Pos2::new((right_x - cta_w).round(), (footer_rect.center().y - 13.0).round()),
-        Vec2::new(cta_w, 26.0),
+        Pos2::new(
+            (right_x - cta_w).round(),
+            (footer_rect.center().y - AiAvatarPanelMetrics::FOOTER_CTA_HEIGHT * 0.5).round(),
+        ),
+        Vec2::new(cta_w, AiAvatarPanelMetrics::FOOTER_CTA_HEIGHT),
     );
     if !is_step1 {
         let back_r = Rect::from_min_size(
@@ -456,7 +466,7 @@ pub(super) fn show_caption_ai_avatar_tab(
         11.0,
         CtWeight::SemiBold,
         if cta_enabled {
-            Color32::from_rgb(0x0E, 0x16, 0x18)
+            Color32::WHITE
         } else {
             Color32::from_rgb(0x6C, 0x86, 0x8A)
         },
