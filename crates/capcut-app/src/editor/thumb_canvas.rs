@@ -30,6 +30,32 @@ pub(super) fn paint_cached_rgba_thumbnail(
     size: usize,
     rasterize: impl FnOnce() -> Vec<u8>,
 ) {
+    paint_cached_rgba_thumbnail_dims(
+        ui,
+        rect,
+        uv,
+        cache_salt,
+        tex_prefix,
+        key_id,
+        size,
+        size,
+        rasterize,
+    );
+}
+
+/// Uploads and renders a cached rectangular RGBA texture inside `rect` using `egui` linear filtering.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_cached_rgba_thumbnail_dims(
+    ui: &egui::Ui,
+    rect: Rect,
+    uv: Rect,
+    cache_salt: &'static str,
+    tex_prefix: &'static str,
+    key_id: &'static str,
+    width: usize,
+    height: usize,
+    rasterize: impl FnOnce() -> Vec<u8>,
+) {
     if !rect.is_positive() {
         return;
     }
@@ -41,7 +67,7 @@ pub(super) fn paint_cached_rgba_thumbnail(
             .unwrap_or_default();
         let tex = cache.textures.entry(key_id).or_insert_with(|| {
             let rgba = rasterize();
-            let image = ColorImage::from_rgba_unmultiplied([size, size], &rgba);
+            let image = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
             ctx.load_texture(format!("{tex_prefix}{key_id}"), image, TextureOptions::LINEAR)
         });
         let id = tex.id();
@@ -53,15 +79,21 @@ pub(super) fn paint_cached_rgba_thumbnail(
 
 /// Offscreen RGBA pixel buffer with antialiased normalized coordinates (`[0.0, 1.0]`).
 pub(super) struct PixelCanvas {
-    pub size: usize,
+    pub width: usize,
+    pub height: usize,
     pub rgba: Vec<u8>,
 }
 
 impl PixelCanvas {
     pub fn new(size: usize) -> Self {
+        Self::new_rect(size, size)
+    }
+
+    pub fn new_rect(width: usize, height: usize) -> Self {
         Self {
-            size,
-            rgba: vec![0; size * size * 4],
+            width,
+            height,
+            rgba: vec![0; width * height * 4],
         }
     }
 
@@ -72,18 +104,19 @@ impl PixelCanvas {
         bl: [u8; 3],
         br: [u8; 3],
     ) {
-        let denom = (self.size.saturating_sub(1)).max(1) as f32;
-        for y in 0..self.size {
-            let ty = y as f32 / denom;
+        let dx_denom = (self.width.saturating_sub(1)).max(1) as f32;
+        let dy_denom = (self.height.saturating_sub(1)).max(1) as f32;
+        for y in 0..self.height {
+            let ty = y as f32 / dy_denom;
             let lr = lerp_u8(tl[0], bl[0], ty);
             let lg = lerp_u8(tl[1], bl[1], ty);
             let lb = lerp_u8(tl[2], bl[2], ty);
             let rr = lerp_u8(tr[0], br[0], ty);
             let rg = lerp_u8(tr[1], br[1], ty);
             let rb = lerp_u8(tr[2], br[2], ty);
-            for x in 0..self.size {
-                let tx = x as f32 / denom;
-                let idx = (y * self.size + x) * 4;
+            for x in 0..self.width {
+                let tx = x as f32 / dx_denom;
+                let idx = (y * self.width + x) * 4;
                 self.rgba[idx] = lerp_u8(lr, rr, tx);
                 self.rgba[idx + 1] = lerp_u8(lg, rg, tx);
                 self.rgba[idx + 2] = lerp_u8(lb, rb, tx);
@@ -93,14 +126,14 @@ impl PixelCanvas {
     }
 
     pub fn fill_vertical_gradient(&mut self, top: [u8; 3], bottom: [u8; 3]) {
-        let denom = (self.size.saturating_sub(1)).max(1) as f32;
-        for y in 0..self.size {
+        let denom = (self.height.saturating_sub(1)).max(1) as f32;
+        for y in 0..self.height {
             let t = y as f32 / denom;
             let r = lerp_u8(top[0], bottom[0], t);
             let g = lerp_u8(top[1], bottom[1], t);
             let b = lerp_u8(top[2], bottom[2], t);
-            for x in 0..self.size {
-                let idx = (y * self.size + x) * 4;
+            for x in 0..self.width {
+                let idx = (y * self.width + x) * 4;
                 self.rgba[idx] = r;
                 self.rgba[idx + 1] = g;
                 self.rgba[idx + 2] = b;
@@ -110,11 +143,11 @@ impl PixelCanvas {
     }
 
     pub fn blend_pixel(&mut self, x: usize, y: usize, col: [u8; 3], alpha: f32) {
-        if x >= self.size || y >= self.size || alpha <= 0.001 {
+        if x >= self.width || y >= self.height || alpha <= 0.001 {
             return;
         }
         let a = alpha.clamp(0.0, 1.0);
-        let idx = (y * self.size + x) * 4;
+        let idx = (y * self.width + x) * 4;
         self.rgba[idx] = lerp_u8(self.rgba[idx], col[0], a);
         self.rgba[idx + 1] = lerp_u8(self.rgba[idx + 1], col[1], a);
         self.rgba[idx + 2] = lerp_u8(self.rgba[idx + 2], col[2], a);
@@ -129,16 +162,17 @@ impl PixelCanvas {
         col: [u8; 3],
         peak_alpha: f32,
     ) {
-        let s = self.size as f32;
-        let x0 = ((cx - radius) * s).floor().max(0.0) as usize;
-        let x1 = ((cx + radius) * s).ceil().min(s - 1.0) as usize;
-        let y0 = ((cy - radius) * s).floor().max(0.0) as usize;
-        let y1 = ((cy + radius) * s).ceil().min(s - 1.0) as usize;
+        let wf = self.width as f32;
+        let hf = self.height as f32;
+        let x0 = ((cx - radius) * wf).floor().max(0.0) as usize;
+        let x1 = ((cx + radius) * wf).ceil().min(wf - 1.0) as usize;
+        let y0 = ((cy - radius) * hf).floor().max(0.0) as usize;
+        let y1 = ((cy + radius) * hf).ceil().min(hf - 1.0) as usize;
         let r = radius.max(0.001);
         for y in y0..=y1 {
-            let py = (y as f32 + 0.5) / s;
+            let py = (y as f32 + 0.5) / hf;
             for x in x0..=x1 {
-                let px = (x as f32 + 0.5) / s;
+                let px = (x as f32 + 0.5) / wf;
                 let d = ((px - cx).hypot(py - cy) / r).clamp(0.0, 1.0);
                 if d < 1.0 {
                     let falloff = (1.0 - d * d) * (1.0 - d);
@@ -160,19 +194,20 @@ impl PixelCanvas {
         col: [u8; 3],
         alpha: f32,
     ) {
-        let s = self.size as f32;
+        let wf = self.width as f32;
+        let hf = self.height as f32;
         let bound = rx.max(ry) + edge_soft.max(0.02) + 0.02;
-        let x0 = ((cx - bound) * s).floor().max(0.0) as usize;
-        let x1 = ((cx + bound) * s).ceil().min(s - 1.0) as usize;
-        let y0 = ((cy - bound) * s).floor().max(0.0) as usize;
-        let y1 = ((cy + bound) * s).ceil().min(s - 1.0) as usize;
+        let x0 = ((cx - bound) * wf).floor().max(0.0) as usize;
+        let x1 = ((cx + bound) * wf).ceil().min(wf - 1.0) as usize;
+        let y0 = ((cy - bound) * hf).floor().max(0.0) as usize;
+        let y1 = ((cy + bound) * hf).ceil().min(hf - 1.0) as usize;
         let (sin_a, cos_a) = angle_rad.sin_cos();
         let inv_rx = 1.0 / rx.max(0.001);
         let inv_ry = 1.0 / ry.max(0.001);
         for y in y0..=y1 {
-            let dy = (y as f32 + 0.5) / s - cy;
+            let dy = (y as f32 + 0.5) / hf - cy;
             for x in x0..=x1 {
-                let dx = (x as f32 + 0.5) / s - cx;
+                let dx = (x as f32 + 0.5) / wf - cx;
                 let nx = (dx * cos_a + dy * sin_a) * inv_rx;
                 let ny = (-dx * sin_a + dy * cos_a) * inv_ry;
                 let d = (nx * nx + ny * ny).sqrt();
@@ -199,15 +234,16 @@ impl PixelCanvas {
         col: [u8; 3],
         alpha: f32,
     ) {
-        let s = self.size as f32;
-        let x0 = ((cx - rx - 2.0) * s).floor().max(0.0) as usize;
-        let x1 = ((cx + rx + 2.0) * s).ceil().min(s - 1.0) as usize;
-        let y0 = ((cy - ry - 2.0) * s).floor().max(0.0) as usize;
-        let y1 = ((cy + ry + 2.0) * s).ceil().min(s - 1.0) as usize;
+        let wf = self.width as f32;
+        let hf = self.height as f32;
+        let x0 = ((cx - rx - 2.0) * wf).floor().max(0.0) as usize;
+        let x1 = ((cx + rx + 2.0) * wf).ceil().min(wf - 1.0) as usize;
+        let y0 = ((cy - ry - 2.0) * hf).floor().max(0.0) as usize;
+        let y1 = ((cy + ry + 2.0) * hf).ceil().min(hf - 1.0) as usize;
         for y in y0..=y1 {
-            let ny = ((y as f32 + 0.5) / s - cy) / ry.max(0.001);
+            let ny = ((y as f32 + 0.5) / hf - cy) / ry.max(0.001);
             for x in x0..=x1 {
-                let nx = ((x as f32 + 0.5) / s - cx) / rx.max(0.001);
+                let nx = ((x as f32 + 0.5) / wf - cx) / rx.max(0.001);
                 let d = (nx * nx + ny * ny).sqrt();
                 if d <= 1.0 + edge_soft {
                     let cov = if edge_soft <= 0.001 {
@@ -230,11 +266,12 @@ impl PixelCanvas {
         col: [u8; 3],
         alpha: f32,
     ) {
-        let s = self.size as f32;
-        let px0 = (x0 * s).floor().clamp(0.0, s) as usize;
-        let px1 = (x1 * s).ceil().clamp(0.0, s) as usize;
-        let py0 = (y0 * s).floor().clamp(0.0, s) as usize;
-        let py1 = (y1 * s).ceil().clamp(0.0, s) as usize;
+        let wf = self.width as f32;
+        let hf = self.height as f32;
+        let px0 = (x0 * wf).floor().clamp(0.0, wf) as usize;
+        let px1 = (x1 * wf).ceil().clamp(0.0, wf) as usize;
+        let py0 = (y0 * hf).floor().clamp(0.0, hf) as usize;
+        let py1 = (y1 * hf).ceil().clamp(0.0, hf) as usize;
         for y in py0..py1 {
             for x in px0..px1 {
                 self.blend_pixel(x, y, col, alpha);
@@ -253,23 +290,26 @@ impl PixelCanvas {
         col: [u8; 3],
         alpha: f32,
     ) {
-        let s = self.size as f32;
-        let r_px = (radius_norm * s).max(0.75);
-        let pad = (r_px / s) + 0.02;
-        let min_x = ((x0.min(x1) - pad) * s).floor().max(0.0) as usize;
-        let max_x = ((x0.max(x1) + pad) * s).ceil().min(s - 1.0) as usize;
-        let min_y = ((y0.min(y1) - pad) * s).floor().max(0.0) as usize;
-        let max_y = ((y0.max(y1) + pad) * s).ceil().min(s - 1.0) as usize;
+        let wf = self.width as f32;
+        let hf = self.height as f32;
+        let ref_dim = wf.min(hf);
+        let r_px = (radius_norm * ref_dim).max(0.75);
+        let pad_x = (r_px / wf) + 0.02;
+        let pad_y = (r_px / hf) + 0.02;
+        let min_x = ((x0.min(x1) - pad_x) * wf).floor().max(0.0) as usize;
+        let max_x = ((x0.max(x1) + pad_x) * wf).ceil().min(wf - 1.0) as usize;
+        let min_y = ((y0.min(y1) - pad_y) * hf).floor().max(0.0) as usize;
+        let max_y = ((y0.max(y1) + pad_y) * hf).ceil().min(hf - 1.0) as usize;
         let dx = x1 - x0;
         let dy = y1 - y0;
         let len2 = (dx * dx + dy * dy).max(1e-6);
 
         for y in min_y..=max_y {
-            let py = (y as f32 + 0.5) / s;
+            let py = (y as f32 + 0.5) / hf;
             for x in min_x..=max_x {
-                let px = (x as f32 + 0.5) / s;
+                let px = (x as f32 + 0.5) / wf;
                 let t = (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0);
-                let dist_px = ((px - (x0 + t * dx)).hypot(py - (y0 + t * dy))) * s;
+                let dist_px = ((px - (x0 + t * dx)) * wf).hypot((py - (y0 + t * dy)) * hf);
                 let cov = ((r_px + 0.7 - dist_px) / 1.4).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend_pixel(x, y, col, cov * alpha);
@@ -286,9 +326,9 @@ impl PixelCanvas {
         alpha: f32,
     ) {
         let step = spacing_px.max(3.0);
-        for y in 0..self.size {
+        for y in 0..self.height {
             let gy = ((y as f32 + 0.5) % step) - step * 0.5;
-            for x in 0..self.size {
+            for x in 0..self.width {
                 let gx = ((x as f32 + 0.5) % step) - step * 0.5;
                 let dist = gx.hypot(gy);
                 if dist <= dot_radius_px + 0.6 {
@@ -305,13 +345,13 @@ impl PixelCanvas {
         }
         let orig = self.rgba.clone();
         let m = mix.clamp(0.0, 1.0);
-        for y in 0..self.size {
-            for x in 0..self.size {
+        for y in 0..self.height {
+            for x in 0..self.width {
                 let rx = x.saturating_sub(shift_px);
-                let bx = (x + shift_px).min(self.size.saturating_sub(1));
-                let idx = (y * self.size + x) * 4;
-                let r_src = orig[(y * self.size + rx) * 4];
-                let b_src = orig[(y * self.size + bx) * 4 + 2];
+                let bx = (x + shift_px).min(self.width.saturating_sub(1));
+                let idx = (y * self.width + x) * 4;
+                let r_src = orig[(y * self.width + rx) * 4];
+                let b_src = orig[(y * self.width + bx) * 4 + 2];
                 self.rgba[idx] = lerp_u8(orig[idx], r_src, m);
                 self.rgba[idx + 2] = lerp_u8(orig[idx + 2], b_src, m);
             }
@@ -323,14 +363,14 @@ impl PixelCanvas {
             return;
         }
         let span = amplitude * 2 + 1;
-        for y in 0..self.size {
-            for x in 0..self.size {
+        for y in 0..self.height {
+            for x in 0..self.width {
                 let h = ((x as u32).wrapping_mul(374_761_393))
                     ^ ((y as u32).wrapping_mul(668_265_263))
                     ^ 0x9E37_79B9;
                 let mixed = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
                 let delta = ((mixed >> 24) as i16 % span) - amplitude;
-                let idx = (y * self.size + x) * 4;
+                let idx = (y * self.width + x) * 4;
                 self.rgba[idx] = (i16::from(self.rgba[idx]) + delta).clamp(0, 255) as u8;
                 self.rgba[idx + 1] = (i16::from(self.rgba[idx + 1]) + delta).clamp(0, 255) as u8;
                 self.rgba[idx + 2] = (i16::from(self.rgba[idx + 2]) + delta).clamp(0, 255) as u8;
@@ -339,12 +379,12 @@ impl PixelCanvas {
     }
 
     pub fn apply_bottom_vignette(&mut self, max_darken: f32) {
-        let start_y = (self.size as f32 * 0.68) as usize;
-        let span = (self.size.saturating_sub(start_y)).max(1) as f32;
-        for y in start_y..self.size {
+        let start_y = (self.height as f32 * 0.68) as usize;
+        let span = (self.height.saturating_sub(start_y)).max(1) as f32;
+        for y in start_y..self.height {
             let t = (y - start_y) as f32 / span;
             let dark = t * t * max_darken;
-            for x in 0..self.size {
+            for x in 0..self.width {
                 self.blend_pixel(x, y, [8, 10, 12], dark);
             }
         }
@@ -352,15 +392,16 @@ impl PixelCanvas {
 
     pub fn apply_rounded_corners(&mut self, radius: f32) {
         let r = radius.max(2.0);
-        let s = self.size as f32;
-        for y in 0..self.size {
+        let wf = self.width as f32;
+        let hf = self.height as f32;
+        for y in 0..self.height {
             let py = y as f32 + 0.5;
-            for x in 0..self.size {
+            for x in 0..self.width {
                 let px = x as f32 + 0.5;
-                let cx = px.clamp(r, s - r);
-                let cy = py.clamp(r, s - r);
+                let cx = px.clamp(r, wf - r);
+                let cy = py.clamp(r, hf - r);
                 let dist = (px - cx).hypot(py - cy);
-                let idx = (y * self.size + x) * 4 + 3;
+                let idx = (y * self.width + x) * 4 + 3;
                 if dist > r + 0.7 {
                     self.rgba[idx] = 0;
                 } else if dist > r - 0.7 {
