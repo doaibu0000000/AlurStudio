@@ -182,13 +182,16 @@ fn paint_wave_sweep_bg(canvas: &mut PixelCanvas, accent: [u8; 3]) {
     paint_anim_dark_studio_base(canvas, accent);
     canvas.blend_segment(0.12, 0.62, 0.50, 0.44, 0.022, accent, 0.34);
     canvas.blend_segment(0.50, 0.44, 0.88, 0.58, 0.022, accent, 0.34);
+    canvas.blend_rotated_ellipse(0.50, 0.48, 0.36, 0.10, -0.14, 0.08, accent, 0.16);
 }
 
 /// Orbital halo ring backdrop.
 fn paint_orbit_spin_bg(canvas: &mut PixelCanvas, accent: [u8; 3]) {
     paint_anim_dark_studio_base(canvas, accent);
-    canvas.blend_ellipse(0.50, 0.44, 0.32, 0.24, 0.04, accent, 0.22);
+    canvas.blend_ellipse(0.50, 0.44, 0.34, 0.24, 0.04, accent, 0.22);
+    canvas.blend_ellipse(0.50, 0.44, 0.22, 0.16, 0.04, accent, 0.14);
     canvas.blend_ellipse(0.78, 0.44, 0.025, 0.025, 0.06, accent, 0.88);
+    canvas.blend_ellipse(0.22, 0.44, 0.018, 0.018, 0.06, accent, 0.46);
 }
 
 #[cfg(test)]
