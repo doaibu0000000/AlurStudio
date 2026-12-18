@@ -347,6 +347,46 @@ impl PixelCanvas {
             }
         }
     }
+
+    fn draw_bitmap_word(
+        &mut self,
+        word: &str,
+        center_x: f32,
+        center_y: f32,
+        cell_norm: f32,
+        col: [u8; 3],
+        alpha: f32,
+    ) {
+        let glyphs: Vec<&[&str; 5]> = word
+            .chars()
+            .filter_map(|ch| match ch {
+                'I' => Some(&["###", " # ", " # ", " # ", "###"]),
+                'N' => Some(&["# #", "###", "###", "###", "# #"]),
+                '4' => Some(&["# #", "# #", "###", "  #", "  #"]),
+                'K' => Some(&["# #", "## ", "#  ", "## ", "# #"]),
+                _ => None,
+            })
+            .collect();
+        if glyphs.is_empty() {
+            return;
+        }
+        let step = cell_norm * 4.2;
+        let total_w = (glyphs.len() as f32) * step - cell_norm * 1.2;
+        let start_x = center_x - total_w * 0.5;
+        let start_y = center_y - cell_norm * 2.5;
+        for (gi, rows) in glyphs.iter().enumerate() {
+            let gx = start_x + (gi as f32) * step;
+            for (ry, row) in rows.iter().enumerate() {
+                for (rx, ch) in row.chars().enumerate() {
+                    if ch == '#' {
+                        let x0 = gx + (rx as f32) * cell_norm;
+                        let y0 = start_y + (ry as f32) * cell_norm;
+                        self.fill_norm_rect(x0, y0, x0 + cell_norm, y0 + cell_norm, col, alpha);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
@@ -355,64 +395,110 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
         .clamp(0.0, 255.0) as u8
 }
 
-/// CapCut 10.0 `Cyber Horror`: cool pale teal-mint studio backdrop with dark jacket portrait.
+/// CapCut 10.0 `Cyber Horror`: cool sage-mint studio backdrop with dark coat close portrait.
 fn paint_studio_teal_portrait(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([92, 122, 114], [148, 178, 168]);
-    // Soft studio key glow around center-left
-    c.blend_ellipse(0.46, 0.36, 0.44, 0.42, 0.35, [186, 212, 202], 0.55);
-    // Dark winter coat shoulders + collar
-    c.blend_ellipse(0.48, 1.02, 0.48, 0.36, 0.05, [18, 22, 24], 1.0);
-    c.blend_ellipse(0.48, 0.68, 0.22, 0.14, 0.06, [30, 38, 38], 0.92);
-    // Neck & face oval
-    c.blend_ellipse(0.48, 0.52, 0.10, 0.16, 0.04, [174, 152, 140], 1.0);
-    c.blend_ellipse(0.48, 0.29, 0.22, 0.25, 0.06, [72, 48, 42], 0.95);
-    c.blend_ellipse(0.48, 0.32, 0.16, 0.20, 0.05, [214, 186, 172], 1.0);
-    // Cool teal desaturated portrait grading & crisp brow/cheekbone shadow
-    c.blend_ellipse(0.42, 0.29, 0.035, 0.022, 0.04, [64, 58, 56], 0.65);
-    c.blend_ellipse(0.54, 0.29, 0.035, 0.022, 0.04, [64, 58, 56], 0.65);
-    c.blend_ellipse(0.48, 0.41, 0.045, 0.020, 0.04, [134, 86, 82], 0.72);
-    // Subtle dark collar highlights
-    c.blend_segment(0.32, 0.70, 0.46, 0.96, 0.025, [36, 46, 46], 0.9);
-    c.blend_segment(0.64, 0.70, 0.50, 0.96, 0.025, [36, 46, 46], 0.9);
+    c.fill_bilinear_gradient(
+        [152, 186, 174],
+        [106, 138, 128],
+        [192, 218, 206],
+        [62, 86, 80],
+    );
+    c.blend_radial_glow(0.32, 0.44, 0.52, [212, 232, 222], 0.42);
+    // Dark emerald-black winter coat shoulders + V-neck collar folds
+    c.blend_ellipse(0.47, 1.04, 0.46, 0.36, 0.04, [10, 16, 18], 1.0);
+    c.blend_ellipse(0.47, 0.72, 0.28, 0.16, 0.06, [18, 26, 26], 0.96);
+    c.blend_segment(0.28, 0.70, 0.46, 1.0, 0.026, [28, 38, 38], 0.85);
+    c.blend_segment(0.66, 0.70, 0.48, 1.0, 0.026, [20, 28, 28], 0.85);
+    // Collarbone throat triangle + neck cylinder shadow
+    c.blend_ellipse(0.47, 0.61, 0.09, 0.16, 0.03, [196, 166, 152], 1.0);
+    c.blend_ellipse(0.47, 0.47, 0.085, 0.09, 0.04, [164, 134, 122], 0.88);
+    // Parted dark chestnut hair framing cheeks and shoulders
+    c.blend_ellipse(0.47, 0.24, 0.22, 0.25, 0.06, [54, 30, 26], 0.98);
+    c.blend_rotated_ellipse(0.31, 0.44, 0.06, 0.24, -0.10, 0.05, [48, 26, 24], 0.94);
+    c.blend_rotated_ellipse(0.63, 0.45, 0.06, 0.24, 0.12, 0.05, [38, 20, 18], 0.94);
+    // Sculpted cool-porcelain oval face + shadow modeling
+    c.blend_ellipse(0.47, 0.27, 0.155, 0.195, 0.04, [220, 188, 174], 1.0);
+    c.blend_ellipse(0.55, 0.29, 0.08, 0.14, 0.08, [182, 152, 142], 0.42);
+    // Subtle dark brows, deep almond eyes, nose shadow & berry-plum lips
+    c.blend_segment(0.38, 0.21, 0.44, 0.20, 0.008, [72, 48, 42], 0.78);
+    c.blend_segment(0.50, 0.20, 0.56, 0.21, 0.008, [72, 48, 42], 0.78);
+    c.blend_ellipse(0.41, 0.245, 0.028, 0.016, 0.025, [52, 44, 42], 0.86);
+    c.blend_ellipse(0.53, 0.245, 0.028, 0.016, 0.025, [52, 44, 42], 0.86);
+    c.blend_ellipse(0.47, 0.31, 0.016, 0.028, 0.03, [182, 146, 134], 0.45);
+    c.blend_ellipse(0.47, 0.37, 0.042, 0.017, 0.025, [136, 76, 74], 0.86);
 }
 
-/// CapCut 10.0 `Hardwood Record`: overcast faded coastal sky, towering palm fronds & warm vintage `INN` motel marquee.
+/// CapCut 10.0 `Hardwood Record`: overcast coastal mist, feathery palm crown & weathered `INN` motel marquee.
 fn paint_retro_inn_sign(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([168, 174, 178], [134, 138, 140]);
-    c.blend_ellipse(0.5, 0.48, 0.55, 0.30, 0.45, [196, 198, 194], 0.35);
-    // Signpost pole rising up into palm crown
-    c.blend_segment(0.52, 0.16, 0.52, 0.98, 0.022, [74, 62, 54], 1.0);
-    // Warm cream motel marquee boards (`INN`)
-    c.fill_norm_rect(0.28, 0.46, 0.76, 0.62, [218, 206, 184], 0.96);
-    c.fill_norm_rect(0.18, 0.66, 0.84, 0.75, [206, 192, 168], 0.94);
-    // Warm retro rust-ochre border & center emblem
-    c.blend_ellipse(0.52, 0.54, 0.16, 0.055, 0.05, [186, 118, 62], 0.92);
-    c.fill_norm_rect(0.32, 0.51, 0.72, 0.54, [154, 92, 48], 0.55);
-    // Tropical palm crown top-center
-    c.blend_ellipse(0.51, 0.18, 0.12, 0.09, 0.08, [48, 42, 32], 0.95);
+    c.fill_vertical_gradient([168, 172, 172], [140, 142, 140]);
+    c.blend_radial_glow(0.50, 0.52, 0.58, [198, 200, 194], 0.32);
+    // Steel post & weathered palm trunk rising up center
+    c.blend_segment(0.50, 0.14, 0.50, 1.0, 0.019, [76, 66, 56], 1.0);
+    c.blend_segment(0.50, 0.12, 0.50, 0.44, 0.030, [56, 46, 36], 0.96);
+    // Dense feathery palm silhouette crown top-center
+    c.blend_ellipse(0.50, 0.15, 0.11, 0.08, 0.06, [44, 38, 28], 0.94);
     for (dx, dy) in [
-        (-0.22, -0.06),
-        (-0.18, 0.09),
-        (0.22, -0.05),
-        (0.18, 0.10),
-        (0.02, -0.14),
+        (-0.28, -0.06),
+        (-0.25, 0.05),
+        (-0.18, 0.15),
+        (-0.14, -0.14),
+        (0.0, -0.16),
+        (0.15, -0.14),
+        (0.28, -0.05),
+        (0.26, 0.07),
+        (0.18, 0.16),
     ] {
-        c.blend_segment(0.51, 0.16, 0.51 + dx, 0.16 + dy, 0.028, [54, 48, 36], 0.88);
+        c.blend_segment(0.50, 0.14, 0.50 + dx, 0.14 + dy, 0.018, [46, 40, 30], 0.88);
+        c.blend_segment(
+            0.50 + dx * 0.45,
+            0.14 + dy * 0.45,
+            0.50 + dx * 0.92,
+            0.14 + dy * 0.92 + 0.05,
+            0.014,
+            [52, 46, 34],
+            0.72,
+        );
     }
+    // Primary cream motel marquee signboard & secondary lower slat
+    c.fill_norm_rect(0.17, 0.39, 0.83, 0.59, [218, 208, 190], 0.98);
+    c.fill_norm_rect(0.17, 0.39, 0.83, 0.405, [154, 140, 122], 0.90);
+    c.fill_norm_rect(0.17, 0.575, 0.83, 0.59, [142, 128, 110], 0.90);
+    c.fill_norm_rect(0.32, 0.62, 0.68, 0.70, [206, 194, 174], 0.96);
+    c.fill_norm_rect(0.37, 0.65, 0.63, 0.67, [142, 108, 78], 0.65);
+    // Retro rust-ochre INN crest oval + crisp `INN` typography
+    c.blend_ellipse(0.34, 0.49, 0.085, 0.052, 0.03, [186, 112, 56], 0.92);
+    c.blend_ellipse(0.34, 0.49, 0.052, 0.030, 0.03, [224, 184, 134], 0.88);
+    c.draw_bitmap_word("INN", 0.57, 0.49, 0.024, [158, 90, 48], 0.95);
 }
 
-/// CapCut 10.0 `Old DV`: high-contrast cool cobalt/blue 90s flash editorial fashion frame.
+/// CapCut 10.0 `Old DV`: high-contrast cool cobalt & dazzling ice-white flash editorial portrait.
 fn paint_dv_blue_fashion(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([168, 204, 242], [68, 114, 174]);
-    c.blend_ellipse(0.18, 0.24, 0.34, 0.38, 0.22, [232, 244, 255], 0.75);
-    // Windblown silver-navy hair + tilted fashion portrait
-    c.blend_ellipse(0.54, 0.28, 0.26, 0.24, 0.09, [28, 42, 72], 0.92);
-    c.blend_ellipse(0.55, 0.26, 0.15, 0.17, 0.06, [186, 212, 242], 0.96);
-    c.blend_ellipse(0.52, 0.24, 0.05, 0.04, 0.05, [76, 108, 162], 0.55);
-    // Cool cobalt torso & dark slip dress silhouette
-    c.blend_ellipse(0.46, 0.76, 0.24, 0.34, 0.06, [122, 164, 218], 0.95);
-    c.blend_ellipse(0.46, 0.86, 0.24, 0.26, 0.05, [18, 28, 48], 0.96);
-    c.blend_segment(0.32, 0.58, 0.44, 0.78, 0.018, [16, 24, 42], 0.95);
+    c.fill_bilinear_gradient(
+        [232, 244, 255],
+        [72, 120, 196],
+        [204, 226, 250],
+        [64, 106, 178],
+    );
+    c.blend_radial_glow(0.16, 0.22, 0.52, [244, 250, 255], 0.78);
+    // Flying windblown dark-navy hair strands top-left & center
+    c.blend_rotated_ellipse(0.46, 0.16, 0.26, 0.15, -0.35, 0.08, [16, 26, 54], 0.90);
+    for (x0, y0, x1, y1) in [
+        (0.56, 0.12, 0.24, 0.05),
+        (0.54, 0.18, 0.22, 0.19),
+        (0.52, 0.24, 0.28, 0.30),
+    ] {
+        c.blend_segment(x0, y0, x1, y1, 0.016, [18, 28, 58], 0.82);
+    }
+    // Tilted flash-lit editorial face + cheekbones
+    c.blend_rotated_ellipse(0.64, 0.18, 0.15, 0.18, -0.45, 0.04, [188, 214, 246], 0.98);
+    c.blend_rotated_ellipse(0.67, 0.22, 0.07, 0.12, -0.45, 0.05, [76, 108, 168], 0.52);
+    c.blend_ellipse(0.60, 0.15, 0.025, 0.015, 0.02, [24, 38, 72], 0.75);
+    c.blend_ellipse(0.68, 0.25, 0.032, 0.015, 0.02, [44, 72, 128], 0.78);
+    // Diagonal bare collarbone highlight + dark cobalt slip dress silhouette
+    c.blend_rotated_ellipse(0.42, 0.66, 0.22, 0.36, -0.58, 0.05, [154, 190, 236], 0.98);
+    c.blend_radial_glow(0.36, 0.58, 0.16, [224, 240, 255], 0.75);
+    c.blend_rotated_ellipse(0.46, 0.88, 0.28, 0.24, -0.45, 0.04, [12, 22, 46], 0.98);
+    c.blend_segment(0.26, 0.62, 0.44, 0.82, 0.015, [14, 24, 48], 0.96);
 }
 
 /// CapCut 10.0 `Airy Cool`: cyan ocean waves, cream beach sand, and wide-brim straw sunhat portrait.
