@@ -23742,3 +23742,183 @@ fn capcut_10_filters_complete_e2e_search_aligned_grid_clip_sync_and_media_scroll
         .expect("filters state after clear");
     assert_eq!(flt_state_clr.selected_preview_id, None);
 }
+
+#[test]
+fn capcut_10_effects_capcut_10_full_parity_tree_thumbs_player_and_inspector_e2e() {
+    use std::collections::HashSet;
+    use ::timeline::video_effects_for_category;
+    use capcut_core::editor::{EffectPanelMetrics, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection};
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("EffectsParityE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Effects;
+
+    // 1. Caption middle-ellipsis at CapCut ~86px card width (`Wet Ch... Stain` elides, `Spider Daze` fits).
+    let mut cherry_disp = String::new();
+    let mut spider_disp = String::new();
+    let fg = super::rgb(EditorPalette::TEXT_SECONDARY);
+    let bg = super::rgb(EditorPalette::PANEL_BG);
+    let mut cap_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            ..Default::default()
+        },
+        |ui| {
+            cherry_disp = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Wet Cherry Stain",
+                EffectPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                86.0,
+            );
+            spider_disp = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Spider Daze",
+                EffectPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                86.0,
+            );
+        },
+    );
+    cap_out.textures_delta.clear();
+    assert!(
+        cherry_disp.contains("..."),
+        "Expected Wet Cherry Stain middle ellipsis at 86px, got {cherry_disp}"
+    );
+    assert_eq!(spider_disp, "Spider Daze");
+
+    // 2. Top 6 Video effects > Trending cards produce distinct 144x144 rounded RGBA buffers.
+    let trending = video_effects_for_category(EffectsTreeChild::VideoTrending);
+    let mut hashes = HashSet::new();
+    for spec in trending.iter().take(6) {
+        let rgba = super::effect_thumbs::rasterize_effect_thumb_rgba(spec, 144);
+        assert_eq!(rgba[3], 0);
+        let c_idx = (72 * 144 + 72) * 4;
+        assert_eq!(rgba[c_idx + 3], 255);
+        hashes.insert(rgba);
+    }
+    assert_eq!(hashes.len(), 6);
+
+    // 3. Clicking sticky bottom `Body effects` pill expands BodyEffects cleanly.
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+    let tree_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH * 0.5;
+    let sticky_y = panel_rect.max.y - 1.0 - EffectPanelMetrics::TREE_ROW_HEIGHT * 0.5 - 8.0;
+    for (t, evs) in [
+        (0.10, vec![]),
+        (0.20, vec![egui::Event::PointerMoved(Pos2::new(tree_x, sticky_y))]),
+        (
+            0.22,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(tree_x, sticky_y)),
+                egui::Event::PointerButton {
+                    pos: Pos2::new(tree_x, sticky_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+        (
+            0.24,
+            vec![
+                egui::Event::PointerMoved(Pos2::new(tree_x, sticky_y)),
+                egui::Event::PointerButton {
+                    pos: Pos2::new(tree_x, sticky_y),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+    ] {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                events: evs,
+                ..Default::default()
+            },
+            |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+        );
+        out.textures_delta.clear();
+    }
+    assert_eq!(
+        st.selected_effects_nav,
+        EffectsTreeSelection::GroupChild(EffectsTreeGroup::BodyEffects, EffectsTreeChild::BodyTrending)
+    );
+
+    // 4. Applying Rainbow Error syncs highlight -> Player motif overlay renders -> Inspector strip removes FX & undo restores!
+    let (cid, _) = st
+        .apply_effect_to_timeline("vfx_rainbow_error", None, 0.0, "12:00:00".to_owned())
+        .expect("applied Rainbow Error");
+    st.selected_timeline_clip_id = Some(cid);
+    let mut out_sync = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.30),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out_sync.textures_delta.clear();
+    let fx_state = ctx
+        .data(|d| {
+            d.get_temp::<super::effects_panel_ui::EffectsUiState>(
+                super::effects_panel_ui::effects_ui_state_id(),
+            )
+        })
+        .expect("effects state");
+    assert_eq!(fx_state.selected_preview_id.as_deref(), Some("vfx_rainbow_error"));
+
+    let base_rect = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(320.0, 180.0));
+    let mut out_player = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.35),
+            ..Default::default()
+        },
+        |ui| {
+            let p = ui.painter().with_clip_rect(base_rect);
+            super::effects_panel_ui::paint_player_active_fx_overlay(
+                ui, &p, base_rect, 0.25, &st, &mut ct,
+            );
+        },
+    );
+    assert!(out_player.shapes.len() >= 6);
+    out_player.textures_delta.clear();
+
+    let insp_rect = Rect::from_min_size(Pos2::new(920.0, 44.0), Vec2::new(340.0, 420.0));
+    let mut rem_rect = Rect::NOTHING;
+    let mut out_insp = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.40),
+            ..Default::default()
+        },
+        |ui| {
+            rem_rect = super::render_active_effects_inspector_strip(
+                ui,
+                insp_rect,
+                &mut st,
+                &mut ct,
+                bg,
+            );
+        },
+    );
+    out_insp.textures_delta.clear();
+    assert!(rem_rect.min.y > insp_rect.min.y + 30.0);
+    assert!(st.remove_effect_from_clip(cid, "Rainbow Error"));
+    assert!(st.timeline_clips[0].meta.active_effects.is_empty());
+    assert!(st.undo_timeline());
+    assert_eq!(st.timeline_clips[0].meta.active_effects, vec!["Rainbow Error".to_owned()]);
+}
