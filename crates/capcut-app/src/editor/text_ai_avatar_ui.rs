@@ -278,33 +278,16 @@ pub(super) fn show_caption_ai_avatar_tab(
                     if pr.max.x < strip_r.min.x || pr.min.x > strip_r.max.x {
                         continue;
                     }
-                    let resp = ui.interact(
+                    if paint_ai_avatar_category_pill(
+                        ui,
+                        pr,
                         pr.intersect(strip_r),
                         egui::Id::NULL.with(("ed_av_cat_pill", idx)),
-                        Sense::click(),
-                    );
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    let active = av_st.active_category == cat;
-                    let bg = if active {
-                        Color32::from_rgb(0x46, 0x46, 0x4D)
-                    } else if resp.hovered() {
-                        Color32::from_rgb(0x35, 0x35, 0x3A)
-                    } else {
-                        Color32::from_rgb(0x2B, 0x2B, 0x30)
-                    };
-                    ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
-                    cleartype_text.paint_center_w(
-                        ui,
-                        pr.center(),
                         cat.label(),
-                        11.0,
-                        if active { CtWeight::SemiBold } else { CtWeight::Regular },
-                        if active { Color32::WHITE } else { Color32::from_rgb(0xC4, 0xC4, 0xCC) },
-                        bg,
-                    );
-                    if resp.clicked() {
+                        av_st.active_category == cat,
+                        Color32::from_rgb(0x2B, 0x2B, 0x30),
+                        cleartype_text,
+                    ) {
                         av_st.active_category = cat;
                         av_st.grid_scroll_y = 0.0;
                     }
@@ -556,6 +539,42 @@ fn paint_solid_triangle_toggle(
     painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
+/// Paints one clickable AI avatar category capsule pill and returns `true` when clicked.
+#[allow(clippy::too_many_arguments)]
+fn paint_ai_avatar_category_pill(
+    ui: &mut egui::Ui,
+    draw_rect: Rect,
+    hit_rect: Rect,
+    id: egui::Id,
+    label: &str,
+    active: bool,
+    idle_bg: Color32,
+    cleartype_text: &mut ClearTypeTextCache,
+) -> bool {
+    let resp = ui.interact(hit_rect, id, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let bg = if active {
+        Color32::from_rgb(0x48, 0x48, 0x50)
+    } else if resp.hovered() {
+        Color32::from_rgb(0x36, 0x36, 0x3C)
+    } else {
+        idle_bg
+    };
+    ui.painter().rect_filled(draw_rect, CornerRadius::same(12), bg);
+    cleartype_text.paint_center_w(
+        ui,
+        draw_rect.center(),
+        label,
+        11.0,
+        if active { CtWeight::SemiBold } else { CtWeight::Regular },
+        if active { Color32::WHITE } else { Color32::from_rgb(0xC8, 0xC8, 0xD0) },
+        bg,
+    );
+    resp.clicked()
+}
+
 fn paint_ai_avatar_category_drawer(
     ctx: &egui::Context,
     anchor: Rect,
@@ -599,33 +618,16 @@ fn paint_ai_avatar_category_drawer(
                     dy += 30.0;
                 }
                 let pr = Rect::from_min_size(Pos2::new(dx, dy), Vec2::new(pw, 24.0));
-                let resp = ui.interact(
+                if paint_ai_avatar_category_pill(
+                    ui,
+                    pr,
                     pr,
                     egui::Id::NULL.with(("ed_av_drawer_pill", idx)),
-                    Sense::click(),
-                );
-                if resp.hovered() {
-                    ctx.set_cursor_icon(CursorIcon::PointingHand);
-                }
-                let active = av_st.active_category == cat;
-                let bg = if active {
-                    Color32::from_rgb(0x4C, 0x4C, 0x52)
-                } else if resp.hovered() {
-                    Color32::from_rgb(0x38, 0x38, 0x3E)
-                } else {
-                    Color32::from_rgb(0x31, 0x31, 0x36)
-                };
-                ui.painter().rect_filled(pr, CornerRadius::same(12), bg);
-                cleartype_text.paint_center_w(
-                    ui,
-                    pr.center(),
                     cat.label(),
-                    11.0,
-                    if active { CtWeight::SemiBold } else { CtWeight::Regular },
-                    if active { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
-                    bg,
-                );
-                if resp.clicked() {
+                    av_st.active_category == cat,
+                    Color32::from_rgb(0x31, 0x31, 0x36),
+                    cleartype_text,
+                ) {
                     av_st.active_category = cat;
                     av_st.category_drawer_open = false;
                     av_st.grid_scroll_y = 0.0;
