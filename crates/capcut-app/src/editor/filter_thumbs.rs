@@ -444,6 +444,41 @@ fn paint_studio_teal_portrait(c: &mut PixelCanvas) {
     c.blend_ellipse(0.47, 0.37, 0.042, 0.017, 0.025, [136, 76, 74], 0.86);
 }
 
+fn paint_feathery_palm_crown(
+    c: &mut PixelCanvas,
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    core_col: [u8; 3],
+    tip_col: [u8; 3],
+) {
+    c.blend_ellipse(cx, cy, 0.12 * scale, 0.09 * scale, 0.08, core_col, 0.92);
+    for (dx, dy) in [
+        (-0.28, -0.06),
+        (-0.26, 0.07),
+        (-0.19, 0.18),
+        (-0.15, -0.15),
+        (0.01, -0.19),
+        (0.16, -0.15),
+        (0.28, -0.05),
+        (0.26, 0.08),
+        (0.18, 0.19),
+    ] {
+        let sx = dx * scale;
+        let sy = dy * scale;
+        c.blend_segment(cx, cy, cx + sx, cy + sy, 0.018, core_col, 0.88);
+        c.blend_segment(
+            cx + sx * 0.46,
+            cy + sy * 0.46,
+            cx + sx * 0.93,
+            cy + sy * 0.93 + 0.05,
+            0.013,
+            tip_col,
+            0.72,
+        );
+    }
+}
+
 /// CapCut 10.0 `Hardwood Record`: overcast coastal mist, feathery palm crown & weathered `INN` motel marquee.
 fn paint_retro_inn_sign(c: &mut PixelCanvas) {
     c.fill_vertical_gradient([168, 172, 172], [140, 142, 140]);
@@ -451,30 +486,7 @@ fn paint_retro_inn_sign(c: &mut PixelCanvas) {
     // Steel post & weathered palm trunk rising up center
     c.blend_segment(0.50, 0.14, 0.50, 1.0, 0.019, [76, 66, 56], 1.0);
     c.blend_segment(0.50, 0.12, 0.50, 0.44, 0.030, [56, 46, 36], 0.96);
-    // Dense feathery palm silhouette crown top-center
-    c.blend_ellipse(0.50, 0.15, 0.11, 0.08, 0.06, [44, 38, 28], 0.94);
-    for (dx, dy) in [
-        (-0.28, -0.06),
-        (-0.25, 0.05),
-        (-0.18, 0.15),
-        (-0.14, -0.14),
-        (0.0, -0.16),
-        (0.15, -0.14),
-        (0.28, -0.05),
-        (0.26, 0.07),
-        (0.18, 0.16),
-    ] {
-        c.blend_segment(0.50, 0.14, 0.50 + dx, 0.14 + dy, 0.018, [46, 40, 30], 0.88);
-        c.blend_segment(
-            0.50 + dx * 0.45,
-            0.14 + dy * 0.45,
-            0.50 + dx * 0.92,
-            0.14 + dy * 0.92 + 0.05,
-            0.014,
-            [52, 46, 34],
-            0.72,
-        );
-    }
+    paint_feathery_palm_crown(c, 0.50, 0.14, 0.96, [44, 38, 28], [52, 46, 34]);
     // Primary cream motel marquee signboard & secondary lower slat
     c.fill_norm_rect(0.17, 0.39, 0.83, 0.59, [218, 208, 190], 0.98);
     c.fill_norm_rect(0.17, 0.39, 0.83, 0.405, [154, 140, 122], 0.90);
@@ -633,29 +645,7 @@ fn paint_palm_twilight(c: &mut PixelCanvas) {
     );
     c.blend_radial_glow(0.32, 0.44, 0.50, [154, 150, 158], 0.36);
     c.blend_segment(0.49, 0.38, 0.44, 1.0, 0.022, [34, 30, 34], 0.96);
-    c.blend_ellipse(0.49, 0.34, 0.14, 0.10, 0.10, [38, 34, 38], 0.90);
-    for (dx, dy) in [
-        (-0.30, -0.06),
-        (-0.28, 0.08),
-        (-0.20, 0.22),
-        (-0.16, -0.18),
-        (0.02, -0.22),
-        (0.18, -0.17),
-        (0.30, -0.05),
-        (0.28, 0.09),
-        (0.18, 0.22),
-    ] {
-        c.blend_segment(0.49, 0.34, 0.49 + dx, 0.34 + dy, 0.018, [34, 30, 34], 0.88);
-        c.blend_segment(
-            0.49 + dx * 0.48,
-            0.34 + dy * 0.48,
-            0.49 + dx * 0.94,
-            0.34 + dy * 0.94 + 0.05,
-            0.012,
-            [40, 36, 40],
-            0.70,
-        );
-    }
+    paint_feathery_palm_crown(c, 0.49, 0.34, 1.08, [34, 30, 34], [40, 36, 40]);
 }
 
 /// CapCut 10.0 `Coastal Drive`: glossy curved car A-pillar & side mirror framing azure palm sky.
