@@ -68,6 +68,15 @@ pub(super) fn rasterize_effect_thumb_rgba(spec: &EffectItemSpec, size: usize) ->
             paint_cyan_studio_denim_portrait(&mut canvas);
             paint_rainbow_error_datamosh(&mut canvas);
         }
+        EffectVisualMotif::WetCherryStain => {
+            paint_blue_studio_sunglasses_portrait(&mut canvas);
+            canvas.blend_radial_glow(0.68, 0.42, 0.48, [126, 18, 36], 0.56);
+            canvas.blend_radial_glow(0.60, 0.24, 0.34, [158, 36, 52], 0.36);
+            canvas.blend_radial_glow(0.54, 0.72, 0.38, [104, 18, 34], 0.28);
+        }
+        EffectVisualMotif::LaserNexusSkyline => {
+            paint_laser_nexus_manhattan_skyline(&mut canvas);
+        }
         _ => {
             paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
@@ -170,6 +179,57 @@ fn paint_rainbow_error_datamosh(c: &mut PixelCanvas) {
     c.apply_rgb_edge_split(3, 0.45);
 }
 
+fn paint_laser_nexus_manhattan_skyline(c: &mut PixelCanvas) {
+    // Pastel periwinkle twilight sky warming into soft apricot-pink at the city horizon.
+    c.fill_bilinear_gradient(
+        [136, 152, 192],
+        [152, 166, 202],
+        [232, 196, 182],
+        [218, 178, 170],
+    );
+    c.blend_radial_glow(0.52, 0.48, 0.54, [244, 212, 194], 0.48);
+
+    // Distant twilight towers
+    for (x0, y0, x1, col) in [
+        (0.02, 0.48, 0.14, [106, 108, 126]),
+        (0.16, 0.44, 0.27, [98, 102, 120]),
+        (0.30, 0.40, 0.40, [88, 94, 114]),
+        (0.46, 0.46, 0.58, [96, 100, 118]),
+        (0.60, 0.50, 0.70, [104, 106, 124]),
+        (0.84, 0.48, 0.98, [92, 96, 114]),
+    ] {
+        c.fill_norm_rect(x0, y0, x1, 0.92, col, 0.88);
+    }
+
+    // Iconic Art-Deco Empire State setback silhouette + tapering needle spire right-of-center.
+    c.fill_norm_rect(0.71, 0.44, 0.84, 1.0, [58, 62, 78], 0.98);
+    c.fill_norm_rect(0.735, 0.34, 0.815, 0.45, [66, 70, 88], 0.98);
+    c.fill_norm_rect(0.758, 0.29, 0.792, 0.35, [76, 80, 98], 0.98);
+    c.blend_segment(0.775, 0.18, 0.775, 0.29, 0.006, [92, 94, 110], 0.96);
+
+    // Midground dark slate city towers & fine sunlit glass edges.
+    for (x0, y0, x1, col) in [
+        (0.00, 0.62, 0.12, [44, 48, 62]),
+        (0.11, 0.56, 0.22, [52, 56, 72]),
+        (0.24, 0.64, 0.34, [48, 52, 66]),
+        (0.36, 0.48, 0.49, [42, 46, 62]),
+        (0.50, 0.58, 0.64, [50, 54, 68]),
+        (0.64, 0.60, 0.74, [38, 42, 56]),
+        (0.83, 0.58, 0.96, [44, 48, 62]),
+    ] {
+        c.fill_norm_rect(x0, y0, x1, 1.0, col, 0.96);
+    }
+
+    // Subtle city window specks + dusk neon horizon mist.
+    for row in 0..8 {
+        let wy = 0.56 + (row as f32) * 0.048;
+        for col_i in 0..10 {
+            let wx = 0.05 + (col_i as f32) * 0.095 + ((row % 2) as f32) * 0.025;
+            c.fill_norm_rect(wx, wy, wx + 0.014, wy + 0.012, [238, 212, 186], 0.42);
+        }
+    }
+}
+
 fn paint_base_studio_backdrop(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
     let top_l = [
         bg_rgb[0].saturating_add(22),
@@ -196,10 +256,14 @@ mod tests {
     fn effect_thumbs_canvas_renders_rounded_rgba_cleanly() {
         let spider = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[0], EFFECT_THUMB_SIZE);
         let glitch = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[1], EFFECT_THUMB_SIZE);
+        let cherry = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[2], EFFECT_THUMB_SIZE);
+        let nexus = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[3], EFFECT_THUMB_SIZE);
         let rainbow = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[4], EFFECT_THUMB_SIZE);
         let dot_grid = rasterize_effect_thumb_rgba(&VIDEO_EFFECT_CATALOG[5], EFFECT_THUMB_SIZE);
         assert_eq!(spider.len(), EFFECT_THUMB_SIZE * EFFECT_THUMB_SIZE * 4);
         assert_ne!(spider, dot_grid);
+        assert_ne!(spider, cherry);
+        assert_ne!(cherry, nexus);
         assert_ne!(glitch, rainbow);
         // Rainbow Error lower glitch band has strong green channel dominance.
         let band_idx = ((EFFECT_THUMB_SIZE * 3 / 4) * EFFECT_THUMB_SIZE + EFFECT_THUMB_SIZE / 2) * 4;
