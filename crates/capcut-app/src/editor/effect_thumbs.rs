@@ -77,6 +77,21 @@ pub(super) fn rasterize_effect_thumb_rgba(spec: &EffectItemSpec, size: usize) ->
         EffectVisualMotif::LaserNexusSkyline => {
             paint_laser_nexus_manhattan_skyline(&mut canvas);
         }
+        EffectVisualMotif::PortraitGlow => {
+            paint_red_safelight_portrait(&mut canvas, spec.accent_rgb);
+        }
+        EffectVisualMotif::GoldSparks | EffectVisualMotif::NeonSparkle => {
+            paint_gold_sparks_portrait(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        EffectVisualMotif::ButterbearFrame => {
+            paint_butterbear_frame_scene(&mut canvas, spec.accent_rgb);
+        }
+        EffectVisualMotif::FashionFullBody => {
+            paint_white_studio_editorial(&mut canvas);
+        }
+        EffectVisualMotif::CityscapeSunset => {
+            paint_golden_skyline_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
         _ => {
             paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
@@ -227,6 +242,70 @@ fn paint_laser_nexus_manhattan_skyline(c: &mut PixelCanvas) {
             let wx = 0.05 + (col_i as f32) * 0.095 + ((row % 2) as f32) * 0.025;
             c.fill_norm_rect(wx, wy, wx + 0.014, wy + 0.012, [238, 212, 186], 0.42);
         }
+    }
+}
+
+fn paint_red_safelight_portrait(c: &mut PixelCanvas, accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([28, 36, 56], [84, 24, 28], [16, 18, 28], [128, 30, 34]);
+    c.blend_radial_glow(0.68, 0.34, 0.56, accent_rgb, 0.72);
+    c.blend_ellipse(0.46, 0.90, 0.36, 0.32, 0.04, [24, 16, 20], 0.96);
+    c.blend_ellipse(0.46, 0.40, 0.15, 0.19, 0.04, [212, 134, 126], 0.96);
+    c.blend_ellipse(0.54, 0.40, 0.08, 0.14, 0.06, accent_rgb, 0.44);
+    c.blend_ellipse(0.44, 0.24, 0.19, 0.13, 0.06, [34, 18, 22], 0.94);
+}
+
+fn paint_gold_sparks_portrait(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient(bg_rgb, [168, 124, 72], [58, 44, 38], [88, 62, 46]);
+    c.blend_radial_glow(0.50, 0.42, 0.54, accent_rgb, 0.38);
+    c.blend_ellipse(0.48, 0.88, 0.34, 0.30, 0.05, [32, 24, 24], 0.94);
+    c.blend_ellipse(0.48, 0.42, 0.14, 0.18, 0.04, [224, 186, 162], 0.95);
+    for (sx, sy, sr, sa) in [
+        (0.22, 0.24, 0.08, 0.85),
+        (0.76, 0.22, 0.09, 0.88),
+        (0.32, 0.56, 0.06, 0.72),
+        (0.72, 0.62, 0.075, 0.82),
+        (0.52, 0.18, 0.065, 0.78),
+        (0.18, 0.74, 0.055, 0.68),
+    ] {
+        c.blend_radial_glow(sx, sy, sr * 1.6, accent_rgb, sa * 0.55);
+        c.blend_ellipse(sx, sy, sr * 0.24, sr * 0.24, 0.04, [255, 248, 208], sa);
+    }
+}
+
+fn paint_butterbear_frame_scene(c: &mut PixelCanvas, accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([245, 224, 198], [234, 208, 178], [218, 188, 158], [202, 172, 142]);
+    // Cozy warm cream border framing sunlit portrait center
+    c.fill_norm_rect(0.10, 0.10, 0.90, 0.90, [250, 238, 220], 0.82);
+    c.fill_norm_rect(0.16, 0.16, 0.84, 0.84, [196, 168, 142], 0.92);
+    c.blend_ellipse(0.48, 0.80, 0.26, 0.22, 0.05, [238, 224, 204], 0.94);
+    c.blend_ellipse(0.48, 0.44, 0.13, 0.16, 0.04, [236, 202, 184], 0.96);
+    // Warm golden bear badge accent top-right
+    c.blend_ellipse(0.72, 0.21, 0.032, 0.032, 0.02, accent_rgb, 0.94);
+    c.blend_ellipse(0.80, 0.21, 0.032, 0.032, 0.02, accent_rgb, 0.94);
+    c.blend_ellipse(0.76, 0.26, 0.065, 0.058, 0.02, accent_rgb, 0.98);
+    c.blend_ellipse(0.76, 0.275, 0.026, 0.020, 0.02, [252, 236, 212], 0.95);
+}
+
+fn paint_white_studio_editorial(c: &mut PixelCanvas) {
+    c.fill_bilinear_gradient([224, 228, 234], [206, 212, 220], [192, 198, 208], [174, 180, 192]);
+    c.blend_radial_glow(0.48, 0.36, 0.56, [248, 250, 255], 0.64);
+    c.blend_ellipse(0.48, 0.92, 0.32, 0.34, 0.04, [32, 36, 44], 0.96);
+    c.blend_ellipse(0.48, 0.58, 0.075, 0.12, 0.03, [212, 178, 162], 0.98);
+    c.blend_ellipse(0.48, 0.34, 0.135, 0.175, 0.04, [232, 198, 182], 0.98);
+    c.blend_ellipse(0.48, 0.20, 0.175, 0.12, 0.05, [38, 34, 38], 0.94);
+}
+
+fn paint_golden_skyline_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([86, 78, 108], bg_rgb, accent_rgb, [246, 172, 98]);
+    c.blend_radial_glow(0.44, 0.38, 0.44, [255, 224, 148], 0.78);
+    c.blend_ellipse(0.44, 0.36, 0.09, 0.09, 0.04, [255, 246, 204], 0.92);
+    for (x0, y0, x1, col) in [
+        (0.06, 0.58, 0.22, [34, 32, 44]),
+        (0.24, 0.42, 0.42, [28, 26, 38]),
+        (0.44, 0.48, 0.62, [36, 34, 46]),
+        (0.64, 0.54, 0.86, [26, 24, 36]),
+    ] {
+        c.fill_norm_rect(x0, y0, x1, 1.0, col, 0.96);
     }
 }
 
