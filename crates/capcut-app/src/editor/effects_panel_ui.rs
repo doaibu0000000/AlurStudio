@@ -3,7 +3,8 @@
 //! and right-hand view dispatcher.
 
 use capcut_core::editor::{
-    EditorPalette, EffectPanelMetrics, EffectsTreeChild, EffectsTreeGroup, EffectsTreeSelection,
+    EditorPalette, EffectPanelMetrics, EffectsCategoryAccent, EffectsTreeChild, EffectsTreeGroup,
+    EffectsTreeSelection,
 };
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
@@ -21,7 +22,7 @@ use super::text_yours_ui::{
     fit_label_ellipsis, paint_catalog_card_overlay_controls,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_panel_search_box,
-    update_grid_scroll,
+    paint_vertical_scroll_fade, update_grid_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -79,19 +80,30 @@ pub(super) fn show_effects_left_tree(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tree_rect), |ui| {
         ui.set_clip_rect(tree_rect);
+        let row_x = (tree_rect.min.x + 8.0).round();
+        let row_w = (tree_rect.width() - 16.0).max(40.0);
+        let sticky_body_y = (tree_rect.max.y - EffectPanelMetrics::TREE_ROW_HEIGHT - 8.0).round();
+        let pin_body_group = tree_max_scroll > 0.0
+            && !state.is_effects_group_expanded(EffectsTreeGroup::BodyEffects);
+        let list_clip_rect = if pin_body_group {
+            Rect::from_min_max(tree_rect.min, Pos2::new(tree_rect.max.x, sticky_body_y - 2.0))
+        } else {
+            tree_rect
+        };
         let mut y = (tree_rect.min.y + EffectPanelMetrics::TREE_TOP_PADDING
             - ui_state.effects_tree_scroll_y)
             .round();
-        let row_x = (tree_rect.min.x + 8.0).round();
-        let row_w = (tree_rect.width() - 16.0).max(40.0);
 
         for &group in EffectsTreeGroup::ALL {
+            let is_sticky_body = pin_body_group && group == EffectsTreeGroup::BodyEffects;
+            let row_y = if is_sticky_body { sticky_body_y } else { y };
+            let active_clip = if is_sticky_body { tree_rect } else { list_clip_rect };
             let expanded = state.is_effects_group_expanded(group);
             let group_rect = Rect::from_min_size(
-                Pos2::new(row_x, y),
+                Pos2::new(row_x, row_y),
                 Vec2::new(row_w, EffectPanelMetrics::TREE_ROW_HEIGHT),
             );
-            let hit = group_rect.intersect(tree_rect);
+            let hit = group_rect.intersect(active_clip);
             let resp = if hit.is_positive() {
                 ui.interact(
                     hit,
@@ -110,6 +122,28 @@ pub(super) fn show_effects_left_tree(
             }
             if resp.clicked() {
                 state.click_effects_group(group);
+            }
+            if is_sticky_body {
+                let fade_top = (sticky_body_y - EffectPanelMetrics::TREE_SCROLL_FADE_HEIGHT)
+                    .max(tree_rect.min.y);
+                paint_vertical_scroll_fade(
+                    ui.painter(),
+                    tree_rect.min.x,
+                    tree_rect.max.x,
+                    fade_top,
+                    sticky_body_y,
+                    6,
+                    245.0,
+                    panel_bg,
+                );
+                ui.painter().rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(tree_rect.min.x, sticky_body_y - 2.0),
+                        tree_rect.max,
+                    ),
+                    CornerRadius::ZERO,
+                    panel_bg,
+                );
             }
             let group_bg = if resp.hovered() {
                 Color32::from_rgb(0x45, 0x45, 0x48)
@@ -164,7 +198,9 @@ pub(super) fn show_effects_left_tree(
                 );
             }
 
-            y += EffectPanelMetrics::TREE_ROW_PITCH;
+            if !is_sticky_body {
+                y += EffectPanelMetrics::TREE_ROW_PITCH;
+            }
 
             if expanded {
                 for &child in group.children() {
@@ -172,7 +208,7 @@ pub(super) fn show_effects_left_tree(
                         Pos2::new(row_x, y),
                         Vec2::new(row_w, EffectPanelMetrics::TREE_ROW_HEIGHT),
                     );
-                    let chit = child_rect.intersect(tree_rect);
+                    let chit = child_rect.intersect(list_clip_rect);
                     let cresp = if chit.is_positive() {
                         ui.interact(
                             chit,
@@ -211,9 +247,23 @@ pub(super) fn show_effects_left_tree(
                     } else {
                         CtWeight::Regular
                     };
-                    let has_accent = child.category_accent_rgb().is_some();
-                    let right_pad = if has_accent { 20.0 } else { 10.0 };
-                    let cmax_w = (child_rect.width() - 8.0 - right_pad).max(24.0);
+                    let accent = child.category_accent();
+                    let cy = child_rect.center().y.round();
+                    let prefix_w = if matches!(accent, EffectsCategoryAccent::SparklePrefix) {
+                        13.0
+                    } else {
+                        0.0
+                    };
+                    let suffix_pad = if matches!(
+                        accent,
+                        EffectsCategoryAccent::FireworksSuffix | EffectsCategoryAccent::ProGemSuffix
+                    ) {
+                        20.0
+                    } else {
+                        10.0
+                    };
+                    let label_x = child_rect.min.x + 8.0 + prefix_w;
+                    let cmax_w = (child_rect.width() - 8.0 - prefix_w - suffix_pad).max(24.0);
                     let cdisp = fit_label_ellipsis(
                         ui,
                         cleartype_text,
@@ -232,24 +282,37 @@ pub(super) fn show_effects_left_tree(
                         cfg,
                         cbg,
                     );
+                    if matches!(accent, EffectsCategoryAccent::SparklePrefix) {
+                        paint_effects_sparkle_prefix(
+                            ui.painter(),
+                            Pos2::new(child_rect.min.x + 12.5, cy),
+                        );
+                    }
                     cleartype_text.paint_left_center_w(
                         ui,
-                        Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
+                        Pos2::new(label_x, cy),
                         &cdisp,
                         EffectPanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
                     );
-                    if let Some([r, g, b]) = child.category_accent_rgb() {
-                        let badge_x = (child_rect.min.x + 8.0 + txt_w + 6.0)
-                            .min(child_rect.max.x - 12.0);
-                        let cy = child_rect.center().y.round();
-                        ui.painter().circle_filled(
-                            Pos2::new(badge_x, cy),
-                            3.2,
-                            Color32::from_rgb(r, g, b),
-                        );
+                    match accent {
+                        EffectsCategoryAccent::FireworksSuffix => {
+                            let badge_x =
+                                (label_x + txt_w + 8.0).min(child_rect.max.x - 12.0);
+                            paint_effects_fireworks_badge(ui.painter(), Pos2::new(badge_x, cy));
+                        }
+                        EffectsCategoryAccent::ProGemSuffix => {
+                            let badge_x =
+                                (label_x + txt_w + 8.0).min(child_rect.max.x - 12.0);
+                            ui.painter().circle_filled(
+                                Pos2::new(badge_x, cy),
+                                3.4,
+                                Color32::from_rgb(168, 116, 244),
+                            );
+                        }
+                        EffectsCategoryAccent::None | EffectsCategoryAccent::SparklePrefix => {}
                     }
                     y += EffectPanelMetrics::TREE_ROW_PITCH;
                 }
@@ -257,18 +320,67 @@ pub(super) fn show_effects_left_tree(
         }
 
         if tree_max_scroll > 0.0 {
-            let track_h = (tree_rect.height() - 16.0).max(20.0);
-            let thumb_h = (track_h * (tree_rect.height() / tree_content_h)).max(20.0);
+            let track_top = tree_rect.min.y + EffectPanelMetrics::TREE_TOP_PADDING;
+            let track_bot = if pin_body_group {
+                sticky_body_y - 6.0
+            } else {
+                tree_rect.max.y - 8.0
+            };
+            let track_h = (track_bot - track_top).max(24.0);
+            let thumb_h = (track_h * (tree_rect.height() / tree_content_h)).max(36.0);
             let ratio = ui_state.effects_tree_scroll_y / tree_max_scroll;
-            let ty = tree_rect.min.y + 8.0 + (track_h - thumb_h) * ratio;
+            let ty = track_top + (track_h - thumb_h) * ratio;
             let sb = Rect::from_min_size(
-                Pos2::new(tree_rect.max.x - 4.0, ty),
-                Vec2::new(2.5, thumb_h),
+                Pos2::new(tree_rect.max.x - 6.5, ty.round()),
+                Vec2::new(5.0, thumb_h.round()),
             );
             ui.painter()
-                .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
+                .rect_filled(sb, CornerRadius::same(3), Color32::from_rgb(0x6C, 0x6C, 0x72));
         }
     });
+}
+
+/// Golden double-star sparkle prefix rendered left of `Magic cutout`.
+fn paint_effects_sparkle_prefix(painter: &egui::Painter, center: Pos2) {
+    let gold = Color32::from_rgb(248, 198, 66);
+    let soft_gold = Color32::from_rgb(255, 224, 128);
+    let main_pts = vec![
+        Pos2::new(center.x + 1.0, center.y - 4.8),
+        Pos2::new(center.x + 2.3, center.y - 1.2),
+        Pos2::new(center.x + 5.6, center.y),
+        Pos2::new(center.x + 2.3, center.y + 1.2),
+        Pos2::new(center.x + 1.0, center.y + 4.8),
+        Pos2::new(center.x - 0.3, center.y + 1.2),
+        Pos2::new(center.x - 3.6, center.y),
+        Pos2::new(center.x - 0.3, center.y - 1.2),
+    ];
+    painter.add(egui::Shape::convex_polygon(main_pts, gold, Stroke::NONE));
+    painter.circle_filled(Pos2::new(center.x - 3.2, center.y - 3.0), 1.3, soft_gold);
+    painter.circle_filled(Pos2::new(center.x - 3.0, center.y + 3.2), 1.0, gold);
+}
+
+/// Purple-gold square starburst icon rendered right of `New Year`.
+fn paint_effects_fireworks_badge(painter: &egui::Painter, center: Pos2) {
+    let badge = Rect::from_center_size(center, Vec2::splat(12.0));
+    painter.rect_filled(badge, CornerRadius::same(3), Color32::from_rgb(104, 44, 126));
+    painter.rect_stroke(
+        badge,
+        CornerRadius::same(3),
+        Stroke::new(0.7, Color32::from_rgb(148, 72, 168)),
+        StrokeKind::Inside,
+    );
+    let gold = Color32::from_rgb(248, 194, 78);
+    let rose = Color32::from_rgb(242, 122, 156);
+    for angle_deg in [0.0_f32, 45.0, 90.0, 135.0] {
+        let rad = angle_deg.to_radians();
+        let dx = rad.cos() * 4.0;
+        let dy = rad.sin() * 4.0;
+        painter.line_segment(
+            [Pos2::new(center.x - dx, center.y - dy), Pos2::new(center.x + dx, center.y + dy)],
+            Stroke::new(1.0, if angle_deg as i32 % 90 == 0 { gold } else { rose }),
+        );
+    }
+    painter.circle_filled(center, 1.5, Color32::from_rgb(255, 236, 152));
 }
 
 /// Top-level content dispatcher for CapCut 10.0 Panel 1 `Effects` tab.
