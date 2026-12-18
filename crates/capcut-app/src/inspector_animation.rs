@@ -974,7 +974,8 @@ pub fn render_animation_inspector_tab(
                 }
                 // Favorite star badge.
                 let is_fav = favorites.contains(&entry);
-                ui.painter().circle_filled(Pos2::new(star_cx, star_cy), 6.5, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 170));
+                let badge_r = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE * 0.5;
+                ui.painter().circle_filled(Pos2::new(star_cx, star_cy), badge_r, Color32::from_rgba_unmultiplied(0x14, 0x14, 0x16, 178));
                 if is_fav {
                     paint_filled_star(ui.painter(), Pos2::new(star_cx, star_cy), 4.0, 1.8, Color32::from_rgb(0xF6, 0xCC, 0x2A));
                 } else {
@@ -995,19 +996,36 @@ pub fn render_animation_inspector_tab(
                 );
             }
 
+            let lbl_fg = if selected_idx == entry {
+                Color32::WHITE
+            } else {
+                rgb(EditorPalette::TEXT_SECONDARY)
+            };
+            let fitted = fit_video_anim_label(ui, cleartype_text, item.label, 9.5, tile_sz + 4.0, lbl_fg, panel_bg);
             cleartype_text.paint_center_w(
                 ui,
                 Pos2::new(tile.center().x.round(), (tile.max.y + 9.0).round()),
-                item.label,
+                &fitted,
                 9.5,
                 CtWeight::Regular,
-                if selected_idx == entry {
-                    Color32::WHITE
-                } else {
-                    rgb(EditorPalette::TEXT_SECONDARY)
-                },
+                lbl_fg,
                 panel_bg,
             );
+        }
+
+        if max_scroll > 0.5 && grid_scroll_y < max_scroll - 1.0 {
+            let fade_h = 12.0;
+            let bands = 6;
+            for b in 0..bands {
+                let frac = (b as f32 + 1.0) / (bands as f32);
+                let y0 = grid_rect.max.y - fade_h * (1.0 - b as f32 / bands as f32);
+                let y1 = grid_rect.max.y - fade_h * (1.0 - (b as f32 + 1.0) / bands as f32);
+                ui.painter().rect_filled(
+                    Rect::from_min_max(Pos2::new(grid_rect.min.x, y0), Pos2::new(grid_rect.max.x - 8.0, y1)),
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(panel_bg.r(), panel_bg.g(), panel_bg.b(), (frac * 185.0) as u8),
+                );
+            }
         }
 
         // Floating right-edge overlay scrollbar when content overflows.
@@ -1024,6 +1042,35 @@ pub fn render_animation_inspector_tab(
             );
         }
     });
+}
+
+fn fit_video_anim_label(
+    ui: &egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    label: &str,
+    font_size: f32,
+    max_w: f32,
+    fg: Color32,
+    bg: Color32,
+) -> String {
+    if label.contains("...")
+        || cleartype_text.measure_width(ui, label, font_size, CtWeight::Regular, fg, bg) <= max_w
+    {
+        return label.to_owned();
+    }
+    let chars: Vec<char> = label.chars().collect();
+    if chars.len() <= 5 {
+        return label.to_owned();
+    }
+    for cut in 1..chars.len() / 2 {
+        let head: String = chars[..(chars.len() / 2 - cut).max(2)].iter().collect();
+        let tail: String = chars[(chars.len() - (chars.len() / 2 - cut).max(2))..].iter().collect();
+        let candidate = format!("{head}...{tail}");
+        if cleartype_text.measure_width(ui, &candidate, font_size, CtWeight::Regular, fg, bg) <= max_w {
+            return candidate;
+        }
+    }
+    label.to_owned()
 }
 
 fn paint_anim_preview_tile(painter: &egui::Painter, rect: Rect, tone: u8, seed: usize) {
@@ -1043,15 +1090,60 @@ fn paint_anim_preview_tile(painter: &egui::Painter, rect: Rect, tone: u8, seed: 
     );
     let cc = rect.center();
     let dx = ((seed % 5) as f32 - 2.0) * 2.0;
-    painter.circle_filled(
-        Pos2::new(cc.x + dx, cc.y - 3.0),
-        rect.width() * 0.28,
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110),
+    let inner_frame = Rect::from_center_size(
+        Pos2::new(cc.x + dx * 0.4, cc.y - 3.5),
+        Vec2::new(rect.width() * 0.56, rect.height() * 0.44),
     );
-    painter.circle_filled(
-        Pos2::new(cc.x + dx * 0.5, cc.y - 2.0),
-        rect.width() * 0.13,
-        Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 165),
+    painter.rect_filled(
+        inner_frame,
+        CornerRadius::same(4),
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64),
+    );
+    painter.rect_stroke(
+        inner_frame,
+        CornerRadius::same(4),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 120)),
+        egui::StrokeKind::Inside,
+    );
+    match seed % 3 {
+        0 => {
+            painter.circle_filled(
+                Pos2::new(cc.x + dx, cc.y - 4.0),
+                rect.width() * 0.24,
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110),
+            );
+            painter.circle_filled(
+                Pos2::new(cc.x + dx * 0.5, cc.y - 2.5),
+                rect.width() * 0.11,
+                Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 175),
+            );
+        }
+        1 => {
+            painter.line_segment(
+                [Pos2::new(rect.min.x + 8.0, rect.max.y - 16.0), Pos2::new(rect.max.x - 8.0, rect.min.y + 10.0)],
+                Stroke::new(2.2, Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 150)),
+            );
+            painter.circle_filled(
+                Pos2::new(cc.x + dx * 0.4, cc.y - 3.0),
+                rect.width() * 0.14,
+                Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 155),
+            );
+        }
+        _ => {
+            for k in -1..=1 {
+                let y = cc.y - 3.0 + (k as f32) * 5.0;
+                painter.line_segment(
+                    [Pos2::new(rect.min.x + 10.0, y), Pos2::new(rect.max.x - 10.0, y)],
+                    Stroke::new(1.3, Color32::from_rgba_unmultiplied(glow.r(), glow.g(), glow.b(), 140)),
+                );
+            }
+        }
+    }
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16)),
+        egui::StrokeKind::Inside,
     );
 }
 
