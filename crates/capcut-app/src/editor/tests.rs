@@ -18433,19 +18433,19 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
     let search_bottom = panel_rect.min.y + tab_bar_h + 12.0 + 28.0;
     let grid_top = (search_bottom + 18.0 + 14.0).round();
 
-    // Star toggle on first card (`Red Safelight`) top-right corner
+    // Star toggle on first card (`Spider Daze`) top-right corner
     let star_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.2, star_pos);
-    assert!(st.is_effect_favorite("vfx_red_safelight"));
+    assert!(st.is_effect_favorite("vfx_spider_daze"));
 
-    // Click `[+]` apply button on first card (`Red Safelight`) bottom-right corner
+    // Click `[+]` apply button on first card (`Spider Daze`) bottom-right corner
     let add_pos = Pos2::new(body_min_x + card_w - 13.0, grid_top + card_w - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, add_pos);
-    assert!(st.is_effect_downloaded("vfx_red_safelight"));
+    assert!(st.is_effect_downloaded("vfx_spider_daze"));
     assert_eq!(st.timeline_clips.len(), 1);
     assert_eq!(
         st.timeline_clips[0].meta.active_effects,
-        vec!["Red Safelight".to_owned()]
+        vec!["Spider Daze".to_owned()]
     );
 }
 
@@ -18900,7 +18900,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
     let grid_top = header_top + 30.0;
     let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 96.0);
 
-    // 1. Star `Gold Sparks` (col 2, row 0) & apply `Red Safelight` (col 0, row 0)
+    // 1. Star `Wet Cherry Stain` (col 2, row 0) & apply `Spider Daze` (col 0, row 0)
     click_at(
         &ctx,
         &mut st,
@@ -18909,7 +18909,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         0.2,
         Pos2::new(body_min_x + 2.0 * (card_w + 10.0) + card_w - 13.0, grid_top + 13.0),
     );
-    assert!(st.is_effect_favorite("vfx_gold_sparks"));
+    assert!(st.is_effect_favorite("vfx_wet_cherry_stain"));
 
     click_at(
         &ctx,
@@ -18923,7 +18923,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
     let fx_clip_id = st.timeline_clips[0].id;
     assert_eq!(
         st.timeline_clips[0].active_effect_badges(),
-        vec!["Red Safelight"]
+        vec!["Spider Daze"]
     );
 
     // 2. Navigate `Body effects > Selfie`: star `Flash`, enable `Commercial`, apply `<3 Love`
@@ -18960,7 +18960,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
     );
     assert_eq!(
         st.timeline_clips[0].active_effect_badges(),
-        vec!["Red Safelight", "<3 Love"]
+        vec!["Spider Daze", "<3 Love"]
     );
 
     // 3. Verify `Favorites` view for both Video & Body pills, then render Player live FX overlay
@@ -18986,7 +18986,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
             .find(|c| c.id == fx_clip_id)
             .unwrap()
             .active_effect_badges(),
-        vec!["Red Safelight"]
+        vec!["Spider Daze"]
     );
     assert!(st.redo_timeline());
     assert_eq!(
@@ -18995,7 +18995,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
             .find(|c| c.id == fx_clip_id)
             .unwrap()
             .active_effect_badges(),
-        vec!["Red Safelight", "<3 Love"]
+        vec!["Spider Daze", "<3 Love"]
     );
 }
 

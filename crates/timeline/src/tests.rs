@@ -3847,8 +3847,21 @@ fn video_effect_catalog_covers_all_video_categories() {
     let trending = crate::video_effects_for_category(
         capcut_core::editor::EffectsTreeChild::VideoTrending,
     );
-    assert_eq!(trending[0].title, "Red Safelight");
+    let top_titles: Vec<&str> = trending.iter().take(6).map(|s| s.title).collect();
+    assert_eq!(
+        top_titles,
+        vec![
+            "Spider Daze",
+            "Glitch Tape",
+            "Wet Cherry Stain",
+            "Laser Nexus",
+            "Rainbow Error",
+            "Dot Grid",
+        ]
+    );
     assert!(trending[0].pro);
+    assert!(!trending[5].pro);
+    assert!(trending.iter().any(|s| s.title == "Red Safelight"));
     assert!(trending.iter().any(|s| s.title == "Gold Sparks"));
 }
 
