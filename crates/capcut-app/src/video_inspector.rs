@@ -292,6 +292,13 @@ pub fn show_video_inspector_panel(
             cleartype_text,
             panel_bg,
         );
+        let adj_rect = crate::editor::render_active_template_inspector_strip(
+            ui,
+            adj_rect,
+            state,
+            cleartype_text,
+            panel_bg,
+        );
         crate::inspector_adjust::render_adjust_inspector_tab(
             ui,
             adj_rect,
