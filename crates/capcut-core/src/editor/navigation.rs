@@ -1614,11 +1614,17 @@ impl FilterPanelMetrics {
     pub const TREE_TOP_PADDING: f32 = 15.0;
     pub const TREE_ROW_PITCH: f32 = 32.0;
     pub const TREE_ROW_HEIGHT: f32 = 24.0;
+    pub const TREE_FONT_SIZE: f32 = 11.5;
+    pub const TREE_PILL_GAP_EXTRA: f32 = 4.0;
     pub const PANEL_TOP_PADDING: f32 = 15.0;
     pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
+    pub const CARD_GRID_RIGHT_GAP: f32 = 44.0;
+    pub const GRID_TOP_SPACING: f32 = 8.0;
     pub const CARD_MIN_SIZE: f32 = 68.0;
     pub const CARD_MAX_SIZE: f32 = 108.0;
     pub const CARD_GAP: f32 = 10.0;
+    pub const GRID_ALIGNED_GAP: f32 = 12.0;
+    pub const CARD_HEIGHT_RATIO: f32 = 0.98;
     pub const CARD_CORNER_RADIUS: u8 = 7;
     pub const CARD_TITLE_TOP_GAP: f32 = 4.0;
     pub const CARD_TITLE_HEIGHT: f32 = 20.0;
