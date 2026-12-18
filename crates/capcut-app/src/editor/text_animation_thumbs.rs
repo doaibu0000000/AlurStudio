@@ -170,3 +170,40 @@ fn paint_orbit_spin_bg(canvas: &mut PixelCanvas, accent: [u8; 3]) {
     canvas.blend_ellipse(0.50, 0.44, 0.32, 0.24, 0.04, accent, 0.22);
     canvas.blend_ellipse(0.78, 0.44, 0.025, 0.025, 0.06, accent, 0.88);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use timeline::TEXT_ANIMATION_PRESETS;
+
+    use super::*;
+
+    #[test]
+    fn text_animation_thumbs_render_rounded_hero_backdrops_uniquely() {
+        assert_eq!(TEXT_ANIM_THUMB_W, 128);
+        assert_eq!(TEXT_ANIM_THUMB_H, 124);
+
+        let center_idx = ((TEXT_ANIM_THUMB_H / 2) * TEXT_ANIM_THUMB_W + (TEXT_ANIM_THUMB_W / 2)) * 4;
+        let mut hero_buffers = HashSet::new();
+        let mut all_visuals = HashSet::new();
+
+        for (idx, spec) in TEXT_ANIMATION_PRESETS.iter().enumerate() {
+            let rgba = rasterize_text_anim_thumb_rgba(spec, TEXT_ANIM_THUMB_W, TEXT_ANIM_THUMB_H);
+            assert_eq!(rgba.len(), TEXT_ANIM_THUMB_W * TEXT_ANIM_THUMB_H * 4);
+            assert_eq!(rgba[3], 0, "top-left corner must be transparent for {}", spec.id);
+            assert_eq!(rgba[center_idx + 3], 255, "center pixel must be opaque for {}", spec.id);
+            all_visuals.insert(spec.card_visual());
+            if idx < 7 {
+                assert!(
+                    hero_buffers.insert(rgba),
+                    "hero card {} must produce unique backdrop buffer",
+                    spec.id
+                );
+            }
+        }
+
+        assert_eq!(hero_buffers.len(), 7);
+        assert!(all_visuals.len() >= 10);
+    }
+}
