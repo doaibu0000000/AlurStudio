@@ -463,7 +463,7 @@ fn show_filters_category_browser(
     let items = filter_filters_catalog(category_filter, &q, flt_ui.cat_commercial_only);
 
     let grid_top_y = if q.is_empty() {
-        (search_r.max.y + 10.0).round()
+        (search_r.max.y + FilterPanelMetrics::GRID_TOP_SPACING).round()
     } else {
         let heading_y = (search_r.max.y + 14.0).round();
         let heading_txt = format!("Search \"{q}\" ({})", items.len());
@@ -481,7 +481,7 @@ fn show_filters_category_browser(
 
     let grid_r = Rect::from_min_max(
         Pos2::new(body.min.x, grid_top_y),
-        Pos2::new(body.max.x, bottom_y),
+        Pos2::new(search_r.max.x.max(body.min.x + 80.0), bottom_y),
     );
     if !grid_r.is_positive() {
         return;
@@ -570,7 +570,11 @@ fn show_filters_favorites_view(
             state.select_filter_child(FilterTreeChild::Featured);
         }
     } else {
-        let list_r = Rect::from_min_max(Pos2::new(body.min.x, body.min.y + 30.0), body.max);
+        let list_max_x = (body.max.x - FilterPanelMetrics::CARD_GRID_RIGHT_GAP).max(body.min.x + 80.0);
+        let list_r = Rect::from_min_max(
+            Pos2::new(body.min.x, body.min.y + 30.0),
+            Pos2::new(list_max_x, body.max.y),
+        );
         if list_r.is_positive() {
             if let Some(clicked_id) = paint_filter_card_grid(
                 ui,
@@ -611,12 +615,13 @@ pub(super) fn paint_filter_card_grid(
     selected_id: Option<&str>,
     id_salt: &'static str,
 ) -> Option<String> {
-    let gap = FilterPanelMetrics::CARD_GAP;
+    let gap = FilterPanelMetrics::GRID_ALIGNED_GAP;
     let title_h = FilterPanelMetrics::CARD_TITLE_HEIGHT;
     let cols = 3usize;
     let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
         .clamp(FilterPanelMetrics::CARD_MIN_SIZE, FilterPanelMetrics::CARD_MAX_SIZE);
-    let row_pitch = card_w + title_h + FilterPanelMetrics::CARD_ROW_SPACING;
+    let card_h = (card_w * FilterPanelMetrics::CARD_HEIGHT_RATIO).round();
+    let row_pitch = card_h + title_h + FilterPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * row_pitch + 4.0;
     let max_scroll = (total_h - body_r.height()).max(0.0);
@@ -638,7 +643,7 @@ pub(super) fn paint_filter_card_grid(
                     (body_r.min.x + (col as f32) * (card_w + gap)).round(),
                     (grid_top + (row as f32) * row_pitch).round(),
                 ),
-                Vec2::splat(card_w),
+                Vec2::new(card_w, card_h),
             );
             let title_r = Rect::from_min_size(
                 Pos2::new(thumb_r.min.x, thumb_r.max.y + FilterPanelMetrics::CARD_TITLE_TOP_GAP),
