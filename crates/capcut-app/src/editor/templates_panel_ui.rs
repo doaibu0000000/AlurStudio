@@ -20,9 +20,10 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_empty_search_reset_cta,
-    paint_favorites_empty_with_cta, paint_left_tree_scrollbar, paint_panel_search_box,
-    paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll, update_left_tree_scroll,
+    fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
+    paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
+    paint_panel_search_box, paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll,
+    update_left_tree_scroll, CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -551,9 +552,12 @@ fn show_templates_category_browser(
         panel_bg,
     );
 
+    let grid_right = (body.max.x - TemplatePanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(body.min.x + 210.0)
+        .min(body.max.x);
     let grid_r = Rect::from_min_max(
-        Pos2::new(body.min.x, heading_y + 14.0),
-        Pos2::new(body.max.x, bottom_y),
+        Pos2::new(body.min.x, (heading_y + 14.0).round()),
+        Pos2::new(grid_right, bottom_y),
     );
     if !grid_r.is_positive() {
         return;
@@ -1021,15 +1025,20 @@ pub(super) fn paint_template_card_grid(
     selected_id: Option<&str>,
     id_salt: &'static str,
 ) -> Option<String> {
-    let gap = 12.0_f32;
-    let title_h = 22.0_f32;
+    let gap = TemplatePanelMetrics::CARD_GAP;
     let cols = 2usize;
-    let card_w =
-        (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor()).clamp(96.0, 148.0);
-    let card_h = (card_w * 1.48).round();
-    let row_pitch = card_h + title_h + 8.0;
+    let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor()).clamp(
+        TemplatePanelMetrics::CARD_MIN_WIDTH,
+        TemplatePanelMetrics::CARD_MAX_WIDTH,
+    );
+    let card_h = (card_w * TemplatePanelMetrics::CARD_HEIGHT_RATIO).round();
+    let row_pitch = card_h
+        + TemplatePanelMetrics::CARD_TITLE_TOP_GAP
+        + TemplatePanelMetrics::CARD_TITLE_HEIGHT
+        + TemplatePanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * row_pitch + 4.0;
+    let max_scroll = (total_h - body_r.height()).max(0.0);
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
@@ -1051,7 +1060,10 @@ pub(super) fn paint_template_card_grid(
                 Vec2::new(card_w, card_h),
             );
             let title_r = Rect::from_min_size(
-                Pos2::new(thumb_r.min.x, thumb_r.max.y + 4.0),
+                Pos2::new(
+                    thumb_r.min.x,
+                    thumb_r.max.y + TemplatePanelMetrics::CARD_TITLE_TOP_GAP,
+                ),
                 Vec2::new(card_w, 16.0),
             );
             let act_r = Rect::from_min_size(
@@ -1120,7 +1132,15 @@ pub(super) fn paint_template_card_grid(
             let is_selected = selected_id == Some(spec.id);
             let is_saved = state.is_template_saved(spec.id);
             let downloaded = state.is_template_downloaded(spec.id);
-            paint_catalog_card_overlay_controls(
+            if hovered || is_selected {
+                ui.painter().rect_stroke(
+                    thumb_r,
+                    CornerRadius::same(TemplatePanelMetrics::CARD_CORNER_RADIUS),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
+                    StrokeKind::Inside,
+                );
+            }
+            paint_catalog_card_overlay_controls_styled(
                 ui.painter(),
                 thumb_r,
                 star_r,
@@ -1128,6 +1148,7 @@ pub(super) fn paint_template_card_grid(
                 editor_icons,
                 uv,
                 spec.pro,
+                CatalogProBadgeStyle::SoftPeriwinkle,
                 hovered || is_saved,
                 is_saved,
                 downloaded,
@@ -1137,13 +1158,18 @@ pub(super) fn paint_template_card_grid(
             );
 
             // Title + metadata below portrait card.
-            let disp_title = fit_label_ellipsis(
+            let title_fg = if is_selected {
+                rgb(EditorPalette::BRAND_CYAN)
+            } else {
+                Color32::from_rgb(0xE2, 0xE2, 0xE6)
+            };
+            let disp_title = fit_label_middle_ellipsis(
                 ui,
                 cleartype_text,
                 spec.title,
-                10.5,
+                TemplatePanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
-                Color32::from_rgb(0xE2, 0xE2, 0xE6),
+                title_fg,
                 panel_bg,
                 card_w - 42.0,
             );
@@ -1151,9 +1177,9 @@ pub(super) fn paint_template_card_grid(
                 ui,
                 Pos2::new(title_r.min.x + 1.0, title_r.center().y.round()),
                 &disp_title,
-                10.5,
+                TemplatePanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
-                Color32::from_rgb(0xE2, 0xE2, 0xE6),
+                title_fg,
                 panel_bg,
             );
             let meta_txt = format!("{}c {}s", spec.clip_count, spec.duration_secs.round() as u32);
@@ -1177,18 +1203,32 @@ pub(super) fn paint_template_card_grid(
             );
         }
 
-        if total_h > body_r.height() {
-            let max_s = (total_h - body_r.height()).max(1.0);
-            let track_h = (body_r.height() - 8.0).max(20.0);
-            let thumb_h = (track_h * (body_r.height() / total_h)).max(24.0);
-            let ty = body_r.min.y + 4.0 + (track_h - thumb_h) * (*scroll_y / max_s);
-            ui.painter().rect_filled(
-                Rect::from_min_size(Pos2::new(body_r.max.x + 4.0, ty), Vec2::new(3.0, thumb_h)),
-                CornerRadius::same(2),
-                Color32::from_rgb(0x4C, 0x4C, 0x52),
+        if max_scroll > 0.0 && *scroll_y < max_scroll - 0.5 {
+            let fade_start = (body_r.max.y - 10.0).max(body_r.min.y);
+            paint_vertical_scroll_fade(
+                ui.painter(),
+                body_r.min.x,
+                body_r.max.x,
+                fade_start,
+                body_r.max.y,
+                4,
+                196.0,
+                panel_bg,
             );
         }
     });
+
+    if max_scroll > 0.0 && (ui.rect_contains_pointer(body_r) || *scroll_y > 0.5) {
+        let track_h = (body_r.height() - 10.0).max(20.0);
+        let thumb_h = (track_h * (body_r.height() / total_h)).max(24.0);
+        let ratio = (*scroll_y / max_scroll).clamp(0.0, 1.0);
+        let ty = body_r.min.y + 5.0 + (track_h - thumb_h) * ratio;
+        ui.painter().rect_filled(
+            Rect::from_min_size(Pos2::new(body_r.max.x + 6.0, ty), Vec2::new(3.0, thumb_h)),
+            CornerRadius::same(2),
+            Color32::from_rgb(0x4C, 0x4C, 0x52),
+        );
+    }
 
     if let Some(spec) = toggle_save {
         let added = state.toggle_saved_template(spec.id);
