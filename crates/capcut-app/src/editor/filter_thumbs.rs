@@ -82,10 +82,16 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
         FilterThumbScene::Clean4KPortrait => {
             paint_clean_4k_portrait_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
         }
-        FilterThumbScene::LandscapeScenic
-        | FilterThumbScene::PortraitEditorial
-        | FilterThumbScene::BeachCoastal
-        | FilterThumbScene::FilmHalation
+        FilterThumbScene::LandscapeScenic => {
+            paint_landscape_scenic_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::PortraitEditorial => {
+            paint_portrait_editorial_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::BeachCoastal => {
+            paint_beach_coastal_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::FilmHalation
         | FilterThumbScene::CreamySoft
         | FilterThumbScene::FlashPortrait
         | FilterThumbScene::GenericGrade => {
@@ -786,6 +792,37 @@ fn paint_clean_4k_portrait_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb:
     c.blend_ellipse(0.48, 0.22, 0.19, 0.14, 0.06, [54, 42, 38], 0.92);
     c.fill_norm_rect(0.68, 0.08, 0.92, 0.21, [20, 24, 32], 0.74);
     c.draw_bitmap_word("4K", 0.80, 0.145, 0.014, [110, 238, 244], 0.95);
+}
+
+fn paint_landscape_scenic_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([68, 134, 212], tint_rgb, [168, 204, 232], bg_rgb);
+    c.blend_ellipse(0.68, 0.26, 0.26, 0.10, 0.15, [242, 248, 255], 0.78);
+    // Layered mountain ridges + pine valley reflection
+    c.blend_rotated_ellipse(0.24, 0.62, 0.42, 0.20, 0.24, 0.05, [48, 72, 92], 0.92);
+    c.blend_rotated_ellipse(0.76, 0.66, 0.44, 0.22, -0.22, 0.05, [34, 54, 72], 0.95);
+    c.fill_norm_rect(0.0, 0.70, 1.0, 1.0, [24, 42, 52], 0.92);
+    c.blend_ellipse(0.50, 0.84, 0.36, 0.06, 0.14, tint_rgb, 0.38);
+}
+
+fn paint_portrait_editorial_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient(tint_rgb, bg_rgb, bg_rgb, [44, 42, 48]);
+    c.blend_radial_glow(0.36, 0.36, 0.48, [246, 232, 220], 0.44);
+    // Soft shallow-depth editorial bust with natural skin key light
+    c.blend_ellipse(0.48, 0.90, 0.36, 0.32, 0.04, [30, 32, 40], 0.96);
+    c.blend_ellipse(0.48, 0.56, 0.09, 0.14, 0.04, [202, 168, 152], 0.98);
+    c.blend_ellipse(0.48, 0.28, 0.22, 0.24, 0.06, [52, 34, 30], 0.95);
+    c.blend_ellipse(0.48, 0.32, 0.155, 0.195, 0.04, [228, 194, 178], 0.98);
+    c.blend_ellipse(0.43, 0.29, 0.025, 0.015, 0.02, [46, 36, 34], 0.82);
+    c.blend_ellipse(0.53, 0.29, 0.025, 0.015, 0.02, [46, 36, 34], 0.82);
+}
+
+fn paint_beach_coastal_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([96, 178, 224], tint_rgb, [122, 196, 218], [86, 166, 192]);
+    // White cresting surf foam over golden beach shoreline
+    c.fill_norm_rect(0.0, 0.42, 1.0, 0.50, [238, 246, 250], 0.78);
+    c.fill_norm_rect(0.0, 0.50, 1.0, 1.0, [226, 206, 172], 0.96);
+    c.blend_ellipse(0.56, 0.72, 0.48, 0.22, 0.20, bg_rgb, 0.28);
+    paint_feathery_palm_crown(c, 0.14, 0.18, 0.78, [34, 62, 42], [44, 78, 52]);
 }
 
 fn paint_color_grade_scene(
