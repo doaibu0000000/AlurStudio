@@ -43,8 +43,10 @@ pub(super) fn rasterize_ai_avatar_thumb_rgba(
         AiAvatarPortraitStyle::ParkBraidsHoodie => {
             paint_park_braids_hoodie_portrait(&mut canvas, spec);
         }
-        AiAvatarPortraitStyle::IndoorHijabSage
-        | AiAvatarPortraitStyle::NeonGamingStream
+        AiAvatarPortraitStyle::IndoorHijabSage => {
+            paint_indoor_hijab_sage_portrait(&mut canvas, spec);
+        }
+        AiAvatarPortraitStyle::NeonGamingStream
         | AiAvatarPortraitStyle::DaylightWindowStudio
         | AiAvatarPortraitStyle::ExecutiveLaptop
         | AiAvatarPortraitStyle::Academic3D
@@ -256,4 +258,38 @@ fn paint_park_braids_hoodie_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPr
         }
     }
     canvas.blend_segment(0.50, 0.20, 0.50, 0.24, 0.005, [224, 188, 162], 0.55);
+}
+
+/// Indoor studio portrait (`Rania-Lifestyle-Indoor`): soft interior wall + green foliage on left,
+/// folded cream-taupe hijab drape cascading across a powder-sage blouse.
+fn paint_indoor_hijab_sage_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPresetSpec) {
+    canvas.fill_vertical_gradient([206, 200, 192], [174, 170, 164]);
+    // Interior wall architectural edge + potted plant leaves on left side matching CapCut card.
+    canvas.fill_norm_rect(0.0, 0.0, 0.24, 0.62, [172, 162, 148], 0.55);
+    for (lx, ly, rx, ry, ang) in [
+        (0.08, 0.16, 0.14, 0.05, -0.5),
+        (0.14, 0.28, 0.16, 0.05, -0.2),
+        (0.10, 0.38, 0.15, 0.05, 0.3),
+        (0.06, 0.48, 0.14, 0.04, 0.6),
+    ] {
+        canvas.blend_rotated_ellipse(lx, ly, rx, ry, ang, 0.04, [62, 86, 56], 0.85);
+    }
+
+    // Soft powder-sage blouse with vertical sleeve fold shading.
+    let sage = [142, 172, 180];
+    let sage_shadow = [108, 138, 148];
+    canvas.blend_ellipse(0.52, 0.90, 0.48, 0.38, 0.03, sage, 0.99);
+    canvas.blend_ellipse(0.32, 0.94, 0.14, 0.26, 0.06, sage_shadow, 0.42);
+    canvas.blend_ellipse(0.76, 0.94, 0.14, 0.26, 0.06, sage_shadow, 0.42);
+
+    // Cream-taupe draped hijab crown + shoulder folds.
+    let hijab = [214, 200, 186];
+    let hijab_fold = [168, 152, 138];
+    let hijab_deep = [132, 118, 108];
+    canvas.blend_ellipse(0.52, 0.26, 0.26, 0.24, 0.03, hijab, 0.99);
+    canvas.blend_rotated_ellipse(0.56, 0.56, 0.26, 0.34, 0.16, 0.04, hijab, 0.98);
+    canvas.blend_rotated_ellipse(0.52, 0.52, 0.22, 0.08, -0.25, 0.05, hijab_fold, 0.55);
+    canvas.blend_rotated_ellipse(0.58, 0.68, 0.18, 0.06, -0.18, 0.05, hijab_deep, 0.40);
+
+    paint_studio_face_features(canvas, spec, 0.52, 0.26, 0.92);
 }
