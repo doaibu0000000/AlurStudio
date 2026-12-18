@@ -235,6 +235,27 @@ impl PixelCanvas {
         }
     }
 
+    pub fn apply_halftone_dot_grid(
+        &mut self,
+        spacing_px: f32,
+        dot_radius_px: f32,
+        col: [u8; 3],
+        alpha: f32,
+    ) {
+        let step = spacing_px.max(3.0);
+        for y in 0..self.size {
+            let gy = ((y as f32 + 0.5) % step) - step * 0.5;
+            for x in 0..self.size {
+                let gx = ((x as f32 + 0.5) % step) - step * 0.5;
+                let dist = gx.hypot(gy);
+                if dist <= dot_radius_px + 0.6 {
+                    let cov = ((dot_radius_px + 0.6 - dist) / 1.2).clamp(0.0, 1.0);
+                    self.blend_pixel(x, y, col, cov * alpha);
+                }
+            }
+        }
+    }
+
     pub fn apply_subtle_film_grain(&mut self, amplitude: i16) {
         if amplitude <= 0 {
             return;
