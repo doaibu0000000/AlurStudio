@@ -583,48 +583,93 @@ fn paint_sunlit_ripple_fade(c: &mut PixelCanvas) {
     c.blend_rotated_ellipse(0.46, 0.43, 0.06, 0.09, -0.40, 0.04, [232, 208, 190], 0.62);
 }
 
-/// CapCut 10.0 `Aqua Film`: vibrant sapphire sky with white cumulus clouds over silhouetted desert rocks.
+/// CapCut 10.0 `Aqua Film`: deep sapphire sky, towering cumulus clouds & terracotta desert canyon boulder.
 fn paint_canyon_sky(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([28, 114, 214], [96, 184, 240]);
-    c.blend_ellipse(0.68, 0.52, 0.34, 0.18, 0.16, [240, 246, 255], 0.88);
-    c.blend_ellipse(0.48, 0.60, 0.26, 0.14, 0.18, [228, 238, 250], 0.78);
-    // Warm sunlit desert canyon wall left-bottom + dark boulder silhouette
-    c.blend_ellipse(0.20, 0.86, 0.32, 0.34, 0.06, [118, 86, 56], 0.96);
-    c.blend_ellipse(0.64, 0.94, 0.42, 0.20, 0.05, [34, 28, 24], 0.98);
-}
-
-/// CapCut 10.0 `Palm Dusk`: moody muted taupe-slate twilight with silhouetted tropical palm crown.
-fn paint_palm_twilight(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([112, 102, 106], [62, 56, 62]);
-    c.blend_ellipse(0.42, 0.42, 0.42, 0.28, 0.35, [154, 146, 146], 0.42);
-    c.blend_segment(0.56, 0.48, 0.66, 0.98, 0.026, [34, 28, 30], 0.95);
-    c.blend_ellipse(0.56, 0.44, 0.18, 0.14, 0.12, [40, 34, 36], 0.92);
-    for (dx, dy) in [
-        (-0.26, -0.06),
-        (-0.22, 0.12),
-        (0.26, -0.08),
-        (0.24, 0.12),
-        (0.02, -0.18),
+    c.fill_bilinear_gradient(
+        [20, 86, 188],
+        [28, 108, 206],
+        [86, 174, 238],
+        [108, 188, 244],
+    );
+    // Multi-lobe white cumulus clouds center-right with soft shadow undersides
+    for (cx, cy, rx, ry, col, a) in [
+        (0.56, 0.68, 0.28, 0.14, [158, 196, 232], 0.72),
+        (0.64, 0.50, 0.24, 0.16, [242, 248, 255], 0.94),
+        (0.84, 0.58, 0.22, 0.18, [238, 246, 255], 0.90),
+        (0.46, 0.74, 0.20, 0.12, [232, 242, 252], 0.82),
+        (0.70, 0.38, 0.13, 0.10, [248, 252, 255], 0.90),
     ] {
-        c.blend_segment(0.56, 0.44, 0.56 + dx, 0.44 + dy, 0.032, [34, 28, 30], 0.88);
+        c.blend_ellipse(cx, cy, rx, ry, 0.16, col, a);
+    }
+    // Sunlit warm sandstone canyon ridge bottom-left & dark boulder silhouettes
+    c.blend_rotated_ellipse(0.14, 0.82, 0.26, 0.28, 0.35, 0.04, [134, 96, 58], 0.98);
+    c.blend_rotated_ellipse(0.18, 0.92, 0.24, 0.20, -0.20, 0.05, [62, 46, 32], 0.95);
+    c.blend_rotated_ellipse(0.56, 0.98, 0.38, 0.14, 0.0, 0.05, [30, 24, 20], 0.98);
+}
+
+/// CapCut 10.0 `Palm Dusk`: muted taupe-slate dusk sky & silhouetted feathery palm crown.
+fn paint_palm_twilight(c: &mut PixelCanvas) {
+    c.fill_bilinear_gradient(
+        [114, 110, 120],
+        [96, 92, 102],
+        [92, 86, 96],
+        [72, 68, 78],
+    );
+    c.blend_radial_glow(0.32, 0.44, 0.50, [154, 150, 158], 0.36);
+    c.blend_segment(0.49, 0.38, 0.44, 1.0, 0.022, [34, 30, 34], 0.96);
+    c.blend_ellipse(0.49, 0.34, 0.14, 0.10, 0.10, [38, 34, 38], 0.90);
+    for (dx, dy) in [
+        (-0.30, -0.06),
+        (-0.28, 0.08),
+        (-0.20, 0.22),
+        (-0.16, -0.18),
+        (0.02, -0.22),
+        (0.18, -0.17),
+        (0.30, -0.05),
+        (0.28, 0.09),
+        (0.18, 0.22),
+    ] {
+        c.blend_segment(0.49, 0.34, 0.49 + dx, 0.34 + dy, 0.018, [34, 30, 34], 0.88);
+        c.blend_segment(
+            0.49 + dx * 0.48,
+            0.34 + dy * 0.48,
+            0.49 + dx * 0.94,
+            0.34 + dy * 0.94 + 0.05,
+            0.012,
+            [40, 36, 40],
+            0.70,
+        );
     }
 }
 
-/// CapCut 10.0 `Coastal Drive`: dark car window frame opening onto vibrant blue palm beach sky.
+/// CapCut 10.0 `Coastal Drive`: glossy curved car A-pillar & side mirror framing azure palm sky.
 fn paint_car_window_coast(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([52, 152, 224], [142, 214, 248]);
-    // Distant turquoise coast horizon + cloud bank
-    c.blend_ellipse(0.68, 0.86, 0.44, 0.16, 0.22, [216, 242, 252], 0.72);
-    // Fringing palm leaves upper right
-    for (dx, dy) in [(-0.22, 0.12), (-0.16, 0.26), (-0.06, 0.32)] {
-        c.blend_segment(0.96, 0.18, 0.96 + dx, 0.18 + dy, 0.030, [24, 58, 38], 0.92);
+    c.fill_bilinear_gradient(
+        [44, 140, 218],
+        [72, 168, 236],
+        [148, 214, 246],
+        [168, 224, 248],
+    );
+    // Distant turquoise coast horizon + emerald palm crown outside window
+    c.blend_ellipse(0.68, 0.88, 0.42, 0.14, 0.18, [220, 242, 250], 0.68);
+    c.blend_segment(0.66, 0.72, 0.68, 1.0, 0.016, [34, 48, 34], 0.92);
+    for (dx, dy) in [
+        (-0.18, -0.04),
+        (-0.15, 0.07),
+        (0.18, -0.04),
+        (0.15, 0.08),
+        (0.0, -0.12),
+    ] {
+        c.blend_segment(0.66, 0.72, 0.66 + dx, 0.72 + dy, 0.019, [26, 62, 42], 0.90);
     }
-    // Glossy dark car window A-pillar frame on left & top
-    c.fill_norm_rect(0.0, 0.0, 0.22, 1.0, [20, 22, 26], 0.98);
-    c.fill_norm_rect(0.0, 0.0, 1.0, 0.12, [22, 24, 28], 0.96);
-    c.blend_ellipse(0.28, 0.38, 0.18, 0.48, 0.04, [24, 26, 30], 0.96);
-    // Car mirror housing silhouette bottom left
-    c.blend_ellipse(0.32, 0.88, 0.16, 0.16, 0.04, [16, 18, 22], 0.98);
+    // Warm tan-grey interior trim & dark glossy curved A-pillar + roof arch on left
+    c.blend_rotated_ellipse(0.08, 0.50, 0.18, 0.66, -0.10, 0.03, [186, 168, 146], 0.96);
+    c.fill_norm_rect(0.0, 0.0, 0.12, 1.0, [14, 16, 20], 0.98);
+    c.fill_norm_rect(0.0, 0.0, 1.0, 0.07, [16, 18, 22], 0.96);
+    c.blend_rotated_ellipse(0.24, 0.46, 0.11, 0.52, -0.14, 0.025, [18, 20, 24], 0.98);
+    c.blend_segment(0.32, 0.06, 0.20, 0.96, 0.012, [74, 78, 86], 0.72);
+    // Exterior side mirror silhouette lower-left inside window opening
+    c.blend_rotated_ellipse(0.30, 0.86, 0.15, 0.14, -0.15, 0.03, [14, 16, 20], 0.98);
 }
 
 fn paint_color_grade_scene(
