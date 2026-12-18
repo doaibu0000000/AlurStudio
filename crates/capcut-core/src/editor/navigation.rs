@@ -1252,17 +1252,61 @@ impl EffectsTreeChild {
         }
     }
 
-    /// Optional CapCut sidebar accent dot/sparkle color (`New Year`, `Magic cutout`, `NEW`, `Pro`).
+    /// Optional CapCut sidebar accent color (`New Year`, `Magic cutout`, `Pro`).
     #[must_use]
     pub const fn category_accent_rgb(self) -> Option<[u8; 3]> {
         match self {
             Self::VideoNewYear => Some([192, 114, 246]),
-            Self::VideoMagicCutout => Some([0, 198, 224]),
-            Self::VideoNew => Some([0, 196, 224]),
+            Self::VideoMagicCutout => Some([246, 198, 72]),
             Self::BodyPro => Some([168, 116, 244]),
             _ => None,
         }
     }
+
+    /// CapCut 10.0 left-tree sidebar icon glyph matching desktop visual assets.
+    #[must_use]
+    pub const fn category_accent(self) -> EffectsCategoryAccent {
+        match self {
+            Self::VideoNewYear => EffectsCategoryAccent::FireworksSuffix,
+            Self::VideoMagicCutout => EffectsCategoryAccent::SparklePrefix,
+            Self::BodyPro => EffectsCategoryAccent::ProGemSuffix,
+            _ => EffectsCategoryAccent::None,
+        }
+    }
+}
+
+/// Decorative sidebar glyph shown beside accented `Effects` categories in CapCut 10.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EffectsCategoryAccent {
+    None,
+    FireworksSuffix,
+    SparklePrefix,
+    ProGemSuffix,
+}
+
+/// CapCut 10.0 Panel 1 `Effects` geometry and card grid constants.
+pub struct EffectPanelMetrics;
+
+impl EffectPanelMetrics {
+    pub const TREE_TOP_PADDING: f32 = 15.0;
+    pub const TREE_ROW_PITCH: f32 = 32.0;
+    pub const TREE_ROW_HEIGHT: f32 = 24.0;
+    pub const TREE_FONT_SIZE: f32 = 11.5;
+    pub const TREE_SCROLL_FADE_HEIGHT: f32 = 18.0;
+    pub const PANEL_TOP_PADDING: f32 = 15.0;
+    pub const SEARCH_BOX_HEIGHT: f32 = 24.0;
+    pub const GRID_TOP_SPACING: f32 = 8.0;
+    pub const CARD_GRID_RIGHT_GAP: f32 = 40.0;
+    pub const CARD_MIN_SIZE: f32 = 68.0;
+    pub const CARD_MAX_SIZE: f32 = 108.0;
+    pub const CARD_GAP: f32 = 10.0;
+    pub const GRID_ALIGNED_GAP: f32 = 14.0;
+    pub const CARD_HEIGHT_RATIO: f32 = 1.05;
+    pub const CARD_CORNER_RADIUS: u8 = 7;
+    pub const CARD_TITLE_TOP_GAP: f32 = 4.0;
+    pub const CARD_TITLE_HEIGHT: f32 = 20.0;
+    pub const CARD_CAPTION_FONT_SIZE: f32 = 12.0;
+    pub const CARD_ROW_SPACING: f32 = 6.0;
 }
 
 /// Active selection inside the CapCut 10.0 Editor `Effects` left navigation tree.
