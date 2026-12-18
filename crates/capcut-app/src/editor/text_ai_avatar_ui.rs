@@ -2124,7 +2124,12 @@ fn paint_my_avatars_section(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let is_sel = sel_custom.as_deref() == Some(cav.id.as_str());
-        paint_avatar_portrait(ui.painter(), cr, &AI_AVATAR_PRESETS[idx % AI_AVATAR_PRESETS.len()], false);
+        super::ai_avatar_thumbs::paint_ai_avatar_raster_thumbnail(
+            ui,
+            cr,
+            &AI_AVATAR_PRESETS[idx % AI_AVATAR_PRESETS.len()],
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        );
         let badge_txt = match cav.source {
             CustomAiAvatarSource::Video => "VIDEO",
             CustomAiAvatarSource::Photo => "PHOTO",
@@ -2143,7 +2148,7 @@ fn paint_my_avatars_section(
         if is_sel {
             ui.painter().rect_stroke(
                 cr,
-                CornerRadius::same(8),
+                CornerRadius::same(AiAvatarPanelMetrics::CARD_CORNER_RADIUS),
                 Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                 StrokeKind::Inside,
             );
@@ -2152,14 +2157,25 @@ fn paint_my_avatars_section(
             ui.painter().circle_filled(del_r.center(), 7.5, Color32::from_rgba_unmultiplied(20, 20, 24, 210));
             cleartype_text.paint_center_w(ui, del_r.center(), "×", 11.0, CtWeight::SemiBold, Color32::WHITE, Color32::from_rgb(0x14, 0x14, 0x18));
         }
-        let fitted = truncate_label(ui, cleartype_text, &cav.name, 10.0, col_w - 2.0, panel_bg);
+        let fitted = truncate_label(
+            ui,
+            cleartype_text,
+            &cav.name,
+            AiAvatarPanelMetrics::CARD_CAPTION_FONT_SIZE,
+            col_w - 2.0,
+            panel_bg,
+        );
         cleartype_text.paint_left_center_w(
             ui,
-            Pos2::new(cx, (cr.max.y + 9.0).round()),
+            Pos2::new(cx, (cr.max.y + 11.0).round()),
             &fitted,
-            10.0,
+            AiAvatarPanelMetrics::CARD_CAPTION_FONT_SIZE,
             CtWeight::Regular,
-            if is_sel { Color32::WHITE } else { Color32::from_rgb(0xCC, 0xCC, 0xD2) },
+            if is_sel {
+                Color32::WHITE
+            } else {
+                rgb(EditorPalette::TEXT_SECONDARY)
+            },
             panel_bg,
         );
         if dresp.clicked() {
