@@ -1287,4 +1287,111 @@ mod tests {
         assert_eq!(ANIM_IN_BASIC_CARDS[178].label, "Spin Blur");
         assert!(ANIM_IN_BASIC_CARDS[178].pro && ANIM_IN_BASIC_CARDS[178].download);
     }
+
+    #[test]
+    fn video_animation_out_combo_categories_and_search_filter_work() {
+        assert_eq!(ANIM_OUT_CARDS.len(), 20);
+        assert_eq!(ANIM_OUT_CARDS[1].label, "Fade Out");
+        assert_eq!(ANIM_COMBO_CARDS.len(), 20);
+        assert_eq!(ANIM_COMBO_CARDS[1].label, "Pendulum 1");
+        assert_eq!(ANIM_LIGHT_CARDS.len(), 12);
+        assert_eq!(ANIM_GLITCH_CARDS.len(), 12);
+        assert_eq!(ANIM_MASK_CARDS.len(), 12);
+
+        // Out + Trending & Combo + Basic resolve cleanly.
+        assert_eq!(filter_video_anim_entries(1, 1, &[], "").len(), 20);
+        assert_eq!(filter_video_anim_entries(2, 2, &[], "").len(), 20);
+        // Light/Glitch/Mask categories work regardless of sub-tab.
+        assert_eq!(filter_video_anim_entries(0, 3, &[], "").len(), 12);
+        assert_eq!(filter_video_anim_entries(1, 4, &[], "").len(), 12);
+        assert_eq!(filter_video_anim_entries(2, 5, &[], "").len(), 12);
+
+        // Case-insensitive search excludes `None` and finds matching cards.
+        let fade_hits = filter_video_anim_entries(0, 1, &[], "FADE");
+        assert!(!fade_hits.is_empty());
+        for (cat_key, idx) in fade_hits {
+            let spec = resolve_video_anim_spec(cat_key, idx).expect("spec");
+            assert_ne!(spec.tone, 0);
+            assert!(spec.label.to_ascii_lowercase().contains("fade"));
+        }
+
+        // Favorites category respects star list and search filter.
+        let favs = vec![(1, 5), (3, 1)];
+        assert_eq!(filter_video_anim_entries(0, 0, &favs, "").len(), 2);
+        assert_eq!(filter_video_anim_entries(0, 0, &favs, "out").len(), 1);
+    }
+
+    #[test]
+    fn video_animation_tab_renders_duration_slider_when_non_none_selected() {
+        let ctx = egui::Context::default();
+        let icons = EditorIconTextures::load(&ctx);
+        let mut ct = ClearTypeTextCache::default();
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with("ed_anim_cat_idx"), 1usize);
+            d.insert_temp(egui::Id::NULL.with("ed_anim_selected_idx"), (1usize, 5usize));
+            d.insert_temp(egui::Id::NULL.with("ed_anim_duration_secs"), 1.2f32);
+        });
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let body = Rect::from_min_size(Pos2::new(900.0, 48.0), Vec2::new(340.0, 540.0));
+        let slider_pos = Pos2::new(body.max.x - 62.0, body.max.y - 16.0);
+        let mut dur_bar_meshes = 0usize;
+        for (dt, events) in [
+            (0.1, Vec::new()),
+            (
+                0.2,
+                vec![
+                    egui::Event::PointerMoved(slider_pos),
+                    egui::Event::PointerButton {
+                        pos: slider_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+            (
+                0.25,
+                vec![egui::Event::PointerButton {
+                    pos: slider_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ),
+        ] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(dt),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    render_animation_inspector_tab(
+                        ui,
+                        body,
+                        Color32::from_rgb(0x21, 0x22, 0x26),
+                        &icons,
+                        &mut ct,
+                        uv,
+                    );
+                },
+            );
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Mesh(m) = &clipped.shape
+                    && m.vertices.iter().any(|v| v.pos.y >= body.max.y - 34.0)
+                {
+                    dur_bar_meshes += 1;
+                }
+            }
+            out.textures_delta.clear();
+        }
+        assert!(dur_bar_meshes >= 2, "expected Duration label + pill ClearType meshes, got {dur_bar_meshes}");
+        let dur = ctx
+            .data(|d| d.get_temp::<f32>(egui::Id::NULL.with("ed_anim_duration_secs")))
+            .expect("updated duration");
+        assert!(dur > 2.5 && dur <= 5.0, "expected click on right side of slider to raise duration, got {dur}");
+        assert!(((dur * 10.0).round() - dur * 10.0).abs() < 0.001, "expected 0.1s snap, got {dur}");
+    }
 }
