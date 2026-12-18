@@ -22,7 +22,7 @@ use super::media_import;
 use super::text_yours_ui::{
     fit_label_ellipsis, paint_catalog_card_overlay_controls, paint_empty_search_reset_cta,
     paint_favorites_empty_with_cta, paint_left_tree_scrollbar, paint_panel_search_box,
-    update_grid_scroll, update_left_tree_scroll,
+    paint_sparkle_icon, paint_vertical_scroll_fade, update_grid_scroll, update_left_tree_scroll,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -273,40 +273,86 @@ pub(super) fn show_templates_left_tree(
                         cfg,
                         cbg,
                     );
-                    if child.badge_tag().is_some() {
-                        let [r, g, b] = child.category_accent_rgb().unwrap_or([0xFF, 0xCA, 0x3A]);
-                        let badge_x = (child_rect.min.x + 8.0 + txt_w + 10.0)
-                            .min(child_rect.max.x - 10.0);
-                        let cy = child_rect.center().y.round();
-                        if child == TemplateTreeChild::Spark {
-                            ui.painter().text(
-                                Pos2::new(badge_x, cy),
-                                Align2::CENTER_CENTER,
-                                "✦",
-                                FontId::new(10.0, FontFamily::Proportional),
-                                Color32::from_rgb(r, g, b),
-                            );
-                        } else {
-                            ui.painter().circle_filled(
-                                Pos2::new(badge_x, cy),
-                                3.8,
-                                Color32::from_rgb(r, g, b),
+                    match accent {
+                        TemplateCategoryAccent::SparkleSuffix => {
+                            let badge_x = (child_rect.min.x + 8.0 + txt_w + 10.0)
+                                .min(child_rect.max.x - 10.0);
+                            paint_sparkle_icon(
+                                ui.painter(),
+                                Pos2::new(badge_x, child_rect.center().y.round()),
                             );
                         }
+                        TemplateCategoryAccent::FlameSuffix => {
+                            let badge_x = (child_rect.min.x + 8.0 + txt_w + 9.0)
+                                .min(child_rect.max.x - 10.0);
+                            paint_template_flame_icon(
+                                ui.painter(),
+                                Pos2::new(badge_x, child_rect.center().y.round()),
+                            );
+                        }
+                        TemplateCategoryAccent::ProSuffix | TemplateCategoryAccent::None => {}
                     }
                     y += TemplatePanelMetrics::TREE_ROW_PITCH;
                 }
             }
         }
 
-        paint_left_tree_scrollbar(
-            ui,
-            tree_rect,
-            tree_content_h,
-            tree_max_scroll,
-            ui_state.template_tree_scroll_y,
-        );
+        if tree_max_scroll > 0.0 && ui_state.template_tree_scroll_y < tree_max_scroll - 0.5 {
+            let fade_top = (tree_rect.max.y - TemplatePanelMetrics::TREE_SCROLL_FADE_HEIGHT)
+                .max(tree_rect.min.y);
+            paint_vertical_scroll_fade(
+                ui.painter(),
+                tree_rect.min.x,
+                tree_rect.max.x,
+                fade_top,
+                tree_rect.max.y,
+                6,
+                235.0,
+                panel_bg,
+            );
+        }
+
+        if ui.rect_contains_pointer(tree_rect) || ui_state.template_tree_scroll_y > 0.5 {
+            paint_left_tree_scrollbar(
+                ui,
+                tree_rect,
+                tree_content_h,
+                tree_max_scroll,
+                ui_state.template_tree_scroll_y,
+            );
+        }
     });
+}
+
+/// Layered orange-gold flame vector glyph (`🔥`) rendered beside `Seedance 2.0`.
+fn paint_template_flame_icon(painter: &egui::Painter, center: Pos2) {
+    let outer = vec![
+        Pos2::new(center.x + 0.5, center.y - 5.4),
+        Pos2::new(center.x + 3.6, center.y - 1.6),
+        Pos2::new(center.x + 4.0, center.y + 1.8),
+        Pos2::new(center.x + 2.0, center.y + 4.6),
+        Pos2::new(center.x - 1.6, center.y + 4.6),
+        Pos2::new(center.x - 3.8, center.y + 2.0),
+        Pos2::new(center.x - 3.4, center.y - 1.2),
+        Pos2::new(center.x - 1.2, center.y - 3.2),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        outer,
+        Color32::from_rgb(246, 98, 36),
+        Stroke::NONE,
+    ));
+    let inner = vec![
+        Pos2::new(center.x + 0.2, center.y - 1.8),
+        Pos2::new(center.x + 2.2, center.y + 1.0),
+        Pos2::new(center.x + 1.2, center.y + 3.8),
+        Pos2::new(center.x - 1.2, center.y + 3.8),
+        Pos2::new(center.x - 2.0, center.y + 1.2),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        inner,
+        Color32::from_rgb(255, 206, 68),
+        Stroke::NONE,
+    ));
 }
 
 /// Top-level content dispatcher for CapCut 10.0 Panel 1 `Templates` tab.
