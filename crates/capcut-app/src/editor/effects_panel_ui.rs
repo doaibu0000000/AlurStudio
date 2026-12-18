@@ -19,10 +19,10 @@ use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
 use super::text_yours_ui::{
-    fit_label_ellipsis, paint_catalog_card_overlay_controls,
+    fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_commercial_filter_button_with_flag, paint_commercial_filter_popup,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_panel_search_box,
-    paint_vertical_scroll_fade, update_grid_scroll,
+    paint_vertical_scroll_fade, update_grid_scroll, CatalogProBadgeStyle,
 };
 use super::{paint_small_chevron, EditorIconTextures, EditorUiState};
 
@@ -403,7 +403,13 @@ pub(super) fn show_effects_panel_content(
         .unwrap_or_default();
 
     let selection = state.selected_effects_nav;
-    let body = content_rect.shrink2(Vec2::new(14.0, 12.0));
+    let body = Rect::from_min_max(
+        Pos2::new(
+            content_rect.min.x + 14.0,
+            content_rect.min.y + EffectPanelMetrics::PANEL_TOP_PADDING,
+        ),
+        Pos2::new(content_rect.max.x - 14.0, content_rect.max.y - 12.0),
+    );
     ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
         ui.set_clip_rect(content_rect);
         match selection {
@@ -568,7 +574,10 @@ pub(super) fn show_effects_catalog_browser(
     filter_pop_salt: &'static str,
     grid_salt: &'static str,
 ) {
-    let search_r = Rect::from_min_size(body.min, Vec2::new(body.width(), 28.0));
+    let search_r = Rect::from_min_size(
+        body.min,
+        Vec2::new(body.width(), EffectPanelMetrics::SEARCH_BOX_HEIGHT),
+    );
     paint_panel_search_box(
         ui,
         search_r,
@@ -584,8 +593,8 @@ pub(super) fn show_effects_catalog_browser(
     let category_filter = if q.is_empty() { Some(child) } else { None };
     let items = filter_effects_catalog(Some(kind), category_filter, &q, *commercial_only);
 
-    let header_top = search_r.max.y + 8.0;
-    let heading_y = header_top + 12.0;
+    let header_top = (search_r.max.y + EffectPanelMetrics::GRID_TOP_SPACING).round();
+    let heading_y = (header_top + 11.0).round();
     let heading_txt = if q.is_empty() {
         child.label().to_owned()
     } else {
@@ -621,7 +630,7 @@ pub(super) fn show_effects_catalog_browser(
     }
 
     let grid_r = Rect::from_min_max(
-        Pos2::new(body.min.x, header_top + 30.0),
+        Pos2::new(body.min.x, (header_top + 26.0).round()),
         Pos2::new(body.max.x, bottom_y),
     );
     if !grid_r.is_positive() {
@@ -813,12 +822,17 @@ pub(super) fn paint_effect_card_grid(
     selected_id: Option<&str>,
     id_salt: &'static str,
 ) -> Option<String> {
-    let gap = 10.0_f32;
-    let title_h = 20.0_f32;
+    let gap = EffectPanelMetrics::CARD_GAP;
     let cols = 3usize;
-    let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor())
-        .clamp(68.0, 96.0);
-    let row_pitch = card_w + title_h + 6.0;
+    let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor()).clamp(
+        EffectPanelMetrics::CARD_MIN_SIZE,
+        EffectPanelMetrics::CARD_MAX_SIZE,
+    );
+    let card_h = (card_w * EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
+    let row_pitch = card_h
+        + EffectPanelMetrics::CARD_TITLE_TOP_GAP
+        + EffectPanelMetrics::CARD_TITLE_HEIGHT
+        + EffectPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * row_pitch + 4.0;
     update_grid_scroll(ui, body_r, total_h, scroll_y);
@@ -839,10 +853,13 @@ pub(super) fn paint_effect_card_grid(
                     (body_r.min.x + (col as f32) * (card_w + gap)).round(),
                     (grid_top + (row as f32) * row_pitch).round(),
                 ),
-                Vec2::splat(card_w),
+                Vec2::new(card_w, card_h),
             );
             let title_r = Rect::from_min_size(
-                Pos2::new(thumb_r.min.x, thumb_r.max.y + 3.0),
+                Pos2::new(
+                    thumb_r.min.x,
+                    thumb_r.max.y + EffectPanelMetrics::CARD_TITLE_TOP_GAP,
+                ),
                 Vec2::new(card_w, 16.0),
             );
             let act_r = Rect::from_min_size(
@@ -880,13 +897,13 @@ pub(super) fn paint_effect_card_grid(
             if hovered || is_selected {
                 ui.painter().rect_stroke(
                     thumb_r,
-                    CornerRadius::same(8),
+                    CornerRadius::same(EffectPanelMetrics::CARD_CORNER_RADIUS),
                     Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                     StrokeKind::Inside,
                 );
             }
 
-            paint_catalog_card_overlay_controls(
+            paint_catalog_card_overlay_controls_styled(
                 ui.painter(),
                 thumb_r,
                 star_r,
@@ -894,6 +911,7 @@ pub(super) fn paint_effect_card_grid(
                 editor_icons,
                 uv,
                 spec.pro,
+                CatalogProBadgeStyle::SoftPeriwinkle,
                 true,
                 state.is_effect_favorite(spec.id),
                 state.is_effect_downloaded(spec.id),
@@ -907,11 +925,11 @@ pub(super) fn paint_effect_card_grid(
             } else {
                 rgb(EditorPalette::TEXT_SECONDARY)
             };
-            let title_disp = fit_label_ellipsis(
+            let title_disp = fit_label_middle_ellipsis(
                 ui,
                 cleartype_text,
                 spec.title,
-                10.5,
+                EffectPanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
                 title_fg,
                 panel_bg,
@@ -921,7 +939,7 @@ pub(super) fn paint_effect_card_grid(
                 ui,
                 Pos2::new(title_r.min.x, title_r.center().y.round()),
                 &title_disp,
-                10.5,
+                EffectPanelMetrics::CARD_CAPTION_FONT_SIZE,
                 CtWeight::Regular,
                 title_fg,
                 panel_bg,
