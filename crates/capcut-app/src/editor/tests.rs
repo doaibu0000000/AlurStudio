@@ -24307,3 +24307,163 @@ fn capcut_10_ai_avatar_full_parity_sidebar_thumbs_stepper_and_footer_e2e() {
     assert!(out_player.shapes.len() >= 6);
     out_player.textures_delta.clear();
 }
+
+#[test]
+fn capcut_10_text_animation_capcut_10_full_parity_e2e() {
+    use ::timeline::{TextAnimationCardVisual, TextAnimationKind, evaluate_text_animation, text_animations_matching};
+    use capcut_core::editor::TextAnimationPanelMetrics;
+
+    // 1. Metrics & exact Row 1-2 hero order/Pro flags matching CapCut 10.0 screenshot.
+    assert!((TextAnimationPanelMetrics::SUBTAB_HEIGHT - 24.0).abs() < 0.01);
+    assert!((TextAnimationPanelMetrics::SEARCH_BOX_HEIGHT - 26.0).abs() < 0.01);
+    assert!((TextAnimationPanelMetrics::FILTER_PILL_HEIGHT - 24.0).abs() < 0.01);
+    assert!((TextAnimationPanelMetrics::CARD_HEIGHT_RATIO - 0.96).abs() < 0.01);
+    assert_eq!(TextAnimationPanelMetrics::CARD_CORNER_RADIUS, 8);
+    assert!((TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE - 10.5).abs() < 0.01);
+    assert!((TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE - 15.0).abs() < 0.01);
+
+    let in_list = text_animations_matching(TextAnimationKind::In, "", false);
+    let expected: [(&str, bool, TextAnimationCardVisual); 7] = [
+        ("in_phantom_smoke", true, TextAnimationCardVisual::PhantomSmoke),
+        ("in_soaked_in", true, TextAnimationCardVisual::SoakedIn),
+        ("in_thunder_smoke", true, TextAnimationCardVisual::ThunderSmoke),
+        ("in_glitch_block", true, TextAnimationCardVisual::GlitchBlock),
+        ("in_gradual_reveal", false, TextAnimationCardVisual::GradualReveal),
+        ("in_fracture_wave", false, TextAnimationCardVisual::FractureWave),
+        ("in_cross_glitter", true, TextAnimationCardVisual::CrossGlitter),
+    ];
+    for (idx, (id, pro, visual)) in expected.into_iter().enumerate() {
+        assert_eq!(in_list[idx].1.id, id);
+        assert_eq!(in_list[idx].1.is_pro, pro, "{id} Pro flag mismatch");
+        assert_eq!(in_list[idx].1.card_visual(), visual);
+    }
+
+    // 2. Pixel middle-ellipsis (`Phan...moke`, `Thun...moke`, `Gradu...eveal`) + full `Soaked In`.
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("TextAnimParityE2E", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    let _tid = st.add_default_text_clip(0.0, 3.0).expect("text clip");
+    st.text_inspector_tab = 1; // `Animation`
+
+    let bg = super::rgb(EditorPalette::PANEL_BG);
+    let fg = super::rgb(EditorPalette::TEXT_SECONDARY);
+    let mut disp_phantom = String::new();
+    let mut disp_soaked = String::new();
+    let mut disp_thunder = String::new();
+    let mut out_ell = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            ..Default::default()
+        },
+        |ui| {
+            disp_phantom = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Phantom Smoke",
+                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                70.0,
+            );
+            disp_soaked = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Soaked In",
+                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                70.0,
+            );
+            disp_thunder = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Thunder Smoke",
+                TextAnimationPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                70.0,
+            );
+        },
+    );
+    out_ell.textures_delta.clear();
+    assert!(disp_phantom.contains("...") && disp_phantom.ends_with("moke"), "got {disp_phantom}");
+    assert!(disp_thunder.contains("...") && disp_thunder.ends_with("moke"), "got {disp_thunder}");
+    assert_eq!(disp_soaked, "Soaked In");
+
+    // 3. UI selection of `Thunder Smoke` `(0, 3)` -> quantized `0.1s` Duration drag -> Player motion check.
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(368.0, 520.0));
+    let click_at = |t: f64, pos: Pos2, st: &mut EditorWorkspaceState, ui_st: &mut EditorUiState, ct: &mut ClearTypeTextCache| {
+        for (dt, evs) in [
+            (0.0, vec![egui::Event::PointerMoved(pos)]),
+            (
+                0.01,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+            (
+                0.02,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            ),
+        ] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t + dt),
+                    events: evs,
+                    ..Default::default()
+                },
+                |ui| caption_inspector_ui::show_caption_inspector_panel(ui, panel_rect, st, ui_st, &icons, ct),
+            );
+            out.textures_delta.clear();
+        }
+    };
+
+    let body_top = panel_rect.min.y + EditorLayoutMetrics::PANEL_HEADER_HEIGHT;
+    let left_x = (panel_rect.min.x + 14.0).round();
+    let right_x = (panel_rect.max.x - 14.0).round();
+    let inner_w = (right_x - left_x).max(160.0);
+    let search_bottom = (body_top + 12.0).round()
+        + TextAnimationPanelMetrics::SUBTAB_HEIGHT
+        + 10.0
+        + TextAnimationPanelMetrics::SEARCH_BOX_HEIGHT;
+    let grid_top = (search_bottom + 12.0 + TextAnimationPanelMetrics::FILTER_PILL_HEIGHT + 12.0).round();
+    let gap = TextAnimationPanelMetrics::CARD_GAP;
+    let card_w = ((inner_w - 8.0 - 3.0 * gap) / 4.0).floor().clamp(42.0, 68.0);
+    let card_h = (card_w * TextAnimationPanelMetrics::CARD_HEIGHT_RATIO).round().max(42.0);
+
+    let thunder_center = Pos2::new((left_x + 3.0 * (card_w + gap) + card_w * 0.5).round(), grid_top + card_h * 0.5);
+    click_at(0.5, thunder_center, &mut st, &mut ui_st, &mut ct);
+    let eff = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    assert_eq!(eff.in_anim_id.as_deref(), Some("in_thunder_smoke"));
+
+    let dur_bar_top = (panel_rect.max.y - 6.0 - 36.0 + 6.0).round();
+    let slider_mid = Pos2::new((left_x + 56.0 + right_x - 40.0) * 0.5, dur_bar_top + 14.0);
+    click_at(0.8, slider_mid, &mut st, &mut ui_st, &mut ct);
+    let eff_after = st.selected_text_clip().unwrap().effective_style(&st.caption_style);
+    let dur = eff_after.in_anim_duration_secs;
+    assert!(((dur * 10.0).round() - dur * 10.0).abs() < 0.001, "expected 0.1s snap, got {dur}");
+
+    let anim_frame = evaluate_text_animation(0.0, 3.0, 0.25, &eff_after);
+    assert!(anim_frame.alpha_mul < 0.99);
+}
