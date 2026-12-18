@@ -501,57 +501,86 @@ fn paint_dv_blue_fashion(c: &mut PixelCanvas) {
     c.blend_segment(0.26, 0.62, 0.44, 0.82, 0.015, [14, 24, 48], 0.96);
 }
 
-/// CapCut 10.0 `Airy Cool`: cyan ocean waves, cream beach sand, and wide-brim straw sunhat portrait.
+/// CapCut 10.0 `Airy Cool`: sparkling teal ocean surf, white sand, and wide-brim straw sunhat portrait.
 fn paint_coastal_sunhat(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([142, 198, 222], [110, 168, 194]);
-    // White coastal wave foam band
-    c.fill_norm_rect(0.0, 0.36, 1.0, 0.42, [224, 240, 246], 0.68);
-    // Sunlit sandy beach foreground
-    c.fill_norm_rect(0.0, 0.42, 1.0, 1.0, [218, 212, 196], 0.96);
-    c.blend_ellipse(0.5, 0.72, 0.62, 0.32, 0.40, [238, 232, 218], 0.55);
-    // Lounging shoulder/arm & swimwear contour
-    c.blend_ellipse(0.46, 0.72, 0.28, 0.16, 0.06, [198, 152, 126], 0.95);
-    c.blend_ellipse(0.52, 0.70, 0.12, 0.10, 0.05, [76, 56, 44], 0.78);
-    // Cream straw hat brim + darker braided crown + shaded face
-    c.blend_ellipse(0.38, 0.44, 0.26, 0.13, 0.05, [232, 218, 182], 0.98);
-    c.blend_ellipse(0.39, 0.36, 0.13, 0.09, 0.05, [212, 192, 150], 0.96);
-    c.blend_ellipse(0.36, 0.54, 0.11, 0.10, 0.05, [192, 148, 124], 0.98);
-    c.blend_ellipse(0.32, 0.54, 0.06, 0.09, 0.06, [44, 34, 30], 0.85);
+    c.fill_bilinear_gradient(
+        [152, 206, 228],
+        [130, 190, 216],
+        [98, 158, 186],
+        [84, 146, 176],
+    );
+    // Double breaking white surf bands & deep teal wave trough
+    c.fill_norm_rect(0.0, 0.28, 1.0, 0.34, [232, 244, 248], 0.65);
+    c.fill_norm_rect(0.0, 0.34, 1.0, 0.39, [88, 142, 168], 0.55);
+    c.fill_norm_rect(0.0, 0.39, 1.0, 0.44, [238, 246, 250], 0.85);
+    // Bright sunlit cream beach sand + soft foreground towel highlight
+    c.fill_norm_rect(0.0, 0.43, 1.0, 1.0, [218, 210, 192], 0.98);
+    c.blend_radial_glow(0.32, 0.78, 0.54, [242, 238, 228], 0.62);
+    c.blend_rotated_ellipse(0.50, 0.82, 0.42, 0.14, 0.05, 0.08, [190, 182, 166], 0.65);
+    // Lounging torso, patterned beachwear, bent arm resting on beach
+    c.blend_rotated_ellipse(0.58, 0.70, 0.28, 0.16, 0.18, 0.05, [196, 144, 114], 0.98);
+    c.blend_rotated_ellipse(0.76, 0.68, 0.20, 0.11, -0.15, 0.05, [186, 134, 104], 0.96);
+    c.blend_rotated_ellipse(0.62, 0.68, 0.11, 0.08, 0.2, 0.04, [66, 46, 36], 0.86);
+    c.blend_rotated_ellipse(0.24, 0.72, 0.18, 0.06, -0.45, 0.04, [202, 152, 122], 0.96);
+    // Wide-brim woven beige straw hat casting soft rim shadow
+    c.blend_rotated_ellipse(0.38, 0.36, 0.26, 0.12, -0.22, 0.04, [224, 204, 162], 0.98);
+    c.blend_rotated_ellipse(0.36, 0.42, 0.22, 0.09, -0.22, 0.04, [152, 124, 88], 0.58);
+    c.blend_rotated_ellipse(0.39, 0.30, 0.12, 0.08, -0.18, 0.04, [202, 178, 132], 0.98);
+    c.blend_segment(0.28, 0.34, 0.48, 0.29, 0.012, [96, 72, 52], 0.75);
+    // Sunlit face leaning on hand & dark brunette hair
+    c.blend_ellipse(0.36, 0.49, 0.105, 0.10, 0.04, [196, 146, 120], 0.98);
+    c.blend_rotated_ellipse(0.30, 0.51, 0.055, 0.10, 0.15, 0.04, [38, 28, 24], 0.92);
 }
 
-/// CapCut 10.0 `Pulp Retro Film`: warm umber cinema backdrop, fedora hat, and moody amber suit portrait.
+/// CapCut 10.0 `Pulp Retro Film`: burnt-sienna dusk desert band, dark fedora silhouette & amber half-lit face.
 fn paint_noir_fedora_portrait(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([116, 52, 32], [148, 72, 38]);
-    // Distant dark dusk horizon band
-    c.fill_norm_rect(0.0, 0.56, 1.0, 1.0, [48, 24, 16], 0.88);
-    // Crisp charcoal suit torso & notched lapels
-    c.blend_ellipse(0.50, 0.96, 0.40, 0.38, 0.05, [22, 14, 12], 0.98);
-    c.blend_segment(0.36, 0.62, 0.48, 0.94, 0.025, [12, 8, 8], 0.95);
-    c.blend_segment(0.64, 0.62, 0.52, 0.94, 0.025, [12, 8, 8], 0.95);
-    c.blend_ellipse(0.50, 0.64, 0.07, 0.12, 0.04, [156, 94, 64], 0.95);
-    // Moodily lit face + iconic wide-brim fedora
-    c.blend_ellipse(0.50, 0.42, 0.13, 0.16, 0.05, [168, 102, 68], 0.96);
-    c.blend_ellipse(0.55, 0.44, 0.08, 0.13, 0.07, [52, 26, 18], 0.62);
-    c.blend_ellipse(0.50, 0.29, 0.28, 0.055, 0.04, [24, 15, 13], 0.98);
-    c.blend_ellipse(0.50, 0.20, 0.14, 0.11, 0.05, [28, 18, 15], 0.98);
+    c.fill_vertical_gradient([104, 46, 28], [156, 78, 38]);
+    c.blend_radial_glow(0.50, 0.48, 0.65, [176, 92, 46], 0.36);
+    // Dark dusk horizon ridge across lower half
+    c.fill_norm_rect(0.0, 0.55, 1.0, 1.0, [44, 22, 14], 0.92);
+    c.fill_norm_rect(0.0, 0.54, 1.0, 0.56, [132, 62, 32], 0.55);
+    // Broad sharp charcoal-brown suit shoulders, dark tie & amber shirt collar
+    c.blend_ellipse(0.50, 0.96, 0.41, 0.36, 0.04, [20, 12, 10], 0.99);
+    c.blend_segment(0.33, 0.60, 0.48, 0.98, 0.022, [10, 6, 6], 0.98);
+    c.blend_segment(0.67, 0.60, 0.52, 0.98, 0.022, [10, 6, 6], 0.98);
+    c.blend_ellipse(0.50, 0.63, 0.068, 0.13, 0.03, [126, 72, 46], 0.96);
+    c.blend_segment(0.50, 0.64, 0.50, 0.98, 0.020, [18, 10, 10], 0.98);
+    // Chiaroscuro amber-lit face (left warm, right deep umber shadow)
+    c.blend_ellipse(0.50, 0.39, 0.115, 0.155, 0.04, [168, 98, 62], 0.98);
+    c.blend_ellipse(0.56, 0.41, 0.075, 0.135, 0.05, [48, 24, 16], 0.68);
+    c.blend_ellipse(0.455, 0.365, 0.022, 0.014, 0.02, [28, 14, 12], 0.85);
+    c.blend_ellipse(0.545, 0.365, 0.022, 0.014, 0.02, [28, 14, 12], 0.85);
+    // Iconic wide-brim fedora silhouette & pinched crown
+    c.blend_ellipse(0.50, 0.255, 0.28, 0.048, 0.03, [20, 12, 10], 0.99);
+    c.blend_ellipse(0.50, 0.165, 0.145, 0.10, 0.04, [24, 14, 12], 0.99);
+    c.blend_ellipse(0.50, 0.22, 0.145, 0.020, 0.02, [64, 34, 22], 0.72);
 }
 
-/// CapCut 10.0 `CCD Fade`: soft matte sunlit water ripples with lifted analog beige highlights.
+/// CapCut 10.0 `CCD Fade`: lifted neutral ocean water ripples & sunlit diagonal portrait in surf.
 fn paint_sunlit_ripple_fade(c: &mut PixelCanvas) {
-    c.fill_vertical_gradient([142, 146, 142], [116, 122, 120]);
-    // Soft sun-bleached ocean glints
-    for (rx, ry, rw) in [
-        (0.22, 0.24, 0.06),
-        (0.74, 0.30, 0.05),
-        (0.80, 0.64, 0.07),
-        (0.18, 0.72, 0.06),
+    c.fill_bilinear_gradient(
+        [152, 156, 152],
+        [136, 142, 140],
+        [118, 124, 122],
+        [106, 112, 110],
+    );
+    // Organic coastal water caustics & analog beige specular glints
+    for (cx, cy, rx, ry, a) in [
+        (0.18, 0.18, 0.14, 0.03, 0.28),
+        (0.76, 0.22, 0.16, 0.035, 0.42),
+        (0.20, 0.70, 0.18, 0.04, 0.38),
+        (0.82, 0.68, 0.15, 0.035, 0.48),
+        (0.26, 0.46, 0.12, 0.025, 0.34),
     ] {
-        c.blend_ellipse(rx, ry, rw, 0.025, 0.06, [228, 224, 212], 0.68);
+        c.blend_rotated_ellipse(cx, cy, rx, ry, a, 0.05, [224, 220, 210], 0.62);
     }
-    // Tilted backlit beach portrait catching warm CCD fade light
-    c.blend_ellipse(0.56, 0.76, 0.28, 0.28, 0.07, [164, 138, 120], 0.94);
-    c.blend_ellipse(0.56, 0.46, 0.16, 0.16, 0.06, [186, 154, 134], 0.96);
-    c.blend_ellipse(0.46, 0.56, 0.16, 0.18, 0.08, [86, 70, 58], 0.85);
+    // Tilted backlit chest/shoulder catching lifted CCD sunlight
+    c.blend_rotated_ellipse(0.42, 0.78, 0.30, 0.24, -0.45, 0.06, [186, 154, 134], 0.96);
+    c.blend_radial_glow(0.32, 0.68, 0.22, [228, 206, 188], 0.56);
+    // Submerged dark wet hair framing face + profile tilted upward
+    c.blend_rotated_ellipse(0.60, 0.46, 0.18, 0.22, -0.35, 0.07, [62, 50, 44], 0.90);
+    c.blend_rotated_ellipse(0.50, 0.46, 0.14, 0.16, -0.42, 0.04, [196, 162, 140], 0.98);
+    c.blend_rotated_ellipse(0.46, 0.43, 0.06, 0.09, -0.40, 0.04, [232, 208, 190], 0.62);
 }
 
 /// CapCut 10.0 `Aqua Film`: vibrant sapphire sky with white cumulus clouds over silhouetted desert rocks.
