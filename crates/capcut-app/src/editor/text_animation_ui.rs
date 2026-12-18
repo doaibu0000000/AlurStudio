@@ -11,8 +11,8 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use timeline::{
-    EditorWorkspaceState, TEXT_ANIMATION_PRESETS, TextAnimationKind, TextAnimationMotion,
-    TextAnimationSpec, text_animations_matching,
+    EditorWorkspaceState, TEXT_ANIMATION_PRESETS, TextAnimationCardVisual, TextAnimationKind,
+    TextAnimationMotion, TextAnimationSpec, text_animations_matching,
 };
 
 use crate::app::rgb;
@@ -421,14 +421,19 @@ pub(super) fn show_caption_animation_tab(
                         let downloaded = anim_st.downloaded.contains(spec.id);
                         let favorited = anim_st.favorites.contains(spec.id);
 
+                        let bsz = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE;
                         let dl_r = Rect::from_min_size(
-                            Pos2::new(cr.max.x - 16.0, cr.max.y - 16.0),
-                            Vec2::splat(13.0),
+                            Pos2::new(cr.max.x - (bsz + 3.0), cr.max.y - (bsz + 3.0)),
+                            Vec2::splat(bsz),
                         );
-                        let star_x = if downloaded { cr.max.x - 16.0 } else { cr.max.x - 31.0 };
+                        let star_x = if downloaded {
+                            cr.max.x - (bsz + 3.0)
+                        } else {
+                            cr.max.x - (bsz * 2.0 + 4.0)
+                        };
                         let star_r = Rect::from_min_size(
-                            Pos2::new(star_x, cr.max.y - 16.0),
-                            Vec2::splat(13.0),
+                            Pos2::new(star_x, cr.max.y - (bsz + 3.0)),
+                            Vec2::splat(bsz),
                         );
                         let over_sub = ui.input(|i| {
                             i.pointer.interact_pos().is_some_and(|p| {
@@ -522,6 +527,18 @@ pub(super) fn show_caption_animation_tab(
                         }
                     }
                 }
+            }
+            if max_scroll > 0.5 && anim_st.scroll_y < max_scroll - 1.0 {
+                super::text_yours_ui::paint_vertical_scroll_fade(
+                    ui.painter(),
+                    grid_rect.min.x,
+                    grid_rect.max.x,
+                    grid_rect.max.y - 16.0,
+                    grid_rect.max.y,
+                    8,
+                    200.0,
+                    panel_bg,
+                );
             }
         });
 
@@ -724,17 +741,24 @@ fn paint_anim_card_chrome(
     paint_text_animation_art(ui.painter(), cr, spec);
 
     if spec.is_pro {
-        paint_pro_diamond(ui.painter(), Pos2::new(cr.min.x + 8.5, cr.min.y + 8.5));
+        paint_pro_diamond(ui.painter(), Pos2::new(cr.min.x + 10.0, cr.min.y + 10.0));
     }
 
+    let badge_bg = Color32::from_rgba_unmultiplied(18, 18, 22, 195);
+    let badge_rim = Stroke::new(0.6, Color32::from_rgba_unmultiplied(255, 255, 255, 24));
+    let badge_radius = TextAnimationPanelMetrics::BADGE_CIRCLE_SIZE * 0.5;
+    ui.painter().circle_filled(star_r.center(), badge_radius, badge_bg);
+    ui.painter().circle_stroke(star_r.center(), badge_radius, badge_rim);
     let star_col = if favorited {
         Color32::from_rgb(0xFF, 0xCC, 0x38)
     } else {
-        Color32::from_rgba_unmultiplied(232, 232, 238, 210)
+        Color32::from_rgb(0xEA, 0xEA, 0xF0)
     };
-    paint_star_glyph(ui.painter(), star_r.center(), 4.2, star_col, favorited);
+    paint_star_glyph(ui.painter(), star_r.center(), 4.3, star_col, favorited);
 
     if !downloaded {
+        ui.painter().circle_filled(dl_r.center(), badge_radius, badge_bg);
+        ui.painter().circle_stroke(dl_r.center(), badge_radius, badge_rim);
         paint_download_badge(ui.painter(), dl_r.center());
     }
 }
@@ -753,6 +777,47 @@ pub(super) fn paint_text_animation_art(
     let center = Pos2::new(cr.center().x, cr.center().y - 3.0);
     let fsz = (cr.height() * 0.25).clamp(11.0, 14.0);
     let font = egui::FontId::new(fsz, egui::FontFamily::Proportional);
+
+    match spec.card_visual() {
+        TextAnimationCardVisual::PhantomSmoke => {
+            painter.text(center + Vec2::new(-1.5, 0.5), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+            return;
+        }
+        TextAnimationCardVisual::SoakedIn => {
+            painter.text(center + Vec2::new(0.0, 1.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), Color32::from_rgba_unmultiplied(0, 0, 0, 120));
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+            return;
+        }
+        TextAnimationCardVisual::ThunderSmoke => {
+            painter.text(center + Vec2::new(-1.0, 0.0), egui::Align2::CENTER_CENTER, "AB", font.clone(), Color32::WHITE);
+            painter.text(center + Vec2::new(11.0, 1.0), egui::Align2::CENTER_CENTER, "c", font, Color32::from_rgb(220, 198, 255));
+            return;
+        }
+        TextAnimationCardVisual::GlitchBlock => {
+            painter.text(center + Vec2::new(-2.0, -1.5), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), Color32::from_rgba_unmultiplied(210, 232, 248, 210));
+            painter.line_segment(
+                [Pos2::new(cr.min.x + 8.0, center.y), Pos2::new(cr.max.x - 8.0, center.y)],
+                Stroke::new(2.0, Color32::from_rgb(0x28, 0x29, 0x2E)),
+            );
+            return;
+        }
+        TextAnimationCardVisual::GradualReveal => {
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::from_rgb(0xEC, 0xEE, 0xF4));
+            return;
+        }
+        TextAnimationCardVisual::FractureWave => {
+            painter.text(center + Vec2::new(1.0, 0.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
+            return;
+        }
+        TextAnimationCardVisual::CrossGlitter => {
+            paint_diamond_sparkle(painter, center + Vec2::new(-12.0, -6.0), 4.0, Color32::WHITE);
+            paint_diamond_sparkle(painter, center + Vec2::new(-5.0, 4.0), 2.8, Color32::from_rgb(220, 228, 244));
+            return;
+        }
+        _ => {}
+    }
 
     match spec.motion {
         TextAnimationMotion::SprayParticle => {
