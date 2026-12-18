@@ -70,11 +70,19 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
         FilterThumbScene::NightNeonStreet => {
             paint_night_neon_street_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
         }
-        FilterThumbScene::SunsetHorizon
-        | FilterThumbScene::MonochromePortrait
-        | FilterThumbScene::RetroFilmCafe
-        | FilterThumbScene::Clean4KPortrait
-        | FilterThumbScene::GenericGrade => {
+        FilterThumbScene::SunsetHorizon => {
+            paint_sunset_horizon_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::MonochromePortrait => {
+            paint_monochrome_portrait_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::RetroFilmCafe => {
+            paint_retro_film_cafe_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::Clean4KPortrait => {
+            paint_clean_4k_portrait_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
+        }
+        FilterThumbScene::GenericGrade => {
             paint_color_grade_scene(&mut canvas, spec.grade, spec.bg_rgb, spec.tint_rgb);
         }
     }
@@ -736,6 +744,53 @@ fn paint_night_neon_street_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb:
     c.fill_norm_rect(0.0, 0.68, 1.0, 1.0, [12, 14, 22], 0.88);
     c.blend_ellipse(0.48, 0.82, 0.18, 0.08, 0.14, tint_rgb, 0.46);
     c.blend_ellipse(0.26, 0.84, 0.12, 0.06, 0.14, [242, 92, 164], 0.38);
+}
+
+fn paint_sunset_horizon_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([92, 74, 108], bg_rgb, tint_rgb, [246, 154, 96]);
+    c.blend_radial_glow(0.50, 0.54, 0.34, [255, 224, 148], 0.86);
+    c.blend_ellipse(0.50, 0.54, 0.10, 0.10, 0.04, [255, 244, 208], 0.94);
+    // Layered dusk hills + ocean reflection shimmer
+    c.blend_ellipse(0.24, 0.72, 0.42, 0.16, 0.06, [54, 38, 46], 0.92);
+    c.blend_ellipse(0.78, 0.76, 0.40, 0.18, 0.06, [44, 30, 38], 0.94);
+    c.fill_norm_rect(0.0, 0.68, 1.0, 1.0, [26, 20, 28], 0.86);
+    c.blend_ellipse(0.50, 0.74, 0.14, 0.025, 0.08, [252, 198, 118], 0.65);
+}
+
+fn paint_monochrome_portrait_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    let luma_top = ((u16::from(tint_rgb[0]) + u16::from(tint_rgb[1]) + u16::from(tint_rgb[2])) / 3) as u8;
+    let luma_bot = ((u16::from(bg_rgb[0]) + u16::from(bg_rgb[1]) + u16::from(bg_rgb[2])) / 3) as u8;
+    let top_col = [luma_top.max(112), luma_top.max(112), luma_top.saturating_add(4).max(114)];
+    let bot_col = [luma_bot.min(72), luma_bot.min(72), luma_bot.min(76)];
+    c.fill_bilinear_gradient(top_col, [58, 60, 64], bot_col, [26, 28, 32]);
+    c.blend_radial_glow(0.36, 0.36, 0.44, [232, 234, 238], 0.38);
+    // Silver gelatin studio bust + chiaroscuro cheek modeling
+    c.blend_ellipse(0.48, 0.88, 0.36, 0.32, 0.04, [18, 19, 22], 0.98);
+    c.blend_ellipse(0.48, 0.56, 0.09, 0.14, 0.04, [172, 174, 178], 0.95);
+    c.blend_ellipse(0.48, 0.32, 0.16, 0.20, 0.05, [218, 220, 224], 0.98);
+    c.blend_ellipse(0.56, 0.34, 0.08, 0.14, 0.06, [84, 86, 92], 0.58);
+}
+
+fn paint_retro_film_cafe_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient(tint_rgb, [168, 134, 102], bg_rgb, [76, 54, 42]);
+    c.blend_radial_glow(0.30, 0.28, 0.46, [252, 228, 182], 0.58);
+    // Warm sunlit window pane + wooden cafe tabletop + ceramic mug silhouette
+    c.fill_norm_rect(0.14, 0.12, 0.52, 0.52, [242, 226, 196], 0.26);
+    c.fill_norm_rect(0.0, 0.64, 1.0, 1.0, [68, 46, 34], 0.88);
+    c.blend_ellipse(0.54, 0.52, 0.16, 0.20, 0.06, [224, 188, 158], 0.86);
+    c.blend_ellipse(0.54, 0.82, 0.30, 0.24, 0.05, [48, 36, 30], 0.92);
+    c.blend_ellipse(0.24, 0.72, 0.085, 0.07, 0.03, [228, 214, 192], 0.94);
+}
+
+fn paint_clean_4k_portrait_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], tint_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([214, 228, 238], tint_rgb, bg_rgb, [168, 192, 208]);
+    c.blend_radial_glow(0.46, 0.36, 0.44, [248, 252, 255], 0.62);
+    // Crisp high-definition daylight bust + clean `4K` badge stamp upper-right
+    c.blend_ellipse(0.48, 0.88, 0.34, 0.30, 0.04, [36, 46, 62], 0.94);
+    c.blend_ellipse(0.48, 0.38, 0.16, 0.20, 0.04, [238, 206, 190], 0.98);
+    c.blend_ellipse(0.48, 0.22, 0.19, 0.14, 0.06, [54, 42, 38], 0.92);
+    c.fill_norm_rect(0.68, 0.08, 0.92, 0.21, [20, 24, 32], 0.74);
+    c.draw_bitmap_word("4K", 0.80, 0.145, 0.014, [110, 238, 244], 0.95);
 }
 
 fn paint_color_grade_scene(
