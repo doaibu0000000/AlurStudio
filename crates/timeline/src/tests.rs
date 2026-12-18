@@ -4159,7 +4159,7 @@ fn primary_filter_catalog_covers_featured_through_cool_filter() {
     assert_eq!(scenes.len(), 9);
     assert_eq!(
         crate::find_filter_preset("flt_latte_flash").unwrap().thumb_scene(),
-        crate::FilterThumbScene::GenericGrade
+        crate::FilterThumbScene::FlashPortrait
     );
 
     let tools = crate::primary_filters_for_category(FilterTreeChild::Tools);
@@ -4336,6 +4336,36 @@ fn filters_workspace_navigation_favorites_apply_intensity_and_undo_work() {
         filter_filters_catalog(Some(FilterTreeChild::Night), "", false)
             .iter()
             .any(|f| f.thumb_scene() == FilterThumbScene::NightNeonStreet)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Landscape), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::LandscapeScenic)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Portrait), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::PortraitEditorial)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Beach), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::BeachCoastal)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Film), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::FilmHalation)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Creamy), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::CreamySoft)
+    );
+    assert!(
+        filter_filters_catalog(Some(FilterTreeChild::Flash), "", false)
+            .iter()
+            .any(|f| f.thumb_scene() == FilterThumbScene::FlashPortrait)
     );
 }
 

@@ -82,7 +82,13 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
         FilterThumbScene::Clean4KPortrait => {
             paint_clean_4k_portrait_scene(&mut canvas, spec.bg_rgb, spec.tint_rgb);
         }
-        FilterThumbScene::GenericGrade => {
+        FilterThumbScene::LandscapeScenic
+        | FilterThumbScene::PortraitEditorial
+        | FilterThumbScene::BeachCoastal
+        | FilterThumbScene::FilmHalation
+        | FilterThumbScene::CreamySoft
+        | FilterThumbScene::FlashPortrait
+        | FilterThumbScene::GenericGrade => {
             paint_color_grade_scene(&mut canvas, spec.grade, spec.bg_rgb, spec.tint_rgb);
         }
     }

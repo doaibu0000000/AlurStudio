@@ -41,6 +41,12 @@ pub enum FilterThumbScene {
     MonochromePortrait,
     RetroFilmCafe,
     Clean4KPortrait,
+    LandscapeScenic,
+    PortraitEditorial,
+    BeachCoastal,
+    FilmHalation,
+    CreamySoft,
+    FlashPortrait,
     GenericGrade,
 }
 
@@ -78,7 +84,7 @@ impl FilterItemSpec {
     }
 
     fn category_default_scene(&self) -> FilterThumbScene {
-        let by_cat = self.categories.iter().find_map(|cat| match cat {
+        let specialty = self.categories.iter().find_map(|cat| match cat {
             FilterTreeChild::Christmas => Some(FilterThumbScene::ChristmasWarm),
             FilterTreeChild::NewYear => Some(FilterThumbScene::NewYearSpark),
             FilterTreeChild::Food => Some(FilterThumbScene::FoodEditorial),
@@ -86,9 +92,23 @@ impl FilterItemSpec {
             FilterTreeChild::Sundown => Some(FilterThumbScene::SunsetHorizon),
             FilterTreeChild::Mono => Some(FilterThumbScene::MonochromePortrait),
             FilterTreeChild::Tools => Some(FilterThumbScene::Clean4KPortrait),
+            FilterTreeChild::Beach => Some(FilterThumbScene::BeachCoastal),
             _ => None,
         });
-        if let Some(scene) = by_cat {
+        if let Some(scene) = specialty {
+            return scene;
+        }
+        let by_genre = self.categories.iter().find_map(|cat| match cat {
+            FilterTreeChild::Landscape => Some(FilterThumbScene::LandscapeScenic),
+            FilterTreeChild::Portrait => Some(FilterThumbScene::PortraitEditorial),
+            FilterTreeChild::Film | FilterTreeChild::Movies => Some(FilterThumbScene::FilmHalation),
+            FilterTreeChild::Creamy | FilterTreeChild::Natural => Some(FilterThumbScene::CreamySoft),
+            FilterTreeChild::Flash | FilterTreeChild::Early2000s => {
+                Some(FilterThumbScene::FlashPortrait)
+            }
+            _ => None,
+        });
+        if let Some(scene) = by_genre {
             return scene;
         }
         match self.grade {
