@@ -134,7 +134,7 @@ pub(super) fn show_filters_left_tree(
                 ui,
                 cleartype_text,
                 group.label(),
-                11.0,
+                FilterPanelMetrics::TREE_FONT_SIZE,
                 weight,
                 text_fg,
                 group_bg,
@@ -144,7 +144,7 @@ pub(super) fn show_filters_left_tree(
                 ui,
                 Pos2::new(group_rect.min.x + 8.0, group_rect.center().y.round()),
                 &disp_lbl,
-                11.0,
+                FilterPanelMetrics::TREE_FONT_SIZE,
                 weight,
                 text_fg,
                 group_bg,
@@ -200,7 +200,7 @@ pub(super) fn show_filters_left_tree(
                     let cfg = if selected {
                         rgb(EditorPalette::BRAND_CYAN)
                     } else {
-                        rgb(EditorPalette::TEXT_SECONDARY)
+                        rgb(EditorPalette::TEXT_PRIMARY)
                     };
                     let cweight = if selected {
                         CtWeight::Medium
@@ -215,18 +215,25 @@ pub(super) fn show_filters_left_tree(
                         ui,
                         cleartype_text,
                         child.label(),
-                        11.0,
+                        FilterPanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
                         cmax_w,
                     );
-                    let txt_w = cleartype_text.measure_width(ui, &cdisp, 11.0, cweight, cfg, cbg);
+                    let txt_w = cleartype_text.measure_width(
+                        ui,
+                        &cdisp,
+                        FilterPanelMetrics::TREE_FONT_SIZE,
+                        cweight,
+                        cfg,
+                        cbg,
+                    );
                     cleartype_text.paint_left_center_w(
                         ui,
                         Pos2::new(child_rect.min.x + 8.0, child_rect.center().y.round()),
                         &cdisp,
-                        11.0,
+                        FilterPanelMetrics::TREE_FONT_SIZE,
                         cweight,
                         cfg,
                         cbg,
