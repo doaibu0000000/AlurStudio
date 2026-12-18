@@ -19,6 +19,7 @@ use crate::app::rgb;
 use crate::cleartype_text::{ClearTypeTextCache, CtWeight};
 
 use super::media_import;
+use super::template_thumbs::paint_template_raster_thumbnail;
 use super::text_yours_ui::{
     fit_label_ellipsis, fit_label_middle_ellipsis, paint_catalog_card_overlay_controls_styled,
     paint_empty_search_reset_cta, paint_favorites_empty_with_cta, paint_left_tree_scrollbar,
@@ -1161,7 +1162,8 @@ pub(super) fn paint_template_card_grid(
                 preview_clicked = Some(spec.id.to_owned());
             }
 
-            paint_template_thumbnail(ui.painter(), thumb_r, spec);
+            paint_template_raster_thumbnail(ui, thumb_r, spec, uv);
+            paint_template_poster_text_and_badges(ui.painter(), thumb_r, spec);
 
             let is_selected = selected_id == Some(spec.id);
             let is_saved = state.is_template_saved(spec.id);
@@ -1289,89 +1291,45 @@ pub(super) fn paint_template_card_grid(
     preview_clicked
 }
 
-/// Paints stylized CapCut 10.0 portrait template poster artwork + `Featured` pill badge.
-fn paint_template_thumbnail(painter: &egui::Painter, rect: Rect, spec: &TemplateItemSpec) {
-    let [br, bg_c, bb] = spec.bg_rgb;
-    let [ar, ag, ab] = spec.accent_rgb;
-    let base = Color32::from_rgb(br, bg_c, bb);
-    let accent = Color32::from_rgb(ar, ag, ab);
-    painter.rect_filled(rect, CornerRadius::same(8), base);
-
+/// Paints portrait poster typography and `Featured` pill overlay on top of the rasterized
+/// CapCut 10.0 `Templates` thumbnail.
+fn paint_template_poster_text_and_badges(
+    painter: &egui::Painter,
+    rect: Rect,
+    spec: &TemplateItemSpec,
+) {
     let c = rect.center();
-    let w = rect.width();
-    let h = rect.height();
+    let [ar, ag, ab] = spec.accent_rgb;
+    let accent = Color32::from_rgb(ar, ag, ab);
 
-    match spec.style {
-        TemplateVisualStyle::PolaroidCollage => {
-            for (dx, dy, bw, bh) in [
-                (-0.22, -0.18, 0.36, 0.32),
-                (0.14, -0.10, 0.36, 0.32),
-                (-0.14, 0.14, 0.38, 0.32),
-            ] {
-                let frame = Rect::from_center_size(
-                    Pos2::new(c.x + w * dx, c.y + h * dy),
-                    Vec2::new(w * bw, h * bh),
-                );
-                painter.rect_filled(frame, CornerRadius::same(3), Color32::from_rgb(238, 236, 230));
-                painter.rect_filled(
-                    frame.shrink(3.5),
-                    CornerRadius::same(2),
-                    Color32::from_rgba_unmultiplied(ar, ag, ab, 175),
-                );
-            }
-        }
-        TemplateVisualStyle::SeedanceMotion | TemplateVisualStyle::VelocitySync => {
-            painter.circle_filled(
-                c,
-                w * 0.28,
-                Color32::from_rgba_unmultiplied(ar, ag, ab, 95),
+    if matches!(spec.style, TemplateVisualStyle::TransitSplitThree) {
+        let strip_h = rect.height() / 3.0;
+        for (i, word) in ["ONE", "TWO", "THREE"].iter().enumerate() {
+            let cy = rect.min.y + strip_h * (i as f32 + 0.56);
+            painter.text(
+                Pos2::new(c.x + 1.0, cy + 1.0),
+                Align2::CENTER_CENTER,
+                *word,
+                FontId::new(13.5, FontFamily::Proportional),
+                Color32::from_rgba_unmultiplied(10, 12, 16, 175),
             );
-            painter.circle_stroke(c, w * 0.34, Stroke::new(1.8, accent));
-            painter.line_segment(
-                [Pos2::new(rect.min.x + 10.0, c.y), Pos2::new(rect.max.x - 10.0, c.y)],
-                Stroke::new(2.0, accent),
+            painter.text(
+                Pos2::new(c.x, cy),
+                Align2::CENTER_CENTER,
+                *word,
+                FontId::new(13.5, FontFamily::Proportional),
+                Color32::WHITE,
             );
         }
-        TemplateVisualStyle::EpicTransition | TemplateVisualStyle::UrbanBeat => {
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(c.x, c.y - h * 0.12), Vec2::new(w * 0.72, h * 0.42)),
-                CornerRadius::same(4),
-                Color32::from_rgba_unmultiplied(ar, ag, ab, 110),
-            );
-            painter.rect_stroke(
-                rect.shrink(6.0),
-                CornerRadius::same(5),
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(ar, ag, ab, 150)),
-                StrokeKind::Inside,
-            );
-        }
-        _ => {
-            painter.circle_filled(
-                Pos2::new(c.x, c.y - h * 0.08),
-                w * 0.25,
-                Color32::from_rgba_unmultiplied(ar, ag, ab, 130),
-            );
-            painter.rect_filled(
-                Rect::from_min_max(Pos2::new(rect.min.x, c.y + h * 0.18), rect.max),
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 8,
-                    se: 8,
-                },
-                Color32::from_rgba_unmultiplied(10, 12, 16, 110),
-            );
-        }
+    } else if !matches!(spec.style, TemplateVisualStyle::SplitHipHopCats) {
+        painter.text(
+            Pos2::new(c.x, rect.max.y - 34.0),
+            Align2::CENTER_CENTER,
+            spec.overlay_text,
+            FontId::new(10.5, FontFamily::Proportional),
+            accent,
+        );
     }
-
-    // Center-bottom stylized template overlay headline matching `f_003.png`.
-    painter.text(
-        Pos2::new(c.x, rect.max.y - 34.0),
-        Align2::CENTER_CENTER,
-        spec.overlay_text,
-        FontId::new(10.5, FontFamily::Proportional),
-        accent,
-    );
 
     if spec.featured {
         let badge_x = if spec.pro { rect.min.x + 21.0 } else { rect.min.x + 6.0 };

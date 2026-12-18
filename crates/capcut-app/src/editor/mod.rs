@@ -57,6 +57,7 @@ mod playback;
 mod player;
 mod sticker_raster;
 mod stickers_panel_ui;
+mod template_thumbs;
 mod templates_panel_ui;
 mod text_ai_avatar_ui;
 mod text_animation_ui;
