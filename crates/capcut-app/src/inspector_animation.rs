@@ -570,6 +570,7 @@ pub fn render_animation_inspector_tab(
     let grid_scroll_id = egui::Id::NULL.with("ed_anim_grid_scroll_y");
     let sel_id = egui::Id::NULL.with("ed_anim_selected_idx");
     let fav_id = egui::Id::NULL.with("ed_anim_favorites");
+    let search_id = egui::Id::NULL.with("ed_anim_search_query");
 
     let mut active_sub = ui.ctx().data(|d| d.get_temp::<usize>(sub_id)).unwrap_or(0);
     let mut active_cat = ui.ctx().data(|d| d.get_temp::<usize>(cat_id)).unwrap_or(0); // 0 = ★
@@ -577,6 +578,7 @@ pub fn render_animation_inspector_tab(
     let mut grid_scroll_y = ui.ctx().data(|d| d.get_temp::<f32>(grid_scroll_id)).unwrap_or(0.0);
     let mut selected_idx = ui.ctx().data(|d| d.get_temp::<(usize, usize)>(sel_id)).unwrap_or((1, 0));
     let mut favorites = ui.ctx().data(|d| d.get_temp::<Vec<(usize, usize)>>(fav_id)).unwrap_or_default();
+    let mut search_query = ui.ctx().data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
 
     let left_x = (body_rect.min.x + 12.0).round();
     let right_x = (body_rect.max.x - 12.0).round();
@@ -651,15 +653,60 @@ pub fn render_animation_inspector_tab(
         uv,
         Color32::from_rgb(0x78, 0x78, 0x7E),
     );
-    cleartype_text.paint_left_center_w(
-        ui,
-        Pos2::new((s_rect.min.x + 26.0).round(), s_rect.center().y.round()),
-        "People are searching Rock Vertically",
-        10.5,
-        CtWeight::Regular,
-        Color32::from_rgb(0x7E, 0x7E, 0x84),
-        s_bg,
+    let has_query = !search_query.is_empty();
+    let clear_reserve = if has_query { 22.0 } else { 6.0 };
+    let input_rect = Rect::from_min_max(
+        Pos2::new((s_rect.min.x + 25.0).round(), s_rect.min.y + 2.0),
+        Pos2::new((s_rect.max.x - clear_reserve).round(), s_rect.max.y - 2.0),
     );
+    let prev_query = search_query.clone();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(input_rect), |ui| {
+        ui.centered_and_justified(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut search_query)
+                    .id(egui::Id::NULL.with("ed_anim_search_edit"))
+                    .frame(egui::Frame::NONE)
+                    .font(egui::FontId::proportional(10.5))
+                    .text_color(Color32::from_rgb(0xEA, 0xEC, 0xF0))
+                    .hint_text(
+                        egui::RichText::new("People are searching Rock Vertically")
+                            .color(Color32::from_rgb(0x7E, 0x7E, 0x84))
+                            .size(10.5),
+                    ),
+            );
+        });
+    });
+    if has_query {
+        let clear_r = Rect::from_center_size(
+            Pos2::new(s_rect.max.x - 11.0, s_rect.center().y),
+            Vec2::splat(14.0),
+        );
+        let clear_resp = ui.interact(clear_r, egui::Id::NULL.with("ed_anim_search_clear"), Sense::click());
+        if clear_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let xc = clear_r.center();
+        let stroke = Stroke::new(
+            1.2,
+            if clear_resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0x9A, 0x9A, 0xA2)
+            },
+        );
+        ui.painter().line_segment([xc + Vec2::new(-3.0, -3.0), xc + Vec2::new(3.0, 3.0)], stroke);
+        ui.painter().line_segment([xc + Vec2::new(3.0, -3.0), xc + Vec2::new(-3.0, 3.0)], stroke);
+        if clear_resp.clicked() {
+            search_query.clear();
+        }
+    }
+    if search_query != prev_query {
+        grid_scroll_y = 0.0;
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(search_id, search_query.clone());
+            d.insert_temp(grid_scroll_id, 0.0_f32);
+        });
+    }
     y += 40.0;
 
     // 3. `1px` `#373737` divider.
@@ -776,7 +823,7 @@ pub fn render_animation_inspector_tab(
         return;
     }
 
-    let entries: Vec<(usize, usize)> = match active_cat {
+    let mut entries: Vec<(usize, usize)> = match active_cat {
         0 => favorites.clone(),
         3 => (0..ANIM_LIGHT_CARDS.len()).map(|i| (5, i)).collect(),
         4 => (0..ANIM_GLITCH_CARDS.len()).map(|i| (6, i)).collect(),
@@ -795,12 +842,27 @@ pub fn render_animation_inspector_tab(
         }
         _ => Vec::new(),
     };
+    let query_needle = search_query.trim().to_ascii_lowercase();
+    if !query_needle.is_empty() {
+        entries.retain(|&(cat_key, card_idx)| {
+            let item = match cat_key {
+                2 => &ANIM_IN_BASIC_CARDS[card_idx],
+                3 => &ANIM_OUT_CARDS[card_idx],
+                4 => &ANIM_COMBO_CARDS[card_idx],
+                5 => &ANIM_LIGHT_CARDS[card_idx],
+                6 => &ANIM_GLITCH_CARDS[card_idx],
+                7 => &ANIM_MASK_CARDS[card_idx],
+                _ => &ANIM_IN_TRENDING_CARDS[card_idx],
+            };
+            item.tone != 0 && item.label.to_ascii_lowercase().contains(&query_needle)
+        });
+    }
 
     if entries.is_empty() {
         cleartype_text.paint_center_w(
             ui,
             Pos2::new(body_rect.center().x.round(), (grid_rect.min.y + 42.0).round()),
-            "No animations loaded",
+            if query_needle.is_empty() { "No animations loaded" } else { "No animations found" },
             11.0,
             CtWeight::Regular,
             Color32::from_rgb(0x7E, 0x7E, 0x84),
