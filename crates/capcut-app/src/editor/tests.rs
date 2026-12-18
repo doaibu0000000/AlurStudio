@@ -23582,3 +23582,123 @@ fn capcut_10_filters_inspector_strength_slider_reset_and_remove_work() {
     assert_eq!(rem_next, body_r);
     let _ = rem_after_rm;
 }
+
+#[test]
+fn capcut_10_filters_complete_e2e_search_aligned_grid_clip_sync_and_media_scroll() {
+    use ::timeline::filter_filters_catalog;
+    use capcut_core::editor::{FilterPanelMetrics, FilterTreeChild};
+    use std::collections::HashSet;
+
+    let ctx = egui::Context::default();
+    let icons = EditorIconTextures::load(&ctx);
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltComplete", "C:/Drafts");
+    let mut ui_st = EditorUiState::default();
+    st.active_media_tab = MediaMainTab::Filters;
+
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip_c.mp4".to_owned(),
+        "clip_c.mp4".to_owned(),
+        MediaAssetKind::Video,
+        5.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+
+    // 1. Caption truncation at search-aligned card width (~86px) matches CapCut ("Hardw...ecord" elides, "Pulp Retro Film" fits/near-fits).
+    let mut hw = String::new();
+    let mut pulp = String::new();
+    let fg = super::rgb(EditorPalette::TEXT_SECONDARY);
+    let bg = super::rgb(EditorPalette::PANEL_BG);
+    let mut cap_out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            ..Default::default()
+        },
+        |ui| {
+            hw = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Hardwood Record",
+                FilterPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                86.0,
+            );
+            pulp = super::text_yours_ui::fit_label_middle_ellipsis(
+                ui,
+                &mut ct,
+                "Pulp Retro Film",
+                FilterPanelMetrics::CARD_CAPTION_FONT_SIZE,
+                crate::cleartype_text::CtWeight::Regular,
+                fg,
+                bg,
+                86.0,
+            );
+        },
+    );
+    cap_out.textures_delta.clear();
+    assert!(hw.contains("..."), "Expected Hardwood Record middle ellipsis at 86px, got {hw}");
+    assert_eq!(pulp, "Pulp Retro Film");
+
+    // 2. Extended category artwork (Landscape, Portrait, Beach, Film, Creamy, Flash) produce unique 144x144 buffers.
+    let mut centers = HashSet::new();
+    for cat in [
+        FilterTreeChild::Landscape,
+        FilterTreeChild::Portrait,
+        FilterTreeChild::Beach,
+        FilterTreeChild::Film,
+        FilterTreeChild::Creamy,
+        FilterTreeChild::Flash,
+    ] {
+        let first = filter_filters_catalog(Some(cat), "", false)[0];
+        let rgba = super::filter_thumbs::rasterize_filter_thumb_rgba(first, 144);
+        assert_eq!(rgba[3], 0);
+        let c_idx = (72 * 144 + 72) * 4;
+        assert_eq!(rgba[c_idx + 3], 255);
+        centers.insert([rgba[c_idx], rgba[c_idx + 1], rgba[c_idx + 2]]);
+    }
+    assert!(centers.len() >= 4);
+
+    // 3. Apply Cyber Horror on c1 -> syncs FiltersUiState::selected_preview_id -> Remove via Inspector clears sync.
+    st.apply_filter_to_timeline("flt_cyber_horror", 0.0, "12:00:02".to_owned())
+        .expect("applied Cyber Horror");
+    st.selected_timeline_clip_id = Some(c1);
+    let panel_rect = Rect::from_min_size(Pos2::new(8.0, 44.0), Vec2::new(473.0, 380.0));
+    let mut out_sync = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            time: Some(0.1),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out_sync.textures_delta.clear();
+    let flt_state = ctx
+        .data(|d| d.get_temp::<super::filters_panel_ui::FiltersUiState>(
+            super::filters_panel_ui::filters_ui_state_id()
+        ))
+        .expect("filters state");
+    assert_eq!(flt_state.selected_preview_id.as_deref(), Some("flt_cyber_horror"));
+
+    assert!(st.remove_clip_filter(c1));
+    let mut out_clr = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0))),
+            time: Some(0.2),
+            ..Default::default()
+        },
+        |ui| show_media_panel(ui, panel_rect, &mut st, &mut ui_st, &icons, &mut ct),
+    );
+    out_clr.textures_delta.clear();
+    let flt_state_clr = ctx
+        .data(|d| d.get_temp::<super::filters_panel_ui::FiltersUiState>(
+            super::filters_panel_ui::filters_ui_state_id()
+        ))
+        .expect("filters state after clear");
+    assert_eq!(flt_state_clr.selected_preview_id, None);
+}

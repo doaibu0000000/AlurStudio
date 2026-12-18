@@ -1965,13 +1965,13 @@ pub(super) fn paint_panel_search_box(
     uv: Rect,
     id_salt: &'static str,
 ) {
-    // CapCut 10.0 catalog search input: #1B1B1E dark fill, 1px #303034 border, crisp icon & placeholder.
-    let search_bg = Color32::from_rgb(0x1B, 0x1B, 0x1E);
+    // CapCut 10.0 catalog search input: #1D1D20 dark fill, 1px #323236 border, crisp icon & placeholder.
+    let search_bg = Color32::from_rgb(0x1D, 0x1D, 0x20);
     ui.painter().rect(
         search_r,
         CornerRadius::same(4),
         search_bg,
-        Stroke::new(1.0, Color32::from_rgb(0x30, 0x30, 0x34)),
+        Stroke::new(1.0, Color32::from_rgb(0x32, 0x32, 0x36)),
         StrokeKind::Inside,
     );
     ui.painter().image(
