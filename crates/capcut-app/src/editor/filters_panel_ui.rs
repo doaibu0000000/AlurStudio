@@ -776,15 +776,7 @@ pub(super) fn paint_filter_card_grid(
         }
     });
 
-    if max_scroll > 0.0 && (ui.rect_contains_pointer(body_r) || *scroll_y > 0.5) {
-        let track_h = (body_r.height() - 12.0).max(20.0);
-        let thumb_h = (track_h * (body_r.height() / total_h)).max(20.0);
-        let ratio = (*scroll_y / max_scroll).clamp(0.0, 1.0);
-        let ty = body_r.min.y + 6.0 + (track_h - thumb_h) * ratio;
-        let sb = Rect::from_min_size(Pos2::new(body_r.max.x + 4.0, ty), Vec2::new(3.0, thumb_h));
-        ui.painter()
-            .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
-    }
+    paint_filters_grid_scrollbar(ui, body_r, total_h, max_scroll, *scroll_y);
 
     if let Some(spec) = toggle_fav {
         state.toggle_favorite_filter(spec.id);
@@ -803,6 +795,25 @@ pub(super) fn paint_filter_card_grid(
     }
 
     preview_clicked
+}
+
+fn paint_filters_grid_scrollbar(
+    ui: &egui::Ui,
+    body_r: Rect,
+    total_h: f32,
+    max_scroll: f32,
+    scroll_y: f32,
+) {
+    if max_scroll <= 0.0 || (!ui.rect_contains_pointer(body_r) && scroll_y <= 0.5) {
+        return;
+    }
+    let track_h = (body_r.height() - 12.0).max(20.0);
+    let thumb_h = (track_h * (body_r.height() / total_h)).max(20.0);
+    let ratio = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let ty = body_r.min.y + 6.0 + (track_h - thumb_h) * ratio;
+    let sb = Rect::from_min_size(Pos2::new(body_r.max.x + 4.0, ty), Vec2::new(3.0, thumb_h));
+    ui.painter()
+        .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
 }
 
 /// Renders live color-grade tint/vignette/contrast wash and `FLT` pill on the Player

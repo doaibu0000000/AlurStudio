@@ -867,35 +867,30 @@ fn paint_color_grade_scene(
     bg_rgb: [u8; 3],
     tint_rgb: [u8; 3],
 ) {
-    c.fill_bilinear_gradient(tint_rgb, bg_rgb, bg_rgb, tint_rgb);
     match grade {
         FilterColorGradeKind::Monochrome | FilterColorGradeKind::DigitalNoir => {
-            c.fill_norm_rect(0.5, 0.0, 1.0, 1.0, [28, 30, 34], 0.72);
-            c.blend_rotated_ellipse(0.50, 0.84, 0.34, 0.30, 0.08, 0.05, [22, 24, 28], 0.95);
-            c.blend_ellipse(0.48, 0.38, 0.16, 0.20, 0.06, [212, 214, 220], 0.92);
+            paint_monochrome_portrait_scene(c, bg_rgb, tint_rgb);
         }
         FilterColorGradeKind::NightNeon => {
-            for (bx, bw, bh) in [(0.16, 0.18, 0.56), (0.42, 0.20, 0.72), (0.70, 0.18, 0.50)] {
-                c.fill_norm_rect(bx, 1.0 - bh, bx + bw, 1.0, [14, 18, 26], 0.95);
-            }
-            c.blend_segment(0.08, 0.54, 0.92, 0.54, 0.022, tint_rgb, 0.90);
-            c.blend_radial_glow(0.50, 0.54, 0.38, tint_rgb, 0.52);
+            paint_night_neon_street_scene(c, bg_rgb, tint_rgb);
         }
         FilterColorGradeKind::WarmSun | FilterColorGradeKind::WarmCream => {
-            c.blend_radial_glow(0.30, 0.26, 0.52, [252, 236, 198], 0.76);
-            c.fill_norm_rect(0.0, 0.64, 1.0, 1.0, [74, 52, 38], 0.56);
-            c.blend_ellipse(0.52, 0.54, 0.18, 0.22, 0.08, [228, 196, 174], 0.82);
+            paint_creamy_soft_scene(c, bg_rgb, tint_rgb);
         }
         FilterColorGradeKind::Early2000s | FilterColorGradeKind::FlashStudio => {
-            c.blend_radial_glow(0.46, 0.36, 0.48, [252, 240, 248], 0.70);
-            c.blend_ellipse(0.50, 0.78, 0.30, 0.30, 0.06, [34, 34, 42], 0.88);
-            c.blend_ellipse(0.50, 0.40, 0.15, 0.19, 0.05, [238, 208, 196], 0.95);
+            paint_flash_portrait_scene(c, bg_rgb, tint_rgb);
         }
-        _ => {
-            c.blend_radial_glow(0.48, 0.34, 0.48, tint_rgb, 0.50);
-            c.fill_norm_rect(0.0, 0.68, 1.0, 1.0, bg_rgb, 0.42);
-            c.blend_ellipse(0.50, 0.82, 0.32, 0.28, 0.05, [28, 32, 38], 0.85);
-            c.blend_ellipse(0.50, 0.42, 0.15, 0.19, 0.05, [218, 188, 172], 0.92);
+        FilterColorGradeKind::TealFilm | FilterColorGradeKind::CoolMint => {
+            paint_portrait_editorial_scene(c, bg_rgb, tint_rgb);
+        }
+        FilterColorGradeKind::VintageGrain | FilterColorGradeKind::RetroCcd => {
+            paint_retro_film_cafe_scene(c, bg_rgb, tint_rgb);
+        }
+        FilterColorGradeKind::LowKeyStark => {
+            paint_film_halation_scene(c, bg_rgb, tint_rgb);
+        }
+        FilterColorGradeKind::VibrantPop => {
+            paint_beach_coastal_scene(c, bg_rgb, tint_rgb);
         }
     }
 }
