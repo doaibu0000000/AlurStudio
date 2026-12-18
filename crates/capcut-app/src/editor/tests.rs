@@ -23021,7 +23021,11 @@ fn capcut_10_filters_tree_accents_plain_new_and_bottom_fade_render_cleanly() {
         collect_shapes(&cs.shape, &mut rects, &mut polys);
     }
 
-    assert!(polys >= 2, "Expected Christmas tree triangle polygons, got {polys}");
+    assert!(polys >= 3, "Expected 3-tier Christmas tree triangle polygons, got {polys}");
+    assert!(
+        rects.iter().any(|r| r.fill == Color32::from_rgb(104, 44, 126)),
+        "Expected purple New Year firework tile beside New Year label"
+    );
     let legacy_new_pill = Color32::from_rgb(0, 196, 224);
     assert!(
         !rects.iter().any(|r| r.fill == legacy_new_pill),
