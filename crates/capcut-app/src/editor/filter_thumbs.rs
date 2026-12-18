@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureHandle, TextureOptions};
 use timeline::{FilterColorGradeKind, FilterItemSpec, FilterThumbScene};
 
-const THUMB_SIZE: usize = 96;
+const THUMB_SIZE: usize = 144;
 
 #[derive(Clone, Default)]
 struct FilterThumbCache {
@@ -17,7 +17,7 @@ fn cache_id() -> egui::Id {
     egui::Id::NULL.with("ed_filter_thumb_cache")
 }
 
-/// Renders the cached 96x96 RGBA raster thumbnail for a `FilterItemSpec` inside `rect`.
+/// Renders the cached 144x144 RGBA raster thumbnail for a `FilterItemSpec` inside `rect`.
 pub(super) fn paint_filter_raster_thumbnail(
     ui: &egui::Ui,
     rect: Rect,
@@ -70,8 +70,12 @@ pub(super) fn rasterize_filter_thumb_rgba(spec: &FilterItemSpec, size: usize) ->
             paint_color_grade_scene(&mut canvas, spec.grade, spec.bg_rgb, spec.tint_rgb);
         }
     }
-    canvas.apply_bottom_vignette(0.26);
-    canvas.apply_rounded_corners(size as f32 * 0.082);
+    canvas.apply_bottom_vignette(0.24);
+    canvas.apply_subtle_film_grain(match spec.grade {
+        FilterColorGradeKind::VintageGrain | FilterColorGradeKind::RetroCcd => 5,
+        _ => 2,
+    });
+    canvas.apply_rounded_corners(size as f32 * 0.072);
     canvas.rgba
 }
 
@@ -85,6 +89,120 @@ impl PixelCanvas {
         Self {
             size,
             rgba: vec![0; size * size * 4],
+        }
+    }
+
+    fn fill_bilinear_gradient(
+        &mut self,
+        tl: [u8; 3],
+        tr: [u8; 3],
+        bl: [u8; 3],
+        br: [u8; 3],
+    ) {
+        let denom = (self.size.saturating_sub(1)).max(1) as f32;
+        for y in 0..self.size {
+            let ty = y as f32 / denom;
+            let lr = lerp_u8(tl[0], bl[0], ty);
+            let lg = lerp_u8(tl[1], bl[1], ty);
+            let lb = lerp_u8(tl[2], bl[2], ty);
+            let rr = lerp_u8(tr[0], br[0], ty);
+            let rg = lerp_u8(tr[1], br[1], ty);
+            let rb = lerp_u8(tr[2], br[2], ty);
+            for x in 0..self.size {
+                let tx = x as f32 / denom;
+                let idx = (y * self.size + x) * 4;
+                self.rgba[idx] = lerp_u8(lr, rr, tx);
+                self.rgba[idx + 1] = lerp_u8(lg, rg, tx);
+                self.rgba[idx + 2] = lerp_u8(lb, rb, tx);
+                self.rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    fn blend_radial_glow(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        col: [u8; 3],
+        peak_alpha: f32,
+    ) {
+        let s = self.size as f32;
+        let x0 = ((cx - radius) * s).floor().max(0.0) as usize;
+        let x1 = ((cx + radius) * s).ceil().min(s - 1.0) as usize;
+        let y0 = ((cy - radius) * s).floor().max(0.0) as usize;
+        let y1 = ((cy + radius) * s).ceil().min(s - 1.0) as usize;
+        let r = radius.max(0.001);
+        for y in y0..=y1 {
+            let py = (y as f32 + 0.5) / s;
+            for x in x0..=x1 {
+                let px = (x as f32 + 0.5) / s;
+                let d = ((px - cx).hypot(py - cy) / r).clamp(0.0, 1.0);
+                if d < 1.0 {
+                    let falloff = (1.0 - d * d) * (1.0 - d);
+                    self.blend_pixel(x, y, col, falloff * peak_alpha);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blend_rotated_ellipse(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        rx: f32,
+        ry: f32,
+        angle_rad: f32,
+        edge_soft: f32,
+        col: [u8; 3],
+        alpha: f32,
+    ) {
+        let s = self.size as f32;
+        let bound = rx.max(ry) + edge_soft.max(0.02) + 0.02;
+        let x0 = ((cx - bound) * s).floor().max(0.0) as usize;
+        let x1 = ((cx + bound) * s).ceil().min(s - 1.0) as usize;
+        let y0 = ((cy - bound) * s).floor().max(0.0) as usize;
+        let y1 = ((cy + bound) * s).ceil().min(s - 1.0) as usize;
+        let (sin_a, cos_a) = angle_rad.sin_cos();
+        let inv_rx = 1.0 / rx.max(0.001);
+        let inv_ry = 1.0 / ry.max(0.001);
+        for y in y0..=y1 {
+            let dy = (y as f32 + 0.5) / s - cy;
+            for x in x0..=x1 {
+                let dx = (x as f32 + 0.5) / s - cx;
+                let nx = (dx * cos_a + dy * sin_a) * inv_rx;
+                let ny = (-dx * sin_a + dy * cos_a) * inv_ry;
+                let d = (nx * nx + ny * ny).sqrt();
+                if d <= 1.0 + edge_soft {
+                    let cov = if edge_soft <= 0.001 {
+                        if d <= 1.0 { 1.0 } else { 0.0 }
+                    } else {
+                        ((1.0 + edge_soft - d) / (2.0 * edge_soft)).clamp(0.0, 1.0)
+                    };
+                    self.blend_pixel(x, y, col, cov * alpha);
+                }
+            }
+        }
+    }
+
+    fn apply_subtle_film_grain(&mut self, amplitude: i16) {
+        if amplitude <= 0 {
+            return;
+        }
+        let span = amplitude * 2 + 1;
+        for y in 0..self.size {
+            for x in 0..self.size {
+                let h = ((x as u32).wrapping_mul(374_761_393))
+                    ^ ((y as u32).wrapping_mul(668_265_263))
+                    ^ 0x9E37_79B9;
+                let mixed = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+                let delta = ((mixed >> 24) as i16 % span) - amplitude;
+                let idx = (y * self.size + x) * 4;
+                self.rgba[idx] = (i16::from(self.rgba[idx]) + delta).clamp(0, 255) as u8;
+                self.rgba[idx + 1] = (i16::from(self.rgba[idx + 1]) + delta).clamp(0, 255) as u8;
+                self.rgba[idx + 2] = (i16::from(self.rgba[idx + 2]) + delta).clamp(0, 255) as u8;
+            }
         }
     }
 
@@ -400,11 +518,11 @@ fn paint_color_grade_scene(
     bg_rgb: [u8; 3],
     tint_rgb: [u8; 3],
 ) {
-    c.fill_vertical_gradient(tint_rgb, bg_rgb);
+    c.fill_bilinear_gradient(tint_rgb, bg_rgb, bg_rgb, tint_rgb);
     match grade {
         FilterColorGradeKind::Monochrome | FilterColorGradeKind::DigitalNoir => {
             c.fill_norm_rect(0.5, 0.0, 1.0, 1.0, [28, 30, 34], 0.72);
-            c.blend_ellipse(0.50, 0.84, 0.34, 0.30, 0.05, [22, 24, 28], 0.95);
+            c.blend_rotated_ellipse(0.50, 0.84, 0.34, 0.30, 0.08, 0.05, [22, 24, 28], 0.95);
             c.blend_ellipse(0.48, 0.38, 0.16, 0.20, 0.06, [212, 214, 220], 0.92);
         }
         FilterColorGradeKind::NightNeon => {
@@ -412,20 +530,20 @@ fn paint_color_grade_scene(
                 c.fill_norm_rect(bx, 1.0 - bh, bx + bw, 1.0, [14, 18, 26], 0.95);
             }
             c.blend_segment(0.08, 0.54, 0.92, 0.54, 0.022, tint_rgb, 0.90);
-            c.blend_ellipse(0.50, 0.78, 0.36, 0.10, 0.25, tint_rgb, 0.48);
+            c.blend_radial_glow(0.50, 0.54, 0.38, tint_rgb, 0.52);
         }
         FilterColorGradeKind::WarmSun | FilterColorGradeKind::WarmCream => {
-            c.blend_ellipse(0.32, 0.28, 0.32, 0.32, 0.35, [252, 236, 198], 0.72);
+            c.blend_radial_glow(0.30, 0.26, 0.52, [252, 236, 198], 0.76);
             c.fill_norm_rect(0.0, 0.64, 1.0, 1.0, [74, 52, 38], 0.56);
             c.blend_ellipse(0.52, 0.54, 0.18, 0.22, 0.08, [228, 196, 174], 0.82);
         }
         FilterColorGradeKind::Early2000s | FilterColorGradeKind::FlashStudio => {
-            c.blend_ellipse(0.46, 0.36, 0.36, 0.36, 0.35, [252, 240, 248], 0.62);
+            c.blend_radial_glow(0.46, 0.36, 0.48, [252, 240, 248], 0.70);
             c.blend_ellipse(0.50, 0.78, 0.30, 0.30, 0.06, [34, 34, 42], 0.88);
             c.blend_ellipse(0.50, 0.40, 0.15, 0.19, 0.05, [238, 208, 196], 0.95);
         }
         _ => {
-            c.blend_ellipse(0.48, 0.34, 0.36, 0.34, 0.32, tint_rgb, 0.45);
+            c.blend_radial_glow(0.48, 0.34, 0.48, tint_rgb, 0.50);
             c.fill_norm_rect(0.0, 0.68, 1.0, 1.0, bg_rgb, 0.42);
             c.blend_ellipse(0.50, 0.82, 0.32, 0.28, 0.05, [28, 32, 38], 0.85);
             c.blend_ellipse(0.50, 0.42, 0.15, 0.19, 0.05, [218, 188, 172], 0.92);
