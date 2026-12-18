@@ -253,5 +253,9 @@ mod tests {
         assert_eq!(AiAvatarPanelMetrics::CARD_THUMB_W, 144);
         assert_eq!(AiAvatarPanelMetrics::CARD_THUMB_H, 208);
         assert!((AiAvatarPanelMetrics::FOOTER_CTA_WIDTH - 78.0).abs() < 0.01);
+        assert!((TextAnimationPanelMetrics::CARD_HEIGHT_RATIO - 0.96).abs() < 0.01);
+        assert_eq!(TextAnimationPanelMetrics::CARD_CORNER_RADIUS, 8);
+        assert_eq!(TextAnimationPanelMetrics::CARD_THUMB_W, 128);
+        assert_eq!(TextAnimationPanelMetrics::CARD_THUMB_H, 124);
     }
 }

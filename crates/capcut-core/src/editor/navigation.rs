@@ -2141,3 +2141,21 @@ impl AiAvatarPanelMetrics {
     pub const FOOTER_CTA_WIDTH: f32 = 78.0;
     pub const FOOTER_CTA_HEIGHT: f32 = 26.0;
 }
+
+/// CapCut 10.0 `Animation` (`In | Out | Loop`) panel layout & 4-column square card metrics.
+pub struct TextAnimationPanelMetrics;
+
+impl TextAnimationPanelMetrics {
+    pub const SUBTAB_HEIGHT: f32 = 24.0;
+    pub const SEARCH_BOX_HEIGHT: f32 = 26.0;
+    pub const FILTER_PILL_HEIGHT: f32 = 24.0;
+    pub const FILTER_PILL_GAP: f32 = 8.0;
+    pub const CARD_GAP: f32 = 8.0;
+    pub const CARD_ROW_GAP: f32 = 6.0;
+    pub const CARD_HEIGHT_RATIO: f32 = 0.96;
+    pub const CARD_CORNER_RADIUS: u8 = 8;
+    pub const CARD_CAPTION_FONT_SIZE: f32 = 10.5;
+    pub const CARD_THUMB_W: usize = 128;
+    pub const CARD_THUMB_H: usize = 124;
+    pub const BADGE_CIRCLE_SIZE: f32 = 15.0;
+}
