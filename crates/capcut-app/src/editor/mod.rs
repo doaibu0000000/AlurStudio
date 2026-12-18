@@ -62,6 +62,7 @@ mod template_thumbs;
 mod templates_panel_ui;
 pub(crate) use templates_panel_ui::render_active_template_inspector_strip;
 mod text_ai_avatar_ui;
+mod text_animation_thumbs;
 mod text_animation_ui;
 mod text_bubble_ui;
 mod text_effects_ui;

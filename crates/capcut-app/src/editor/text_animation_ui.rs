@@ -686,11 +686,6 @@ fn paint_anim_card_chrome(
     star_r: Rect,
     dl_r: Rect,
 ) {
-    let bg = if hovered {
-        Color32::from_rgb(0x34, 0x34, 0x3A)
-    } else {
-        Color32::from_rgb(0x2B, 0x2B, 0x2F)
-    };
     let border = if selected {
         Stroke::new(2.0, rgb(EditorPalette::BRAND_CYAN))
     } else if hovered {
@@ -698,8 +693,16 @@ fn paint_anim_card_chrome(
     } else {
         Stroke::new(1.0, Color32::from_rgb(0x38, 0x38, 0x3C))
     };
-    ui.painter()
-        .rect(cr, CornerRadius::same(7), bg, border, StrokeKind::Inside);
+    super::text_animation_thumbs::paint_text_animation_raster_bg(
+        ui,
+        cr,
+        spec,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+    );
+    if hovered || selected {
+        ui.painter()
+            .rect(cr, CornerRadius::same(7), Color32::TRANSPARENT, border, StrokeKind::Inside);
+    }
 
     paint_text_animation_art(ui.painter(), cr, spec);
 
