@@ -112,6 +112,25 @@ mod tests {
         );
         assert_eq!(EffectsTreeChild::BodyImage.group(), EffectsTreeGroup::BodyEffects);
         assert!(EffectsTreeChild::VideoNewYear.category_accent_rgb().is_some());
+        assert_eq!(
+            EffectsTreeChild::VideoNewYear.category_accent(),
+            EffectsCategoryAccent::FireworksSuffix
+        );
+        assert_eq!(
+            EffectsTreeChild::VideoMagicCutout.category_accent(),
+            EffectsCategoryAccent::SparklePrefix
+        );
+        assert_eq!(
+            EffectsTreeChild::BodyPro.category_accent(),
+            EffectsCategoryAccent::ProGemSuffix
+        );
+        assert_eq!(EffectsTreeChild::VideoNew.category_accent(), EffectsCategoryAccent::None);
+        assert!(EffectsTreeChild::VideoNew.category_accent_rgb().is_none());
+        assert_eq!(EffectPanelMetrics::SEARCH_BOX_HEIGHT, 24.0);
+        assert_eq!(EffectPanelMetrics::TREE_FONT_SIZE, 11.5);
+        assert_eq!(EffectPanelMetrics::CARD_HEIGHT_RATIO, 1.05);
+        assert_eq!(EffectPanelMetrics::CARD_CORNER_RADIUS, 7);
+        assert_eq!(EffectPanelMetrics::CARD_CAPTION_FONT_SIZE, 12.0);
     }
 
     #[test]
