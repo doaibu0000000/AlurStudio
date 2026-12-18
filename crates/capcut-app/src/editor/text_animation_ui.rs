@@ -847,25 +847,84 @@ pub(super) fn paint_text_animation_art(
             return;
         }
         TextAnimationCardVisual::GlitchBlock => {
-            painter.text(center + Vec2::new(-2.0, -1.5), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), Color32::from_rgba_unmultiplied(210, 232, 248, 210));
+            let split_y = center.y - 0.5;
+            let top_clip = Rect::from_min_max(cr.min, Pos2::new(cr.max.x, split_y));
+            let bot_clip = Rect::from_min_max(Pos2::new(cr.min.x, split_y + 1.5), cr.max);
+            painter.with_clip_rect(top_clip).text(
+                center + Vec2::new(-2.0, 0.0),
+                egui::Align2::CENTER_CENTER,
+                "ABC 123",
+                font.clone(),
+                Color32::WHITE,
+            );
+            painter.with_clip_rect(bot_clip).text(
+                center + Vec2::new(2.2, 0.4),
+                egui::Align2::CENTER_CENTER,
+                "ABC 123",
+                font,
+                Color32::from_rgba_unmultiplied(212, 236, 252, 224),
+            );
             painter.line_segment(
-                [Pos2::new(cr.min.x + 8.0, center.y), Pos2::new(cr.max.x - 8.0, center.y)],
-                Stroke::new(2.0, Color32::from_rgb(0x28, 0x29, 0x2E)),
+                [Pos2::new(cr.min.x + 8.0, split_y + 0.6), Pos2::new(cr.max.x - 8.0, split_y + 0.6)],
+                Stroke::new(1.5, Color32::from_rgb(0x28, 0x29, 0x2E)),
             );
             return;
         }
         TextAnimationCardVisual::GradualReveal => {
-            painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::from_rgb(0xEC, 0xEE, 0xF4));
+            let fade_clip = Rect::from_min_max(cr.min, Pos2::new(center.x - 1.5, cr.max.y));
+            let crisp_clip = Rect::from_min_max(Pos2::new(center.x - 1.5, cr.min.y), cr.max);
+            painter.with_clip_rect(fade_clip).text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "ABC123",
+                font.clone(),
+                Color32::from_rgba_unmultiplied(220, 224, 232, 165),
+            );
+            painter.with_clip_rect(crisp_clip).text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                "ABC123",
+                font,
+                Color32::from_rgb(0xF2, 0xF4, 0xF8),
+            );
             return;
         }
         TextAnimationCardVisual::FractureWave => {
-            painter.text(center + Vec2::new(1.0, 0.0), egui::Align2::CENTER_CENTER, "ABC123", font.clone(), soft);
+            painter.text(
+                center + Vec2::new(-2.4, -0.8),
+                egui::Align2::CENTER_CENTER,
+                "ABC123",
+                font.clone(),
+                Color32::from_rgba_unmultiplied(240, 244, 255, 78),
+            );
+            painter.text(
+                center + Vec2::new(2.0, 0.8),
+                egui::Align2::CENTER_CENTER,
+                "ABC123",
+                font.clone(),
+                Color32::from_rgba_unmultiplied(220, 228, 246, 68),
+            );
             painter.text(center, egui::Align2::CENTER_CENTER, "ABC123", font, Color32::WHITE);
             return;
         }
         TextAnimationCardVisual::CrossGlitter => {
-            paint_diamond_sparkle(painter, center + Vec2::new(-12.0, -6.0), 4.0, Color32::WHITE);
-            paint_diamond_sparkle(painter, center + Vec2::new(-5.0, 4.0), 2.8, Color32::from_rgb(220, 228, 244));
+            for (dx, dy, rad, alpha) in [
+                (-16.0, -9.0, 1.0, 245),
+                (-11.5, -6.5, 1.3, 255),
+                (-7.0, -3.5, 0.9, 230),
+                (-13.0, -2.0, 1.1, 220),
+                (-4.0, 1.5, 1.2, 235),
+                (-9.5, 3.0, 0.9, 210),
+                (1.5, 4.5, 1.0, 200),
+                (-14.5, 6.0, 0.8, 190),
+            ] {
+                painter.circle_filled(
+                    center + Vec2::new(dx, dy),
+                    rad,
+                    Color32::from_rgba_unmultiplied(244, 248, 255, alpha),
+                );
+            }
+            paint_diamond_sparkle(painter, center + Vec2::new(-11.5, -6.5), 2.1, Color32::WHITE);
             return;
         }
         _ => {}

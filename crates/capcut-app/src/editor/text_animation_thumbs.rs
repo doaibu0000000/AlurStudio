@@ -93,20 +93,20 @@ fn paint_thunder_smoke_bg(canvas: &mut PixelCanvas, accent: [u8; 3]) {
 /// Horizontal glitch shear bars + chromatic split matching CapCut `Glitch Block`.
 fn paint_glitch_block_bg(canvas: &mut PixelCanvas, accent: [u8; 3]) {
     paint_anim_dark_studio_base(canvas, accent);
-    for (y0, y1, col) in [
-        (0.24, 0.30, [92, 224, 248]),
-        (0.42, 0.46, [238, 242, 250]),
-        (0.56, 0.61, [242, 74, 138]),
+    for (x0, y0, x1, y1, col, alpha) in [
+        (0.14, 0.25, 0.84, 0.30, [92, 224, 248], 0.20),
+        (0.12, 0.43, 0.88, 0.47, [242, 246, 255], 0.30),
+        (0.16, 0.56, 0.86, 0.61, [242, 74, 138], 0.24),
     ] {
-        canvas.fill_norm_rect(0.14, y0, 0.86, y1, col, 0.22);
+        canvas.fill_norm_rect(x0, y0, x1, y1, col, alpha);
     }
     canvas.apply_rgb_edge_split(3, 0.45);
 }
 
 /// Left-to-right tonal veil matching CapCut `Gradual Reveal` (`Gradu...eveal`).
 fn paint_gradual_reveal_bg(canvas: &mut PixelCanvas) {
-    canvas.fill_bilinear_gradient([24, 25, 29], [50, 52, 58], [20, 21, 24], [38, 40, 46]);
-    canvas.blend_radial_glow(0.68, 0.44, 0.42, [216, 220, 230], 0.20);
+    canvas.fill_bilinear_gradient([22, 23, 27], [52, 54, 60], [18, 19, 23], [40, 42, 48]);
+    canvas.blend_radial_glow(0.66, 0.44, 0.44, [218, 224, 236], 0.22);
 }
 
 /// Diagonal light wave sweep across dark glass matching CapCut `Fracture Wave` (`Fract... Wave`).
@@ -117,23 +117,43 @@ fn paint_fracture_wave_bg(canvas: &mut PixelCanvas, accent: [u8; 3]) {
     canvas.blend_segment(0.18, 0.72, 0.82, 0.34, 0.015, [196, 212, 236], 0.22);
 }
 
-/// Fine white glitter particle burst matching CapCut `Cross Glitter`.
+/// Fine white glitter particle swarm matching CapCut `Cross Glitter`.
 fn paint_cross_glitter_bg(canvas: &mut PixelCanvas) {
-    canvas.fill_vertical_gradient([28, 29, 34], [21, 22, 26]);
-    canvas.blend_radial_glow(0.38, 0.42, 0.34, [238, 242, 252], 0.20);
-    for (x, y, r) in [
-        (0.24, 0.30, 0.014),
-        (0.32, 0.42, 0.018),
-        (0.42, 0.36, 0.012),
-        (0.36, 0.54, 0.016),
-        (0.48, 0.48, 0.014),
-        (0.28, 0.60, 0.011),
-        (0.56, 0.34, 0.012),
-        (0.66, 0.58, 0.014),
+    canvas.fill_vertical_gradient([29, 30, 35], [22, 23, 27]);
+    canvas.blend_radial_glow(0.32, 0.42, 0.34, [238, 242, 252], 0.20);
+    for (x, y, r, alpha) in [
+        (0.17, 0.25, 0.008, 0.90),
+        (0.21, 0.29, 0.010, 0.95),
+        (0.25, 0.27, 0.007, 0.85),
+        (0.29, 0.33, 0.009, 0.92),
+        (0.18, 0.36, 0.008, 0.80),
+        (0.24, 0.38, 0.011, 0.94),
+        (0.31, 0.40, 0.008, 0.88),
+        (0.36, 0.37, 0.009, 0.92),
+        (0.20, 0.44, 0.007, 0.78),
+        (0.27, 0.45, 0.010, 0.95),
+        (0.33, 0.47, 0.008, 0.90),
+        (0.39, 0.44, 0.010, 0.94),
+        (0.45, 0.42, 0.007, 0.86),
+        (0.23, 0.51, 0.009, 0.85),
+        (0.30, 0.52, 0.008, 0.92),
+        (0.36, 0.54, 0.011, 0.96),
+        (0.42, 0.51, 0.008, 0.88),
+        (0.48, 0.49, 0.009, 0.90),
+        (0.54, 0.46, 0.007, 0.78),
+        (0.27, 0.58, 0.008, 0.82),
+        (0.34, 0.59, 0.010, 0.92),
+        (0.40, 0.58, 0.008, 0.88),
+        (0.46, 0.56, 0.009, 0.90),
+        (0.52, 0.55, 0.008, 0.84),
+        (0.38, 0.64, 0.008, 0.76),
+        (0.44, 0.62, 0.010, 0.86),
+        (0.50, 0.61, 0.008, 0.82),
+        (0.57, 0.58, 0.009, 0.78),
     ] {
-        canvas.blend_ellipse(x, y, r, r, 0.12, [244, 248, 255], 0.88);
+        canvas.blend_ellipse(x, y, r, r, 0.10, [246, 249, 255], alpha);
     }
-    canvas.blend_segment(0.22, 0.36, 0.54, 0.64, 0.008, [232, 238, 250], 0.34);
+    canvas.blend_segment(0.18, 0.30, 0.56, 0.60, 0.007, [236, 242, 254], 0.28);
 }
 
 /// Crisp typewriter key-glow backdrop.
