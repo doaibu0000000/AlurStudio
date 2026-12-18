@@ -244,13 +244,14 @@ mod tests {
     fn ai_avatar_panel_tree_items_and_pro_badges_match_capcut_10() {
         assert_eq!(AiAvatarTreeItem::ALL.len(), 6);
         assert_eq!(AiAvatarTreeItem::default(), AiAvatarTreeItem::AvatarLibrary);
-        assert!(!AiAvatarTreeItem::AvatarLibrary.is_pro());
-        assert!(AiAvatarTreeItem::PhotoToAvatar.is_pro());
-        assert!(AiAvatarTreeItem::VideoToAvatar.is_pro());
-        assert!(AiAvatarTreeItem::FashionModel.is_pro());
-        assert!(AiAvatarTreeItem::VideoTranslator.is_pro());
-        assert!(AiAvatarTreeItem::AiDialogueScene.is_pro());
+        for &item in &AiAvatarTreeItem::ALL {
+            assert!(item.is_pro(), "{item:?} must carry corner Pro badge");
+        }
         assert_eq!(AiAvatarTreeItem::FashionModel.label(), "Fashion model");
         assert_eq!(AiAvatarTreeItem::AiDialogueScene.label(), "AI dialogue scene");
+        assert!((AiAvatarPanelMetrics::CARD_HEIGHT_RATIO - 1.44).abs() < 0.01);
+        assert_eq!(AiAvatarPanelMetrics::CARD_THUMB_W, 144);
+        assert_eq!(AiAvatarPanelMetrics::CARD_THUMB_H, 208);
+        assert!((AiAvatarPanelMetrics::FOOTER_CTA_WIDTH - 78.0).abs() < 0.01);
     }
 }

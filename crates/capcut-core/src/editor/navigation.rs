@@ -2113,6 +2113,31 @@ impl AiAvatarTreeItem {
     /// Returns `true` when CapCut 10.0 shows the corner `Pro` diamond badge on this nav item.
     #[must_use]
     pub const fn is_pro(self) -> bool {
-        !matches!(self, Self::AvatarLibrary)
+        let _ = self;
+        true
     }
+}
+
+/// CapCut 10.0 Panel 1 `AI avatar` layout geometry & portrait card metrics (`144×208`).
+pub struct AiAvatarPanelMetrics;
+
+impl AiAvatarPanelMetrics {
+    pub const TREE_TOP_PADDING: f32 = 15.0;
+    pub const TREE_ROW_HEIGHT: f32 = 28.0;
+    pub const TREE_ROW_PITCH: f32 = 34.0;
+    pub const TREE_ROW_RADIUS: u8 = 6;
+    pub const TREE_FONT_SIZE: f32 = 11.5;
+    pub const PRO_BADGE_SIZE: f32 = 12.0;
+    pub const CATEGORY_PILL_HEIGHT: f32 = 24.0;
+    pub const CATEGORY_PILL_GAP: f32 = 7.0;
+    pub const CARD_GAP: f32 = 8.0;
+    pub const CARD_ROW_GAP: f32 = 10.0;
+    pub const CARD_HEIGHT_RATIO: f32 = 1.44;
+    pub const CARD_CORNER_RADIUS: u8 = 8;
+    pub const CARD_CAPTION_FONT_SIZE: f32 = 11.5;
+    pub const CARD_THUMB_W: usize = 144;
+    pub const CARD_THUMB_H: usize = 208;
+    pub const FOOTER_HEIGHT: f32 = 40.0;
+    pub const FOOTER_CTA_WIDTH: f32 = 78.0;
+    pub const FOOTER_CTA_HEIGHT: f32 = 26.0;
 }
