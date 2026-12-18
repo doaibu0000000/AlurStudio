@@ -48,6 +48,8 @@ pub(super) struct TemplatesUiState {
     pub cat_scroll_y: f32,
     pub yours_scroll_y: f32,
     pub selected_preview_id: Option<String>,
+    pub last_synced_clip_id: Option<u64>,
+    pub last_synced_template_id: Option<String>,
 }
 
 impl Default for TemplatesUiState {
@@ -63,6 +65,8 @@ impl Default for TemplatesUiState {
             cat_scroll_y: 0.0,
             yours_scroll_y: 0.0,
             selected_preview_id: None,
+            last_synced_clip_id: None,
+            last_synced_template_id: None,
         }
     }
 }
@@ -356,6 +360,35 @@ fn paint_template_flame_icon(painter: &egui::Painter, center: Pos2) {
     ));
 }
 
+/// Synchronizes the `Templates` card grid preview highlight when the selected timeline clip
+/// carries `ClipExtendedMeta::active_template`.
+fn sync_template_preview_selection_with_selected_clip(
+    state: &EditorWorkspaceState,
+    tpl_ui: &mut TemplatesUiState,
+) {
+    let cur = state
+        .selected_timeline_clip()
+        .and_then(|c| c.meta.active_template.as_ref().map(|t| (c.id, t.template_id.clone())));
+    match cur {
+        Some((clip_id, tpl_id)) => {
+            if tpl_ui.last_synced_clip_id != Some(clip_id)
+                || tpl_ui.last_synced_template_id.as_deref() != Some(tpl_id.as_str())
+            {
+                tpl_ui.selected_preview_id = Some(tpl_id.clone());
+                tpl_ui.last_synced_clip_id = Some(clip_id);
+                tpl_ui.last_synced_template_id = Some(tpl_id);
+            }
+        }
+        None => {
+            if tpl_ui.last_synced_clip_id.is_some() {
+                tpl_ui.selected_preview_id = None;
+                tpl_ui.last_synced_clip_id = None;
+                tpl_ui.last_synced_template_id = None;
+            }
+        }
+    }
+}
+
 /// Top-level content dispatcher for CapCut 10.0 Panel 1 `Templates` tab.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show_templates_panel_content(
@@ -374,6 +407,7 @@ pub(super) fn show_templates_panel_content(
         .ctx()
         .data(|d| d.get_temp::<TemplatesUiState>(id))
         .unwrap_or_default();
+    sync_template_preview_selection_with_selected_clip(state, &mut tpl_ui);
 
     let selection = state.selected_template_nav;
     let body = Rect::from_min_max(
