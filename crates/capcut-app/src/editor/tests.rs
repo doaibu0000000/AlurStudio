@@ -18428,8 +18428,12 @@ fn capcut_10_effects_card_thumbnails_star_and_apply_work() {
 
     let tab_bar_h = 51.0_f32;
     let body_min_x = panel_rect.min.x + 1.0 + EditorLayoutMetrics::MEDIA_TREE_WIDTH + 1.0 + 14.0;
-    let body_w = panel_rect.max.x - 1.0 - body_min_x - 14.0;
-    let card_w = (((body_w - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let grid_w = (panel_rect.max.x - 1.0 - body_min_x - 14.0
+        - capcut_core::editor::EffectPanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(220.0);
+    let card_w = (((grid_w - 2.0 * capcut_core::editor::EffectPanelMetrics::GRID_ALIGNED_GAP) / 3.0)
+        .floor())
+        .clamp(68.0, 108.0);
     let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
     let search_bottom = panel_rect.min.y
         + tab_bar_h
@@ -18560,7 +18564,10 @@ fn capcut_10_effects_favorites_pills_empty_cta_and_starred_grid_work() {
     st.click_effects_group(EffectsTreeGroup::Favorites);
     step(&ctx, &mut st, &mut ui_st, &mut ct, 0.4, vec![]);
 
-    let card_w = (((body_r.width() - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let card_w = (((body_r.width() - 2.0 * capcut_core::editor::EffectPanelMetrics::GRID_ALIGNED_GAP)
+        / 3.0)
+        .floor())
+        .clamp(68.0, 108.0);
     let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
     let add_fav0 = Pos2::new(body_min_x + card_w - 13.0, body_r.min.y + card_h - 13.0);
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.5, add_fav0);
@@ -18658,7 +18665,11 @@ fn capcut_10_effects_video_browser_search_commercial_filter_and_apply_work() {
     click_at(&ctx, &mut st, &mut ui_st, &mut ct, 0.3, comm_row);
 
     // First Commercial card under `Classic` is `Halo Blur` (since `Supernova Spot` is non-commercial!)
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let grid_w = (body_max_x - body_min_x - capcut_core::editor::EffectPanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(220.0);
+    let card_w = (((grid_w - 2.0 * capcut_core::editor::EffectPanelMetrics::GRID_ALIGNED_GAP) / 3.0)
+        .floor())
+        .clamp(68.0, 108.0);
     let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
     let grid_top = (header_top + 26.0).round();
     click_at(
@@ -18771,7 +18782,11 @@ fn capcut_10_effects_body_browser_categories_filter_and_apply_work() {
         + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING)
         .round();
     let grid_top = (header_top + 26.0).round();
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let grid_w = (body_max_x - body_min_x - capcut_core::editor::EffectPanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(220.0);
+    let card_w = (((grid_w - 2.0 * capcut_core::editor::EffectPanelMetrics::GRID_ALIGNED_GAP) / 3.0)
+        .floor())
+        .clamp(68.0, 108.0);
     let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
 
     // 1. Toggle Commercial filter under `Body effects > Selfie` -> only `<3 Love` remains; apply it!
@@ -18919,7 +18934,10 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         + capcut_core::editor::EffectPanelMetrics::GRID_TOP_SPACING)
         .round();
     let grid_top = (header_top + 26.0).round();
-    let card_w = (((body_max_x - body_min_x - 20.0) / 3.0).floor()).clamp(68.0, 108.0);
+    let gap = capcut_core::editor::EffectPanelMetrics::GRID_ALIGNED_GAP;
+    let grid_w = (body_max_x - body_min_x - capcut_core::editor::EffectPanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(220.0);
+    let card_w = (((grid_w - 2.0 * gap) / 3.0).floor()).clamp(68.0, 108.0);
     let card_h = (card_w * capcut_core::editor::EffectPanelMetrics::CARD_HEIGHT_RATIO).round();
 
     // 1. Star `Wet Cherry Stain` (col 2, row 0) & apply `Spider Daze` (col 0, row 0)
@@ -18929,7 +18947,7 @@ fn capcut_10_effects_tab_full_favorites_video_and_body_effects_e2e() {
         &mut ui_st,
         &mut ct,
         0.2,
-        Pos2::new(body_min_x + 2.0 * (card_w + 10.0) + card_w - 13.0, grid_top + 13.0),
+        Pos2::new(body_min_x + 2.0 * (card_w + gap) + card_w - 13.0, grid_top + 13.0),
     );
     assert!(st.is_effect_favorite("vfx_wet_cherry_stain"));
 

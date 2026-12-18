@@ -41,6 +41,8 @@ pub(super) struct EffectsUiState {
     pub body_filter_open: bool,
     pub body_scroll_y: f32,
     pub selected_preview_id: Option<String>,
+    pub last_synced_clip_id: Option<u64>,
+    pub last_synced_fx_title: Option<String>,
 }
 
 /// Temp storage ID for `EffectsUiState` (used by editor & deterministic UI tests).
@@ -401,6 +403,7 @@ pub(super) fn show_effects_panel_content(
         .ctx()
         .data(|d| d.get_temp::<EffectsUiState>(id))
         .unwrap_or_default();
+    sync_effects_preview_selection_with_selected_clip(state, &mut fx_ui);
 
     let selection = state.selected_effects_nav;
     let body = Rect::from_min_max(
@@ -629,9 +632,12 @@ pub(super) fn show_effects_catalog_browser(
         );
     }
 
+    let grid_right = (body.max.x - EffectPanelMetrics::CARD_GRID_RIGHT_GAP)
+        .max(body.min.x + 220.0)
+        .min(body.max.x);
     let grid_r = Rect::from_min_max(
         Pos2::new(body.min.x, (header_top + 26.0).round()),
-        Pos2::new(body.max.x, bottom_y),
+        Pos2::new(grid_right, bottom_y),
     );
     if !grid_r.is_positive() {
         return;
@@ -804,6 +810,41 @@ fn show_effects_favorites_view(
     }
 }
 
+/// Synchronizes the `Effects` card grid preview highlight when the selected timeline clip's
+/// primary active effect changes.
+fn sync_effects_preview_selection_with_selected_clip(
+    state: &EditorWorkspaceState,
+    fx_ui: &mut EffectsUiState,
+) {
+    let cur = state.selected_timeline_clip().and_then(|c| {
+        c.meta
+            .active_effects
+            .last()
+            .map(|title| (c.id, title.clone()))
+    });
+    match cur {
+        Some((clip_id, fx_title)) => {
+            if fx_ui.last_synced_clip_id != Some(clip_id)
+                || fx_ui.last_synced_fx_title.as_deref() != Some(fx_title.as_str())
+            {
+                if let Some(spec) =
+                    all_effect_presets().find(|spec| spec.title.eq_ignore_ascii_case(&fx_title))
+                {
+                    fx_ui.selected_preview_id = Some(spec.id.to_owned());
+                }
+                fx_ui.last_synced_clip_id = Some(clip_id);
+                fx_ui.last_synced_fx_title = Some(fx_title);
+            }
+        }
+        None => {
+            if fx_ui.last_synced_clip_id.is_some() {
+                fx_ui.last_synced_clip_id = None;
+                fx_ui.last_synced_fx_title = None;
+            }
+        }
+    }
+}
+
 /// Shared 3-column CapCut `Effects` thumbnail grid with card artwork, title row,
 /// `Pro` badge, hover `☆/★` favorite star, and `[⬇]` / cyan `[+]` apply trigger.
 #[allow(clippy::too_many_arguments)]
@@ -822,7 +863,7 @@ pub(super) fn paint_effect_card_grid(
     selected_id: Option<&str>,
     id_salt: &'static str,
 ) -> Option<String> {
-    let gap = EffectPanelMetrics::CARD_GAP;
+    let gap = EffectPanelMetrics::GRID_ALIGNED_GAP;
     let cols = 3usize;
     let card_w = (((body_r.width() - gap * ((cols - 1) as f32)) / (cols as f32)).floor()).clamp(
         EffectPanelMetrics::CARD_MIN_SIZE,
@@ -835,6 +876,7 @@ pub(super) fn paint_effect_card_grid(
         + EffectPanelMetrics::CARD_ROW_SPACING;
     let rows = items.len().div_ceil(cols);
     let total_h = (rows as f32) * row_pitch + 4.0;
+    let max_scroll = (total_h - body_r.height()).max(0.0);
     update_grid_scroll(ui, body_r, total_h, scroll_y);
 
     let mut preview_clicked: Option<String> = None;
@@ -954,7 +996,31 @@ pub(super) fn paint_effect_card_grid(
                 preview_clicked = Some(spec.id.to_owned());
             }
         }
+
+        if max_scroll > 0.0 && *scroll_y < max_scroll - 0.5 {
+            let fade_start = (body_r.max.y - 10.0).max(body_r.min.y);
+            paint_vertical_scroll_fade(
+                ui.painter(),
+                body_r.min.x,
+                body_r.max.x,
+                fade_start,
+                body_r.max.y,
+                4,
+                196.0,
+                panel_bg,
+            );
+        }
     });
+
+    if max_scroll > 0.0 && (ui.rect_contains_pointer(body_r) || *scroll_y > 0.5) {
+        let track_h = (body_r.height() - 12.0).max(20.0);
+        let thumb_h = (track_h * (body_r.height() / total_h)).max(20.0);
+        let ratio = (*scroll_y / max_scroll).clamp(0.0, 1.0);
+        let ty = body_r.min.y + 6.0 + (track_h - thumb_h) * ratio;
+        let sb = Rect::from_min_size(Pos2::new(body_r.max.x + 6.0, ty), Vec2::new(3.0, thumb_h));
+        ui.painter()
+            .rect_filled(sb, CornerRadius::same(2), Color32::from_rgb(0x4C, 0x4C, 0x52));
+    }
 
     if let Some(spec) = toggle_fav {
         state.toggle_favorite_effect(spec.id);
