@@ -6,7 +6,7 @@
 //! Favorites empty state (or favorited items), and the full scrollable 162-card
 //! `Animation > In > Trending` 4-column grid.
 
-use capcut_core::editor::EditorPalette;
+use capcut_core::editor::{EditorPalette, TextAnimationPanelMetrics};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2,
 };
@@ -784,7 +784,11 @@ pub fn render_animation_inspector_tab(
             }
 
             if item.tone == 0 {
-                ui.painter().rect_filled(tile, CornerRadius::same(7), Color32::from_rgb(0x34, 0x34, 0x38));
+                ui.painter().rect_filled(
+                    tile,
+                    CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS),
+                    Color32::from_rgb(0x25, 0x25, 0x29),
+                );
                 let cc = tile.center();
                 let rad = 10.5;
                 let st = Stroke::new(1.5, Color32::from_rgb(0xA4, 0xA4, 0xAE));
@@ -815,18 +819,11 @@ pub fn render_animation_inspector_tab(
                 }
             }
 
-            if selected_idx == entry && item.tone != 0 {
+            if selected_idx == entry {
                 ui.painter().rect_stroke(
                     tile,
-                    CornerRadius::same(7),
-                    Stroke::new(1.6, rgb(EditorPalette::BRAND_CYAN)),
-                    egui::StrokeKind::Inside,
-                );
-            } else if selected_idx == entry && item.tone == 0 {
-                ui.painter().rect_stroke(
-                    tile,
-                    CornerRadius::same(7),
-                    Stroke::new(1.2, Color32::from_rgb(0x60, 0x60, 0x66)),
+                    CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS),
+                    Stroke::new(1.5, rgb(EditorPalette::BRAND_CYAN)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -837,7 +834,11 @@ pub fn render_animation_inspector_tab(
                 item.label,
                 9.5,
                 CtWeight::Regular,
-                Color32::from_rgb(0xA8, 0xA8, 0xB0),
+                if selected_idx == entry {
+                    Color32::WHITE
+                } else {
+                    rgb(EditorPalette::TEXT_SECONDARY)
+                },
                 panel_bg,
             );
         }
@@ -868,7 +869,11 @@ fn paint_anim_preview_tile(painter: &egui::Painter, rect: Rect, tone: u8, seed: 
         6 => (Color32::from_rgb(0x18, 0x34, 0x48), Color32::from_rgb(0x48, 0x9A, 0xCC), Color32::from_rgb(0x88, 0xD8, 0xF4)),
         _ => (Color32::from_rgb(0x52, 0x16, 0x16), Color32::from_rgb(0xC8, 0x32, 0x2E), Color32::from_rgb(0xF2, 0xC4, 0x48)),
     };
-    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(TextAnimationPanelMetrics::CARD_CORNER_RADIUS),
+        bg,
+    );
     let cc = rect.center();
     let dx = ((seed % 5) as f32 - 2.0) * 2.0;
     painter.circle_filled(
