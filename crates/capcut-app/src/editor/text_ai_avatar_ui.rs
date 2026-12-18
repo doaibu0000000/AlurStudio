@@ -124,7 +124,7 @@ pub(super) fn show_caption_ai_avatar_tab(
     let s2_active = av_st.step == AiAvatarWizardStep::AddSpeech;
     let cyan = rgb(EditorPalette::BRAND_CYAN);
 
-    let s1_r = Rect::from_min_size(Pos2::new(left_x, step_y), Vec2::new(112.0, 20.0));
+    let s1_r = Rect::from_min_size(Pos2::new(left_x, step_y), Vec2::new(116.0, 20.0));
     let s1_resp = ui.interact(s1_r, egui::Id::NULL.with("ed_av_step1"), Sense::click());
     if s1_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -134,17 +134,17 @@ pub(super) fn show_caption_ai_avatar_tab(
         av_st.step = AiAvatarWizardStep::ChooseAvatar;
     }
 
-    let line_x0 = s1_r.max.x + 4.0;
+    let line_x0 = s1_r.max.x + 8.0;
     let line_x1 = line_x0 + 22.0;
     ui.painter().line_segment(
         [
             Pos2::new(line_x0, s1_r.center().y),
             Pos2::new(line_x1, s1_r.center().y),
         ],
-        Stroke::new(1.0, Color32::from_rgb(0x45, 0x45, 0x4D)),
+        Stroke::new(1.0, Color32::from_rgb(0x4A, 0x4A, 0x52)),
     );
 
-    let s2_r = Rect::from_min_size(Pos2::new(line_x1 + 10.0, step_y), Vec2::new(98.0, 20.0));
+    let s2_r = Rect::from_min_size(Pos2::new(line_x1 + 10.0, step_y), Vec2::new(100.0, 20.0));
     let s2_resp = ui.interact(s2_r, egui::Id::NULL.with("ed_av_step2"), Sense::click());
     if s2_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -186,17 +186,17 @@ pub(super) fn show_caption_ai_avatar_tab(
             ui,
             Pos2::new(left_x, hdr_r.center().y),
             "AI avatar",
-            11.5,
+            12.0,
             CtWeight::SemiBold,
             lbl_col,
             panel_bg,
         );
-        let tw = cleartype_text.measure_width(ui, "AI avatar", 11.5, CtWeight::SemiBold, lbl_col, panel_bg);
-        paint_drawer_chevron(
+        let tw = cleartype_text.measure_width(ui, "AI avatar", 12.0, CtWeight::SemiBold, lbl_col, panel_bg);
+        paint_solid_triangle_toggle(
             ui.painter(),
-            Pos2::new(left_x + tw + 10.0, hdr_r.center().y),
+            Pos2::new(left_x + tw + 9.0, hdr_r.center().y),
             av_st.ai_avatar_expanded,
-            lbl_col,
+            Color32::from_rgb(0xB8, 0xB8, 0xC2),
         );
         if hdr_resp.clicked() {
             av_st.ai_avatar_expanded = !av_st.ai_avatar_expanded;
@@ -205,7 +205,7 @@ pub(super) fn show_caption_ai_avatar_tab(
 
         if av_st.ai_avatar_expanded {
             let row_y = (hdr_r.max.y + 8.0).round();
-            let drw_btn_r = Rect::from_min_size(Pos2::new(right_x - 22.0, row_y), Vec2::new(22.0, 24.0));
+            let drw_btn_r = Rect::from_min_size(Pos2::new(right_x - 24.0, row_y), Vec2::new(24.0, 24.0));
             let drw_resp = ui.interact(
                 drw_btn_r,
                 egui::Id::NULL.with("ed_av_cat_drawer_btn"),
@@ -217,16 +217,16 @@ pub(super) fn show_caption_ai_avatar_tab(
             let drw_bg = if av_st.category_drawer_open {
                 Color32::from_rgb(0x44, 0x44, 0x49)
             } else if drw_resp.hovered() {
-                Color32::from_rgb(0x34, 0x34, 0x38)
+                Color32::from_rgb(0x36, 0x36, 0x3B)
             } else {
-                Color32::from_rgb(0x2B, 0x2B, 0x2F)
+                Color32::from_rgb(0x2D, 0x2D, 0x32)
             };
-            ui.painter().rect_filled(drw_btn_r, CornerRadius::same(5), drw_bg);
-            paint_drawer_chevron(
+            ui.painter().rect_filled(drw_btn_r, CornerRadius::same(6), drw_bg);
+            paint_solid_triangle_toggle(
                 ui.painter(),
                 drw_btn_r.center(),
                 av_st.category_drawer_open,
-                Color32::from_rgb(0xD0, 0xD0, 0xD6),
+                Color32::from_rgb(0xD8, 0xD8, 0xDF),
             );
             if drw_resp.clicked() {
                 av_st.category_drawer_open = !av_st.category_drawer_open;
@@ -500,27 +500,50 @@ fn paint_step_badge(
     panel_bg: Color32,
 ) {
     let cyan = rgb(EditorPalette::BRAND_CYAN);
-    let circle_c = Pos2::new(pos.x + 8.0, pos.y + 10.0);
-    let c_bg = if active { cyan } else { Color32::from_rgb(0x3D, 0x3D, 0x43) };
-    ui.painter().circle_filled(circle_c, 7.5, c_bg);
+    let circle_c = Pos2::new(pos.x + 8.5, pos.y + 10.0);
+    let c_bg = if active { cyan } else { Color32::from_rgb(0x44, 0x44, 0x4A) };
+    ui.painter().circle_filled(circle_c, 8.5, c_bg);
     cleartype_text.paint_center_w(
         ui,
         circle_c,
         num,
-        10.0,
+        10.5,
         CtWeight::SemiBold,
-        if active { Color32::from_rgb(0x0E, 0x16, 0x18) } else { Color32::from_rgb(0xA8, 0xA8, 0xB0) },
+        if active { Color32::WHITE } else { Color32::from_rgb(0x9A, 0x9A, 0xA2) },
         c_bg,
     );
     cleartype_text.paint_left_center_w(
         ui,
-        Pos2::new(pos.x + 21.0, circle_c.y),
+        Pos2::new(pos.x + 23.0, circle_c.y),
         label,
         11.5,
         CtWeight::SemiBold,
-        if active { cyan } else { Color32::from_rgb(0x88, 0x88, 0x90) },
+        if active { cyan } else { Color32::from_rgb(0x7C, 0x7C, 0x84) },
         panel_bg,
     );
+}
+
+/// Paints a crisp filled small CapCut toggle triangle (`▲` when `points_up`, else `▼`).
+fn paint_solid_triangle_toggle(
+    painter: &egui::Painter,
+    center: Pos2,
+    points_up: bool,
+    color: Color32,
+) {
+    let pts = if points_up {
+        vec![
+            Pos2::new(center.x, center.y - 2.4),
+            Pos2::new(center.x + 3.4, center.y + 2.0),
+            Pos2::new(center.x - 3.4, center.y + 2.0),
+        ]
+    } else {
+        vec![
+            Pos2::new(center.x - 3.4, center.y - 1.8),
+            Pos2::new(center.x + 3.4, center.y - 1.8),
+            Pos2::new(center.x, center.y + 2.6),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
 }
 
 fn paint_ai_avatar_category_drawer(
