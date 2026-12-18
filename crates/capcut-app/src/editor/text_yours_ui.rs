@@ -2263,3 +2263,72 @@ pub(super) fn paint_catalog_card_overlay_controls_styled(
         painter.line_segment([Pos2::new(dc.x + 3.5, dc.y + 1.9), Pos2::new(dc.x + 3.5, dc.y + 3.4)], dst);
     }
 }
+
+/// Paints the shared Video Inspector inline card frame (`#2E2E32`, 1px `#3D3D42` stroke, 6px
+/// radius) with a cyan section tag and returns `(card_rect, card_bg, tag_width)`.
+pub(super) fn paint_inspector_active_strip_frame(
+    ui: &mut egui::Ui,
+    cleartype_text: &mut ClearTypeTextCache,
+    body_rect: Rect,
+    card_height: f32,
+    tag_text: &str,
+    tag_y_offset_from_top: Option<f32>,
+) -> (Rect, Color32, f32) {
+    let card_r = Rect::from_min_size(
+        Pos2::new((body_rect.min.x + 12.0).round(), (body_rect.min.y + 8.0).round()),
+        Vec2::new((body_rect.width() - 24.0).max(80.0).round(), card_height),
+    );
+    let card_bg = Color32::from_rgb(0x2E, 0x2E, 0x32);
+    ui.painter().rect(
+        card_r,
+        CornerRadius::same(6),
+        card_bg,
+        Stroke::new(1.0, Color32::from_rgb(0x3D, 0x3D, 0x42)),
+        StrokeKind::Inside,
+    );
+    let cyan = rgb(EditorPalette::BRAND_CYAN);
+    let tag_y = match tag_y_offset_from_top {
+        Some(offset) => (card_r.min.y + offset).round(),
+        None => card_r.center().y.round(),
+    };
+    cleartype_text.paint_left_center_w(
+        ui,
+        Pos2::new(card_r.min.x + 10.0, tag_y),
+        tag_text,
+        10.5,
+        CtWeight::SemiBold,
+        cyan,
+        card_bg,
+    );
+    let tag_w = cleartype_text.measure_width(ui, tag_text, 10.5, CtWeight::SemiBold, cyan, card_bg);
+    (card_r, card_bg, tag_w)
+}
+
+/// Renders an interactive `×` detach button inside an Inspector active strip and returns its `Response`.
+pub(super) fn paint_inspector_close_x_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    half_arm: f32,
+    stroke_w: f32,
+) -> egui::Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let col = if resp.hovered() {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(0xA6, 0xA6, 0xB0)
+    };
+    let rc = rect.center();
+    ui.painter().line_segment(
+        [Pos2::new(rc.x - half_arm, rc.y - half_arm), Pos2::new(rc.x + half_arm, rc.y + half_arm)],
+        Stroke::new(stroke_w, col),
+    );
+    ui.painter().line_segment(
+        [Pos2::new(rc.x + half_arm, rc.y - half_arm), Pos2::new(rc.x - half_arm, rc.y + half_arm)],
+        Stroke::new(stroke_w, col),
+    );
+    resp
+}
