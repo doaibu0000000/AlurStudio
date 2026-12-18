@@ -120,8 +120,31 @@ pub(super) fn rasterize_effect_thumb_rgba(spec: &EffectItemSpec, size: usize) ->
         EffectVisualMotif::ComicHalftone => {
             paint_comic_halftone_pop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
-        _ => {
-            paint_base_studio_backdrop(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        EffectVisualMotif::GlowingBodyLines
+        | EffectVisualMotif::ElectricStorm
+        | EffectVisualMotif::StrokeOutline => {
+            paint_body_neon_lines_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
+        }
+        EffectVisualMotif::HallucinationSplit => {
+            paint_body_hallucination_scene(&mut canvas, spec.bg_rgb);
+        }
+        EffectVisualMotif::SuperpowersEnergy => {
+            paint_body_superpowers_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        EffectVisualMotif::SelfieFlash
+        | EffectVisualMotif::SelfieHearts
+        | EffectVisualMotif::SelfieLove => {
+            paint_selfie_portrait_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
+        }
+        EffectVisualMotif::EmbarrassedFace
+        | EffectVisualMotif::BigMouth
+        | EffectVisualMotif::BigHead => {
+            paint_funny_face_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
+        }
+        EffectVisualMotif::PugMask
+        | EffectVisualMotif::StylizedAvatarMan
+        | EffectVisualMotif::PiggyMask => {
+            paint_avatar_mask_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb, spec.motif);
         }
     }
     canvas.apply_bottom_vignette(0.24);
@@ -455,27 +478,111 @@ fn paint_comic_halftone_pop(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u
     c.apply_halftone_dot_grid(8.2, 2.2, accent_rgb, 0.34);
 }
 
-fn paint_base_studio_backdrop(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
-    let top_l = [
-        bg_rgb[0].saturating_add(22),
-        bg_rgb[1].saturating_add(24),
-        bg_rgb[2].saturating_add(26),
-    ];
-    let bot_r = [
-        bg_rgb[0].saturating_sub(24),
-        bg_rgb[1].saturating_sub(24),
-        bg_rgb[2].saturating_sub(20),
-    ];
-    c.fill_bilinear_gradient(top_l, bg_rgb, bg_rgb, bot_r);
-    c.blend_radial_glow(0.46, 0.38, 0.42, accent_rgb, 0.42);
-    c.blend_ellipse(0.48, 0.88, 0.32, 0.28, 0.05, [28, 30, 38], 0.92);
-    c.blend_ellipse(0.48, 0.40, 0.14, 0.18, 0.04, [218, 186, 170], 0.95);
+fn paint_body_neon_lines_scene(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+    motif: EffectVisualMotif,
+) {
+    c.fill_bilinear_gradient([22, 24, 42], bg_rgb, [14, 16, 28], [26, 28, 48]);
+    c.blend_radial_glow(0.50, 0.44, 0.48, accent_rgb, 0.48);
+    // Neon outer aura rim around dancing silhouette
+    c.blend_ellipse(0.50, 0.86, 0.28, 0.28, 0.06, accent_rgb, 0.55);
+    c.blend_ellipse(0.50, 0.86, 0.23, 0.25, 0.04, [34, 38, 52], 0.96);
+    c.blend_ellipse(0.50, 0.38, 0.14, 0.16, 0.05, accent_rgb, 0.65);
+    c.blend_ellipse(0.50, 0.38, 0.11, 0.13, 0.03, [232, 212, 198], 0.95);
+    c.blend_segment(0.20, 0.68, 0.82, 0.24, 0.016, accent_rgb, 0.88);
+    if matches!(motif, EffectVisualMotif::ElectricStorm) {
+        c.blend_segment(0.28, 0.24, 0.72, 0.74, 0.012, [214, 248, 255], 0.85);
+    }
+}
+
+fn paint_body_hallucination_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([22, 24, 34], bg_rgb, [16, 18, 26], [30, 26, 40]);
+    c.blend_ellipse(0.41, 0.52, 0.22, 0.34, 0.05, [0, 212, 224], 0.54);
+    c.blend_ellipse(0.59, 0.52, 0.22, 0.34, 0.05, [244, 92, 168], 0.54);
+    c.blend_ellipse(0.50, 0.86, 0.28, 0.26, 0.04, [28, 30, 38], 0.94);
+    c.blend_ellipse(0.50, 0.42, 0.13, 0.17, 0.04, [232, 228, 236], 0.96);
+}
+
+fn paint_body_superpowers_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient([28, 22, 18], bg_rgb, [18, 14, 14], [46, 30, 20]);
+    c.blend_radial_glow(0.50, 0.46, 0.54, accent_rgb, 0.68);
+    c.blend_radial_glow(0.50, 0.46, 0.26, [255, 244, 198], 0.72);
+    c.blend_ellipse(0.50, 0.88, 0.28, 0.26, 0.05, [24, 20, 22], 0.94);
+    c.blend_ellipse(0.50, 0.42, 0.125, 0.165, 0.04, [236, 206, 188], 0.96);
+}
+
+fn paint_selfie_portrait_scene(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+    motif: EffectVisualMotif,
+) {
+    c.fill_bilinear_gradient(bg_rgb, [68, 56, 72], [38, 34, 44], [52, 42, 56]);
+    c.blend_radial_glow(0.50, 0.40, 0.50, accent_rgb, 0.44);
+    c.blend_ellipse(0.50, 0.90, 0.34, 0.30, 0.04, [38, 34, 42], 0.95);
+    c.blend_ellipse(0.50, 0.44, 0.15, 0.19, 0.04, [232, 198, 182], 0.98);
+    if matches!(motif, EffectVisualMotif::SelfieHearts | EffectVisualMotif::SelfieLove) {
+        for (hx, hy, hr) in [(0.26, 0.24, 0.048), (0.74, 0.26, 0.044), (0.34, 0.48, 0.028)] {
+            c.blend_radial_glow(hx, hy, hr * 1.8, accent_rgb, 0.45);
+            c.blend_ellipse(hx, hy, hr, hr, 0.03, accent_rgb, 0.92);
+        }
+    } else {
+        c.blend_radial_glow(0.50, 0.36, 0.34, [255, 250, 242], 0.54);
+    }
+}
+
+fn paint_funny_face_scene(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+    motif: EffectVisualMotif,
+) {
+    c.fill_bilinear_gradient(bg_rgb, [74, 70, 82], [44, 42, 48], [32, 30, 36]);
+    let head_r = if matches!(motif, EffectVisualMotif::BigHead) { 0.22 } else { 0.17 };
+    c.blend_ellipse(0.50, 0.88, 0.30, 0.24, 0.05, [34, 34, 42], 0.95);
+    c.blend_ellipse(0.50, 0.45, head_r, head_r * 1.15, 0.04, [232, 196, 176], 0.98);
+    c.blend_ellipse(0.41, 0.41, 0.032, 0.032, 0.015, [36, 30, 28], 0.95);
+    c.blend_ellipse(0.59, 0.41, 0.032, 0.032, 0.015, [36, 30, 28], 0.95);
+    let mouth_h = if matches!(motif, EffectVisualMotif::BigMouth) { 0.068 } else { 0.032 };
+    c.blend_ellipse(0.50, 0.55, 0.078, mouth_h, 0.02, accent_rgb, 0.94);
+}
+
+fn paint_avatar_mask_scene(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+    motif: EffectVisualMotif,
+) {
+    c.fill_bilinear_gradient(bg_rgb, [72, 70, 78], [46, 46, 52], [34, 34, 40]);
+    c.blend_ellipse(0.50, 0.90, 0.32, 0.26, 0.05, [32, 34, 40], 0.95);
+    match motif {
+        EffectVisualMotif::PugMask => {
+            c.blend_ellipse(0.28, 0.36, 0.08, 0.11, 0.03, [46, 36, 32], 0.96);
+            c.blend_ellipse(0.72, 0.36, 0.08, 0.11, 0.03, [46, 36, 32], 0.96);
+            c.blend_ellipse(0.50, 0.46, 0.21, 0.20, 0.04, accent_rgb, 0.98);
+            c.blend_ellipse(0.50, 0.52, 0.095, 0.075, 0.03, [58, 46, 42], 0.96);
+        }
+        EffectVisualMotif::PiggyMask => {
+            c.blend_ellipse(0.32, 0.26, 0.07, 0.08, 0.03, accent_rgb, 0.96);
+            c.blend_ellipse(0.68, 0.26, 0.07, 0.08, 0.03, accent_rgb, 0.96);
+            c.blend_ellipse(0.50, 0.48, 0.21, 0.20, 0.04, accent_rgb, 0.98);
+            c.blend_ellipse(0.50, 0.52, 0.078, 0.055, 0.025, [228, 146, 154], 0.96);
+        }
+        EffectVisualMotif::StylizedAvatarMan | _ => {
+            c.blend_ellipse(0.50, 0.34, 0.20, 0.17, 0.04, accent_rgb, 0.96);
+            c.blend_ellipse(0.50, 0.48, 0.17, 0.19, 0.04, [232, 198, 178], 0.98);
+            c.blend_ellipse(0.43, 0.46, 0.028, 0.024, 0.015, [32, 32, 42], 0.94);
+            c.blend_ellipse(0.57, 0.46, 0.028, 0.024, 0.015, [32, 32, 42], 0.94);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use timeline::VIDEO_EFFECT_CATALOG;
+    use timeline::{all_effect_presets, VIDEO_EFFECT_CATALOG};
 
     #[test]
     fn effect_thumbs_canvas_renders_rounded_rgba_cleanly() {
@@ -496,5 +603,10 @@ mod tests {
         assert_eq!(spider[3], 0);
         let center_idx = ((EFFECT_THUMB_SIZE / 2) * EFFECT_THUMB_SIZE + EFFECT_THUMB_SIZE / 2) * 4;
         assert_eq!(spider[center_idx + 3], 255);
+        for spec in all_effect_presets() {
+            let rgba = rasterize_effect_thumb_rgba(spec, EFFECT_THUMB_SIZE);
+            assert_eq!(rgba.len(), EFFECT_THUMB_SIZE * EFFECT_THUMB_SIZE * 4);
+            assert_eq!(rgba[center_idx + 3], 255);
+        }
     }
 }
