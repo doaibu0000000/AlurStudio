@@ -22544,6 +22544,22 @@ fn capcut_10_catalog_overlay_download_tray_and_borderless_filter_render_cleanly(
             false,
             false,
         );
+        super::text_yours_ui::paint_catalog_card_overlay_controls_styled(
+            ui.painter(),
+            card,
+            star,
+            act,
+            &icons,
+            uv,
+            true,
+            super::text_yours_ui::CatalogProBadgeStyle::SoftPeriwinkle,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
         super::text_yours_ui::paint_commercial_filter_button_with_flag(
             ui,
             320.0,
