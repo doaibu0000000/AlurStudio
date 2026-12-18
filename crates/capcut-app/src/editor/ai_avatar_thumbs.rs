@@ -369,3 +369,37 @@ fn paint_outdoor_walking_portrait(canvas: &mut PixelCanvas, spec: &AiAvatarPrese
     canvas.blend_ellipse(0.50, 0.56, 0.105, 0.10, 0.02, spec.skin_rgb, 1.0);
     paint_studio_face_features(canvas, spec, 0.50, 0.37, 1.0);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use timeline::{AI_AVATAR_PRESETS, AiAvatarPortraitStyle};
+
+    use super::*;
+
+    #[test]
+    fn ai_avatar_thumbs_canvas_renders_all_presets_and_styles_uniquely() {
+        assert_eq!(AI_AVATAR_THUMB_W, 144);
+        assert_eq!(AI_AVATAR_THUMB_H, 208);
+
+        let mut seen_buffers = HashSet::new();
+        let mut seen_styles = HashSet::new();
+        let center_idx = ((AI_AVATAR_THUMB_H / 2) * AI_AVATAR_THUMB_W + (AI_AVATAR_THUMB_W / 2)) * 4;
+
+        for spec in AI_AVATAR_PRESETS {
+            let rgba = rasterize_ai_avatar_thumb_rgba(spec, AI_AVATAR_THUMB_W, AI_AVATAR_THUMB_H);
+            assert_eq!(rgba.len(), AI_AVATAR_THUMB_W * AI_AVATAR_THUMB_H * 4);
+            assert_eq!(rgba[3], 0, "top-left corner must be rounded-transparent for {}", spec.id);
+            assert_eq!(rgba[center_idx + 3], 255, "center pixel must be opaque for {}", spec.id);
+            seen_styles.insert(spec.portrait_style);
+            assert!(
+                seen_buffers.insert(rgba),
+                "avatar portrait {} must produce distinct RGBA artwork",
+                spec.id
+            );
+        }
+
+        assert_eq!(seen_styles.len(), AiAvatarPortraitStyle::ALL.len());
+    }
+}
