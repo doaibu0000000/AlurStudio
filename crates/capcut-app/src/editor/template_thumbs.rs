@@ -50,7 +50,21 @@ pub(super) fn rasterize_template_thumb_rgba(
         TemplateVisualStyle::EpicTransition => {
             paint_epic_cinema_action_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
         }
-        _ => paint_base_poster_scene(&mut canvas, spec.bg_rgb, spec.accent_rgb),
+        TemplateVisualStyle::DailyVlog => {
+            paint_daily_vlog_cafe_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        TemplateVisualStyle::RetroCinema => {
+            paint_retro_cinema_letterbox_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        TemplateVisualStyle::VelocitySync => {
+            paint_velocity_speed_sync_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        TemplateVisualStyle::UrbanBeat => {
+            paint_urban_station_beat_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
+        TemplateVisualStyle::CuteBeat => {
+            paint_cute_pastel_portrait_poster(&mut canvas, spec.bg_rgb, spec.accent_rgb);
+        }
     }
     canvas.apply_bottom_vignette(0.24);
     canvas.apply_subtle_film_grain(2);
@@ -199,27 +213,78 @@ fn paint_epic_cinema_action_poster(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_
     c.blend_segment(0.88, 0.20, 0.12, 0.58, 0.014, [242, 244, 250], 0.54);
 }
 
-fn paint_base_poster_scene(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+fn paint_daily_vlog_cafe_poster(c: &mut PixelCanvas, bg_rgb: [u8; 3], accent_rgb: [u8; 3]) {
+    c.fill_bilinear_gradient(accent_rgb, bg_rgb, bg_rgb, [46, 36, 30]);
+    c.blend_radial_glow(0.32, 0.24, 0.48, [252, 232, 198], 0.56);
+    c.fill_norm_rect(0.14, 0.14, 0.54, 0.46, [248, 234, 212], 0.28);
+    c.fill_norm_rect(0.0, 0.66, 1.0, 1.0, [52, 38, 30], 0.86);
+    c.blend_ellipse(0.54, 0.46, 0.18, 0.14, 0.04, [232, 198, 178], 0.94);
+    c.blend_ellipse(0.28, 0.72, 0.11, 0.06, 0.03, [238, 224, 202], 0.92);
+}
+
+fn paint_retro_cinema_letterbox_poster(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+) {
+    c.fill_bilinear_gradient([28, 52, 76], bg_rgb, accent_rgb, [24, 34, 48]);
+    c.blend_radial_glow(0.50, 0.44, 0.48, accent_rgb, 0.54);
+    c.fill_norm_rect(0.0, 0.60, 1.0, 0.86, [22, 30, 42], 0.86);
+    c.fill_norm_rect(0.0, 0.0, 1.0, 0.12, [10, 10, 12], 0.96);
+    c.fill_norm_rect(0.0, 0.88, 1.0, 1.0, [10, 10, 12], 0.96);
+}
+
+fn paint_velocity_speed_sync_poster(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+) {
+    c.fill_bilinear_gradient([16, 20, 34], bg_rgb, [14, 18, 28], [32, 46, 68]);
+    c.blend_radial_glow(0.50, 0.44, 0.52, accent_rgb, 0.48);
+    for (y0, y1) in [(0.24, 0.20), (0.44, 0.38), (0.64, 0.58)] {
+        c.blend_segment(0.08, y0, 0.92, y1, 0.014, accent_rgb, 0.78);
+    }
+    c.blend_ellipse(0.50, 0.78, 0.28, 0.20, 0.04, [26, 30, 42], 0.94);
+    c.blend_ellipse(0.50, 0.42, 0.15, 0.12, 0.04, [226, 194, 178], 0.96);
+    c.apply_rgb_edge_split(3, 0.40);
+}
+
+fn paint_urban_station_beat_poster(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+) {
+    c.fill_bilinear_gradient(bg_rgb, [46, 68, 82], [22, 28, 36], [34, 42, 54]);
+    c.fill_norm_rect(0.10, 0.18, 0.90, 0.58, accent_rgb, 0.22);
+    for col_x in [0.18, 0.50, 0.82] {
+        c.blend_segment(col_x, 0.12, col_x, 0.84, 0.018, [22, 24, 30], 0.86);
+    }
+    c.blend_ellipse(0.52, 0.72, 0.22, 0.18, 0.04, [28, 32, 42], 0.94);
+    c.blend_ellipse(0.52, 0.42, 0.14, 0.12, 0.03, [218, 186, 172], 0.95);
+}
+
+fn paint_cute_pastel_portrait_poster(
+    c: &mut PixelCanvas,
+    bg_rgb: [u8; 3],
+    accent_rgb: [u8; 3],
+) {
     let top_r = [
         bg_rgb[0].saturating_add(24),
         bg_rgb[1].saturating_add(24),
         bg_rgb[2].saturating_add(28),
     ];
-    let bot_r = [
-        bg_rgb[0].saturating_sub(24),
-        bg_rgb[1].saturating_sub(24),
-        bg_rgb[2].saturating_sub(20),
-    ];
-    c.fill_bilinear_gradient(top_r, bg_rgb, bg_rgb, bot_r);
-    c.blend_radial_glow(0.48, 0.36, 0.52, accent_rgb, 0.44);
-    c.blend_ellipse(0.50, 0.86, 0.34, 0.24, 0.05, [28, 30, 38], 0.92);
-    c.blend_ellipse(0.50, 0.42, 0.16, 0.14, 0.04, [222, 188, 170], 0.94);
+    c.fill_bilinear_gradient(top_r, bg_rgb, bg_rgb, [44, 38, 48]);
+    c.blend_radial_glow(0.48, 0.36, 0.54, accent_rgb, 0.52);
+    c.blend_ellipse(0.50, 0.82, 0.34, 0.22, 0.05, [32, 30, 42], 0.94);
+    c.blend_ellipse(0.50, 0.42, 0.16, 0.14, 0.04, [234, 202, 186], 0.96);
+    c.blend_ellipse(0.28, 0.26, 0.045, 0.034, 0.02, accent_rgb, 0.82);
+    c.blend_ellipse(0.74, 0.30, 0.038, 0.028, 0.02, accent_rgb, 0.78);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use timeline::TEMPLATE_CATALOG_PRIMARY;
+    use timeline::{all_template_presets, TEMPLATE_CATALOG_PRIMARY};
 
     #[test]
     fn template_thumbs_canvas_renders_rounded_portrait_rgba_cleanly() {
@@ -246,5 +311,10 @@ mod tests {
         let center_idx =
             ((TEMPLATE_THUMB_H / 2) * TEMPLATE_THUMB_W + TEMPLATE_THUMB_W / 2) * 4;
         assert_eq!(rgba[center_idx + 3], 255);
+        for spec in all_template_presets() {
+            let buf = rasterize_template_thumb_rgba(spec, TEMPLATE_THUMB_W, TEMPLATE_THUMB_H);
+            assert_eq!(buf.len(), TEMPLATE_THUMB_W * TEMPLATE_THUMB_H * 4);
+            assert_eq!(buf[center_idx + 3], 255);
+        }
     }
 }
