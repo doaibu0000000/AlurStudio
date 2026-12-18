@@ -38,6 +38,8 @@ pub(super) struct FiltersUiState {
     pub fav_commercial_only: bool,
     pub fav_filter_open: bool,
     pub selected_preview_id: Option<String>,
+    pub last_synced_clip_id: Option<u64>,
+    pub last_synced_preset_id: Option<String>,
 }
 
 /// Temp storage ID for `FiltersUiState` (used by editor & deterministic UI tests).
@@ -366,6 +368,16 @@ pub(super) fn show_filters_panel_content(
         .ctx()
         .data(|d| d.get_temp::<FiltersUiState>(id))
         .unwrap_or_default();
+
+    let clip_id_now = state.selected_timeline_clip().map(|c| c.id);
+    let clip_flt_now = state
+        .selected_timeline_clip()
+        .and_then(|c| c.meta.active_filter.as_ref().map(|f| f.preset_id.clone()));
+    if clip_id_now != flt_ui.last_synced_clip_id || clip_flt_now != flt_ui.last_synced_preset_id {
+        flt_ui.selected_preview_id = clip_flt_now.clone();
+        flt_ui.last_synced_clip_id = clip_id_now;
+        flt_ui.last_synced_preset_id = clip_flt_now;
+    }
 
     let selection = state.selected_filter_nav;
     let pad_x = 12.0_f32;
