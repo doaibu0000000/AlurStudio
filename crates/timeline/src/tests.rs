@@ -3366,9 +3366,13 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     style.apply_text_animation(TextAnimationKind::In, None);
     assert_eq!(style.active_text_animation_id(TextAnimationKind::In), None);
 
-    // `In` catalog part 1 & search filtering (`Typewriter`, `Spray Sunlight`, `Blue Wave`).
+    // `In` catalog part 1 & search filtering (`Typewriter`, `Phantom Smoke`, `Cross Glitter`, `Blue Wave`).
     let in_part1 = text_animations_matching(TextAnimationKind::In, "", false);
-    assert!(in_part1.len() >= 18);
+    assert!(in_part1.len() >= 24);
+    assert_eq!(in_part1[0].1.id, "in_phantom_smoke");
+    assert_eq!(in_part1[1].1.id, "in_soaked_in");
+    assert_eq!(in_part1[2].1.id, "in_thunder_smoke");
+    assert_eq!(in_part1[6].1.id, "in_cross_glitter");
     let tw = text_animations_matching(TextAnimationKind::In, "typewriter", false);
     assert!(tw.iter().any(|(_, s)| s.id == "in_typewriter"));
     assert!(tw.iter().any(|(_, s)| s.id == "in_neon_typing"));
