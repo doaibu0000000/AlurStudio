@@ -278,9 +278,16 @@ pub fn show_video_inspector_panel(
         return feedback;
     }
     if state.video_inspector_tab == VideoInspectorTab::Adjust {
-        crate::inspector_adjust::render_adjust_inspector_tab(
+        let adj_rect = crate::editor::render_active_filter_inspector_strip(
             ui,
             body_rect,
+            state,
+            cleartype_text,
+            panel_bg,
+        );
+        crate::inspector_adjust::render_adjust_inspector_tab(
+            ui,
+            adj_rect,
             panel_bg,
             editor_icons,
             cleartype_text,

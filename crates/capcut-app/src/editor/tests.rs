@@ -23453,3 +23453,132 @@ fn capcut_10_filters_144px_artwork_composition_and_frosted_badge_parity() {
         "Expected CapCut 10.0 frosted periwinkle Pro badges on Featured Pro Filters cards"
     );
 }
+
+#[test]
+fn capcut_10_filters_inspector_strength_slider_reset_and_remove_work() {
+    let ctx = egui::Context::default();
+    let mut ct = ClearTypeTextCache::default();
+    let mut st = EditorWorkspaceState::new_project("FltInsp", "C:/Drafts");
+    let m1 = st.add_imported_media(
+        "C:/Drafts/clip_a.mp4".to_owned(),
+        "clip_a.mp4".to_owned(),
+        MediaAssetKind::Video,
+        4.0,
+        1920,
+        1080,
+        30.0,
+        "12:00:00".to_owned(),
+    );
+    let c1 = st.add_media_to_timeline(m1, 0.0, 1.0, "12:00:01".to_owned()).unwrap();
+    st.apply_filter_to_timeline("flt_cyber_horror", 0.0, "12:00:02".to_owned())
+        .expect("applied Cyber Horror");
+
+    let body_r = Rect::from_min_size(Pos2::new(700.0, 80.0), Vec2::new(340.0, 320.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1268.0, 650.0));
+
+    let mut run_strip = |t: f64, events: Vec<egui::Event>, st: &mut EditorWorkspaceState| -> Rect {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(screen);
+        raw.time = Some(t);
+        raw.events = events;
+        let mut rem = body_r;
+        let mut out = ctx.run_ui(raw, |ui| {
+            rem = super::render_active_filter_inspector_strip(
+                ui,
+                body_r,
+                st,
+                &mut ct,
+                super::rgb(EditorPalette::PANEL_BG),
+            );
+        });
+        out.textures_delta.clear();
+        rem
+    };
+
+    let rem0 = run_strip(0.0, vec![], &mut st);
+    assert!(rem0.min.y > body_r.min.y + 50.0);
+
+    // Drag/click strength track midpoint (~50%) -> intensity updates interactively.
+    let card_r = Rect::from_min_size(
+        Pos2::new((body_r.min.x + 12.0).round(), (body_r.min.y + 8.0).round()),
+        Vec2::new((body_r.width() - 24.0).round(), 54.0),
+    );
+    let track_mid = Pos2::new((card_r.min.x + 62.0 + card_r.max.x - 46.0) * 0.5, card_r.max.y - 14.0);
+    for (dt, evs) in [
+        (0.1, vec![egui::Event::PointerMoved(track_mid)]),
+        (
+            0.11,
+            vec![
+                egui::Event::PointerMoved(track_mid),
+                egui::Event::PointerButton {
+                    pos: track_mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+        (
+            0.12,
+            vec![
+                egui::Event::PointerMoved(track_mid),
+                egui::Event::PointerButton {
+                    pos: track_mid,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+    ] {
+        run_strip(dt, evs, &mut st);
+    }
+    let updated_pct = st
+        .timeline_clips
+        .iter()
+        .find(|c| c.id == c1)
+        .unwrap()
+        .meta
+        .active_filter
+        .as_ref()
+        .unwrap()
+        .intensity_pct;
+    assert!((updated_pct - 50.0).abs() <= 2.0, "Expected ~50%, got {updated_pct}");
+
+    // Click remove `x` button -> removes filter and returns original body_r.
+    let rm_pos = Pos2::new((card_r.max.x - 24.0).round() + 9.0, (card_r.min.y + 16.0).round());
+    let mut rem_after_rm = body_r;
+    for (dt, evs) in [
+        (0.2, vec![egui::Event::PointerMoved(rm_pos)]),
+        (
+            0.21,
+            vec![
+                egui::Event::PointerMoved(rm_pos),
+                egui::Event::PointerButton {
+                    pos: rm_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+        (
+            0.22,
+            vec![
+                egui::Event::PointerMoved(rm_pos),
+                egui::Event::PointerButton {
+                    pos: rm_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ),
+    ] {
+        rem_after_rm = run_strip(dt, evs, &mut st);
+    }
+    assert!(st.timeline_clips.iter().find(|c| c.id == c1).unwrap().meta.active_filter.is_none());
+    let rem_next = run_strip(0.3, vec![], &mut st);
+    assert_eq!(rem_next, body_r);
+    let _ = rem_after_rm;
+}
