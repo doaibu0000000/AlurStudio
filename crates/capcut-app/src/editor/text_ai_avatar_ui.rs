@@ -2732,6 +2732,7 @@ fn custom_avatar_fallback_spec() -> AiAvatarPresetSpec {
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: ::timeline::AiAvatarPortraitStyle::ClassicPresenter,
         default_voice_id: "adam_narration",
         categories: &[],
     }

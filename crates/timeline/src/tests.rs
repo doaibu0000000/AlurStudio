@@ -3596,6 +3596,11 @@ fn text_basic_caption_style_presets_alignment_effects_and_resets_work() {
     assert!(filter_ai_avatars_by_category(AiAvatarCategory::MyAvatars).is_empty());
     let trending_av = filter_ai_avatars_by_category(AiAvatarCategory::Trending);
     assert!(trending_av.iter().any(|a| a.id == "amara_lifestyle") && trending_av.iter().any(|a| a.id == "leo_student_3d"));
+    assert_eq!(trending_av[0].portrait_style, AiAvatarPortraitStyle::ParkBraidsHoodie);
+    assert_eq!(trending_av[1].portrait_style, AiAvatarPortraitStyle::IndoorHijabSage);
+    let covered_styles: std::collections::HashSet<AiAvatarPortraitStyle> =
+        AI_AVATAR_PRESETS.iter().map(|a| a.portrait_style).collect();
+    assert_eq!(covered_styles.len(), AiAvatarPortraitStyle::ALL.len());
     let gaming_av = filter_ai_avatars_by_category(AiAvatarCategory::Gaming);
     assert!(gaming_av.iter().all(|a| a.categories.contains(&AiAvatarCategory::Gaming)));
 

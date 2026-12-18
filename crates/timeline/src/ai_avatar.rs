@@ -273,6 +273,32 @@ pub const AI_AVATAR_BG_IMAGES: &[AiAvatarBgImageSpec] = &[
     },
 ];
 
+/// Visual portrait scene & studio composition style for CapCut 10.0 AI Avatar thumbnails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AiAvatarPortraitStyle {
+    ParkBraidsHoodie,
+    IndoorHijabSage,
+    NeonGamingStream,
+    DaylightWindowStudio,
+    ExecutiveLaptop,
+    Academic3D,
+    OutdoorWalking,
+    ClassicPresenter,
+}
+
+impl AiAvatarPortraitStyle {
+    pub const ALL: [Self; 8] = [
+        Self::ParkBraidsHoodie,
+        Self::IndoorHijabSage,
+        Self::NeonGamingStream,
+        Self::DaylightWindowStudio,
+        Self::ExecutiveLaptop,
+        Self::Academic3D,
+        Self::OutdoorWalking,
+        Self::ClassicPresenter,
+    ];
+}
+
 /// Built-in CapCut 10.0 AI Avatar presenter preset (`ins_001.png`, `ins_004.png`, `sheet_01.png`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AiAvatarPresetSpec {
@@ -286,6 +312,7 @@ pub struct AiAvatarPresetSpec {
     pub has_hijab: bool,
     pub is_stylized: bool,
     pub female: bool,
+    pub portrait_style: AiAvatarPortraitStyle,
     pub default_voice_id: &'static str,
     pub categories: &'static [AiAvatarCategory],
 }
@@ -293,7 +320,7 @@ pub struct AiAvatarPresetSpec {
 pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
     AiAvatarPresetSpec {
         id: "amara_lifestyle",
-        name: "Amara-Lifestyle-...",
+        name: "Amara-Lifestyle-Outdoor",
         bg_rgb: [0x3D, 0x57, 0x42],
         skin_rgb: [0xDC, 0xA8, 0x86],
         hair_rgb: [0x22, 0x20, 0x24],
@@ -302,12 +329,13 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: true,
+        portrait_style: AiAvatarPortraitStyle::ParkBraidsHoodie,
         default_voice_id: "id_icha_pro",
         categories: &[AiAvatarCategory::Trending, AiAvatarCategory::Female, AiAvatarCategory::Ugc, AiAvatarCategory::Casual],
     },
     AiAvatarPresetSpec {
         id: "rania_lifestyle",
-        name: "Rania-Lifestyle-...",
+        name: "Rania-Lifestyle-Indoor",
         bg_rgb: [0x4B, 0x5A, 0x4E],
         skin_rgb: [0xDF, 0xAF, 0x8C],
         hair_rgb: [0xC9, 0xC4, 0xBE],
@@ -316,6 +344,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: true,
         is_stylized: false,
         female: true,
+        portrait_style: AiAvatarPortraitStyle::IndoorHijabSage,
         default_voice_id: "id_kartika",
         categories: &[AiAvatarCategory::Trending, AiAvatarCategory::Female, AiAvatarCategory::Healing, AiAvatarCategory::Health],
     },
@@ -330,6 +359,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::ClassicPresenter,
         default_voice_id: "id_hendra",
         categories: &[AiAvatarCategory::Trending, AiAvatarCategory::Male, AiAvatarCategory::Casual],
     },
@@ -344,6 +374,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: true,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::NeonGamingStream,
         default_voice_id: "adam_narration",
         categories: &[AiAvatarCategory::Trending, AiAvatarCategory::Stylized, AiAvatarCategory::Learning, AiAvatarCategory::AiGenerated, AiAvatarCategory::Male],
     },
@@ -358,6 +389,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: true,
         is_stylized: false,
         female: true,
+        portrait_style: AiAvatarPortraitStyle::DaylightWindowStudio,
         default_voice_id: "bright_lady",
         categories: &[AiAvatarCategory::Trending, AiAvatarCategory::Female, AiAvatarCategory::Walking, AiAvatarCategory::Casual],
     },
@@ -372,6 +404,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::ExecutiveLaptop,
         default_voice_id: "id_ervan",
         categories: &[AiAvatarCategory::Marketing, AiAvatarCategory::Professional, AiAvatarCategory::Male, AiAvatarCategory::Podcast],
     },
@@ -386,6 +419,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::OutdoorWalking,
         default_voice_id: "id_rizki",
         categories: &[AiAvatarCategory::Marketing, AiAvatarCategory::Sports, AiAvatarCategory::GreenScreen, AiAvatarCategory::Male],
     },
@@ -400,12 +434,13 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: true,
+        portrait_style: AiAvatarPortraitStyle::DaylightWindowStudio,
         default_voice_id: "quiet_girl",
         categories: &[AiAvatarCategory::Marketing, AiAvatarCategory::Beauty, AiAvatarCategory::News, AiAvatarCategory::Female, AiAvatarCategory::Professional],
     },
     AiAvatarPresetSpec {
         id: "james_gaming",
-        name: "James-Game-...",
+        name: "James-Game-Stream",
         bg_rgb: [0x66, 0x2F, 0x62],
         skin_rgb: [0xE6, 0xB6, 0x9B],
         hair_rgb: [0x38, 0x28, 0x22],
@@ -414,12 +449,13 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::NeonGamingStream,
         default_voice_id: "hype_leader",
         categories: &[AiAvatarCategory::Gaming, AiAvatarCategory::Male, AiAvatarCategory::AiGenerated],
     },
     AiAvatarPresetSpec {
         id: "anya_gaming",
-        name: "Anya-Game-...",
+        name: "Anya-Game-Stream",
         bg_rgb: [0x45, 0x35, 0x6E],
         skin_rgb: [0xEF, 0xC7, 0xB4],
         hair_rgb: [0x8A, 0x3E, 0x82],
@@ -428,12 +464,13 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: true,
         female: true,
+        portrait_style: AiAvatarPortraitStyle::Academic3D,
         default_voice_id: "jp_kawaii_vocalist",
         categories: &[AiAvatarCategory::Gaming, AiAvatarCategory::Female, AiAvatarCategory::Stylized, AiAvatarCategory::Christmas],
     },
     AiAvatarPresetSpec {
         id: "brooks_gaming",
-        name: "Brooks-Game-...",
+        name: "Brooks-Game-Stream",
         bg_rgb: [0x2D, 0x4E, 0x62],
         skin_rgb: [0xC9, 0x93, 0x71],
         hair_rgb: [0x22, 0x20, 0x24],
@@ -442,12 +479,13 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::NeonGamingStream,
         default_voice_id: "cool_dude",
         categories: &[AiAvatarCategory::Gaming, AiAvatarCategory::Male, AiAvatarCategory::Podcast],
     },
     AiAvatarPresetSpec {
         id: "emilia_bedroom",
-        name: "Emilia in a bedro...",
+        name: "Emilia in a bedroom",
         bg_rgb: [0xCD, 0xC5, 0xBC],
         skin_rgb: [0xEC, 0xC0, 0xA8],
         hair_rgb: [0x34, 0x25, 0x22],
@@ -456,6 +494,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: true,
+        portrait_style: AiAvatarPortraitStyle::DaylightWindowStudio,
         default_voice_id: "cozy_whisperer",
         categories: &[AiAvatarCategory::Casual, AiAvatarCategory::Healing, AiAvatarCategory::Female, AiAvatarCategory::Ugc],
     },
@@ -470,6 +509,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::OutdoorWalking,
         default_voice_id: "tired_guy",
         categories: &[AiAvatarCategory::Casual, AiAvatarCategory::Male, AiAvatarCategory::Walking],
     },
@@ -484,6 +524,7 @@ pub const AI_AVATAR_PRESETS: &[AiAvatarPresetSpec] = &[
         has_hijab: false,
         is_stylized: false,
         female: false,
+        portrait_style: AiAvatarPortraitStyle::ExecutiveLaptop,
         default_voice_id: "nar_top_dog",
         categories: &[AiAvatarCategory::Podcast, AiAvatarCategory::Professional, AiAvatarCategory::Learning, AiAvatarCategory::News],
     },
