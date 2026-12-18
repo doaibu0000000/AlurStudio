@@ -4533,6 +4533,11 @@ fn templates_workspace_navigation_saved_apply_slots_and_undo_work() {
     assert!(ws.timeline_clips.is_empty());
     assert!(ws.redo_timeline());
     assert_eq!(ws.timeline_clips.len(), 3);
+
+    assert!(ws.remove_template_from_clip(first_id));
+    assert!(ws.timeline_clips[0].meta.active_template.is_none());
+    assert!(ws.undo_timeline());
+    assert!(ws.timeline_clips[0].meta.active_template.is_some());
 }
 
 #[test]

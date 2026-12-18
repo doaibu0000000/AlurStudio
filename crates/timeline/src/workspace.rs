@@ -3348,6 +3348,20 @@ impl EditorWorkspaceState {
         Some((first_id, rendered_slots))
     }
 
+    /// Detaches `active_template` metadata from `clip_id` with full Undo/Redo support.
+    pub fn remove_template_from_clip(&mut self, clip_id: u64) -> bool {
+        let Some(idx) = self.timeline_clips.iter().position(|c| c.id == clip_id) else {
+            return false;
+        };
+        if self.timeline_clips[idx].meta.active_template.is_none() {
+            return false;
+        }
+        self.timeline_undo_stack.push(self.timeline_clips.clone());
+        self.timeline_redo_stack.clear();
+        self.timeline_clips[idx].meta.active_template = None;
+        true
+    }
+
     fn append_ai_studio_clip(
         &mut self,
         mid: u64,
