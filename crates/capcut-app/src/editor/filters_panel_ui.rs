@@ -45,6 +45,25 @@ pub(super) fn filters_ui_state_id() -> egui::Id {
     egui::Id::NULL.with("ed_filters_ui_state")
 }
 
+/// Clipped left-tree row hit-test helper shared between group and child entries.
+fn interact_clipped_tree_row(
+    ui: &mut egui::Ui,
+    row_rect: Rect,
+    clip_rect: Rect,
+    id: egui::Id,
+) -> egui::Response {
+    let hit = row_rect.intersect(clip_rect);
+    let resp = if hit.is_positive() {
+        ui.interact(hit, id, Sense::click())
+    } else {
+        ui.interact(Rect::NOTHING, id, Sense::hover())
+    };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
 /// Renders CapCut 10.0 Panel 1 `Filters` left navigation tree (`Favorites`, `Filters`).
 pub(super) fn show_filters_left_tree(
     ui: &mut egui::Ui,
@@ -82,23 +101,12 @@ pub(super) fn show_filters_left_tree(
                 Pos2::new(row_x, y),
                 Vec2::new(row_w, FilterPanelMetrics::TREE_ROW_HEIGHT),
             );
-            let hit = group_rect.intersect(tree_rect);
-            let resp = if hit.is_positive() {
-                ui.interact(
-                    hit,
-                    egui::Id::NULL.with(("ed_flt_grp", group as usize)),
-                    Sense::click(),
-                )
-            } else {
-                ui.interact(
-                    Rect::NOTHING,
-                    egui::Id::NULL.with(("ed_flt_grp", group as usize)),
-                    Sense::hover(),
-                )
-            };
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
+            let resp = interact_clipped_tree_row(
+                ui,
+                group_rect,
+                tree_rect,
+                egui::Id::NULL.with(("ed_flt_grp", group as usize)),
+            );
             if resp.clicked() {
                 state.click_filter_group(group);
             }
@@ -163,25 +171,14 @@ pub(super) fn show_filters_left_tree(
                         Pos2::new(row_x, y),
                         Vec2::new(row_w, FilterPanelMetrics::TREE_ROW_HEIGHT),
                     );
-                    let chit = child_rect.intersect(tree_rect);
-                    let cresp = if chit.is_positive() {
-                        ui.interact(
-                            chit,
-                            egui::Id::NULL.with(("ed_flt_child", child as usize)),
-                            Sense::click(),
-                        )
-                    } else {
-                        ui.interact(
-                            Rect::NOTHING,
-                            egui::Id::NULL.with(("ed_flt_child", child as usize)),
-                            Sense::hover(),
-                        )
-                    };
+                    let cresp = interact_clipped_tree_row(
+                        ui,
+                        child_rect,
+                        tree_rect,
+                        egui::Id::NULL.with(("ed_flt_child", child as usize)),
+                    );
                     let selected =
                         state.selected_filter_nav == FilterTreeSelection::Category(child);
-                    if cresp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
                     if cresp.clicked() {
                         state.select_filter_child(child);
                     }
